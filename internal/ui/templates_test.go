@@ -2,6 +2,7 @@ package ui
 
 import (
 	"database/sql"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -400,6 +401,42 @@ func TestFacetQueryField(t *testing.T) {
 	} {
 		if got := facetQueryField(tc.def); got != tc.want {
 			t.Errorf("facetQueryField(%+v) = %q, want %q", tc.def, got, tc.want)
+		}
+	}
+}
+
+// TestSearchPage_NestedRequestsTargetThemselves guards against htmx
+// attribute inheritance: the search form's hx-target="#results" applies
+// to every element inside it, so a nested request without its own
+// hx-target swaps its response over the results. The live count did
+// exactly that, replacing the result list on every keystroke.
+func TestSearchPage_NestedRequestsTargetThemselves(t *testing.T) {
+	t.Parallel()
+	tmpl, err := loadTemplates(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := tmpl.render("search.html", pageData{Title: "Search", View: "search", Page: searchPage{}})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	html := string(body)
+	start := strings.Index(html, `<form class="search-form"`)
+	end := strings.Index(html[start:], "</form>")
+	if start < 0 || end < 0 {
+		t.Fatal("search form not found")
+	}
+	form := html[start : start+end]
+	tags := regexp.MustCompile(`<[a-z]+\b[^>]*\bhx-(?:get|post)="[^"]*"[^>]*>`).FindAllString(form, -1)
+	if len(tags) < 3 {
+		t.Fatalf("found %d htmx request elements in the search form, want at least 3", len(tags))
+	}
+	for _, tag := range tags {
+		if strings.HasPrefix(tag, "<form") {
+			continue
+		}
+		if !strings.Contains(tag, "hx-target=") {
+			t.Errorf("request element inherits the form's hx-target: %s", tag)
 		}
 	}
 }
