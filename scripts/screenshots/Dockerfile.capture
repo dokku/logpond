@@ -1,7 +1,7 @@
 # Headless Chromium for the screenshot harness. The Playwright (and so the
 # Chromium) version comes only from package-lock.json; the Node base image
 # pins the OS and font set, so captures render the same on every machine.
-FROM node:26.13.1-bookworm
+FROM node:26.14.0-bookworm
 
 WORKDIR /capture
 
