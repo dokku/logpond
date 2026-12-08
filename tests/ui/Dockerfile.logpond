@@ -1,5 +1,5 @@
-# Logpond plus the demodata seeder/feeder, for the screenshot harness only.
-# The builder stage mirrors the root Dockerfile so the UI under capture is
+# Logpond plus the demodata seeder/feeder, for the UI test harness only.
+# The builder stage mirrors the root Dockerfile so the UI under test is
 # built exactly like the release image.
 FROM golang:1.27-bookworm AS builder
 
@@ -15,7 +15,7 @@ COPY . .
 RUN bash scripts/vendor.sh
 
 ENV CGO_ENABLED=1
-RUN go build -trimpath -ldflags="-s -w -X main.version=screenshots" -o /out/logpond ./cmd/logpond \
+RUN go build -trimpath -ldflags="-s -w -X main.version=ui-tests" -o /out/logpond ./cmd/logpond \
  && go build -trimpath -ldflags="-s -w" -o /out/demodata ./cmd/demodata
 
 FROM debian:bookworm-slim
@@ -26,8 +26,8 @@ RUN apt-get update \
 
 COPY --from=builder /out/logpond /usr/local/bin/logpond
 COPY --from=builder /out/demodata /usr/local/bin/demodata
-COPY scripts/screenshots/demo.yaml /etc/logpond/config.yaml
-COPY scripts/screenshots/entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY tests/ui/demo.yaml /etc/logpond/config.yaml
+COPY tests/ui/entrypoint.sh /usr/local/bin/entrypoint.sh
 
 ENV LOGPOND_CONFIG=/etc/logpond/config.yaml
 EXPOSE 8080

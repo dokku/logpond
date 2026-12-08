@@ -123,46 +123,48 @@ updates:
         patterns:
           - "*"
 
-  # The documentation screenshot harness (scripts/screenshots). Playwright
-  # is pinned exactly in package.json, and its version alone picks the
-  # Chromium build, so the capture image has no second pin to keep in step.
+  # The UI test harness (tests/ui): Playwright, Vitest and happy-dom.
+  # Each is pinned exactly in package.json, and the Playwright version
+  # alone picks the Chromium build, so the image has no second pin to keep
+  # in step.
   - package-ecosystem: npm
-    directory: /scripts/screenshots
+    directory: /tests/ui
     schedule:
       interval: weekly
       day: monday
     commit-message:
       prefix: chore
     groups:
-      screenshots:
+      ui-tests:
         applies-to: version-updates
         patterns:
           - "*"
         update-types:
           - minor
           - patch
-      screenshots-security:
+      ui-tests-security:
         applies-to: security-updates
         patterns:
           - "*"
 
-  # Base images of Dockerfile.logpond and Dockerfile.capture.
+  # Base images of Dockerfile.logpond and Dockerfile.playwright. The Node
+  # image in Dockerfile.playwright is the harness's only Node pin.
   - package-ecosystem: docker
-    directory: /scripts/screenshots
+    directory: /tests/ui
     schedule:
       interval: weekly
       day: monday
     commit-message:
       prefix: chore
     groups:
-      screenshots-docker:
+      ui-tests-docker:
         applies-to: version-updates
         patterns:
           - "*"
         update-types:
           - minor
           - patch
-      screenshots-docker-security:
+      ui-tests-docker-security:
         applies-to: security-updates
         patterns:
           - "*"

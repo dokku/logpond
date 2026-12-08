@@ -17,6 +17,8 @@ internal/ui/static/vendor/*
 # npm, so no node_modules should ever appear here.
 internal/ui/node_modules/
 
-# The screenshot harness installs Playwright from npm inside its Docker
-# image; a local `npm ci` there must not be committed.
-scripts/screenshots/node_modules/
+# The UI test harness installs its npm packages inside its Docker image;
+# a local `npm ci` there must not be committed, nor the reports, traces
+# and failure screenshots a run writes.
+tests/ui/node_modules/
+tests/ui/test-results/

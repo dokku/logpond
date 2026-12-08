@@ -1,5 +1,5 @@
 // Command demodata produces realistic demo data for a Logpond instance. It
-// backs the screenshot harness in scripts/screenshots and is handy for
+// backs the UI test harness in tests/ui and is handy for
 // exploring the UI locally.
 //
 // It has two subcommands:

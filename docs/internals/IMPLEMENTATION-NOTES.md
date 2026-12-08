@@ -650,6 +650,12 @@ The template-render tests assert each HTMX hook (`hx-post`,
 so the contract between server and HTMX is verified without the
 browser.
 
+**Delivered.** Issue #34 adds the browser suite as part of Phase 16:
+Playwright end-to-end specs and Vitest unit tests for `app.js` in
+`tests/ui/`, run by `make ui-test` / `make ui-unit` and the path-filtered
+`ui` workflow. See "Post-Phase 16: UI test suite" below and
+`docs/internals/ui-tests.md`.
+
 ### Admin view is a read-only stub; full controls land in Phase 13
 
 The admin template renders the retention summary, archive backend
@@ -1075,7 +1081,9 @@ for the first time, but only inside the screenshot harness's own Docker
 image (`scripts/screenshots/Dockerfile.capture`). The browser end-to-end
 tests deferred from Phase 12 are still deferred: the regular `ci`
 workflow is unchanged and pulls no browser, and the harness runs in CI
-only through the manual `screenshots` workflow.
+only through the manual `screenshots` workflow. (Issue #34 later moved
+the harness to `tests/ui/` and built the test suite on it; see
+"Post-Phase 16: UI test suite".)
 
 - **History without late rows.** Backdated events posted to
   `/ingest/<source>` land in the current segment tagged `logpond_late`
@@ -1120,5 +1128,59 @@ depend on them.
   dotted keys matching the `@a.b` search path, renders arrays as JSON,
   and decodes with `UseNumber` so large integer IDs stay exact.
 
-There is still no JavaScript unit-test framework; the screenshot
-harness is the only thing that exercises `app.js` in a browser.
+At the time there was no JavaScript unit-test framework, and the
+screenshot harness was the only thing that exercised `app.js` in a
+browser.
+
+## Post-Phase 16: UI test suite
+
+Issue #34 turns the screenshot harness into the browser test suite that
+Phase 12 deferred, delivering that piece of Phase 16. The harness moved
+from `scripts/screenshots/` to `tests/ui/`, and
+`docs/internals/screenshots.md` became `docs/internals/ui-tests.md`.
+
+- **One Playwright suite, two projects.** `e2e` (behavioural specs) and
+  `screenshots` (the documentation captures) share the compose stack,
+  the `@playwright/test` pin and `fixtures.mjs`. The `consoleErrors`
+  auto-fixture fails any test whose page logs a console error or throws,
+  which on its own catches the Alpine load-order class of bug.
+- **Vitest + happy-dom for `app.js`.** The tests load `app.js` unchanged
+  into a happy-dom window behind a recording `Alpine.data` fake.
+  `make ui-unit` runs them from a browserless `unit` stage of
+  `Dockerfile.playwright` rather than a separate `docker run` of a Node
+  image, so the harness keeps a single, Dependabot-watched Node pin and
+  writes no `node_modules` on the host.
+- **CI.** The `ui` workflow runs both on pushes and pull requests whose
+  paths can affect the UI (`internal/**`, `cmd/**`, `tests/ui/**`, the
+  Go module files and `scripts/vendor.sh`). It is not a required check,
+  because a paths-filtered required check blocks the PRs that skip it.
+  `ci` stays browser-free. `tests/` also holds the bats suite;
+  `make unit-tests` runs `bats tests/.`, which does not recurse into
+  `tests/ui/`.
+
+### Bugs found by the suite
+
+- **Facet clicks used the facet name.** The sidebar sent the facet's
+  name (`endpoint:/api/orders`) instead of its search-syntax path
+  (`@http.endpoint:/api/orders`), and ignored `value_type` when quoting.
+  The checkbox now carries the path and value type in `data-*`
+  attributes, `composeFacetToken` quotes anything the lexer would not
+  read back as the same string, and `suggest.go` shares the same
+  `facetQueryField` mapping.
+- **Numeric equality on attributes failed in SQL.** The parser binds a
+  bare `500` as int64, and case-insensitive `eq`/`in` wrapped it in
+  `LOWER(?)`, which DuckDB rejects for BIGINT, so `@http.status_code:500`
+  returned a 500. Numbers and bools now bind as text, the same way
+  `Match` compares them for the live tail. That also gives the lenient
+  coercion of PRD §7.3.4 (`"500"` matches `500`) and keeps large integer
+  IDs exact.
+- **The live count overwrote the results.** The count indicator sits
+  inside the search form and inherited its `hx-target="#results"`, so
+  every keystroke replaced the result list with the count. It now
+  targets itself, and a template test requires every request element
+  in the form to set its own `hx-target`.
+- **Facet checkboxes reset after their own search.** Each search
+  re-renders the sidebar unticked, so a ticked value could not be
+  unticked. `searchView` now re-ticks boxes from the query after every
+  htmx settle, and token lookup matches whole terms so `level:error`
+  is not found inside `level:errors`.

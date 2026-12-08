@@ -1,0 +1,46 @@
+# The UI test harness. The Node base image is the only Node pin and
+# package-lock.json the only Playwright (and so Chromium) pin, so
+# Dependabot can bump each without a second place falling out of step.
+#
+#   unit        Vitest against internal/ui/static/js/app.js, no browser.
+#               Built and run by `make ui-unit`.
+#   playwright  Headless Chromium running one Playwright project
+#               ($PROJECT: e2e or screenshots) against the logpond
+#               service. Run by `make ui-test` and `make screenshots`.
+FROM node:26.13.1-bookworm AS base
+
+# Mirror the repo layout so relative paths such as
+# ../../internal/ui/static/js/app.js resolve the same as on a checkout.
+WORKDIR /work/tests/ui
+ENV HOME=/tmp \
+    npm_config_update_notifier=false
+
+COPY tests/ui/package.json tests/ui/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+FROM base AS unit
+
+COPY internal/ui/static/js/app.js /work/internal/ui/static/js/app.js
+COPY tests/ui/vitest.config.mjs ./
+COPY tests/ui/unit ./unit
+
+ENTRYPOINT ["npx", "vitest", "run"]
+
+FROM base AS playwright
+
+# Install browsers somewhere every UID can read, since the container runs
+# as the invoking host user so generated files are not owned by root.
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN npx playwright install --with-deps chromium \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends webp fonts-noto-color-emoji \
+ && rm -rf /var/lib/apt/lists/* \
+ && chmod -R a+rX /ms-playwright
+
+# Sources last, so editing a spec does not invalidate the browser layer.
+COPY tests/ui/playwright.config.mjs tests/ui/global-setup.mjs tests/ui/fixtures.mjs ./
+COPY tests/ui/e2e ./e2e
+COPY tests/ui/screenshots ./screenshots
+
+ENV PROJECT=e2e
+ENTRYPOINT ["sh", "-c", "exec npx playwright test --project \"$PROJECT\""]

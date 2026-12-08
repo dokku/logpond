@@ -1,0 +1,110 @@
+# UI tests and documentation screenshots
+
+`tests/ui/` holds everything that drives the web UI from outside the Go process:
+
+- **End-to-end tests** (`e2e/`): Playwright specs that click through the Search, Live tail and Admin views of a real Logpond in headless Chromium.
+- **Unit tests** (`unit/`): Vitest tests for `internal/ui/static/js/app.js`, run in a happy-dom window without a browser.
+- **Documentation screenshots** (`screenshots/`): the Playwright project that generates `docs/images/`.
+
+The end-to-end tests and the screenshots are two projects of one `@playwright/test` suite. They share one Docker stack, one Playwright pin and the fixtures in `fixtures.mjs`. The Go template tests in `internal/ui` check what the server renders. These tests check that the rendered page actually works once htmx and Alpine run in a browser.
+
+## Running
+
+Requirements: Docker with the compose plugin. Nothing is installed on the host.
+
+```bash
+make ui-unit       # Vitest against app.js, no browser
+make ui-test       # Playwright e2e project against a seeded stack
+make screenshots   # regenerate docs/images/*.webp
+```
+
+`make ui-test` and `make screenshots` build two images, bring up a seeded Logpond, run one Playwright project, tear everything down, and exit with the project's status. Each run starts from an empty data dir, so results depend only on the code and the seed. Timestamps are relative to when the run starts.
+
+Useful overrides, passed as environment variables to `make`:
+
+| Variable | Applies to | Default | Effect |
+| --- | --- | --- | --- |
+| `GREP` | both | none | Only run tests whose title matches this regular expression, e.g. `GREP=tail make ui-test`. |
+| `SHOTS` | `screenshots` | all | Comma-separated subset to capture, e.g. `SHOTS=admin,search`. |
+| `THEMES` | `screenshots` | `light,dark` | Comma-separated subset of themes. |
+| `SEED` | both | `42` | RNG seed for the seeded history. |
+| `SEED_SPAN` | both | `24h` | How much history to seed. |
+| `FEED_RATE` | both | `6` | Live events per second while the tests run. |
+
+## CI
+
+The [`ui` workflow](../../.github/workflows/ui.yml) runs `make ui-unit` and `make ui-test` on pushes and pull requests that touch the server, `tests/ui/`, the Go module files or `scripts/vendor.sh`. Docs-only and bats-only changes skip it. It is not a required check, since a required check with a paths filter would block the pull requests that skip it. The regular `ci` workflow stays browser-free.
+
+In CI, a failing e2e test is retried once. A test that still fails keeps its trace, and the workflow uploads `tests/ui/test-results/` as the `ui-test-results` artifact. To read it, download and unzip the artifact, then from `tests/ui/`:
+
+```bash
+npx playwright show-report test-results/report
+npx playwright show-trace test-results/artifacts/<test>/trace.zip
+```
+
+The trace has the DOM, network and console at every step. Running `npx playwright` there needs a local `npm ci` first. Use the same Playwright version as `package.json`, or the trace viewer may refuse the file. A local `make ui-test` writes the same directory.
+
+The [`screenshots` workflow](../../.github/workflows/screenshots.yml) runs `make screenshots` on demand (Actions tab, "Run workflow") and uploads the images as an artifact. It does not commit them.
+
+## How it works
+
+Everything lives in `tests/ui/` and `cmd/demodata`.
+
+1. **`logpond` container** (`Dockerfile.logpond`) builds Logpond and `demodata` the same way the release image does, with the config in `demo.yaml`. Its `entrypoint.sh`:
+   - runs `demodata seed`, which writes the seeded history (24h by default) into the empty data dir. Each past hour is written through the real segment manager with a clock pinned inside that hour and then sealed to Parquet, so the catalog, manifests and sealed files match what a long-running instance would have. Events go through the same extractor as `POST /ingest/{source}`. Writing history over HTTP would not work: Logpond files backdated events into the current segment and tags them `logpond_late`.
+   - starts Logpond, which recovers the still-open current hour as its active segment.
+   - runs `demodata feed`, which posts a few events per second with the current time so the live tail has something to stream.
+2. **`playwright` container** (`Dockerfile.playwright`, target `playwright`) runs `npx playwright test --project "$PROJECT"` with Chromium at 1440x900, in UTC and `en-US`, against `http://logpond:8080`. It runs as the invoking user, so the screenshots in `docs/images/` and the reports in `tests/ui/test-results/` are not owned by root.
+3. **`unit` image** (`Dockerfile.playwright`, target `unit`) has Node and the npm packages but no browser. `make ui-unit` builds and runs it directly, without the stack.
+
+The generated data models a small shop on a Dokku host: `web`, `api`, `worker`, `billing`, `auth` and `scheduler` services across three hosts, with HTTP attributes (`http.method`, `http.endpoint`, `http.status_code`), a daily traffic curve, and a 25-minute payment-gateway incident a few hours back that makes the error counts worth looking at. `demo.yaml` adds the `endpoint` and `status_code` custom facets from the [facets guide](../facets.md).
+
+`demodata` is also useful on its own for poking at the UI locally:
+
+```bash
+go run ./cmd/demodata seed -config /path/to/config.yaml -span 24h   # before starting Logpond, empty data_dir
+go run ./cmd/demodata feed -url http://localhost:8080 -rate 5         # while Logpond runs
+```
+
+## Writing end-to-end tests
+
+Import `test` and `expect` from `fixtures.mjs`, not from `@playwright/test`, so every test gets the shared fixtures:
+
+- **`consoleErrors`** runs for every test on its own. It fails the test if the page logged a console error or threw an uncaught exception. That alone catches whole classes of breakage, such as Alpine components that never registered or an htmx request that failed. There is no allowlist: if a test trips it, find out why the page logged an error.
+- **`theme`** is an option. Set it with `test.use({ theme: "dark" })` to seed `localStorage["logpond.theme"]` and the color-scheme media feature before the first navigation. Left unset, the page starts on its `auto` theme.
+
+`fixtures.mjs` also has helpers for the common steps: `search(page, query, preset)`, `openRow(page, i)`, `startTail(page, filter)`, `tailServices(page)` and `waitForSwap(page, target, action)`. `waitForSwap` plants a marker element in `target` before running `action` and waits for htmx to replace it, so a test never mistakes the previous results for new ones. Use it around anything that triggers an htmx swap.
+
+Rules that keep the suite reliable:
+
+- **No exact counts.** The seed is fixed but timestamps are relative to the run, and `demodata feed` keeps adding events. Assert properties instead: every row is at the filtered level, the row count went up, only the filtered services arrived.
+- **Wait on state, not time.** Use `expect` with its auto-retry, `expect.poll` for counts, and `waitForSwap`. A fixed `waitForTimeout` is only for asserting that nothing changes, like the stopped live tail.
+- **Leave the server as you found it.** All tests share one Logpond, and two workers run files in parallel. A test that changes server state uses unique names and undoes its change, as the admin facet test does. Never click Run now, Archive or other destructive admin actions.
+- **Live tail tests wait generously.** `FEED_RATE` spreads events across six services, so a filter on one or two services can take several seconds to collect rows. Two workers stay well under the default cap of 20 concurrent tail clients.
+
+If a new test fails because of a real UI bug, fix the bug, or mark the test `test.fixme` with a link to a filed issue. Do not weaken the test until it passes.
+
+## Writing unit tests
+
+`unit/load-app.mjs` loads `app.js` into a fresh happy-dom window, unchanged, with a fake `Alpine.data` that records each component factory, then dispatches `alpine:init`. `loadApp(html)` returns the window and a `component(name, magics)` helper that instantiates a component with the Alpine magics its methods use (`$el`, `$refs`, `$root`) bound onto it. The top-level helpers such as `composeFacetToken` are globals on the returned window.
+
+Unit tests suit logic that is awkward to reach from a browser: token quoting, keyboard edge cases, and the live tail's socket handling driven by synthetic `htmx:wsOpen`, `htmx:wsClose` and `htmx:wsBeforeMessage` events. Behaviour that depends on htmx, Alpine and the server working together belongs in an e2e spec.
+
+## Adding or changing a screenshot
+
+Shots are defined in the `SHOTS` map in `tests/ui/screenshots/capture.spec.mjs`. Each entry has a `prepare(page)` function that navigates and waits for the state to capture, plus an optional `viewport` (to override the default 1440x900) or `fullPage: true`. Every shot is captured at a device scale factor of 2 and converted from PNG to WebP with `cwebp`. Add an entry, run `SHOTS=<name> make screenshots`, then embed both themes where the image belongs:
+
+```html
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/<name>-dark.webp">
+  <img alt="Describe what the screenshot shows" src="images/<name>-light.webp">
+</picture>
+```
+
+Paths are relative to the Markdown file: `images/...` from files in `docs/`, `docs/images/...` from the top-level `README.md`.
+
+Regenerate the screenshots whenever the UI changes visibly, and commit the refreshed images with the UI change.
+
+## Versions
+
+`@playwright/test`, `vitest` and `happy-dom` are pinned exactly in `tests/ui/package.json` and its lockfile. The Playwright version alone selects the Chromium build. The Node base image in `Dockerfile.playwright` is the harness's only Node pin and also pins the OS and fonts. Dependabot watches all of these, plus the Go base image in `Dockerfile.logpond`. After merging one of those bumps, rerun `make screenshots`, since font or browser changes can shift rendering slightly.
