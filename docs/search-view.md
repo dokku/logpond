@@ -52,6 +52,20 @@ Both menus work from the keyboard: Escape closes them and returns focus to their
 
 <!-- #38 advanced filter editor -->
 
+## Advanced filter editor
+
+Click **Advanced** under the search bar to see the query as a filter tree you can edit with the mouse or keyboard. Each condition is a pill such as `service = api`, and a group in parentheses is a dashed bracket around its pills. The words between items show how they combine: `AND`, `OR`, and `AND NOT` before an excluded item. Free text shows as a dashed pill in quotes; its `×` removes it, and you edit it in the search bar. Click **Advanced** again to hide the editor.
+
+The editor and the search bar stay in step. Typing in the search bar redraws the tree a moment after you stop. While the search bar holds a query that does not parse, the editor keeps the last valid tree, dimmed, and shows the parse error under it. Every change in the editor rewrites the search bar and runs the search.
+
+- **Edit a condition.** Click a pill (or focus it and press Enter) to open its editor: a field, an operator and a value. Write attributes with `@`, as in the search bar (`@http.status_code`). The operators are `=`, **is one of** (a comma-separated list), **contains**, **starts with**, `>`, `>=`, `<`, `<=` and **exists**. A number is matched as a number; wrap it in double quotes to match it as text. Tick **Exclude (NOT)** to exclude matches. Press Enter or click **Apply** to save, and Escape or **Cancel** to close without a change. **Remove** deletes the condition.
+- **Remove a condition.** Click the `×` on its pill. A group left empty goes away with it.
+- **Add a condition or a group.** Click **+ add** at the end of the tree, or the `+` inside a group, and choose **Add condition** or **Add group**. A new group starts with one condition and uses `OR` inside an `AND` group, and `AND` inside an `OR` group.
+- **Change how a group combines.** Click an `AND` or `OR` between two items to switch that group between `AND` and `OR`.
+- **Exclude or remove a group.** The `+` menu of a group also has **Negate group (NOT)** (or **Remove NOT**) and **Remove group**.
+
+**contains** and **starts with** take one word of letters, digits and `_ . - / +`, since the search bar has no way to write other values for them (see [wildcards](search-syntax.md#wildcards)). The editor says so instead of applying such a condition.
+
 <!-- #46 histogram -->
 
 ## Event-count histogram
