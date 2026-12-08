@@ -7,6 +7,9 @@
 //   - search-suggest: < 100ms p95
 //   - count: < 100ms p95
 //   - parse-query: < 5ms p99
+//   - the 1h and 24h searches again with the event-count histogram
+//     (§7.12.5) running alongside each request: same targets
+//   - the histogram itself over 1h and 24h (best-effort)
 //
 // Each case is repeated -iterations times. The tool prints per-case p50,
 // p95, p99 and a PASS/FAIL against its target. A non-zero exit code is
@@ -95,6 +98,10 @@ type benchCase struct {
 	Body     map[string]any
 	Target   time.Duration
 	Required bool
+	// Alongside, when set, is a path that AlongsideBody is sent to at the same
+	// time as each measured request, and is not measured itself.
+	Alongside     string
+	AlongsideBody map[string]any
 }
 
 func buildCases(now time.Time) []benchCase {
@@ -180,6 +187,38 @@ func buildCases(now time.Time) []benchCase {
 			Target:   5 * time.Millisecond,
 			Required: true,
 		},
+		{
+			Name:     "histogram_1h",
+			Path:     "/api/query/histogram",
+			Body:     core(hourAgo, now, "level:error"),
+			Target:   500 * time.Millisecond, // best-effort, no §8.1 target
+			Required: false,
+		},
+		{
+			Name:     "histogram_24h",
+			Path:     "/api/query/histogram",
+			Body:     core(dayAgo, now, "level:(error OR warn)"),
+			Target:   2 * time.Second, // best-effort, no §8.1 target
+			Required: false,
+		},
+		{
+			Name:          "query_1h_core_with_histogram",
+			Path:          "/api/query",
+			Body:          core(hourAgo, now, "level:error"),
+			Target:        500 * time.Millisecond,
+			Required:      true,
+			Alongside:     "/api/query/histogram",
+			AlongsideBody: core(hourAgo, now, "level:error"),
+		},
+		{
+			Name:          "query_24h_core_with_histogram",
+			Path:          "/api/query",
+			Body:          core(dayAgo, now, "level:(error OR warn)"),
+			Target:        2 * time.Second,
+			Required:      true,
+			Alongside:     "/api/query/histogram",
+			AlongsideBody: core(dayAgo, now, "level:(error OR warn)"),
+		},
 	}
 }
 
@@ -190,10 +229,22 @@ type caseStats struct {
 
 func run(ctx context.Context, client *http.Client, base string, c benchCase, iterations int) caseStats {
 	body, _ := json.Marshal(c.Body)
+	alongside, _ := json.Marshal(c.AlongsideBody)
 	lats := make([]time.Duration, 0, iterations)
 	ok, errs := 0, 0
 	for i := 0; i < iterations; i++ {
+		var done chan struct{}
+		if c.Alongside != "" {
+			done = make(chan struct{})
+			go func() {
+				defer close(done)
+				requestOnce(ctx, client, base+c.Alongside, alongside)
+			}()
+		}
 		d, success := requestOnce(ctx, client, base+c.Path, body)
+		if done != nil {
+			<-done
+		}
 		lats = append(lats, d)
 		if success {
 			ok++

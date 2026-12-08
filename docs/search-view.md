@@ -54,6 +54,18 @@ Both menus work from the keyboard: Escape closes them and returns focus to their
 
 <!-- #46 histogram -->
 
+## Event-count histogram
+
+A thin bar strip above the results shows how many events match your search over the selected time range, so you can see at a glance when something started. Each bar is one time bucket. The bucket size depends on the range, aiming for about 30 to 60 bars: 15 seconds for the last 15 minutes, 1 minute for the last hour, 30 minutes for the last 24 hours, and so on. Labels under the strip show the start, middle and end of the range.
+
+Hover a bar to see its time range and count, for example `18:30 - 19:00 · 412 events`. Times follow the **Local | UTC** switch in the top bar.
+
+To zoom in, drag across the strip. While you drag, the selection is highlighted and the tooltip shows its range and event count. Let go to set the time range to the buckets you covered and re-run the search. Clicking a single bar zooms to that bar. The time range changes to **Custom** with the new From and To in UTC, and the page address updates, so the browser's back button returns to the wider range.
+
+From the keyboard, Tab to the strip, use the Left and Right arrow keys (or Home and End) to move between bars, and press Enter to zoom to the selected bar. Escape hides the tooltip. Screen readers announce the selected bar's range and count, and the strip has a text summary of the busiest bucket and the total.
+
+The strip loads in its own request after the results appear, so it never delays them. It is hidden when the search has no matches. The counts come from the [histogram API](api-reference.md#post-apiqueryhistogram).
+
 <!-- #39 archived time ranges -->
 
 ## Archived time ranges

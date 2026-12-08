@@ -1,0 +1,17 @@
+{{define "fragments/histogram.html" -}}
+<div class="hist46" x-data="eventHistogram" x-effect="((m) => $nextTick(() => render(m)))(tz)"
+  data-from="{{.From}}" data-to="{{.To}}" data-iv="{{.Interval}}" data-counts="{{.Counts}}">
+  <div class="hist46-plot" tabindex="0" role="slider" aria-valuemin="0"
+    aria-label="Matching events over time. Arrow keys pick a bucket, Enter zooms to it.">
+    <svg viewBox="0 0 1000 32" preserveAspectRatio="none" aria-hidden="true">
+      {{- range .Bars}}
+      <rect data-i="{{.Index}}" x="{{.X}}" y="{{.Y}}" width="{{.W}}" height="{{.H}}"></rect>
+      {{- end}}
+    </svg>
+    <div class="hist46-sel" hidden></div>
+    <div class="hist46-tip" role="tooltip" hidden></div>
+  </div>
+  <div class="hist46-axis" aria-hidden="true"><span></span><span></span><span></span></div>
+  <p class="hist46-sr">{{.Summary}}</p>
+</div>
+{{- end}}
