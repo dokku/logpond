@@ -13,9 +13,10 @@
     <li class="facet-value">
       <label>
         <input type="checkbox"
-          data-field="{{$.Name}}"
+          data-field="{{$.Field}}"
           data-value="{{.Value}}"
-          x-on:change="$dispatch('facet-toggle', { field: '{{$.Name}}', value: '{{.Value}}', checked: $event.target.checked })">
+          data-value-type="{{$.ValueType}}"
+          x-on:change="$dispatch('facet-toggle', { field: $el.dataset.field, value: $el.dataset.value, valueType: $el.dataset.valueType, checked: $el.checked })">
         <span class="value-text">{{.Value}}</span>
       </label>
       <span class="value-count muted">{{formatCount .Count}}</span>

@@ -138,11 +138,7 @@ func (s *Server) fieldSuggestions(partial string, max int) []suggestionView {
 			if d.Kind == facets.KindBuiltin {
 				continue
 			}
-			text := d.Name
-			if strings.HasPrefix(d.Field, "attributes.") {
-				text = "@" + d.Field[len("attributes."):]
-			}
-			candidates = append(candidates, entry{text, d.DisplayLabel, "custom"})
+			candidates = append(candidates, entry{facetQueryField(d), d.DisplayLabel, "custom"})
 		}
 	}
 	out := make([]suggestionView, 0, max)

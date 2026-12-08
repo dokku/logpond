@@ -331,3 +331,75 @@ func TestResultRowFragment_RendersFlattenedAttributes(t *testing.T) {
 		t.Errorf("result_row renders a Go map: %s", html)
 	}
 }
+
+// TestFacetFragment_ClicksFilterOnQueryPath pins what a sidebar click
+// hands to app.js: the search-syntax path (not the facet name, which is
+// not part of the query language) and the value type that decides
+// quoting. Values travel through data-* attributes so quotes in a value
+// cannot break out of the x-on:change expression.
+func TestFacetFragment_ClicksFilterOnQueryPath(t *testing.T) {
+	t.Parallel()
+	tmpl, err := loadTemplates(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	views := toFacetViews([]facets.Definition{
+		{Name: "level", Field: "level", DisplayLabel: "Level", ValueType: "string", Kind: facets.KindBuiltin},
+		{Name: "endpoint", Field: "attributes.http.endpoint", DisplayLabel: "Endpoint", ValueType: "string", Kind: facets.KindCustom},
+		{Name: "status_code", Field: "attributes.http.status_code", DisplayLabel: "Status code", ValueType: "number", Kind: facets.KindCustom},
+	}, map[string]query.FacetResult{
+		"level":       {Values: []query.FacetValue{{Value: "error", Count: 3}}},
+		"endpoint":    {Values: []query.FacetValue{{Value: "/api/o'rders", Count: 2}}},
+		"status_code": {Values: []query.FacetValue{{Value: "500", Count: 1}}},
+	})
+	if len(views) != 3 {
+		t.Fatalf("got %d facet views, want 3", len(views))
+	}
+
+	cases := []struct {
+		view  facetView
+		wants []string
+	}{
+		{views[0], []string{`data-field="level"`, `data-value="error"`, `data-value-type="string"`}},
+		{views[1], []string{`data-field="@http.endpoint"`, `data-value="/api/o&#39;rders"`, `data-value-type="string"`}},
+		{views[2], []string{`data-field="@http.status_code"`, `data-value="500"`, `data-value-type="number"`}},
+	}
+	for _, tc := range cases {
+		body, err := tmpl.render("fragments/facet.html", tc.view)
+		if err != nil {
+			t.Fatalf("render %s: %v", tc.view.Name, err)
+		}
+		html := string(body)
+		for _, want := range tc.wants {
+			if !strings.Contains(html, want) {
+				t.Errorf("facet %s missing %q in:\n%s", tc.view.Name, want, html)
+			}
+		}
+		// The click handler reads the data-* attributes; no facet name or
+		// value may be inlined into the expression.
+		if !strings.Contains(html, `field: $el.dataset.field`) {
+			t.Errorf("facet %s: x-on:change does not read data-field", tc.view.Name)
+		}
+		if strings.Contains(html, "field: &#39;") || strings.Contains(html, "field: '") {
+			t.Errorf("facet %s: x-on:change inlines the field", tc.view.Name)
+		}
+	}
+}
+
+func TestFacetQueryField(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		def  facets.Definition
+		want string
+	}{
+		{facets.Definition{Name: "service", Field: "service"}, "service"},
+		{facets.Definition{Name: "endpoint", Field: "attributes.http.endpoint"}, "@http.endpoint"},
+		{facets.Definition{Name: "region", Field: "attributes.region"}, "@region"},
+		{facets.Definition{Name: "noField"}, "noField"},
+	} {
+		if got := facetQueryField(tc.def); got != tc.want {
+			t.Errorf("facetQueryField(%+v) = %q, want %q", tc.def, got, tc.want)
+		}
+	}
+}

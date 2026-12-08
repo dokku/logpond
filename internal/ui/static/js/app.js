@@ -39,7 +39,7 @@ document.addEventListener("alpine:init", () => {
       const input = document.querySelector("input[name='q']");
       if (!input) return;
       const current = input.value.trim();
-      const token = composeFacetToken(detail.field, detail.value);
+      const token = composeFacetToken(detail.field, detail.value, detail.valueType);
       let next;
       if (detail.checked) {
         next = current ? current + " " + token : token;
@@ -208,12 +208,25 @@ document.addEventListener("alpine:init", () => {
   });
 });
 
-function composeFacetToken(field, value) {
-  // Quote the value if it contains whitespace or punctuation.
-  if (/[\s"():]/.test(value)) {
-    return field + ':"' + value.replace(/"/g, '\\"') + '"';
+// Mirrors the query lexer: a bare value may only hold these characters
+// (`*` and `?` are left out because bare they act as wildcards).
+const BARE_VALUE = /^[A-Za-z0-9_.\-\/+]+$/;
+// Bare tokens the parser coerces to numbers (strconv.ParseInt/ParseFloat).
+const NUMERIC_VALUE = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$|^[+-]?(inf|infinity|nan)$/i;
+const KEYWORD_VALUE = /^(AND|OR|NOT|TO)$/;
+
+function composeFacetToken(field, value, valueType) {
+  // A number facet filters on the bare value. Anything else is quoted
+  // unless it is a plain token that the parser would read back as the
+  // same string, so a string "42" becomes `@user.id:"42"`.
+  const bare =
+    BARE_VALUE.test(value) &&
+    !KEYWORD_VALUE.test(value) &&
+    (valueType === "number" || !NUMERIC_VALUE.test(value));
+  if (bare) {
+    return field + ":" + value;
   }
-  return field + ":" + value;
+  return field + ':"' + value.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
 }
 
 function stripFacetToken(query, token) {
