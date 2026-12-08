@@ -33,6 +33,12 @@ func MatchWith(n Node, ev ingest.Event, promoted promote.Snapshot) bool {
 	case Group:
 		return matchGroup(x, ev, promoted)
 	case Leaf:
+		// neq and not_in are the complement of eq and in, as the
+		// compiler has them: a row without the field matches.
+		if pos, ok := positiveOp(x.Op); ok {
+			x.Op = pos
+			return !MatchWith(x, ev, promoted)
+		}
 		if f, ok := promoted.Lookup(x.Field); ok && f.Type != promote.TypeString {
 			return matchTyped(x, f, ev)
 		}
@@ -94,13 +100,9 @@ func matchLeaf(l Leaf, ev ingest.Event) bool {
 	case OpExists:
 		return fieldExists(l.Field, isAttr, ev)
 	case OpEq:
-		return matchEq(l, isAttr, ev, false)
-	case OpNeq:
-		return matchEq(l, isAttr, ev, true)
+		return matchEq(l, isAttr, ev)
 	case OpIn:
-		return matchIn(l, isAttr, ev, false)
-	case OpNotIn:
-		return matchIn(l, isAttr, ev, true)
+		return matchIn(l, isAttr, ev)
 	case OpContains:
 		return matchSubstring(l, isAttr, ev, true)
 	case OpStartsWith:
@@ -122,18 +124,15 @@ func fieldExists(field string, isAttr bool, ev ingest.Event) bool {
 	return present
 }
 
-func matchEq(l Leaf, isAttr bool, ev ingest.Event, negate bool) bool {
+func matchEq(l Leaf, isAttr bool, ev ingest.Event) bool {
 	got, present := fieldString(l.Field, isAttr, ev)
 	wantValue, isNil, _ := scalarValue(l.Value)
 	if isNil {
-		// IS NULL / IS NOT NULL semantics.
-		if negate {
-			return present
-		}
+		// IS NULL semantics.
 		return !present
 	}
 	if !present {
-		return negate
+		return false
 	}
 	want := scalarString(wantValue)
 	left, right := got, want
@@ -141,14 +140,10 @@ func matchEq(l Leaf, isAttr bool, ev ingest.Event, negate bool) bool {
 		left = strings.ToLower(left)
 		right = strings.ToLower(right)
 	}
-	eq := left == right
-	if negate {
-		return !eq
-	}
-	return eq
+	return left == right
 }
 
-func matchIn(l Leaf, isAttr bool, ev ingest.Event, negate bool) bool {
+func matchIn(l Leaf, isAttr bool, ev ingest.Event) bool {
 	arr, ok := l.Value.([]any)
 	if !ok {
 		return false
@@ -175,19 +170,7 @@ func matchIn(l Leaf, isAttr bool, ev ingest.Event, negate bool) bool {
 			break
 		}
 	}
-	if hasNull {
-		if !present {
-			matched = true
-		}
-	}
-	if negate {
-		// NOT IN with NULL in list = match only when present and no value matches.
-		if hasNull && !present {
-			return false
-		}
-		return !matched
-	}
-	return matched
+	return matched || (hasNull && !present)
 }
 
 func matchSubstring(l Leaf, isAttr bool, ev ingest.Event, anywhere bool) bool {
@@ -230,10 +213,12 @@ func matchRange(l Leaf, isAttr bool, ev ingest.Event) bool {
 		return false
 	}
 	if isAttr {
-		if a, ok := toFloat(got); ok {
-			if b, ok := toFloat(val); ok {
-				return compareNumbers(l.Op, a, b)
-			}
+		// A numeric filter value compares numbers, as the compiler's
+		// TRY_CAST does; a stored value that is not a number doesn't
+		// match (PRD §7.3.4).
+		if b, ok := toFloat(val); ok {
+			a, ok := toFloat(got)
+			return ok && compareNumbers(l.Op, a, b)
 		}
 	}
 	want := scalarString(val)
@@ -275,20 +260,17 @@ func matchTyped(l Leaf, f promote.Field, ev ingest.Event) bool {
 			return false
 		}
 		return compareNumbers(l.Op, got.(float64), want.(float64))
-	case OpEq, OpNeq:
+	case OpEq:
 		v, isNil, _ := scalarValue(l.Value)
 		if isNil {
-			return (l.Op == OpEq) != present
+			return !present
 		}
 		want, ok := promote.CoerceValue(v, f.Type)
-		if !ok {
-			return l.Op == OpNeq && present
-		}
-		if !present {
+		if !ok || !present {
 			return false
 		}
-		return (got == want) == (l.Op == OpEq)
-	case OpIn, OpNotIn:
+		return got == want
+	case OpIn:
 		arr, ok := l.Value.([]any)
 		if !ok {
 			return false
@@ -303,9 +285,6 @@ func matchTyped(l Leaf, f promote.Field, ev ingest.Event) bool {
 			if want, ok := promote.CoerceValue(s, f.Type); ok && present && got == want {
 				anyEqual = true
 			}
-		}
-		if l.Op == OpNotIn {
-			return present && !anyEqual
 		}
 		return anyEqual || (hasNull && !present)
 	}
