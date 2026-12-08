@@ -649,7 +649,6 @@ func (jsonRenderer) Status(filterSummary string, subscribed, rateCapped bool, dr
 	return data
 }
 
-
 var errSlowClient = errors.New("slow client write timeout")
 
 func eventToPayload(ev ingest.Event) eventPayload {

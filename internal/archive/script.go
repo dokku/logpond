@@ -35,13 +35,13 @@ const scriptOutputCap = 1 << 20
 
 // Script exit codes used by the contract in PRD §7.9.3.
 const (
-	ExitSuccess          = 0
-	ExitUnsupportedMode  = 64
-	ExitPermanent        = 65
-	ExitTemporary        = 75
-	exitTimeoutSentinel  = -1
-	exitStartupSentinel  = -2
-	exitUnknownSentinel  = -3
+	ExitSuccess         = 0
+	ExitUnsupportedMode = 64
+	ExitPermanent       = 65
+	ExitTemporary       = 75
+	exitTimeoutSentinel = -1
+	exitStartupSentinel = -2
+	exitUnknownSentinel = -3
 )
 
 // Script invocation modes.
@@ -774,4 +774,3 @@ func cloneEnv(in map[string]string) map[string]string {
 	}
 	return out
 }
-

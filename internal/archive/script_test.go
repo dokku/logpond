@@ -246,7 +246,7 @@ func TestScript_ArchiveTimeoutKills(t *testing.T) {
 	t.Setenv("FIXTURE_OBEY_SIGTERM", "0") // ignore SIGTERM so WaitDelay kicks in
 
 	be := newBackend(t, script, ScriptOptions{
-		Timeout: 200 * time.Millisecond,
+		Timeout:          200 * time.Millisecond,
 		terminationGrace: 150 * time.Millisecond,
 	})
 

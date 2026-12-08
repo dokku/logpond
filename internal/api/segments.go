@@ -211,4 +211,3 @@ func viewSegment(s catalog.Segment) segmentView {
 	}
 	return v
 }
-

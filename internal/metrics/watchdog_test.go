@@ -8,10 +8,10 @@ import (
 )
 
 type fakeShedder struct {
-	mu         sync.Mutex
-	count      int
-	accepting  bool
-	shedTotal  int
+	mu        sync.Mutex
+	count     int
+	accepting bool
+	shedTotal int
 }
 
 func (f *fakeShedder) ClientCount() int {

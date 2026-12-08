@@ -253,10 +253,10 @@ func (m *Manager) RunForeground(ctx context.Context, p CreatePayload, fn func(ct
 
 // JobView is the API-facing shape of a job (PRD §13.23).
 type JobView struct {
-	ID           string    `json:"job_id"`
-	Type         string    `json:"type"`
-	State        string    `json:"state"`
-	Progress     Progress  `json:"progress"`
+	ID           string     `json:"job_id"`
+	Type         string     `json:"type"`
+	State        string     `json:"state"`
+	Progress     Progress   `json:"progress"`
 	StartedAt    *time.Time `json:"started_at"`
 	FinishedAt   *time.Time `json:"finished_at"`
 	Error        any        `json:"error"`
