@@ -1,0 +1,8 @@
+{{define "slots/topbar-controls/40-timezone.html" -}}
+{{- /* Local | UTC timestamp mode. tz and setTz live on the <html>
+       element's themeController (static/js/00-theme.js). */ -}}
+<div class="tz-toggle" role="group" aria-label="Time zone">
+  <button type="button" aria-pressed="true" :aria-pressed="(tz === 'local').toString()" x-on:click="setTz('local')">Local</button>
+  <button type="button" aria-pressed="false" :aria-pressed="(tz === 'utc').toString()" x-on:click="setTz('utc')">UTC</button>
+</div>
+{{- end}}

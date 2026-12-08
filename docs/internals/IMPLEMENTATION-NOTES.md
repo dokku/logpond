@@ -1237,6 +1237,34 @@ for byte the same HTML when no slot has a fragment.
 
 ### #40 local/UTC toggle
 
+A `Local | UTC` button group (`aria-pressed`) sits in the
+`topbar-controls` slot, beside the theme toggle, on every page. The
+mode lives on `themeController` as `tz` / `setTz` and is stored in
+`localStorage` as `logpond.tz`, next to `logpond.theme`.
+
+- **Zone abbreviation now shown.** §7.7 asks for local time with a
+  zone abbreviation; `renderLocalTimes` used to print a bare
+  `HH:MM:SS.mmm`. Both modes now append the zone (`10:55:33.882 EDT`,
+  `14:55:33.882 UTC`), from `Intl.DateTimeFormat` in `en-US` so the
+  abbreviation is stable (`EST`, `PDT`; zones with no English
+  abbreviation show as `GMT+1`). The tooltip carries the date and time
+  in the other zone. The server-rendered fallback text (no JS) is
+  unchanged.
+- **`htmx:load` instead of `htmx:afterSwap`.** Live tail rows arrive
+  as out-of-band swaps from the WebSocket extension, which never fire
+  `htmx:afterSwap`, so they kept the server's UTC text. `htmx:load`
+  fires on every element htmx inserts, so load more and live tail rows
+  both render in the current mode.
+- **Wider timestamp column.** With the zone the time no longer fit the
+  92px grid column in result and tail rows and wrapped onto two lines.
+  The column is now 140px, and the text stays on one line with an
+  ellipsis for long zone names such as `GMT+5:30`.
+- **Payload.** Gzipped, `app.js` grows from 4,029 to 4,653 bytes and
+  `app.css` from 3,386 to 3,680 bytes.
+- **Theme icon (#57).** The theme button's icons used `$root.theme`
+  inside an empty `x-data`, where `$root` is that div, so no icon ever
+  showed. They now read `theme` from the `<html>` controller's scope.
+
 ### #43 shareable URLs and the live tail handoff
 
 ### #44 view in context

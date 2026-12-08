@@ -10,6 +10,10 @@ only when its section is written.
 
 <!-- #40 timestamps -->
 
+## Timestamps
+
+Timestamps show in your browser's local time with the zone abbreviation, for example `10:55:33.882 EDT`. The **Local | UTC** switch in the top bar, beside the theme button, changes every timestamp on the page to UTC and back: search results, expanded rows and the live tail. Hover a timestamp to see its full date and time in the other zone. Your choice is saved in the browser, like the theme, and applies to rows that arrive later, such as **Load more** results and new live tail events.
+
 <!-- #43 shareable links and live tail handoff -->
 
 <!-- #37 saved queries -->

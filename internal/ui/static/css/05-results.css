@@ -11,7 +11,7 @@
 .result-row { border-bottom: 1px solid var(--border-subtle); }
 .row-toggle {
   display: grid;
-  grid-template-columns: 16px 92px 64px 120px 100px 1fr;
+  grid-template-columns: 16px 140px 64px 120px 100px 1fr;
   gap: var(--size-px-2);
   align-items: center;
   min-height: 28px;

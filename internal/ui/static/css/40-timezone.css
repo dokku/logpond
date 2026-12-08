@@ -1,0 +1,39 @@
+/* #40 Local | UTC segmented control in the top bar. */
+.tz-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--logpond-radius-control);
+  overflow: hidden;
+  background: var(--bg-page);
+}
+.tz-toggle button {
+  font: inherit;
+  font-size: var(--logpond-text-xs);
+  line-height: 1.25;
+  padding: 3px var(--size-px-2);
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.tz-toggle button + button { border-left: 1px solid var(--border-strong); }
+.tz-toggle button:hover { color: var(--text-body); }
+.tz-toggle button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-on);
+}
+/* The ring goes on the group: an accent ring on the pressed (accent)
+   button would not show. */
+.tz-toggle button:focus-visible { outline: none; text-decoration: underline; }
+.tz-toggle:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Timestamps carry a zone now ("00:11:47.604 EST"); keep them on one
+   line in the row grid. */
+.row-toggle .ts, .tail-row .ts {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
