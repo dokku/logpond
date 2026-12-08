@@ -3,6 +3,9 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -67,4 +70,107 @@ func TestListUnfinishedJobs_FiltersByTypeAndState(t *testing.T) {
 	if len(got) != 2 || !seen["reh-1"] || !seen["reh-2"] {
 		t.Errorf("got %v, want reh-1 and reh-2", seen)
 	}
+}
+
+// #81: migration 2 adds idx_segments_state_time_end on a fresh catalog
+// and on one created at the previous migration level.
+func TestStateTimeEndIndex_FreshAndUpgradedCatalogs(t *testing.T) {
+	ctx := context.Background()
+	base := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+	ref := sql.NullString{String: "s3://b/k", Valid: true}
+	local := sql.NullString{String: "/data/x.parquet", Valid: true}
+
+	fresh := openTestCatalog(t)
+
+	upgradedPath := filepath.Join(t.TempDir(), "catalog.db")
+	v1, err := Open(ctx, upgradedPath, CoreMigrations()[:1])
+	if err != nil {
+		t.Fatalf("open at v1: %v", err)
+	}
+	if hasIndex(t, v1, "idx_segments_state_time_end") {
+		t.Fatal("v1 catalog already has the index")
+	}
+	for _, cat := range []*Catalog{fresh, v1} {
+		for i, s := range []Segment{
+			{ID: "b0", State: StateArchived, S3URL: ref},
+			{ID: "b1", State: StateArchived, S3URL: ref, LocalPath: local},
+			{ID: "b2", State: StateSealed, LocalPath: local},
+			{ID: "b3", State: StateArchived, S3URL: ref},
+		} {
+			s.TimeStart = base.Add(time.Duration(i) * time.Hour)
+			s.TimeEnd = s.TimeStart.Add(59 * time.Minute)
+			if err := cat.InsertSegment(ctx, s); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := v1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := Open(ctx, upgradedPath, nil)
+	if err != nil {
+		t.Fatalf("reopen with core migrations: %v", err)
+	}
+	t.Cleanup(func() { _ = upgraded.Close() })
+
+	for name, cat := range map[string]*Catalog{"fresh": fresh, "upgraded": upgraded} {
+		applied, err := cat.AppliedMigrations(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(applied, []int{1, 2}) {
+			t.Errorf("%s: applied %v, want [1 2]", name, applied)
+		}
+		if !hasIndex(t, cat, "idx_segments_state_time_end") {
+			t.Errorf("%s: idx_segments_state_time_end missing", name)
+		}
+		got, err := cat.ArchivedOnlyInRange(ctx, base, base.Add(4*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, s := range got {
+			ids = append(ids, s.ID)
+		}
+		if !reflect.DeepEqual(ids, []string{"b0", "b3"}) {
+			t.Errorf("%s: got %v, want [b0 b3]", name, ids)
+		}
+	}
+}
+
+// The range check seeks the (state, time_end) index rather than walking
+// every archived segment through idx_segments_state.
+func TestArchivedOnlyInRange_PlanUsesStateTimeEndIndex(t *testing.T) {
+	cat := openTestCatalog(t)
+	now := time.Now().UTC()
+	rows, err := cat.db.QueryContext(context.Background(), `EXPLAIN QUERY PLAN `+archivedOnlyInRangeQuery, now, now.Add(-time.Hour), StateArchived)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(plan, "; ")
+	if !strings.Contains(joined, "USING INDEX idx_segments_state_time_end (state=? AND time_end>?)") {
+		t.Errorf("plan %q does not seek idx_segments_state_time_end", joined)
+	}
+}
+
+func hasIndex(t *testing.T, cat *Catalog, name string) bool {
+	t.Helper()
+	var n int
+	if err := cat.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, name).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n == 1
 }
