@@ -101,9 +101,9 @@ while read -r name version; do
         "$DEST/htmx.min.js"
       ;;
     htmx-ext-ws)
-      # The htmx extension packages publish ws.js at the tarball root, not
-      # under dist/.
-      fetch "https://unpkg.com/htmx-ext-ws@${version}/ws.js" \
+      # The minified upstream build. It keeps the served name htmx-ws.js,
+      # which the head template links.
+      fetch "https://unpkg.com/htmx-ext-ws@${version}/dist/ws.min.js" \
         "$DEST/htmx-ws.js"
       ;;
     alpinejs)

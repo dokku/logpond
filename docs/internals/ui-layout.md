@@ -13,7 +13,7 @@ Go files have no number: name them after the feature, for example `internal/ui/s
 
 ## JavaScript
 
-Source files live in `internal/ui/static/js/`. The server concatenates every `*.js` file there, in file name order, into one asset at `/static/js/app.js` (`assetBundles` and `buildBundle` in `internal/ui/static.go`). The head template loads only that bundle, before Alpine, so the page still makes one request and every `alpine:init` listener is attached before Alpine starts. Adding a file needs no other edit.
+Source files live in `internal/ui/static/js/`. The server concatenates every `*.js` file there, in file name order, into one asset at `/static/js/app.js` and minifies it (`assetBundles` and `buildBundle` in `internal/ui/static.go`; see [minifying](#minifying-open-props-and-the-payload-budget)). The head template loads only that bundle, before Alpine, so the page still makes one request and every `alpine:init` listener is attached before Alpine starts. Adding a file needs no other edit.
 
 Core files:
 
@@ -33,11 +33,11 @@ Rules for a feature file:
 - The bundle is one classic script, so every file shares one global scope. Top-level `function` declarations are visible to every file, which is how a feature calls a core helper such as `composeFacetToken`. Give top-level names a feature prefix, and keep private state inside a function or block, since two files declaring the same top-level `const` or `let` is a syntax error that stops the whole bundle.
 - Do not add `<script>` tags for first-party code.
 
-Unit tests: `tests/ui/unit/load-app.mjs` builds the bundle the same way as the server, so `loadApp()` sees every file. Put a feature's tests in its own file, `tests/ui/unit/<issue>-<slug>.test.mjs`, including a check that its components register. `app.test.mjs` covers the core files.
+Unit tests: `tests/ui/unit/load-app.mjs` concatenates the files the same way as the server, without minifying, so `loadApp()` sees every file. Put a feature's tests in its own file, `tests/ui/unit/<issue>-<slug>.test.mjs`, including a check that its components register. `app.test.mjs` covers the core files.
 
 ## CSS
 
-Source files live in `internal/ui/static/css/` and are concatenated the same way into `/static/css/app.css`. Feature rules come after the core rules in the cascade. Core files:
+Source files live in `internal/ui/static/css/` and are concatenated and minified the same way into `/static/css/app.css`. Feature rules come after the core rules in the cascade. Core files:
 
 | File | Contents |
 | --- | --- |
@@ -53,6 +53,18 @@ Source files live in `internal/ui/static/css/` and are concatenated the same way
 | `09-errors.css` | inline errors, reduced motion |
 
 Use the role tokens from `00-base.css` (`--bg-panel`, `--text-muted`, `--accent` and so on) so a feature follows the light and dark themes.
+
+## Minifying, Open Props and the payload budget
+
+The server builds every served asset once, at startup, in `newStaticHandler` (`internal/ui/static.go`):
+
+- `app.js` and `app.css` are the concatenated sources described above, then minified (`minifyBundle` in `internal/ui/minify.go`, using `github.com/tdewolff/minify/v2`). The JS minifier drops comments and whitespace and shortens names local to a function or block, but never renames a top-level declaration, so the helpers that files and templates share keep their names (`TestMinifyBundle_KeepsTopLevelNames` checks this against the real sources). The sources in the repo stay readable, and the Vitest unit tests load them, not the minified bundle. A syntax error in a source file stops the server at startup.
+- `/static/vendor/open-props.min.css` is the vendored Open Props trimmed to the custom properties Logpond uses (`trimOpenProps` in `internal/ui/openprops.go`). A property is kept when its name appears anywhere in the CSS or JS sources or the templates, together with the properties its value refers to, so a token set from a `style` attribute or from JS is kept too. Keyframes are kept only when something names them. If a source reads `var(--name)` without a fallback and neither Open Props nor any source defines `--name`, the server refuses to start and names the property. A feature needs no edit to use another Open Props token: it is picked up on the next start. Since the trimmed copy changes with Logpond's sources, it gets the short first-party `max-age` instead of the year-long one the other vendored files get.
+- `/static/vendor/htmx-ws.js` is the minified upstream build (`dist/ws.min.js`), fetched by `scripts/vendor.sh`.
+
+Every asset keeps its served path and gets an ETag of its served bytes, so conditional requests still get a 304.
+
+`TestStaticPayload_UnderBudget` (`internal/ui/payload_test.go`) loads every `/static/` asset the head template links, gzips each at the default level and fails when the total is over `payloadBudget` (PRD §3.1 asks for about 60KB). The test logs each asset's size, so `go test ./internal/ui -run TestStaticPayload -v` prints the current numbers. The vendored files are gitignored, so on a checkout without them the test skips; with `CI` set it fails instead, and the `ci` workflow runs `scripts/vendor.sh` before `go test`. When a change has to go over the budget, raise `payloadBudget` in the same pull request and say why.
 
 ## Template slots
 

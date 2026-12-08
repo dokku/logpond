@@ -20,9 +20,13 @@ import (
 // repeat requests skip the body entirely.
 //
 // Logpond's own CSS and JS are written as one file per feature under
-// css/ and js/ and served as a single bundle each (see assetBundles), so
-// a new feature adds a file without editing a shared list and the page
-// still makes one request per asset type.
+// css/ and js/ and served as a single minified bundle each (see
+// assetBundles), so a new feature adds a file without editing a shared
+// list and the page still makes one request per asset type.
+//
+// Open Props is served trimmed to the custom properties Logpond uses
+// (trimOpenProps). The trimmed copy depends on Logpond's own sources,
+// so it is short-cached like them even though it lives under vendor/.
 type staticServer struct {
 	fs      fs.FS
 	logger  *slog.Logger
@@ -46,20 +50,65 @@ var assetBundles = []assetBundle{
 	{Path: "js/app.js", Dir: "js", Ext: ".js"},
 }
 
-func newStaticHandler(f fs.FS, logger *slog.Logger) (http.Handler, error) {
+// newStaticHandler builds the bundles and the trimmed Open Props from
+// the static files in f. templates holds the page templates, which are
+// scanned for the custom properties they use; it may be nil.
+func newStaticHandler(f fs.FS, templates fs.FS, logger *slog.Logger) (http.Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	s := &staticServer{fs: f, logger: logger, etags: map[string]string{}, bundles: map[string][]byte{}}
+	var sources []string
 	for _, b := range assetBundles {
 		body, err := buildBundle(f, b)
 		if err != nil {
 			return nil, err
 		}
-		s.bundles[b.Path] = body
+		sources = append(sources, string(body))
+		minified, err := minifyBundle(b, body)
+		if err != nil {
+			return nil, err
+		}
+		s.bundles[b.Path] = minified
+	}
+	if err := s.addTrimmedOpenProps(templates, sources); err != nil {
+		return nil, err
 	}
 	s.computeEtags()
 	return s, nil
+}
+
+// addTrimmedOpenProps serves Open Props trimmed to the custom properties
+// that the bundle sources and templates use. Without a vendored copy (a
+// checkout where scripts/vendor.sh has not run) there is nothing to trim
+// and the path stays a 404, as before.
+func (s *staticServer) addTrimmedOpenProps(templates fs.FS, sources []string) error {
+	full, err := fs.ReadFile(s.fs, openPropsPath)
+	if err != nil {
+		return nil
+	}
+	if templates != nil {
+		err := fs.WalkDir(templates, ".", func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			data, err := fs.ReadFile(templates, p)
+			if err != nil {
+				return err
+			}
+			sources = append(sources, string(data))
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	trimmed, err := trimOpenProps(full, sources)
+	if err != nil {
+		return err
+	}
+	s.bundles[openPropsPath] = trimmed
+	return nil
 }
 
 // buildBundle joins the bundle's source files in name order. A file
@@ -157,9 +206,10 @@ func (s *staticServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Vendor assets are pinned by URL — safe to cache aggressively.
-	// First-party assets (css/, js/) are short-cached so edits land fast.
-	if strings.HasPrefix(clean, "vendor/") {
+	// Vendor assets are pinned by URL - safe to cache aggressively.
+	// First-party assets (css/, js/) and the trimmed Open Props, which
+	// changes with them, are short-cached so edits land fast.
+	if strings.HasPrefix(clean, "vendor/") && clean != openPropsPath {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=300")

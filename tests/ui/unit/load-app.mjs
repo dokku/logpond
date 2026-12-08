@@ -3,8 +3,9 @@
 //
 // The server builds app.js by concatenating every internal/ui/static/js/*.js
 // file in name order, adding a newline after a file that lacks one
-// (buildBundle in internal/ui/static.go). APP_JS is built the same way,
-// so a new feature file is picked up here with no edit.
+// (buildBundle in internal/ui/static.go), then minifies it. APP_JS is
+// built the same way but left readable, so a new feature file is picked
+// up here with no edit and failures point at source lines.
 //
 // Each file registers its components from an `alpine:init` listener
 // through the global `Alpine.data`, so a recording fake stands in for

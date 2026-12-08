@@ -1509,3 +1509,11 @@ went back to `archived` on the next cycle, regardless of its TTL.
 - **The manifest goes with the Parquet.** Retention's delete removes
   the rehydrated segment's manifest file as well, as the TTL evictor
   does, so a size eviction does not leave it behind in `rehydrated/`.
+
+### #64 client payload
+
+- **Minified at startup, not at build time.** PRD §11 rules out a build step, so `app.js` and `app.css` are minified once when the server starts, after the per-feature files are concatenated. The readable sources stay in the repo, and the Vitest unit tests keep loading them. The minifier is `github.com/tdewolff/minify/v2` (MIT, pure Go). Its JS minifier shortens only names local to a function or block and never renames a top-level declaration; `TestMinifyBundle_KeepsTopLevelNames` checks every top-level name and its kind survive, since files and templates call each other's globals.
+- **Open Props is trimmed at startup too.** The tokens Logpond uses change with every feature's CSS, templates and JS, so the trim runs in the server rather than in `scripts/vendor.sh`, which would go stale after each CSS edit. A token is kept when its name appears anywhere in those sources, plus every token its value refers to; keyframes are dropped unless something names them. A fallback-free `var(--name)` that nothing defines stops the server at startup.
+- **The trimmed Open Props is short-cached.** It keeps its path, `/static/vendor/open-props.min.css`, but its content now depends on Logpond's sources, so it gets the five-minute first-party `max-age` instead of the year-long `immutable` one. Otherwise a browser could keep a trim that lacks a token a newer release uses.
+- **The CSS minifier lowercases font family names** (`"Segoe UI"` is served as `"segoe ui"`). Font family matching is case-insensitive, and a computed-style comparison of the Search, Live tail and Admin views in light and dark found no other difference.
+- **The payload is measured with Go's default gzip level** (the level most proxies use). Logpond itself does not compress responses; the PRD §11.3 pre-compressed `.gz` and `.br` variants are still not implemented.
