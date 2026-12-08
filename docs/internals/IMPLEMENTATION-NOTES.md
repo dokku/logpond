@@ -4,6 +4,9 @@ Tracks divergences from `PRD.md` and `IMPLEMENTATION-PLAN.md` with the
 reason and the resolution. Phases reference this file in their commit
 messages where relevant.
 
+Work after Phase 17 adds one file per ticket under [notes/](notes/README.md)
+instead of appending here.
+
 ## Phase 2 — Ingest path
 
 ### Ring buffer capacity: bytes vs. event count

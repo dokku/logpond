@@ -140,7 +140,7 @@ Two features may register the same name with the same markup. The same name with
 - Go tests go in the feature's own `_test.go` file.
 - Playwright specs go in `tests/ui/e2e/<slug>.spec.mjs`. Keep helpers that only the feature uses in its spec file rather than in `fixtures.mjs`.
 - Documentation screenshots: the `SHOTS` map in `tests/ui/screenshots/capture.spec.mjs` has one comment line per Phase 17 ticket. Add entries directly under your ticket's line.
-- Divergences go in the Phase 17 section of [IMPLEMENTATION-NOTES.md](IMPLEMENTATION-NOTES.md), under the ticket's own heading.
+- Divergences go in the ticket's own file under [notes/](notes/README.md), named `<issue>-<slug>.md`.
 
 ## What is still shared
 
