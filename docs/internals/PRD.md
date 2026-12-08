@@ -1,8 +1,8 @@
 # Logpond — Product Requirements Document
 
-**Status:** Draft v1.9
+**Status:** Draft v1.10
 **Owner:** TBD
-**Last updated:** 2026-05-13
+**Last updated:** 2026-12-07
 
 ---
 
@@ -769,6 +769,44 @@ Reloadable fields change via `SIGHUP` or `POST /api/admin/reload`. Non-reloadabl
 #### 7.11.3 Theme default
 
 `theme.default` controls the default for new sessions. Existing `localStorage` preferences always win.
+
+### 7.12 Search workflow
+
+These search view features build on the core search experience. Each one stays within the v1 constraints: the 256MB memory budget (§8.2), the ~60KB no-build-step client payload (§3.1, §11), a single operator, and the §3.2 non-goals. Saved queries in the UI are part of the search view sketch (§14.2) and use §13.13-13.15.
+
+#### 7.12.1 Shareable search URLs
+
+Each search pushes its state into the `GET /` query string (via `hx-push-url`): the query (`q`), the time range (preset, or explicit from/to), and the sort. The search view restores that state on load. This gives working browser back/forward, bookmarkable searches, and links that can be pasted into an incident channel. It needs no new storage or endpoints. A saved query (§13.13) can also be opened as a link.
+
+#### 7.12.2 View in context
+
+When an error line matches a search, the next step is usually to see what happened around it. From an expanded result row, a "View in context" action shows the N events before and after that event from the same `service` and `host`, ignoring the active search filter.
+
+It reuses `POST /api/query` (§13.4) with a narrow time window centered on the event and a two-field filter, so it needs no new query engine work. Results render with the same row component as the search view, with the original event highlighted.
+
+#### 7.12.3 Quick filter actions on expanded rows
+
+Each attribute in an expanded result row has inline actions:
+
+- "Filter to value": adds `field:value` to the search bar.
+- "Exclude": adds `-field:value` to the search bar.
+- "Copy raw JSON": copies the event's raw payload to the clipboard.
+
+The filter actions reuse the search-bar rewrite that facet checkboxes use (§14.2), so fields that are not configured as facets can be filtered in one click as well.
+
+#### 7.12.4 Search to live tail handoff
+
+A "Tail this query" action on the search view opens the live tail view (§14.3) with the current query already filled in, so a search can move to a live stream without retyping it. It depends on §7.12.1 for carrying the query in the URL.
+
+#### 7.12.5 Event-count histogram
+
+A small bar strip above the search results shows matching event counts per time bucket across the selected range. Dragging across the strip sets the time range to the selection. It answers "when did this start?" at a glance.
+
+This is the costliest of the search workflow features. It needs a new count-by-bucket endpoint (a `GROUP BY` time bucket over the same filter as the search), a hand-rolled SVG with no chart library so the client stays within the ~60KB budget, and validation that search stays within the §19 latency targets.
+
+#### 7.12.6 Export current results (NDJSON / CSV)
+
+The current search (query and time range) can be downloaded as NDJSON or CSV, for sharing evidence or loading the data into another tool. The export streams rows to the response instead of buffering them, and has a hard row cap so memory stays within the 256MB budget (§8.2).
 
 ## 8. Non-functional requirements
 
@@ -1891,6 +1929,11 @@ Behaviors:
 - Browser local timestamps with timezone abbreviation; UTC tooltip on hover.
 - Rehydrate banner when the time range falls outside locally-resident segments.
 - Optional "Advanced ⌄" toggle near the search bar reveals the canonical filter-tree editor for power users; two-way bound to the search bar.
+- Search state (query, time range, sort) lives in the URL, so searches can be bookmarked and shared (§7.12.1).
+- Expanded rows offer "View in context" (§7.12.2) and per-attribute filter, exclude, and copy raw JSON actions (§7.12.3).
+- A "Tail this query" action opens the live tail view with the current query (§7.12.4).
+- An event-count histogram strip sits above the results; dragging across it sets the time range (§7.12.5).
+- The current results can be exported as NDJSON or CSV (§7.12.6).
 
 ### 14.3 Live tail view (`GET /tail`)
 
@@ -2228,49 +2271,7 @@ Catalog rebuild from scratch is supported: on startup, Logpond scans `/data/segm
 - Saved facet sets (preset configurations of which facets are shown / expanded by default).
 - Density toggle (compact / comfortable spacing).
 
-The search-workflow enhancements below are described in more detail. Each one stays within the v1 constraints: the 256MB memory budget (§8.2), the ~60KB no-build-step client payload (§3.1, §11), a single operator, and the §3.2 non-goals.
-
-### 18.1 Shareable search URLs
-
-The search view keeps the query (`q`), time range (preset, or explicit from/to), and sort only in form state. `GET /` does not read any of them from the URL, so reloading the page or sharing a link loses the search.
-
-Each search should push its state into the `GET /` query string (via `hx-push-url`), and the search view should restore that state on load. This gives working browser back/forward, bookmarkable searches, and links that can be pasted into an incident channel. It needs no new storage or endpoints. Touches the search view (§14.2).
-
-### 18.2 Saved queries in the UI
-
-`POST /api/saved-queries`, `GET /api/saved-queries` and `DELETE /api/saved-queries/:id` (§13.13-13.15) already exist, and the §14.2 sketch shows a `[ Save query ]` button, but the web UI does not call them.
-
-Add the save button next to the search bar and a saved-query picker that loads a saved query into the search bar and time range, with a way to delete entries. This finishes a feature whose backend is already built. With 18.1 in place, a saved query can also be opened as a link.
-
-### 18.3 View in context
-
-When an error line matches a search, the next step is usually to see what happened around it. From an expanded result row, a "View in context" action shows the N events before and after that event from the same `service` and `host`, ignoring the active search filter.
-
-It reuses `POST /api/query` (§13.4) with a narrow time window centered on the event and a two-field filter, so it needs no new query engine work. Results render with the same row component as the search view, with the original event highlighted.
-
-### 18.4 Quick filter actions on expanded rows
-
-Each attribute in an expanded result row gets inline actions:
-
-- "Filter to value": adds `field:value` to the search bar.
-- "Exclude": adds `-field:value` to the search bar.
-- "Copy raw JSON": copies the event's raw payload to the clipboard.
-
-The filter actions reuse the search-bar rewrite that facet checkboxes already use (§14.2), so fields that are not configured as facets can be filtered in one click as well.
-
-### 18.5 Search to live tail handoff
-
-A "Tail this query" action on the search view opens the live tail view (§14.3) with the current query already filled in, so a search can move to a live stream without retyping it. It depends on 18.1 for carrying the query in the URL.
-
-### 18.6 Event-count histogram
-
-A small bar strip above the search results shows matching event counts per time bucket across the selected range. Dragging across the strip sets the time range to the selection. It answers "when did this start?" at a glance.
-
-This is the costliest of these enhancements. It needs a new count-by-bucket endpoint (a `GROUP BY` time bucket over the same filter as the search), a hand-rolled SVG with no chart library so the client stays within the ~60KB budget, and validation that it keeps search within the §19 latency targets.
-
-### 18.7 Export current results (NDJSON / CSV)
-
-The current search (query and time range) can be downloaded as NDJSON or CSV, for sharing evidence or loading the data into another tool. The export streams rows to the response instead of buffering them, and has a hard row cap so memory stays within the 256MB budget (§8.2).
+The search-workflow features previously listed here (shareable URLs, view in context, row quick filters, search to live tail handoff, event-count histogram, and export) are v1 scope in §7.12. Saved queries in the UI are part of the search view (§14.2).
 
 ## 19. Success criteria
 
