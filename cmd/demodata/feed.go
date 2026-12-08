@@ -37,7 +37,9 @@ type feedResult struct {
 // /ingest/{source} at roughly Rate events per second until Duration
 // elapses (0 means until ctx is cancelled). Failed requests are logged and
 // counted but do not stop the feed, so a slow-starting server does not
-// kill a screenshot run.
+// kill a screenshot run. When Duration elapses the feed stops sending new
+// batches but lets the one in flight finish, so the result counts every
+// event the server accepted. Cancelling ctx aborts the in-flight request.
 func runFeed(ctx context.Context, opts feedOptions) (feedResult, error) {
 	var res feedResult
 	if opts.Rate <= 0 {
@@ -57,9 +59,12 @@ func runFeed(ctx context.Context, opts feedOptions) (feedResult, error) {
 	}
 	endpoint := strings.TrimRight(opts.URL, "/") + "/ingest/" + opts.Source
 
+	// stop ends the loop; requests use ctx so the Duration deadline never
+	// cuts off a batch the server may already have accepted.
+	stop := ctx
 	if opts.Duration > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, opts.Duration)
+		stop, cancel = context.WithTimeout(ctx, opts.Duration)
 		defer cancel()
 	}
 
@@ -97,9 +102,12 @@ func runFeed(ctx context.Context, opts feedOptions) (feedResult, error) {
 		}
 
 		select {
-		case <-ctx.Done():
+		case <-stop.Done():
 			return res, nil
 		case <-ticker.C:
+			if stop.Err() != nil {
+				return res, nil
+			}
 		}
 	}
 }
