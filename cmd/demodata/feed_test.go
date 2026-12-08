@@ -83,6 +83,49 @@ func TestRunFeed_PostsNDJSON(t *testing.T) {
 	}
 }
 
+func TestRunFeed_CountsBatchInFlightAtDeadline(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		events int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sc := bufio.NewScanner(r.Body)
+		n := 0
+		for sc.Scan() {
+			n++
+		}
+		mu.Lock()
+		events += n
+		mu.Unlock()
+		// Answer only after the feed's Duration has elapsed.
+		time.Sleep(60 * time.Millisecond)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	res, err := runFeed(context.Background(), feedOptions{
+		URL:      srv.URL,
+		Source:   "app",
+		Rate:     100,
+		Interval: 10 * time.Millisecond,
+		Duration: 20 * time.Millisecond,
+		Seed:     1,
+		Logger:   quietLogger(),
+	})
+	if err != nil {
+		t.Fatalf("runFeed: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if res.Requests != 1 || res.Failures != 0 {
+		t.Fatalf("result = %+v, want one successful request", res)
+	}
+	if res.Events == 0 || res.Events != events {
+		t.Errorf("result events = %d, server saw %d", res.Events, events)
+	}
+}
+
 func TestRunFeed_CountsFailuresAndKeepsGoing(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
