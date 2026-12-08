@@ -45,6 +45,10 @@ var version = "0.0.0-dev"
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "logpond:", err)
+		var ee *exitError
+		if errors.As(err, &ee) {
+			os.Exit(ee.code)
+		}
 		os.Exit(1)
 	}
 }
@@ -57,6 +61,8 @@ func run() error {
 		switch os.Args[1] {
 		case "gen-token":
 			return runGenToken(os.Args[2:])
+		case "read":
+			return runRead(os.Args[2:], os.Stdout, os.Stderr)
 		}
 	}
 

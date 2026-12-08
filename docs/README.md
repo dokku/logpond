@@ -22,6 +22,7 @@ Complete documentation for Logpond, a single-container log search service for Do
 - [Retention](retention.md) - keeping disk usage bounded with `max_age` and `max_size`.
 - [Archival](archival.md) - the S3 backend, the script backend, and how segments leave the local disk.
 - [Rehydration and Import](rehydration-and-import.md) - pulling archived segments back into the UI and sideloading Parquet directly.
+- [Reading Segments](reading-segments.md) - searching sealed or archived Parquet files from the command line with `logpond read`, without the service.
 - [Live Tail](live-tail.md) - the WebSocket stream of matching events as they ingest.
 
 ## Operations

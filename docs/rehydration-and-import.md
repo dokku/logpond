@@ -2,6 +2,8 @@
 
 Once a segment is archived, its Parquet file is no longer on local disk. A query for that time range will return nothing because Logpond only searches local segments. To get archived data back into the UI, you **rehydrate** it - pull the Parquet down from the archive backend - or **import** (sideload) a Parquet file you already have from somewhere else.
 
+To look at a few archived segments without loading them into the service at all, download them and search them with [`logpond read`](reading-segments.md).
+
 Both paths put the segment into the `rehydrated` state. The catalog tracks it and queries pick it up immediately. There is a TTL (default 7 days), after which the segment is evicted from local disk again. The original archive is untouched throughout - rehydration is a download, not a move.
 
 ## Rehydration
