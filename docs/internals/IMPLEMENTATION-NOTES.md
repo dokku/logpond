@@ -985,7 +985,7 @@ responsibility and are not gated by the in-tree definition of done.
 - **Task 1 (soak test) — driver landed.** `cmd/loadgen` drives sustained
   and burst NDJSON ingest with configurable rate, duration, batch size,
   concurrency, and message size. The actual 7-day run on a 2GB VM
-  remains an operator step (see `docs/SOAK-TEST.md`).
+  remains an operator step (see `docs/soak-test.md`).
 - **Task 2 (burst test) — driver landed.** Same binary, `-burst-rate
   5000 -burst-duration 10s`, runs the burst phase ahead of the
   sustained phase so 429 backpressure and retry behaviour can be
@@ -1003,8 +1003,8 @@ responsibility and are not gated by the in-tree definition of done.
 - **Task 6 (UI usability) — deferred to operator.** Requires a human
   unfamiliar with the project; tracked as an open Phase 16 line item.
 - **Task 7 (security review) — done in this phase.** See above.
-- **Task 8 (documentation pass) — landed.** README + `docs/TROUBLESHOOTING.md`
-  + `docs/FAQ.md` shipped alongside this commit.
+- **Task 8 (documentation pass) — landed.** README + `docs/troubleshooting.md`
+  shipped alongside this commit.
 
 ### Why Phase 16 stays unchecked in IMPLEMENTATION-STATUS
 
@@ -1076,7 +1076,7 @@ unnecessary and is the documented path in `docs/dokku-deployment.md`.
 
 Issue #32 adds generated UI screenshots to the README and user docs
 (`docs/images/`, regenerated with `make screenshots`; see
-`docs/internals/screenshots.md`). This brings Playwright into the repo
+`docs/internals/ui-tests.md`). This brings Playwright into the repo
 for the first time, but only inside the screenshot harness's own Docker
 image (`scripts/screenshots/Dockerfile.capture`). The browser end-to-end
 tests deferred from Phase 12 are still deferred: the regular `ci`
