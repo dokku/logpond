@@ -44,11 +44,12 @@ LOGPOND_RETENTION_MAX_AGE=30d
 LOGPOND_ARCHIVE_S3_BUCKET=logs-archive
 ```
 
-Two settings - sources and custom facets - are objects, not scalars. Pass them as JSON strings:
+Three settings - sources, custom facets and promoted attributes - are lists of objects, not scalars. Pass them as JSON strings:
 
 ```bash
 LOGPOND_SOURCES_JSON='[{"name":"default","extract":{"timestamp":["timestamp"],"message":["message"]}}]'
 LOGPOND_FACETS_JSON='[{"name":"user_id","field":"attributes.user.id","cardinality_cap":25}]'
+LOGPOND_PROMOTED_ATTRIBUTES_JSON='[{"field":"attributes.http.status_code","type":"number"}]'
 ```
 
 Pass-through env for archive scripts uses a double underscore between the prefix and the key name to keep the script's variable name unambiguous:
@@ -82,6 +83,7 @@ The **Reloadable** column says whether changing the value at runtime via `POST /
 | `facets.builtin.host.cap`               | `LOGPOND_FACETS_BUILTIN_HOST_CAP`          | `50`                 | Yes        |
 | `facets.builtin.source.cap`             | `LOGPOND_FACETS_BUILTIN_SOURCE_CAP`        | `50`                 | Yes        |
 | `facets.custom`                         | `LOGPOND_FACETS_JSON`                      | (none)               | Yes        |
+| `promoted_attributes`                   | `LOGPOND_PROMOTED_ATTRIBUTES_JSON`         | (none)               | Yes        |
 | `live_tail.rate_cap`                    | `LOGPOND_LIVE_TAIL_RATE_CAP`               | `100`                | Yes        |
 | `live_tail.max_clients`                 | `LOGPOND_LIVE_TAIL_MAX_CLIENTS`            | `20`                 | Yes        |
 | `retention.max_age`                     | `LOGPOND_RETENTION_MAX_AGE`                | (unset)              | Yes        |
@@ -111,10 +113,39 @@ A few of these need elaboration:
 - **`memory_limits.duckdb`** sets DuckDB's `memory_limit` PRAGMA. Lower it on small hosts where 128MB is too much, but expect slower facet aggregations.
 - **`memory_limits.ring_buffer`** is the in-memory ingest buffer between the HTTP handler and the segment writer. When it fills, the ingest endpoint returns `429 Retry-After: 1` instead of dropping events. Raise it if you can afford the RAM and frequently see 429s.
 - **`query.max_time_range`** caps the span of a single query. The default of seven days is a safety net against accidental "show me everything" queries.
+- **`promoted_attributes`** stores chosen attribute fields as their own typed columns in sealed segments, so filters, facets and autocomplete on them don't parse every event's attributes JSON. See [Promoting attributes](#promoting-attributes) below.
 - **`retention.max_age` and `retention.max_size`** are independent. If both are set, whichever is hit first triggers archival or deletion. At least one is required for retention to do anything; leave both unset and Logpond will grow until the disk fills. See [Retention](retention.md).
 - **`archive.backend`** is one of `none`, `s3`, or `script` and is the only archive-related setting that requires a restart. The rest (credentials, endpoints, script paths) hot-reload, which is convenient for credential rotation.
 - **`sources[].ingest_tokens`** opts a source into bearer-token auth on `POST /ingest/<source>`. An empty list (or omitted field) keeps the source unauthenticated, preserving the local-Vector default. See [Sources and Extraction](sources-and-extraction.md#authenticating-ingest-with-bearer-tokens) for the full rotation flow.
 - **`LOGPOND_INGEST_TOKEN__<source>`** is a flat env-var sidecar for the bootstrap / single-token case. It accepts a single token or a comma-separated list and appends to whatever the YAML defines (deduped). Set-at-startup-only: rotating an env-set token requires a restart, because a Linux process's environment is fixed at exec time. For hot rotation, put tokens in the YAML file and reload.
+
+## Promoting attributes
+
+Filters on `@` fields read each event's attributes JSON, which is slower than filtering on a core column such as `service` or `level`. If you filter or facet on a few attribute fields all the time, promote them:
+
+```yaml
+promoted_attributes:
+  - field: attributes.http.status_code
+    type: number
+  - field: attributes.http.endpoint
+    type: string
+  - field: attributes.cache_hit
+    type: bool
+```
+
+Each entry names the field with its `attributes.` path (the same form as a custom facet's `field`) and a `type` of `string`, `number` or `bool`. You can promote up to 32 fields.
+
+When a segment seals, Logpond writes each promoted field into a column of the Parquet file next to the core columns, named after the field (`attributes.http.status_code`). The value also stays inside `attributes`, so results, exports and the expanded row still show it, and nothing is lost if you later stop promoting the field. Searches, facets and value suggestions on the field read the column on segments that have it. On segments that don't - the active segment, and segments sealed before you promoted the field - they compute the same typed value from the JSON, so a search over a range that covers both gives the same results either way.
+
+The type decides how the field compares:
+
+- **`string`** compares the field's text the way an unpromoted `@` field does, case-insensitively. The one difference: `@field:*` does not match an explicit JSON `null`.
+- **`number`** compares numbers. A stored `200`, `"200"`, `200.0` or `" 200 "` all match `@http.status_code:200`, and ranges such as `@http.status_code:[500 TO 599]` compare numerically. A stored value that isn't a number (`"n/a"`, `true`, an object) has no number, so it matches no comparison and `@field:*` skips it. A search value that isn't a number (`@http.status_code:abc`) matches nothing.
+- **`bool`** matches the JSON booleans and the strings `"true"` and `"false"` in any case. Anything else (`1`, `"yes"`) has no bool value.
+
+Wildcards (`@http.status_code:5*`) still match the field's text on every type. Pick `string` for identifiers that only look like numbers, such as large user IDs: a `number` stores a double, which loses precision past 2^53.
+
+Promoted attributes reload. A change applies to segments sealed after the reload; sealed segments keep the columns they were written with, and a segment whose column has a different type than the current config reads the JSON instead. Each promoted field adds a little work to sealing, which extracts it from every event's JSON once.
 
 ## Reloading config without a restart
 

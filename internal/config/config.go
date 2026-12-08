@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dokku/logpond/internal/promote"
 	"gopkg.in/yaml.v3"
 )
 
@@ -42,8 +43,20 @@ type Config struct {
 	Rehydration  Rehydration  `yaml:"rehydration"`
 	Archive      Archive      `yaml:"archive"`
 
+	// PromotedAttributes lists attribute fields sealing also stores as
+	// typed top-level columns (PRD §7.2). A reload applies to segments
+	// sealed afterwards; sealed segments keep the columns they have.
+	PromotedAttributes []PromotedAttribute `yaml:"promoted_attributes" reloadable:"true"`
+
 	Sources []Source `yaml:"sources" reloadable:"true"`
 	Theme   Theme    `yaml:"theme"`
+}
+
+// PromotedAttribute names one attribute field to promote and its type
+// (string, number or bool).
+type PromotedAttribute struct {
+	Field string `yaml:"field" json:"field"`
+	Type  string `yaml:"type" json:"type"`
 }
 
 type MemoryLimits struct {
@@ -237,6 +250,13 @@ func applyEnv(c *Config) error {
 			return fmt.Errorf("LOGPOND_FACETS_JSON: %w", err)
 		}
 		c.Facets.Custom = fs
+	}
+	if v, ok := os.LookupEnv(EnvPrefix + "PROMOTED_ATTRIBUTES_JSON"); ok {
+		var pa []PromotedAttribute
+		if err := json.Unmarshal([]byte(v), &pa); err != nil {
+			return fmt.Errorf("LOGPOND_PROMOTED_ATTRIBUTES_JSON: %w", err)
+		}
+		c.PromotedAttributes = pa
 	}
 
 	const scriptEnvPrefix = EnvPrefix + "ARCHIVE_SCRIPT_ENV__"
@@ -527,6 +547,8 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	errs = append(errs, validatePromoted(c.PromotedAttributes)...)
+
 	switch c.Theme.Default {
 	case "", "auto", "light", "dark":
 	default:
@@ -537,6 +559,40 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config invalid: %s", strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+func validatePromoted(list []PromotedAttribute) []string {
+	var errs []string
+	if len(list) > promote.MaxFields {
+		errs = append(errs, fmt.Sprintf("promoted_attributes: at most %d fields; got %d", promote.MaxFields, len(list)))
+	}
+	seen := map[string]int{}
+	for i, p := range list {
+		if err := promote.ValidateName(p.Field); err != nil {
+			errs = append(errs, fmt.Sprintf("promoted_attributes[%d].field: %q %v", i, p.Field, err))
+		}
+		if !promote.Type(p.Type).Valid() {
+			errs = append(errs, fmt.Sprintf("promoted_attributes[%d].type: must be string|number|bool; got %q", i, p.Type))
+		}
+		if prev, ok := seen[p.Field]; ok {
+			errs = append(errs, fmt.Sprintf("promoted_attributes[%d].field: duplicate of promoted_attributes[%d]", i, prev))
+		}
+		seen[p.Field] = i
+	}
+	return errs
+}
+
+// Promoted returns the promoted attribute fields in the form the
+// sealing and query code consume. Call it on a validated Config.
+func (c *Config) Promoted() []promote.Field {
+	if len(c.PromotedAttributes) == 0 {
+		return nil
+	}
+	out := make([]promote.Field, 0, len(c.PromotedAttributes))
+	for _, p := range c.PromotedAttributes {
+		out = append(out, promote.Field{Name: p.Field, Type: promote.Type(p.Type)})
+	}
+	return out
 }
 
 // Reloadable compares c to nextC and returns the dotted-path names of

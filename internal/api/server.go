@@ -22,6 +22,7 @@ import (
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/jobs"
 	"github.com/dokku/logpond/internal/metrics"
+	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/retention"
 	"github.com/go-chi/chi/v5"
@@ -45,6 +46,7 @@ type Server struct {
 	extractors      map[string]*ingest.Extractor
 	executor        *query.Executor
 	facets          *facets.Registry
+	promoted        *promote.Set
 	retention       *retention.Evaluator
 	catalog         *catalog.Catalog
 	archiveBackend  archive.Backend
@@ -75,6 +77,7 @@ type Options struct {
 	Extractors      map[string]*ingest.Extractor
 	Executor        *query.Executor
 	Facets          *facets.Registry
+	Promoted        *promote.Set // promoted attribute fields, for field suggestions
 	Retention       *retention.Evaluator
 	Catalog         *catalog.Catalog
 	ArchiveBackend  archive.Backend
@@ -132,6 +135,7 @@ func New(opts Options) *Server {
 		extractors:      opts.Extractors,
 		executor:        opts.Executor,
 		facets:          opts.Facets,
+		promoted:        opts.Promoted,
 		retention:       opts.Retention,
 		catalog:         opts.Catalog,
 		archiveBackend:  opts.ArchiveBackend,

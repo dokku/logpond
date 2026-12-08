@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
@@ -131,6 +132,12 @@ type Executor struct {
 
 	busyMu sync.Mutex
 	busy   map[string]int
+
+	promotedMu sync.Mutex
+	promoted   *promote.Set
+
+	layoutMu sync.Mutex
+	layouts  map[string]Layout // sealed segment path|sha256 -> promoted columns
 }
 
 // NewExecutor constructs an Executor. The active source may be nil if
@@ -218,20 +225,21 @@ func (e *Executor) Run(ctx context.Context, req Request) (Response, error) {
 		limit = MaxLimit
 	}
 
-	var filterC Compiled
-	if req.Filter != nil {
-		c, err := Compile(req.Filter)
-		if err != nil {
-			return Response{}, fmt.Errorf("%w: %v", ErrInvalidFilter, err)
-		}
-		filterC = c
-	}
+	promoted := e.promotedSnapshot()
 	searchC := CompileSearch(req.Search)
 	timeC := Compiled{
 		SQL:  `"timestamp" >= ? AND "timestamp" <= ?`,
 		Args: []any{req.From.UTC(), req.To.UTC()},
 	}
+	baseWhere, err := newSegmentWhere(req.Filter, promoted, []Compiled{timeC}, searchC)
+	if err != nil {
+		return Response{}, err
+	}
 	cursorC, cursor, err := compileCursor(req.Cursor, sortKeys)
+	if err != nil {
+		return Response{}, err
+	}
+	where, err := newSegmentWhere(req.Filter, promoted, []Compiled{timeC}, searchC, cursorC)
 	if err != nil {
 		return Response{}, err
 	}
@@ -253,7 +261,6 @@ func (e *Executor) Run(ctx context.Context, req Request) (Response, error) {
 		}
 	}
 
-	where := CombineAnd(timeC, filterC, searchC, cursorC)
 	orderBy := orderBySQL(sortKeys)
 
 	segs = orderSegments(segs, sortKeys)
@@ -293,10 +300,9 @@ func (e *Executor) Run(ctx context.Context, req Request) (Response, error) {
 
 	var facetDurationMs int64
 	if len(req.Facets) > 0 {
-		baseFilter := CombineAnd(timeC, filterC, searchC)
 		sample := selectFacetSample(segs, req.FacetSampleSize)
 		facetStart := time.Now()
-		facets, err := e.computeFacets(ctx, sample, baseFilter, req.Facets)
+		facets, err := e.computeFacets(ctx, sample, baseWhere, promoted, req.Facets)
 		facetDurationMs = time.Since(facetStart).Milliseconds()
 		if err != nil {
 			return Response{}, fmt.Errorf("computing facets: %w", err)
@@ -335,20 +341,14 @@ func (e *Executor) Count(ctx context.Context, req Request, limitGuard int) (int6
 		}
 	}
 
-	var filterC Compiled
-	if req.Filter != nil {
-		c, err := Compile(req.Filter)
-		if err != nil {
-			return 0, false, 0, 0, fmt.Errorf("%w: %v", ErrInvalidFilter, err)
-		}
-		filterC = c
-	}
-	searchC := CompileSearch(req.Search)
 	timeC := Compiled{
 		SQL:  `"timestamp" >= ? AND "timestamp" <= ?`,
 		Args: []any{req.From.UTC(), req.To.UTC()},
 	}
-	where := CombineAnd(timeC, filterC, searchC)
+	where, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{timeC}, CompileSearch(req.Search))
+	if err != nil {
+		return 0, false, 0, 0, err
+	}
 
 	segs, err := e.cat.SegmentsInRange(ctx, req.From, req.To)
 	if err != nil {
@@ -382,12 +382,14 @@ func (e *Executor) Count(ctx context.Context, req Request, limitGuard int) (int6
 	return total, exact, segsTouched, time.Since(start).Milliseconds(), nil
 }
 
-func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, where Compiled, limit int64) (int64, error) {
+func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, w *segmentWhere, limit int64) (int64, error) {
 	release := e.acquireSegment(s.ID)
 	defer release()
-	whereSQL := ""
-	if where.SQL != "" {
-		whereSQL = " WHERE " + where.SQL
+	whereSQL := func(where Compiled) string {
+		if where.SQL == "" {
+			return ""
+		}
+		return " WHERE " + where.SQL
 	}
 	// SELECT 1 ... LIMIT N + COUNT in Go gives the executor cheap early
 	// termination without DuckDB-specific tricks.
@@ -395,7 +397,11 @@ func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, where Co
 		if e.active == nil {
 			return 0, nil
 		}
-		sqlText := fmt.Sprintf(`SELECT 1 FROM events%s LIMIT %d`, whereSQL, limit)
+		where, err := w.forLayout(nil)
+		if err != nil {
+			return 0, err
+		}
+		sqlText := fmt.Sprintf(`SELECT 1 FROM events%s LIMIT %d`, whereSQL(where), limit)
 		rows, open, err := e.active.QueryActive(ctx, s.ID, sqlText, where.Args...)
 		if err != nil {
 			return 0, err
@@ -414,8 +420,12 @@ func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, where Co
 		return 0, fmt.Errorf("opening sealed reader: %w", err)
 	}
 	defer conn.Close()
+	where, err := e.sealedWhere(ctx, conn, s, w)
+	if err != nil {
+		return 0, err
+	}
 	src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(s.LocalPath.String))
-	sqlText := fmt.Sprintf(`SELECT 1 FROM %s%s LIMIT %d`, src, whereSQL, limit)
+	sqlText := fmt.Sprintf(`SELECT 1 FROM %s%s LIMIT %d`, src, whereSQL(where), limit)
 	rows, err := conn.DB().QueryContext(ctx, sqlText, where.Args...)
 	if err != nil {
 		return 0, err
@@ -458,11 +468,10 @@ func selectFacetSample(segs []catalog.Segment, n int) []catalog.Segment {
 	return candidates
 }
 
-func (e *Executor) computeFacets(ctx context.Context, sample []catalog.Segment, base Compiled, specs []FacetSpec) (map[string]FacetResult, error) {
+func (e *Executor) computeFacets(ctx context.Context, sample []catalog.Segment, base *segmentWhere, promoted promote.Snapshot, specs []FacetSpec) (map[string]FacetResult, error) {
 	out := make(map[string]FacetResult, len(specs))
 	for _, spec := range specs {
-		fieldExpr, err := facetFieldExpr(spec.Field)
-		if err != nil {
+		if _, _, err := facetExpr(spec.Field, promoted, nil); err != nil {
 			return nil, err
 		}
 		// Aggregate full GROUP BY across the sample, then truncate in Go.
@@ -472,7 +481,7 @@ func (e *Executor) computeFacets(ctx context.Context, sample []catalog.Segment, 
 		counts := map[string]int64{}
 		sampleHit := 0
 		for _, s := range sample {
-			rows, err := e.queryFacetSegment(ctx, s, fieldExpr, base)
+			rows, err := e.queryFacetSegment(ctx, s, spec.Field, promoted, base)
 			if err != nil {
 				return nil, fmt.Errorf("facet %s segment %s: %w", spec.Name, s.ID, err)
 			}
@@ -496,31 +505,45 @@ type facetRow struct {
 	Count int64
 }
 
-func (e *Executor) queryFacetSegment(ctx context.Context, s catalog.Segment, fieldExpr string, base Compiled) ([]facetRow, error) {
+func (e *Executor) queryFacetSegment(ctx context.Context, s catalog.Segment, field string, promoted promote.Snapshot, w *segmentWhere) ([]facetRow, error) {
 	release := e.acquireSegment(s.ID)
 	defer release()
-	whereSQL := ""
-	if base.SQL != "" {
-		whereSQL = " WHERE " + base.SQL
+
+	// sqlFor groups the field's values on one segment. NULL values are
+	// filtered out so "(none)" doesn't bloat the facet list; callers can
+	// still query the field's absence via the explicit exists predicate.
+	// Values are grouped first and rendered as text after, so a
+	// promoted number renders once per distinct value.
+	sqlFor := func(src string, layout Layout) (string, []any, error) {
+		value, render, err := facetExpr(field, promoted, layout)
+		if err != nil {
+			return "", nil, err
+		}
+		base, err := w.forLayout(layout)
+		if err != nil {
+			return "", nil, err
+		}
+		whereSQL := ""
+		if base.SQL != "" {
+			whereSQL = " WHERE " + base.SQL
+		}
+		// Concatenated rather than formatted: the WHERE clause can hold
+		// a literal %.
+		sqlText := "SELECT " + render("pv") + " AS v, c FROM (SELECT pv, COUNT(*) AS c FROM (SELECT " +
+			value + " AS pv FROM " + src + whereSQL + ") WHERE pv IS NOT NULL GROUP BY pv) ORDER BY c DESC"
+		return sqlText, base.Args, nil
 	}
-	// Filter NULL values out at the SQL level so "(none)" doesn't bloat
-	// the facet list. Callers can still query the field's absence via
-	// the explicit exists predicate.
-	if whereSQL == "" {
-		whereSQL = " WHERE " + fieldExpr + " IS NOT NULL"
-	} else {
-		whereSQL += " AND " + fieldExpr + " IS NOT NULL"
-	}
-	sqlText := fmt.Sprintf(`SELECT %s AS v, COUNT(*) AS c FROM %%s%s GROUP BY %s ORDER BY c DESC`,
-		fieldExpr, whereSQL, fieldExpr)
 
 	var rows *sql.Rows
 	if s.State == catalog.StateActive {
 		if e.active == nil {
 			return nil, nil
 		}
-		formatted := fmt.Sprintf(sqlText, "events")
-		r, open, err := e.active.QueryActive(ctx, s.ID, formatted, base.Args...)
+		sqlText, args, err := sqlFor("events", nil)
+		if err != nil {
+			return nil, err
+		}
+		r, open, err := e.active.QueryActive(ctx, s.ID, sqlText, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -537,9 +560,18 @@ func (e *Executor) queryFacetSegment(ctx context.Context, s catalog.Segment, fie
 			return nil, fmt.Errorf("opening sealed reader: %w", err)
 		}
 		defer conn.Close()
+		var layout Layout
+		if _, ok := promoted.Lookup(field); ok || w.needsLayout() {
+			if layout, err = e.sealedLayout(ctx, conn, s); err != nil {
+				return nil, err
+			}
+		}
 		src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(s.LocalPath.String))
-		formatted := fmt.Sprintf(sqlText, src)
-		r, err := conn.DB().QueryContext(ctx, formatted, base.Args...)
+		sqlText, args, err := sqlFor(src, layout)
+		if err != nil {
+			return nil, err
+		}
+		r, err := conn.DB().QueryContext(ctx, sqlText, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -604,19 +636,36 @@ func buildFacetResult(spec FacetSpec, counts map[string]int64, sampleHit int) Fa
 	return res
 }
 
-func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, where Compiled, orderBy string, limit int) ([]ResultEvent, int64, error) {
+func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segmentWhere, orderBy string, limit int) ([]ResultEvent, int64, error) {
 	release := e.acquireSegment(s.ID)
 	defer release()
 	if s.State == catalog.StateActive {
 		if e.active == nil {
 			return nil, 0, nil
 		}
+		where, err := w.forLayout(nil)
+		if err != nil {
+			return nil, 0, err
+		}
 		return e.queryActive(ctx, s, where, orderBy, limit)
 	}
 	if !s.LocalPath.Valid {
 		return nil, 0, nil
 	}
-	return e.querySealed(ctx, s, where, orderBy, limit)
+	return e.querySealed(ctx, s, w, orderBy, limit)
+}
+
+// sealedWhere returns w's clause for sealed segment s, reading the
+// segment's promoted columns through conn when the clause needs them.
+func (e *Executor) sealedWhere(ctx context.Context, conn *duckdb.Connection, s catalog.Segment, w *segmentWhere) (Compiled, error) {
+	if !w.needsLayout() {
+		return w.forLayout(nil)
+	}
+	layout, err := e.sealedLayout(ctx, conn, s)
+	if err != nil {
+		return Compiled{}, err
+	}
+	return w.forLayout(layout)
 }
 
 // attributesColumn reads attributes as text. Segments sealed since #86
@@ -645,12 +694,16 @@ func (e *Executor) queryActive(ctx context.Context, s catalog.Segment, where Com
 	return scanEvents(rows, s.ID)
 }
 
-func (e *Executor) querySealed(ctx context.Context, s catalog.Segment, where Compiled, orderBy string, limit int) ([]ResultEvent, int64, error) {
+func (e *Executor) querySealed(ctx context.Context, s catalog.Segment, w *segmentWhere, orderBy string, limit int) ([]ResultEvent, int64, error) {
 	conn, err := duckdb.Open(ctx, "", "")
 	if err != nil {
 		return nil, 0, fmt.Errorf("opening sealed reader: %w", err)
 	}
 	defer conn.Close()
+	where, err := e.sealedWhere(ctx, conn, s, w)
+	if err != nil {
+		return nil, 0, err
+	}
 
 	src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(s.LocalPath.String))
 	sqlText := "SELECT " + selectColumns + " FROM " + src

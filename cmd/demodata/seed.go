@@ -13,6 +13,7 @@ import (
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/segments"
 )
 
@@ -116,6 +117,7 @@ func runSeed(ctx context.Context, opts seedOptions) (seedResult, error) {
 		Catalog:     cat,
 		Logger:      opts.Logger,
 		Now:         clock.Now,
+		Promoted:    promote.NewSet(cfg.Promoted()),
 	})
 	if err != nil {
 		return res, fmt.Errorf("starting segment manager: %w", err)

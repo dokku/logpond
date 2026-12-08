@@ -10,10 +10,12 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/promote"
 	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
 )
 
@@ -228,13 +230,23 @@ const exportColumns = `CAST("timestamp" AS TIMESTAMPTZ) AS "timestamp", service,
 // ExportParquet writes the events table to outPath as Parquet with
 // zstd-3 compression. The file is written via DuckDB's COPY statement,
 // which guarantees a file readable by the DuckDB CLI and pyarrow.
-func (c *Connection) ExportParquet(ctx context.Context, outPath string) error {
+//
+// Each promoted field becomes one more column after raw, named after
+// the field ("attributes.http.status_code") and holding
+// promote.ValueSQL computed from the attributes JSON, so a reader gets
+// the same value from the column as from the JSON. The value also
+// stays inside attributes.
+func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted ...promote.Field) error {
 	if err := c.flushAppender(); err != nil {
 		return err
 	}
+	cols := exportColumns
+	for _, f := range promoted {
+		cols += ", " + promote.ValueSQL(f) + " AS " + quoteIdent(f.Name)
+	}
 	stmt := fmt.Sprintf(
 		`COPY (SELECT %s FROM events ORDER BY "timestamp") TO %s (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL 3)`,
-		exportColumns, quoteString(outPath),
+		cols, quoteString(outPath),
 	)
 	if _, err := c.conn.ExecContext(ctx, stmt); err != nil {
 		return fmt.Errorf("copying to parquet %s: %w", outPath, err)
@@ -300,6 +312,8 @@ func nullableString(s string) any {
 	}
 	return s
 }
+
+func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
 func quoteString(s string) string {
 	// Single-quote literal with embedded single-quotes doubled.

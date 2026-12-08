@@ -32,6 +32,7 @@ import (
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/jobs"
 	"github.com/dokku/logpond/internal/metrics"
+	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/retention"
 	"github.com/dokku/logpond/internal/segments"
@@ -139,6 +140,9 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("parsing sealing_interval: %w", err)
 	}
+	// promoted is shared by sealing, queries, suggestions and live tail;
+	// a config reload stores the new list (PRD §7.11.2).
+	promoted := promote.NewSet(cfg.Promoted())
 	mgr, err := segments.New(segments.Options{
 		DataDir:     cfg.DataDir,
 		Window:      window,
@@ -146,6 +150,7 @@ func run() error {
 		MemoryLimit: cfg.MemoryLimits.DuckDB,
 		Catalog:     cat,
 		Logger:      logger,
+		Promoted:    promoted,
 	})
 	if err != nil {
 		return fmt.Errorf("starting segment manager: %w", err)
@@ -174,7 +179,7 @@ func run() error {
 		}
 		fanout.Publish(batch)
 	}, logger)
-	liveTail := ws.New(ws.Options{Fanout: fanout, Logger: logger})
+	liveTail := ws.New(ws.Options{Fanout: fanout, Logger: logger, Promoted: promoted})
 	liveTailRef.set(liveTail)
 
 	maxTimeRange, err := config.ParseDuration(cfg.Query.MaxTimeRange)
@@ -182,6 +187,7 @@ func run() error {
 		return fmt.Errorf("parsing query.max_time_range: %w", err)
 	}
 	executor := query.NewExecutor(cat, mgr, logger)
+	executor.SetPromoted(promoted)
 
 	facetRegistry := facets.New(facets.Options{Catalog: cat, Logger: logger})
 	if err := facetRegistry.Load(ctx, cfg); err != nil {
@@ -212,6 +218,7 @@ func run() error {
 	}
 
 	reloader := newReloader(configPath, cfg, facetRegistry, logger)
+	reloader.promoted = promoted
 
 	healthCheck := func(ctx context.Context) error {
 		if cat == nil {
@@ -233,6 +240,7 @@ func run() error {
 		Extractors:      extractors,
 		Executor:        executor,
 		Facets:          facetRegistry,
+		Promoted:        promoted,
 		Retention:       retentionEval,
 		Catalog:         cat,
 		ArchiveBackend:  archiveBackend,
@@ -255,6 +263,7 @@ func run() error {
 		Logger:          logger,
 		Executor:        executor,
 		Facets:          facetRegistry,
+		Promoted:        promoted,
 		Jobs:            jobManager,
 		Catalog:         cat,
 		Retention:       retentionEval,
@@ -282,6 +291,7 @@ func run() error {
 		Fanout:   fanout,
 		Logger:   logger,
 		Renderer: uiSrv.NewHTMLStreamRenderer(),
+		Promoted: promoted,
 	})
 	srv.Router().Get("/ui/query/stream", htmlTail.Handle)
 
@@ -601,6 +611,7 @@ type reloader struct {
 	facets    *facets.Registry
 	logger    *slog.Logger
 	tokenSink func(map[string][]string)
+	promoted  *promote.Set
 }
 
 func newReloader(path string, current *config.Config, fr *facets.Registry, logger *slog.Logger) *reloader {
@@ -679,6 +690,9 @@ func (r *reloader) Reload(ctx context.Context) ([]string, error) {
 	}
 	if r.tokenSink != nil {
 		r.tokenSink(buildTokenMap(next))
+	}
+	if r.promoted != nil {
+		r.promoted.Store(next.Promoted())
 	}
 	r.logger.Info("config reload applied", "changed_fields", changed)
 	r.current = next

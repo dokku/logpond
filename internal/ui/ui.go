@@ -16,6 +16,7 @@ import (
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/jobs"
+	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/retention"
 )
@@ -30,6 +31,7 @@ type Server struct {
 	logger          *slog.Logger
 	executor        *query.Executor
 	facets          *facets.Registry
+	promoted        *promote.Set
 	jobs            *jobs.Manager
 	catalog         *catalog.Catalog
 	retention       *retention.Evaluator
@@ -81,6 +83,7 @@ type Options struct {
 	Logger          *slog.Logger
 	Executor        *query.Executor
 	Facets          *facets.Registry
+	Promoted        *promote.Set // promoted attribute fields, for field suggestions
 	Jobs            *jobs.Manager
 	Catalog         *catalog.Catalog
 	Retention       *retention.Evaluator
@@ -127,6 +130,7 @@ func New(opts Options) (*Server, error) {
 		logger:          opts.Logger,
 		executor:        opts.Executor,
 		facets:          opts.Facets,
+		promoted:        opts.Promoted,
 		jobs:            opts.Jobs,
 		catalog:         opts.Catalog,
 		retention:       opts.Retention,

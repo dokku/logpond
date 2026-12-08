@@ -42,7 +42,6 @@ func (e *Executor) Stream(ctx context.Context, req Request, cols StreamColumns, 
 	if req.MaxTimeRange > 0 && req.To.Sub(req.From) > req.MaxTimeRange {
 		return 0, ErrTimeRangeTooLarge
 	}
-	var filterC Compiled
 	if req.Filter != nil {
 		if err := Validate(req.Filter); err != nil {
 			if IsFilterTooDeep(err) {
@@ -50,11 +49,6 @@ func (e *Executor) Stream(ctx context.Context, req Request, cols StreamColumns, 
 			}
 			return 0, fmt.Errorf("%w: %v", ErrInvalidFilter, err)
 		}
-		c, err := Compile(req.Filter)
-		if err != nil {
-			return 0, fmt.Errorf("%w: %v", ErrInvalidFilter, err)
-		}
-		filterC = c
 	}
 	sortKeys := req.Sort
 	if len(sortKeys) == 0 {
@@ -76,7 +70,10 @@ func (e *Executor) Stream(ctx context.Context, req Request, cols StreamColumns, 
 		SQL:  `"timestamp" >= ? AND "timestamp" <= ?`,
 		Args: []any{req.From.UTC(), req.To.UTC()},
 	}
-	where := CombineAnd(timeC, filterC, CompileSearch(req.Search))
+	where, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{timeC}, CompileSearch(req.Search))
+	if err != nil {
+		return 0, err
+	}
 	orderBy := orderBySQL(sortKeys)
 
 	segs, err := e.cat.SegmentsInRange(ctx, req.From, req.To)
@@ -99,7 +96,7 @@ func (e *Executor) Stream(ctx context.Context, req Request, cols StreamColumns, 
 	return sent, nil
 }
 
-func (e *Executor) streamSegment(ctx context.Context, s catalog.Segment, where Compiled, orderBy string, limit int, cols StreamColumns, fn func(ResultEvent) error) (int, error) {
+func (e *Executor) streamSegment(ctx context.Context, s catalog.Segment, w *segmentWhere, orderBy string, limit int, cols StreamColumns, fn func(ResultEvent) error) (int, error) {
 	release := e.acquireSegment(s.ID)
 	defer release()
 
@@ -107,18 +104,24 @@ func (e *Executor) streamSegment(ctx context.Context, s catalog.Segment, where C
 	if cols == StreamAttributes {
 		columns = `"timestamp", ` + attributesColumn
 	}
-	tail := ""
-	if where.SQL != "" {
-		tail = " WHERE " + where.SQL
+	tailFor := func(where Compiled) string {
+		tail := ""
+		if where.SQL != "" {
+			tail = " WHERE " + where.SQL
+		}
+		return tail + " ORDER BY " + orderBy + fmt.Sprintf(" LIMIT %d", limit)
 	}
-	tail += " ORDER BY " + orderBy + fmt.Sprintf(" LIMIT %d", limit)
 
 	var rows *sql.Rows
 	if s.State == catalog.StateActive {
 		if e.active == nil {
 			return 0, nil
 		}
-		r, open, err := e.active.QueryActive(ctx, s.ID, "SELECT "+columns+" FROM events"+tail, where.Args...)
+		where, err := w.forLayout(nil)
+		if err != nil {
+			return 0, err
+		}
+		r, open, err := e.active.QueryActive(ctx, s.ID, "SELECT "+columns+" FROM events"+tailFor(where), where.Args...)
 		if err != nil {
 			return 0, fmt.Errorf("segment %s: %w", s.ID, err)
 		}
@@ -135,8 +138,12 @@ func (e *Executor) streamSegment(ctx context.Context, s catalog.Segment, where C
 			return 0, fmt.Errorf("opening sealed reader: %w", err)
 		}
 		defer conn.Close()
+		where, err := e.sealedWhere(ctx, conn, s, w)
+		if err != nil {
+			return 0, err
+		}
 		src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(s.LocalPath.String))
-		r, err := conn.DB().QueryContext(ctx, "SELECT "+columns+" FROM "+src+tail, where.Args...)
+		r, err := conn.DB().QueryContext(ctx, "SELECT "+columns+" FROM "+src+tailFor(where), where.Args...)
 		if err != nil {
 			return 0, fmt.Errorf("segment %s: querying sealed: %w", s.ID, err)
 		}

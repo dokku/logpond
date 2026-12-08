@@ -47,6 +47,10 @@ Numeric-looking values are parsed as numbers. To force a string match, quote it:
 
 `@user.id:42` matches numeric 42; `@user.id:"42"` matches the string `"42"`. Most of the time you do not care which - Logpond does lenient type coercion on attribute filters and will match either. The distinction matters only when your producer is inconsistent and you want to find the cases where it sent the wrong type.
 
+### Promoted attributes
+
+Attribute filters are slower than filters on core fields, because each event's attributes JSON has to be read. An operator can promote attributes that get filtered often (for example `@http.status_code`) with `promoted_attributes` in the config; see [Configuration](configuration.md#promoting-attributes). The search syntax is the same, and promoted fields show up in the field autocomplete. A promoted field compares by its declared type: on a `number` field `@http.status_code:200` also matches a stored `200.0`, and a value that isn't a number (`@http.status_code:abc`) matches nothing; on a `bool` field `@cache_hit:true` matches `true` and `"TRUE"`.
+
 ## Multi-value lists (in / not_in)
 
 For "this field is one of these values," wrap the alternatives in parentheses:

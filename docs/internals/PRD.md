@@ -2,7 +2,7 @@
 
 **Status:** Draft v1.10
 **Owner:** TBD
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-08
 
 ---
 
@@ -171,6 +171,10 @@ This is a deliberate exception to §3.2's "auth is the reverse proxy's problem" 
 | `source`    | `VARCHAR`   | The ingest endpoint name; always set.                                |
 | `attributes`| `VARCHAR`   | JSON-encoded string; Parquet logical type `JSON`.                    |
 | `raw`       | `VARCHAR`   | The original NDJSON line as received.                                |
+
+**Promoted attribute columns.** Operators can name attribute fields to promote (`promoted_attributes`, §7.11.1), each with a type: `string`, `number` or `bool`. Sealing appends one column per promoted field after `raw`, named after the field (`attributes.http.status_code`) and typed `VARCHAR`, `DOUBLE` or `BOOLEAN`. The column holds the field's typed value computed from `attributes` at sealing: the text form for `string`; for `number` the value when its text is a decimal number (`200`, `"200"`, `200.0`, `" 1.5e3 "`), else NULL; for `bool` true or false when its text is `true` or `false` in any case, else NULL. A missing key or JSON null is NULL for every type. The active segment keeps the eight columns above; a config change applies to segments sealed after it, and sealed segments keep the columns they were written with. The columns are additive: the eight columns keep their names, order and types, so the segment stays `schema_version` 1 (§10.3), and readers find promoted columns by name.
+
+> **⚖ Trade-off.** A promoted field stays inside `attributes` as well, unlike the core fields extraction removes (§7.1). Results, exports and the expanded row keep showing it, a value that does not fit the declared type is not lost, and dropping or retyping a promotion needs no migration because the JSON is still there. The cost is storing the value twice; a typed column of one field compresses well, so the duplicate is small next to the JSON. Computing the column at sealing rather than at ingest keeps the active table's schema fixed across config reloads, and makes the column the same SQL expression queries use on segments without it.
 
 ### 7.3 Search and filter expressions
 
@@ -469,6 +473,7 @@ Passing both `q` and `filter` is an error (`bad_request` with `details.conflict:
 - `exists` returns true for any non-null value (including empty strings, empty arrays, zero, false). Missing keys and explicit nulls return false.
 - `gt`/`lt`/`gte`/`lte` on `timestamp` as timestamps; on string core columns as strings; on attributes by the value's stored JSON type.
 - Lenient type coercion on attribute filters: numeric strings ↔ numbers, `"true"`/`"false"` ↔ booleans. Coercion failures don't match (no query-level error).
+- A promoted attribute (§7.2) compares by its type. On segments that store its column the filter reads the column; on the active segment and on segments sealed before the promotion it computes the same typed value from `attributes`, so both match the same rows. `string` compares text like any attribute. `number` compares numbers: `eq`, `in` and ranges coerce the filter value to a number (`@status:200` matches `200`, `"200"` and `200.0`), and a filter value that is not a number matches nothing. `bool` coerces `"true"`/`"false"` the same way. `exists` is true when the typed value is not NULL, so it is false for an explicit JSON null and, on `number` and `bool` fields, for a value that does not coerce. `contains` and `starts_with` compare the text form on every type. The live tail (§7.6) applies the same rules.
 
 > **⚖ Trade-off.** Lenient coercion means `@user_id:42` matches rows where `user_id` is `42`, `"42"`, or `42.0`. Strict typing would surface upstream inconsistencies; we prefer the matches happen because Vector ships data from many languages with varying JSON conventions.
 
@@ -544,13 +549,15 @@ Facet values are computed alongside query results in the same DuckDB query, usin
 
 **High-cardinality fields.** Configuring a facet on a unique-per-row field is allowed but discouraged. Operator discretion.
 
+**Promoted fields.** A facet (or value suggestion, §7.5) on a promoted attribute groups by the typed value, from the column where the segment has it and from `attributes` otherwise, and shows whole numbers without a fraction (`200`, not `200.0`).
+
 ### 7.5 Search bar autocomplete
 
 The search bar offers context-aware autocomplete as the user types. Suggestions come from a `POST /api/search-suggest` endpoint that returns ranked completions for a given cursor position in a partial query.
 
 **Suggestion contexts:**
 
-- **Start of token or after a combinator.** Suggest field names, drawn from built-in facets, custom facets, and recently-seen attribute keys. Attribute keys are sampled from the same N-segment window used for facet computation (default 24, configurable via `facets.segment_sample_size`).
+- **Start of token or after a combinator.** Suggest field names, drawn from built-in facets, custom facets, promoted attributes (§7.2), and recently-seen attribute keys. Attribute keys are sampled from the same N-segment window used for facet computation (default 24, configurable via `facets.segment_sample_size`).
 - **After a field name (no colon yet).** Suggest `:` as the next character; offer combinators if the predicate is already complete.
 - **After `field:`.** Suggest values for that field. For fields configured as facets, the values come directly from the current query's facet computation (already cached for the visible sidebar). For other fields, values are sampled from the same N-segment window.
 - **Inside a grouping parenthesis or value list.** Continue suggesting values, plus `OR`/`,` to add another value.
@@ -714,7 +721,7 @@ Two sources, combinable:
 - **YAML file.** Default `/etc/logpond/config.yaml`; override with `LOGPOND_CONFIG`.
 - **Environment variables.** Take precedence. Naming: `LOGPOND_<UPPERCASE_DOTTED_PATH>`.
 
-Source and facet definitions can be set as single JSON env vars (`LOGPOND_SOURCES_JSON`, `LOGPOND_FACETS_JSON`).
+Source, facet and promoted attribute definitions can be set as single JSON env vars (`LOGPOND_SOURCES_JSON`, `LOGPOND_FACETS_JSON`, `LOGPOND_PROMOTED_ATTRIBUTES_JSON`).
 
 #### 7.11.1 Full configuration reference
 
@@ -736,6 +743,7 @@ Source and facet definitions can be set as single JSON env vars (`LOGPOND_SOURCE
 | `facets.builtin.host.cap`            | `LOGPOND_FACETS_BUILTIN_HOST_CAP`       | `50`                     | Yes        |
 | `facets.builtin.source.cap`          | `LOGPOND_FACETS_BUILTIN_SOURCE_CAP`     | `50`                     | Yes        |
 | `facets.custom` (YAML)               | `LOGPOND_FACETS_JSON`                   | (none)                   | Yes        |
+| `promoted_attributes` (YAML)         | `LOGPOND_PROMOTED_ATTRIBUTES_JSON`      | (none)                   | Yes        |
 | `live_tail.rate_cap`                 | `LOGPOND_LIVE_TAIL_RATE_CAP`            | `100`                    | Yes        |
 | `live_tail.max_clients`              | `LOGPOND_LIVE_TAIL_MAX_CLIENTS`         | `20`                     | Yes        |
 | `retention.max_age`                  | `LOGPOND_RETENTION_MAX_AGE`             | (unset)                  | Yes        |
@@ -761,6 +769,16 @@ Source and facet definitions can be set as single JSON env vars (`LOGPOND_SOURCE
 `facets.segment_sample_size` controls the N most recent sealed segments scanned for facet values and autocomplete.
 
 `facets.builtin.<name>.cap` sets per-built-in caps; custom facets specify their own in the `facets.custom` array entry.
+
+`promoted_attributes` is a list of `{field, type}` entries: `field` is an `attributes.` path whose segments use letters, digits, `_` and `-` (`attributes.http.status_code`), and `type` is `string`, `number` or `bool`. At most 32 fields; duplicates are rejected. A reload applies to segments sealed afterwards (§7.2).
+
+```yaml
+promoted_attributes:
+  - field: attributes.http.status_code
+    type: number
+  - field: attributes.http.endpoint
+    type: string
+```
 
 #### 7.11.2 Reloadable vs. non-reloadable
 
@@ -2284,6 +2302,7 @@ Catalog rebuild from scratch is supported: on startup, Logpond scans `/data/segm
 - **Ingest skips bad lines** instead of failing the batch (§7.1).
 - **Level normalization collapses severities** into four buckets (§7.1).
 - **Extracted fields removed from `attributes`** instead of duplicated (§7.1).
+- **Promoted attributes kept in `attributes`** as well as their column, computed at sealing (§7.2).
 - **Late arrivals written to current segment** instead of re-opening sealed segment (§7.2).
 - **Lenient type coercion** on attribute filters (§7.3.4).
 - **Time-range cap of 7 days** instead of unbounded scans (§7.3.4).
@@ -2301,7 +2320,7 @@ Catalog rebuild from scratch is supported: on startup, Logpond scans `/data/segm
 - **Event size assumption.** Sizing assumes ~500 bytes/event average. Real-world Dokku logs may average higher.
 - **DuckDB FTS extension availability.** Needs verification during prototyping.
 - **zstd-3 compression CPU cost.** Re-evaluate under realistic load.
-- **Attribute-filter query latency.** Validate with users.
+- **Attribute-filter query latency.** Validate with users. Promoting frequently filtered attributes to columns (§7.2) is the operator's lever.
 - **Watched directory polling interval (30s).** Tune based on operator feedback.
 - **Archive script probe mechanism.** Re-evaluate whether to require probes for capability detection.
 - **Facet sample size default (24).** May need adjustment based on real-world segment counts.
@@ -2314,7 +2333,6 @@ Catalog rebuild from scratch is supported: on startup, Logpond scans `/data/segm
 - Multi-tenant data isolation. (Per-source authentication tokens shipped in v1.x — see §7.1.5.)
 - Authentication for the web UI (basic auth, OAuth, SSO).
 - Per-segment FTS indexes for faster substring search.
-- Configurable attribute promotion (selected `attributes.*` fields stored as top-level columns).
 - Automatic facet discovery.
 - Additional ingest protocols (OTLP, syslog, raw socket).
 - Server-side parsing for sources where running Vector is impractical.
@@ -2325,7 +2343,7 @@ Catalog rebuild from scratch is supported: on startup, Logpond scans `/data/segm
 - Saved facet sets (preset configurations of which facets are shown / expanded by default).
 - Density toggle (compact / comfortable spacing).
 
-The search-workflow features previously listed here (shareable URLs, view in context, row quick filters, search to live tail handoff, event-count histogram, and export) are v1 scope in §7.12. Saved queries in the UI are part of the search view (§14.2).
+The search-workflow features previously listed here (shareable URLs, view in context, row quick filters, search to live tail handoff, event-count histogram, and export) are v1 scope in §7.12. Saved queries in the UI are part of the search view (§14.2). Configurable attribute promotion, also listed here before, is `promoted_attributes` (§7.2, §7.11.1).
 
 ## 19. Success criteria
 

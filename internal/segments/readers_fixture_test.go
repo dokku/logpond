@@ -10,6 +10,7 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/segments"
 )
 
@@ -55,6 +56,13 @@ func TestParquetReadersFixture(t *testing.T) {
 		MemoryLimit: "128MB",
 		Catalog:     cat,
 		Now:         clock.Now,
+		// One promoted field of each type, so the readers also see the
+		// trailing promoted columns (PRD §7.2).
+		Promoted: promote.NewSet([]promote.Field{
+			{Name: "attributes.status", Type: promote.TypeNumber},
+			{Name: "attributes.http.method", Type: promote.TypeString},
+			{Name: "attributes.ok", Type: promote.TypeBool},
+		}),
 	})
 	if err != nil {
 		t.Fatalf("new manager: %v", err)
