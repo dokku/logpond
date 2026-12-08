@@ -74,7 +74,6 @@ func (e *Executor) Histogram(ctx context.Context, req Request) (HistogramResult,
 	if req.MaxTimeRange > 0 && req.To.Sub(req.From) > req.MaxTimeRange {
 		return HistogramResult{}, ErrTimeRangeTooLarge
 	}
-	var filterC Compiled
 	if req.Filter != nil {
 		if err := Validate(req.Filter); err != nil {
 			if IsFilterTooDeep(err) {
@@ -82,17 +81,15 @@ func (e *Executor) Histogram(ctx context.Context, req Request) (HistogramResult,
 			}
 			return HistogramResult{}, fmt.Errorf("%w: %v", ErrInvalidFilter, err)
 		}
-		c, err := Compile(req.Filter)
-		if err != nil {
-			return HistogramResult{}, fmt.Errorf("%w: %v", ErrInvalidFilter, err)
-		}
-		filterC = c
 	}
 	from, to := req.From.UTC(), req.To.UTC()
-	where := CombineAnd(Compiled{
+	where, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{{
 		SQL:  `"timestamp" >= ? AND "timestamp" <= ?`,
 		Args: []any{from, to},
-	}, filterC, CompileSearch(req.Search))
+	}}, CompileSearch(req.Search))
+	if err != nil {
+		return HistogramResult{}, err
+	}
 
 	segs, err := e.cat.SegmentsInRange(ctx, from, to)
 	if err != nil {
@@ -141,12 +138,12 @@ func (e *Executor) Histogram(ctx context.Context, req Request) (HistogramResult,
 // histogramSegment runs the bucket GROUP BY on one segment and calls add
 // with each (bucket index, count) row. The bucket index is the event's
 // epoch milliseconds divided by the interval.
-func (e *Executor) histogramSegment(ctx context.Context, s catalog.Segment, where Compiled, ivMs int64, add func(b, n int64)) error {
+func (e *Executor) histogramSegment(ctx context.Context, s catalog.Segment, w *segmentWhere, ivMs int64, add func(b, n int64)) error {
 	release := e.acquireSegment(s.ID)
 	defer release()
 	// Concatenated rather than formatted: the WHERE clause can hold a
 	// literal %.
-	sqlFor := func(src string) string {
+	sqlFor := func(src string, where Compiled) string {
 		return fmt.Sprintf(`SELECT epoch_ms("timestamp") // %d AS b, COUNT(*) FROM `, ivMs) + src +
 			" WHERE " + where.SQL + " GROUP BY b"
 	}
@@ -155,7 +152,11 @@ func (e *Executor) histogramSegment(ctx context.Context, s catalog.Segment, wher
 		if e.active == nil {
 			return nil
 		}
-		r, open, err := e.active.QueryActive(ctx, s.ID, sqlFor("events"), where.Args...)
+		where, err := w.forLayout(nil)
+		if err != nil {
+			return err
+		}
+		r, open, err := e.active.QueryActive(ctx, s.ID, sqlFor("events", where), where.Args...)
 		if err != nil || !open {
 			return err
 		}
@@ -169,8 +170,12 @@ func (e *Executor) histogramSegment(ctx context.Context, s catalog.Segment, wher
 			return fmt.Errorf("opening sealed reader: %w", err)
 		}
 		defer conn.Close()
+		where, err := e.sealedWhere(ctx, conn, s, w)
+		if err != nil {
+			return err
+		}
 		src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(s.LocalPath.String))
-		r, err := conn.DB().QueryContext(ctx, sqlFor(src), where.Args...)
+		r, err := conn.DB().QueryContext(ctx, sqlFor(src, where), where.Args...)
 		if err != nil {
 			return err
 		}

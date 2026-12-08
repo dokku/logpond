@@ -20,6 +20,7 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
@@ -35,6 +36,10 @@ type Options struct {
 	Catalog     *catalog.Catalog
 	Logger      *slog.Logger
 	Now         func() time.Time // injectable clock for tests
+	// Promoted holds the attribute fields sealing writes as columns
+	// (PRD §7.2). Each seal reads the list current at that moment, so a
+	// config reload applies from the next seal on. Nil promotes nothing.
+	Promoted *promote.Set
 }
 
 // Manager owns the open active segments and the sealing loop.
@@ -50,6 +55,7 @@ type Manager struct {
 	catalog     *catalog.Catalog
 	logger      *slog.Logger
 	now         func() time.Time
+	promoted    *promote.Set
 
 	mu      sync.Mutex
 	active  map[string]*activeSegment // id -> open file
@@ -97,6 +103,7 @@ func New(opts Options) (*Manager, error) {
 		catalog:     opts.Catalog,
 		logger:      opts.Logger,
 		now:         opts.Now,
+		promoted:    opts.Promoted,
 		active:      map[string]*activeSegment{},
 	}
 
@@ -371,7 +378,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) error {
 	finalPath := filepath.Join(m.sealedDir, "segment-"+id+".parquet")
 	_ = os.Remove(tmpPath)
 
-	if err := seg.conn.ExportParquet(ctx, tmpPath); err != nil {
+	if err := seg.conn.ExportParquet(ctx, tmpPath, m.promoted.Snapshot().Fields()...); err != nil {
 		return err
 	}
 	sum, sz, err := hashAndSize(tmpPath)

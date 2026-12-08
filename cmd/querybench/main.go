@@ -10,6 +10,12 @@
 //   - the 1h and 24h searches again with the event-count histogram
 //     (§7.12.5) running alongside each request: same targets
 //   - the histogram itself over 1h and 24h (best-effort)
+//   - attribute filters, an attribute count, attribute facets and an
+//     attribute value suggestion over the demodata fields (best-effort),
+//     for comparing a data dir sealed without and with those fields in
+//     promoted_attributes (#77). The facet case needs the custom facets
+//     status_code (attributes.http.status_code) and endpoint
+//     (attributes.http.endpoint); the case errors without them.
 //
 // Each case is repeated -iterations times. The tool prints per-case p50,
 // p95, p99 and a PASS/FAIL against its target. A non-zero exit code is
@@ -202,6 +208,63 @@ func buildCases(now time.Time) []benchCase {
 			Required: false,
 		},
 		{
+			Name:     "query_1h_attr_eq",
+			Path:     "/api/query",
+			Body:     core(hourAgo, now, "@http.status_code:503"),
+			Target:   2500 * time.Millisecond, // best-effort, 5x core
+			Required: false,
+		},
+		{
+			Name:     "query_24h_attr_eq",
+			Path:     "/api/query",
+			Body:     core(dayAgo, now, "@http.status_code:503"),
+			Target:   10 * time.Second, // best-effort, 5x core
+			Required: false,
+		},
+		{
+			Name:     "query_24h_attr_range",
+			Path:     "/api/query",
+			Body:     core(dayAgo, now, "@duration_ms:>20000"),
+			Target:   10 * time.Second, // best-effort, 5x core
+			Required: false,
+		},
+		{
+			Name:     "query_24h_attr_string",
+			Path:     "/api/query",
+			Body:     core(dayAgo, now, `@http.endpoint:"/api/payments" @http.status_code:>=500`),
+			Target:   10 * time.Second, // best-effort, 5x core
+			Required: false,
+		},
+		{
+			Name:     "query_count_24h_attr",
+			Path:     "/api/query/count",
+			Body:     core(dayAgo, now, "@http.status_code:[500 TO 599]"),
+			Target:   500 * time.Millisecond, // best-effort, 5x the 1h count
+			Required: false,
+		},
+		{
+			Name:     "query_24h_attr_facets",
+			Path:     "/api/query",
+			Body:     withFacets(core(dayAgo, now, "service:api"), "status_code", "endpoint"),
+			Target:   10 * time.Second, // best-effort, 5x core
+			Required: false,
+		},
+		{
+			Name: "search_suggest_attr_value",
+			Path: "/api/search-suggest",
+			Body: map[string]any{
+				"q":          "@http.status_code:",
+				"cursor_pos": 18,
+				"max":        10,
+				"time_range": map[string]string{
+					"from": hourAgo.Format(time.RFC3339Nano),
+					"to":   now.Format(time.RFC3339Nano),
+				},
+			},
+			Target:   100 * time.Millisecond, // best-effort, the §8.1 suggest target
+			Required: false,
+		},
+		{
 			Name:          "query_1h_core_with_histogram",
 			Path:          "/api/query",
 			Body:          core(hourAgo, now, "level:error"),
@@ -220,6 +283,12 @@ func buildCases(now time.Time) []benchCase {
 			AlongsideBody: core(dayAgo, now, "level:(error OR warn)"),
 		},
 	}
+}
+
+// withFacets sets the facets a query body asks for.
+func withFacets(body map[string]any, names ...string) map[string]any {
+	body["facets"] = names
+	return body
 }
 
 type caseStats struct {

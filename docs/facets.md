@@ -54,6 +54,8 @@ The fields:
 
 Config-defined facets are loaded at startup and on `POST /api/admin/reload`. The `facets.custom` key is reloadable, so you can add a facet without restarting.
 
+A facet on an attribute field reads every sampled event's attributes JSON. If the facet is slow, also [promote the field](configuration.md#promoting-attributes): sealed segments then store it as a column the facet reads directly. A facet on a promoted `number` field counts `200`, `"200"` and `200.0` as one value, shown as `200`.
+
 ### In the admin UI (or via API)
 
 For ad-hoc facets - the case of "I just realized I want to see request_id values" - the admin view has a "+ Add facet" button that POSTs to `/api/facets`. The same endpoint is available directly:

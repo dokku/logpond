@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/dokku/logpond/internal/promote"
 )
 
 // CoreColumns lists the fields directly stored as columns (PRD §7.2).
@@ -28,27 +30,48 @@ type Compiled struct {
 	Args []any
 }
 
+// Layout lists the promoted columns one segment stores, column name to
+// DuckDB type. Active segments and segments sealed before any promotion
+// have an empty Layout.
+type Layout map[string]string
+
 // Compile turns a filter tree into a DuckDB WHERE-clause fragment.
 // Returns an empty SQL string for a tree with no leaves (which the
-// caller treats as TRUE).
+// caller treats as TRUE). Every attribute field compiles as
+// unpromoted; CompileWith knows about promoted fields.
 func Compile(root Node) (Compiled, error) {
-	var args []any
-	sql, err := compileNode(root, &args)
+	return CompileWith(root, promote.Snapshot{}, nil)
+}
+
+// CompileWith compiles root for one segment. A leaf on a field in
+// promoted reads the segment's column when layout has it with the
+// field's type, and otherwise the same typed value computed from the
+// attributes JSON (promote.ValueSQL), so both kinds of segment match
+// the same rows.
+func CompileWith(root Node, promoted promote.Snapshot, layout Layout) (Compiled, error) {
+	c := &compiler{promoted: promoted, layout: layout}
+	sql, err := c.node(root)
 	if err != nil {
 		return Compiled{}, err
 	}
-	return Compiled{SQL: sql, Args: args}, nil
+	return Compiled{SQL: sql, Args: c.args}, nil
 }
 
-func compileNode(n Node, args *[]any) (string, error) {
+type compiler struct {
+	args     []any
+	promoted promote.Snapshot
+	layout   Layout
+}
+
+func (c *compiler) node(n Node) (string, error) {
 	switch x := n.(type) {
 	case Group:
 		if len(x.Children) == 0 {
 			return "", fmt.Errorf("group has no children")
 		}
 		parts := make([]string, 0, len(x.Children))
-		for _, c := range x.Children {
-			s, err := compileNode(c, args)
+		for _, ch := range x.Children {
+			s, err := c.node(ch)
 			if err != nil {
 				return "", err
 			}
@@ -70,13 +93,33 @@ func compileNode(n Node, args *[]any) (string, error) {
 		}
 		return s, nil
 	case Leaf:
-		return compileLeaf(x, args)
+		return c.leaf(x)
 	default:
 		return "", fmt.Errorf("unsupported node type %T", n)
 	}
 }
 
-func compileLeaf(l Leaf, args *[]any) (string, error) {
+// promotedExpr returns the promoted field named field and the SQL for
+// its typed value on this segment: the column, or promote.ValueSQL
+// when the segment has no column of the field's type.
+func (c *compiler) promotedExpr(field string) (promote.Field, string, bool) {
+	return PromotedExpr(field, c.promoted, c.layout)
+}
+
+// PromotedExpr is promotedExpr for callers outside the compiler (facet
+// aggregation).
+func PromotedExpr(field string, promoted promote.Snapshot, layout Layout) (promote.Field, string, bool) {
+	f, ok := promoted.Lookup(field)
+	if !ok {
+		return promote.Field{}, "", false
+	}
+	if layout[f.Name] == f.Type.SQLType() {
+		return f, quoteIdent(f.Name), true
+	}
+	return f, promote.ValueSQL(f), true
+}
+
+func (c *compiler) leaf(l Leaf) (string, error) {
 	if l.Field == "" {
 		return "", fmt.Errorf("leaf missing field")
 	}
@@ -85,19 +128,124 @@ func compileLeaf(l Leaf, args *[]any) (string, error) {
 		return "", fmt.Errorf("unknown field %q", l.Field)
 	}
 
+	col := columnExpr(l.Field, isAttr)
+	exists := col + " IS NOT NULL"
+	if isAttr {
+		// json_extract keeps an explicit JSON null as a value, so an
+		// unpromoted exists matches it.
+		exists = columnRawJSON(l.Field) + " IS NOT NULL"
+		if f, expr, ok := c.promotedExpr(l.Field); ok {
+			if f.Type != promote.TypeString {
+				return c.typedLeaf(l, f, expr, col)
+			}
+			// A string field's typed value is its text form, the
+			// expression unpromoted filters use, so every op but exists
+			// compiles as before against the column. exists tests the
+			// typed value, which is NULL for an explicit JSON null.
+			col = expr
+			exists = expr + " IS NOT NULL"
+		}
+	}
+
 	switch l.Op {
 	case OpExists:
-		return compileExists(l.Field, isAttr), nil
+		return exists, nil
 	case OpEq, OpNeq:
-		return compileEq(l, isAttr, args)
+		return c.eq(l, col)
 	case OpIn, OpNotIn:
-		return compileIn(l, isAttr, args)
+		return c.in(l, col)
 	case OpContains:
-		return compileLike(l, isAttr, args, "%", "%")
+		return c.like(l, col, "%", "%")
 	case OpStartsWith:
-		return compileLike(l, isAttr, args, "", "%")
+		return c.like(l, col, "", "%")
 	case OpGt, OpLt, OpGte, OpLte:
-		return compileRange(l, isAttr, args)
+		return c.rangeOp(l, col, isAttr)
+	default:
+		return "", fmt.Errorf("invalid op %q", l.Op)
+	}
+}
+
+// typedLeaf compiles a leaf on a number or bool promoted field. expr is
+// the typed value and text the attribute's text form. Values are
+// coerced to the field's type (PRD §7.3.4 lenient coercion: "42" and
+// 42.0 match 42, "true" matches true); a value that does not coerce
+// matches no row. contains and starts_with are text operations, and
+// ranges on a bool field have no typed meaning, so those compare the
+// text form exactly as an unpromoted field does.
+func (c *compiler) typedLeaf(l Leaf, f promote.Field, expr, text string) (string, error) {
+	switch l.Op {
+	case OpExists:
+		return expr + " IS NOT NULL", nil
+	case OpContains:
+		return c.like(l, text, "%", "%")
+	case OpStartsWith:
+		return c.like(l, text, "", "%")
+	case OpGt, OpLt, OpGte, OpLte:
+		if f.Type != promote.TypeNumber {
+			return c.rangeOp(l, text, true)
+		}
+		v, isNil, err := scalarValue(l.Value)
+		if err != nil {
+			return "", err
+		}
+		if isNil {
+			return "", fmt.Errorf("op %q requires a value", l.Op)
+		}
+		tv, ok := promote.CoerceValue(v, f.Type)
+		if !ok {
+			return "FALSE", nil
+		}
+		c.args = append(c.args, tv)
+		return expr + " " + sqlRangeOp(l.Op) + " ?", nil
+	case OpEq, OpNeq:
+		v, isNil, err := scalarValue(l.Value)
+		if err != nil {
+			return "", err
+		}
+		if isNil {
+			if l.Op == OpEq {
+				return expr + " IS NULL", nil
+			}
+			return expr + " IS NOT NULL", nil
+		}
+		tv, ok := promote.CoerceValue(v, f.Type)
+		if !ok {
+			// Nothing equals a value of the wrong type, and every
+			// typed value differs from it.
+			if l.Op == OpEq {
+				return "FALSE", nil
+			}
+			return expr + " IS NOT NULL", nil
+		}
+		c.args = append(c.args, tv)
+		if l.Op == OpNeq {
+			return expr + " != ?", nil
+		}
+		return expr + " = ?", nil
+	case OpIn, OpNotIn:
+		arr, ok := l.Value.([]any)
+		if !ok {
+			return "", fmt.Errorf("op %q requires an array value", l.Op)
+		}
+		if len(arr) == 0 {
+			return "", fmt.Errorf("op %q requires non-empty array", l.Op)
+		}
+		hasNull := false
+		var values []any
+		for _, v := range arr {
+			s, isNil, err := scalarValue(v)
+			if err != nil {
+				return "", err
+			}
+			if isNil {
+				hasNull = true
+				continue
+			}
+			if tv, ok := promote.CoerceValue(s, f.Type); ok {
+				values = append(values, tv)
+			}
+		}
+		return c.inSQL(l.Op, expr, expr, values, "?", hasNull), nil
 	default:
 		return "", fmt.Errorf("invalid op %q", l.Op)
 	}
@@ -126,22 +274,13 @@ func columnExpr(field string, isAttr bool) string {
 }
 
 // columnRawJSON returns the raw json_extract expression (returns JSON
-// value, not text). Used for `exists` checks where we want to
-// distinguish a missing key from a null value.
+// value, not text). Used for `exists` checks on unpromoted attributes.
 func columnRawJSON(field string) string {
 	path := field[len(AttributePrefix):]
 	return fmt.Sprintf("json_extract(attributes, '$.%s')", escapeSingleQuotes(path))
 }
 
-func compileExists(field string, isAttr bool) string {
-	if !isAttr {
-		return quoteIdent(field) + " IS NOT NULL"
-	}
-	return columnRawJSON(field) + " IS NOT NULL"
-}
-
-func compileEq(l Leaf, isAttr bool, args *[]any) (string, error) {
-	col := columnExpr(l.Field, isAttr)
+func (c *compiler) eq(l Leaf, col string) (string, error) {
 	val, isNil, err := scalarValue(l.Value)
 	if err != nil {
 		return "", err
@@ -167,11 +306,11 @@ func compileEq(l Leaf, isAttr bool, args *[]any) (string, error) {
 	if l.Op == OpNeq {
 		op = "!="
 	}
-	*args = append(*args, val)
+	c.args = append(c.args, val)
 	return left + " " + op + " " + right, nil
 }
 
-func compileIn(l Leaf, isAttr bool, args *[]any) (string, error) {
+func (c *compiler) in(l Leaf, col string) (string, error) {
 	arr, ok := l.Value.([]any)
 	if !ok {
 		return "", fmt.Errorf("op %q requires an array value", l.Op)
@@ -179,11 +318,12 @@ func compileIn(l Leaf, isAttr bool, args *[]any) (string, error) {
 	if len(arr) == 0 {
 		return "", fmt.Errorf("op %q requires non-empty array", l.Op)
 	}
-	col := columnExpr(l.Field, isAttr)
 	left := col
+	placeholder := "?"
 	useLower := shouldLower(l)
 	if useLower {
 		left = "LOWER(" + col + ")"
+		placeholder = "LOWER(?)"
 	}
 	hasNull := false
 	values := make([]any, 0, len(arr))
@@ -196,46 +336,56 @@ func compileIn(l Leaf, isAttr bool, args *[]any) (string, error) {
 			hasNull = true
 			continue
 		}
-		s = scalarString(s) // text comparison, as in compileEq
+		s = scalarString(s) // text comparison, as in eq
 		if useLower {
 			s = lowerString(s)
 		}
 		values = append(values, s)
 	}
+	return c.inSQL(l.Op, col, left, values, placeholder, hasNull), nil
+}
+
+// inSQL builds an IN / NOT IN predicate. col is the value tested for
+// NULL, left the (possibly lowered) value compared with the list.
+// With no usable values and no null in the list, IN matches nothing
+// and NOT IN matches every row with a value.
+func (c *compiler) inSQL(op Op, col, left string, values []any, placeholder string, hasNull bool) string {
 	var sql string
 	if len(values) > 0 {
 		placeholders := make([]string, len(values))
 		for i := range placeholders {
-			placeholders[i] = "?"
-			if useLower {
-				placeholders[i] = "LOWER(?)"
-			}
+			placeholders[i] = placeholder
 		}
-		if l.Op == OpNotIn {
+		if op == OpNotIn {
 			sql = left + " NOT IN (" + strings.Join(placeholders, ", ") + ")"
 		} else {
 			sql = left + " IN (" + strings.Join(placeholders, ", ") + ")"
 		}
-		*args = append(*args, values...)
+		c.args = append(c.args, values...)
 	}
 	if hasNull {
 		nullPred := col + " IS NULL"
-		if l.Op == OpNotIn {
+		if op == OpNotIn {
 			nullPred = col + " IS NOT NULL"
 		}
 		if sql == "" {
 			sql = nullPred
-		} else if l.Op == OpNotIn {
+		} else if op == OpNotIn {
 			sql = "(" + sql + " AND " + nullPred + ")"
 		} else {
 			sql = "(" + sql + " OR " + nullPred + ")"
 		}
 	}
-	return sql, nil
+	if sql == "" {
+		if op == OpNotIn {
+			return col + " IS NOT NULL"
+		}
+		return "FALSE"
+	}
+	return sql
 }
 
-func compileLike(l Leaf, isAttr bool, args *[]any, leftWild, rightWild string) (string, error) {
-	col := columnExpr(l.Field, isAttr)
+func (c *compiler) like(l Leaf, col, leftWild, rightWild string) (string, error) {
 	val, isNil, err := scalarValue(l.Value)
 	if err != nil {
 		return "", err
@@ -251,12 +401,11 @@ func compileLike(l Leaf, isAttr bool, args *[]any, leftWild, rightWild string) (
 		patternExpr = "LOWER(?)"
 		pattern = strings.ToLower(pattern)
 	}
-	*args = append(*args, pattern)
+	c.args = append(c.args, pattern)
 	return left + " LIKE " + patternExpr + ` ESCAPE '\'`, nil
 }
 
-func compileRange(l Leaf, isAttr bool, args *[]any) (string, error) {
-	col := columnExpr(l.Field, isAttr)
+func (c *compiler) rangeOp(l Leaf, col string, isAttr bool) (string, error) {
 	val, isNil, err := scalarValue(l.Value)
 	if err != nil {
 		return "", err
@@ -267,13 +416,15 @@ func compileRange(l Leaf, isAttr bool, args *[]any) (string, error) {
 	op := sqlRangeOp(l.Op)
 	// Numeric range on attributes: cast both sides to DOUBLE so a
 	// stored "1500" string compares as 1500 rather than lexicographically.
+	// TRY_CAST, so a stored value that is not a number fails to match
+	// instead of failing the query (PRD §7.3.4).
 	if isAttr {
 		if n, ok := toFloat(val); ok {
-			*args = append(*args, n)
-			return "CAST(" + col + " AS DOUBLE) " + op + " ?", nil
+			c.args = append(c.args, n)
+			return "TRY_CAST(" + col + " AS DOUBLE) " + op + " ?", nil
 		}
 	}
-	*args = append(*args, val)
+	c.args = append(c.args, val)
 	return col + " " + op + " ?", nil
 }
 

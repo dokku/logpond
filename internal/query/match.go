@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/promote"
 )
 
 // Match evaluates a filter tree against an in-memory event. It mirrors
@@ -18,13 +19,23 @@ import (
 // An empty/nil node matches every event (the live-tail server rejects
 // empty subscriptions before they reach here).
 func Match(n Node, ev ingest.Event) bool {
+	return MatchWith(n, ev, promote.Snapshot{})
+}
+
+// MatchWith is Match with promoted attribute fields: a leaf on a
+// promoted number or bool field compares typed values the way
+// CompileWith does, so live tail matches the rows search returns.
+func MatchWith(n Node, ev ingest.Event, promoted promote.Snapshot) bool {
 	if n == nil {
 		return true
 	}
 	switch x := n.(type) {
 	case Group:
-		return matchGroup(x, ev)
+		return matchGroup(x, ev, promoted)
 	case Leaf:
+		if f, ok := promoted.Lookup(x.Field); ok && f.Type != promote.TypeString {
+			return matchTyped(x, f, ev)
+		}
 		return matchLeaf(x, ev)
 	default:
 		return false
@@ -49,13 +60,13 @@ func MatchSearch(search string, ev ingest.Event) bool {
 	return false
 }
 
-func matchGroup(g Group, ev ingest.Event) bool {
+func matchGroup(g Group, ev ingest.Event, promoted promote.Snapshot) bool {
 	if len(g.Children) == 0 {
 		return true
 	}
 	result := g.Op != OpOr // AND starts true; OR starts false
 	for _, c := range g.Children {
-		ok := Match(c, ev)
+		ok := MatchWith(c, ev, promoted)
 		if g.Op == OpOr {
 			result = result || ok
 			if result {
@@ -227,6 +238,78 @@ func matchRange(l Leaf, isAttr bool, ev ingest.Event) bool {
 	}
 	want := scalarString(val)
 	return compareStrings(l.Op, got, want)
+}
+
+// matchTyped mirrors compiler.typedLeaf for a number or bool promoted
+// field: the event's value is coerced with promote.CoerceText, the
+// filter value with promote.CoerceValue, and either failing to coerce
+// is a non-match.
+func matchTyped(l Leaf, f promote.Field, ev ingest.Event) bool {
+	switch l.Op {
+	case OpContains:
+		return matchSubstring(l, true, ev, true)
+	case OpStartsWith:
+		return matchSubstring(l, true, ev, false)
+	}
+	if f.Type != promote.TypeNumber {
+		switch l.Op {
+		case OpGt, OpLt, OpGte, OpLte:
+			return matchRange(l, true, ev)
+		}
+	}
+	var got any
+	present := false
+	if text, ok := fieldString(l.Field, true, ev); ok {
+		got, present = promote.CoerceText(text, f.Type)
+	}
+	switch l.Op {
+	case OpExists:
+		return present
+	case OpGt, OpLt, OpGte, OpLte:
+		v, isNil, _ := scalarValue(l.Value)
+		if isNil || !present {
+			return false
+		}
+		want, ok := promote.CoerceValue(v, f.Type)
+		if !ok {
+			return false
+		}
+		return compareNumbers(l.Op, got.(float64), want.(float64))
+	case OpEq, OpNeq:
+		v, isNil, _ := scalarValue(l.Value)
+		if isNil {
+			return (l.Op == OpEq) != present
+		}
+		want, ok := promote.CoerceValue(v, f.Type)
+		if !ok {
+			return l.Op == OpNeq && present
+		}
+		if !present {
+			return false
+		}
+		return (got == want) == (l.Op == OpEq)
+	case OpIn, OpNotIn:
+		arr, ok := l.Value.([]any)
+		if !ok {
+			return false
+		}
+		hasNull, anyEqual := false, false
+		for _, v := range arr {
+			s, isNil, _ := scalarValue(v)
+			if isNil {
+				hasNull = true
+				continue
+			}
+			if want, ok := promote.CoerceValue(s, f.Type); ok && present && got == want {
+				anyEqual = true
+			}
+		}
+		if l.Op == OpNotIn {
+			return present && !anyEqual
+		}
+		return anyEqual || (hasNull && !present)
+	}
+	return false
 }
 
 func compareNumbers(op Op, a, b float64) bool {

@@ -141,6 +141,19 @@ func (s *Server) fieldSuggestions(partial string, max int) []suggestionView {
 			candidates = append(candidates, entry{facetQueryField(d), d.DisplayLabel, "custom"})
 		}
 	}
+	// Promoted attributes are fields operators filter on often; offer
+	// each one a custom facet doesn't already cover.
+	if snap := s.promoted.Snapshot(); snap.Len() > 0 {
+		have := make(map[string]bool, len(candidates))
+		for _, e := range candidates {
+			have[e.text] = true
+		}
+		for _, f := range snap.Fields() {
+			if t := "@" + f.Path(); !have[t] {
+				candidates = append(candidates, entry{t, "Promoted attribute (" + string(f.Type) + ")", "custom"})
+			}
+		}
+	}
 	out := make([]suggestionView, 0, max)
 	for _, e := range candidates {
 		t := strings.ToLower(strings.TrimPrefix(e.text, "@"))

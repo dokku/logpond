@@ -7,7 +7,11 @@ Parquet file. Both readers must open the file without Logpond running
 (PRD §19 #5), see the row count the manifest records, and see the
 schema_version 1 columns (PRD §7.2) in order with the expected types:
 timestamp as TIMESTAMP_MICROS with isAdjustedToUTC=true and attributes
-with the JSON logical type. Exits non-zero on any mismatch.
+with the JSON logical type. Segments sealed with promoted attributes
+(#77) carry one more column per promoted field after raw, named
+attributes.<path>, typed string, double or boolean; the check accepts
+those and confirms each value is also in the attributes JSON. Exits
+non-zero on any mismatch.
 scripts/check-parquet-readers.sh builds a fresh sealed segment and runs
 this against it.
 
@@ -40,6 +44,12 @@ DUCKDB_TYPES = {c: {"VARCHAR"} for c in COLUMNS}
 DUCKDB_TYPES["timestamp"] = {"TIMESTAMP WITH TIME ZONE"}
 DUCKDB_TYPES["attributes"] = {"JSON"}
 
+# Promoted attribute columns (#77) follow raw; each is named after its
+# field and holds a string, a double or a boolean.
+PROMOTED_PREFIX = "attributes."
+PROMOTED_ARROW_TYPES = {"string", "double", "bool"}
+PROMOTED_DUCKDB_TYPES = {"VARCHAR", "DOUBLE", "BOOLEAN"}
+
 # The types sealing wrote before #86, accepted with --legacy-types.
 LEGACY_ARROW_TYPES = {"timestamp": {"timestamp[us]"}, "attributes": {"string"}}
 LEGACY_DUCKDB_TYPES = {"timestamp": {"TIMESTAMP"}, "attributes": {"VARCHAR"}}
@@ -66,6 +76,18 @@ def from_epoch_us(us):
     return epoch + datetime.timedelta(microseconds=int(us))
 
 
+def split_columns(reader, names):
+    """Checks names is the core columns then promoted columns, and
+    returns the promoted column names."""
+    core, extra = names[:len(COLUMNS)], names[len(COLUMNS):]
+    if core != COLUMNS:
+        fail(reader, f"columns {names}, want {COLUMNS} then any promoted attributes.* columns")
+    bad = [n for n in extra if not n.startswith(PROMOTED_PREFIX) or n == PROMOTED_PREFIX]
+    if bad:
+        fail(reader, f"unexpected columns {bad} after raw; only promoted {PROMOTED_PREFIX}* columns may follow")
+    return [n for n in extra if n not in bad]
+
+
 def check_manifest(manifest, parquet_path):
     if manifest.get("manifest_version") != 1:
         fail("manifest", f"manifest_version {manifest.get('manifest_version')!r}, want 1")
@@ -83,10 +105,11 @@ def check_pyarrow(manifest, parquet_path):
     pf = pq.ParquetFile(parquet_path)
     table = pf.read()
     names = table.schema.names
-    if names != COLUMNS:
-        fail("pyarrow", f"columns {names}, want {COLUMNS}")
+    promoted = split_columns("pyarrow", names)
     for field in table.schema:
         want = ARROW_TYPES.get(field.name)
+        if field.name in promoted:
+            want = PROMOTED_ARROW_TYPES
         if want is None or str(field.type) in want:
             continue
         if legacy_types and str(field.type) in LEGACY_ARROW_TYPES.get(field.name, ()):
@@ -125,7 +148,7 @@ def check_pyarrow(manifest, parquet_path):
         elif msg:
             fail("pyarrow", msg)
     if not any(f.startswith("pyarrow") for f in failures):
-        ok("pyarrow", f"{table.num_rows} rows, {len(names)} columns")
+        ok("pyarrow", f"{table.num_rows} rows, {len(names)} columns ({len(promoted)} promoted)")
 
 
 def duckdb_json(duckdb, sql):
@@ -151,10 +174,11 @@ def check_duckdb(duckdb, manifest, parquet_path):
         fail("duckdb", f"could not read {parquet_path}: {e}")
         return
     names = [r["column_name"] for r in desc]
-    if names != COLUMNS:
-        fail("duckdb", f"columns {names}, want {COLUMNS}")
+    promoted = split_columns("duckdb", names)
     for r in desc:
         want = DUCKDB_TYPES.get(r["column_name"])
+        if r["column_name"] in promoted:
+            want = PROMOTED_DUCKDB_TYPES
         if want is None or r["column_type"] in want:
             continue
         if legacy_types and r["column_type"] in LEGACY_DUCKDB_TYPES.get(r["column_name"], ()):
@@ -172,9 +196,22 @@ def check_duckdb(duckdb, manifest, parquet_path):
         start, end = parse_time(manifest["time_start"]), parse_time(manifest["time_end"])
         if lo < start or hi > end:
             fail("duckdb", f"timestamps {lo}..{hi} outside manifest {start}..{end}")
+    # A promoted column is computed from the attributes JSON at sealing,
+    # so a row holding a value there must hold the field in attributes.
+    for name in promoted:
+        path = name[len(PROMOTED_PREFIX):].replace("'", "''")
+        col = '"' + name.replace('"', '""') + '"'
+        try:
+            orphan = duckdb_json(duckdb, f"SELECT count(*) AS n FROM {src} WHERE {col} IS NOT NULL "
+                                         f"AND json_extract_string(attributes, '$.{path}') IS NULL")[0]
+        except (RuntimeError, OSError) as e:
+            fail("duckdb", f"could not read promoted column {name}: {e}")
+            continue
+        if int(orphan["n"]):
+            fail("duckdb", f"{orphan['n']} rows have {name} but no such attribute")
     if not any(f.startswith("duckdb") for f in failures):
         version = subprocess.run([duckdb, "--version"], capture_output=True, text=True).stdout.strip()
-        ok("duckdb", f"{stats['n']} rows, {len(names)} columns ({version})")
+        ok("duckdb", f"{stats['n']} rows, {len(names)} columns ({len(promoted)} promoted, {version})")
 
 
 def main():

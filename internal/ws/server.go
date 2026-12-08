@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/query/parser"
 )
@@ -66,6 +67,9 @@ type Options struct {
 	SlowClientGrace   time.Duration
 	SendQueueCapacity int
 	Renderer          Renderer
+	// Promoted is the set of promoted attribute fields, so filters on
+	// them match live events the way search matches stored rows.
+	Promoted *promote.Set
 
 	// OnClose is invoked when the server initiates a close. Intended
 	// for tests — the WebSocket close frame may not reach the client if
@@ -85,6 +89,7 @@ type Server struct {
 	slowClientGrace  time.Duration
 	sendQueueCap     int
 	renderer         Renderer
+	promoted         *promote.Set
 	onClose          func(websocket.StatusCode)
 
 	clients atomic.Int64
@@ -137,6 +142,7 @@ func New(opts Options) *Server {
 		sendQueueCap:     opts.SendQueueCapacity,
 		renderer:         r,
 		onClose:          opts.OnClose,
+		promoted:         opts.Promoted,
 		accepting:        true,
 	}
 }
@@ -403,7 +409,7 @@ func (s *Server) runConnection(parent context.Context, conn *websocket.Conn) {
 			if !ok {
 				return
 			}
-			if !subscriptionMatches(current, ev) {
+			if !subscriptionMatches(current, ev, s.promoted.Snapshot()) {
 				continue
 			}
 			if !rateLimiter.allow() {
@@ -601,11 +607,11 @@ func parseSubscribe(data []byte) (*subscription, error) {
 	return &subscription{root: root, search: search, summary: summary}, nil
 }
 
-func subscriptionMatches(sub *subscription, ev ingest.Event) bool {
+func subscriptionMatches(sub *subscription, ev ingest.Event, promoted promote.Snapshot) bool {
 	if sub == nil {
 		return false
 	}
-	if sub.root != nil && !query.Match(sub.root, ev) {
+	if sub.root != nil && !query.MatchWith(sub.root, ev, promoted) {
 		return false
 	}
 	if sub.search != "" && !query.MatchSearch(sub.search, ev) {
