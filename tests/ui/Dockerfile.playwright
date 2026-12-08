@@ -7,7 +7,7 @@
 #   playwright  Headless Chromium running one Playwright project
 #               ($PROJECT: e2e or screenshots) against the logpond
 #               service. Run by `make ui-test` and `make screenshots`.
-FROM node:26.13.1-bookworm AS base
+FROM node:26.14.0-bookworm AS base
 
 # Mirror the repo layout so relative paths such as
 # ../../internal/ui/static/js/app.js resolve the same as on a checkout.
