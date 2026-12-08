@@ -14,6 +14,14 @@ only when its section is written.
 
 Timestamps show in your browser's local time with the zone abbreviation, for example `10:55:33.882 EDT`. The **Local | UTC** switch in the top bar, beside the theme button, changes every timestamp on the page to UTC and back: search results, expanded rows and the live tail. Hover a timestamp to see its full date and time in the other zone. Your choice is saved in the browser, like the theme, and applies to rows that arrive later, such as **Load more** results and new live tail events.
 
+<!-- #78 display density -->
+
+## Display density
+
+The **Display** button in the top bar, between the **Local | UTC** switch and the theme button, opens a small panel with the density choices. **Compact** is the default and keeps the spacing Logpond has always used. **Comfortable** adds space to result rows, live tail rows, facet values, the attributes of an expanded row and the tables in the Admin view. The change applies at once, without a reload, on every page. Your choice is saved in this browser, like the theme, so other browsers and other people keep their own.
+
+The panel works from the keyboard: the button opens it with the current choice focused, the arrow keys switch between **Compact** and **Comfortable**, and Escape closes it and puts focus back on the button. Clicking outside the panel or tabbing out of it also closes it.
+
 <!-- #43 shareable links and live tail handoff -->
 ## Shareable links
 

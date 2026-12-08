@@ -1,0 +1,16 @@
+{{define "slots/topbar-controls/78-density.html" -}}
+{{- /* #78 Display menu: row density, saved in this browser
+       (static/js/78-density.js). Later display options go in the panel
+       as their own fieldsets. */ -}}
+<div class="display-menu" x-data="density78Menu()" x-on:keydown="onKeydown($event)" x-on:click.outside="close(false)" x-on:focusout="onFocusOut($event)">
+  <button type="button" class="display-menu-button" x-ref="button" aria-controls="display-menu-panel" aria-expanded="false" :aria-expanded="open ? 'true' : 'false'" x-on:click="toggle()">Display {{icon "chevron-down"}}</button>
+  <div id="display-menu-panel" class="display-menu-panel" role="group" aria-label="Display options" x-ref="panel" x-show="open" x-cloak>
+    <fieldset>
+      <legend>Density</legend>
+      <label><input type="radio" name="density78" value="compact" :checked="density === 'compact'" x-on:change="setDensity('compact')"> Compact</label>
+      <label><input type="radio" name="density78" value="comfortable" :checked="density === 'comfortable'" x-on:change="setDensity('comfortable')"> Comfortable</label>
+    </fieldset>
+    <p class="display-menu-note">Saved in this browser</p>
+  </div>
+</div>
+{{- end}}
