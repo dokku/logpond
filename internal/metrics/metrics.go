@@ -29,12 +29,12 @@ type Metrics struct {
 	LiveTailClients     prometheus.GaugeFunc
 
 	// Histograms.
-	QueryDuration           prometheus.Histogram
-	FacetComputeDuration    prometheus.Histogram
-	SearchSuggestDuration   prometheus.Histogram
-	QueryCountDuration      prometheus.Histogram
-	SearchBarParseDuration  prometheus.Histogram
-	ArchiveScriptDuration   *prometheus.HistogramVec
+	QueryDuration          prometheus.Histogram
+	FacetComputeDuration   prometheus.Histogram
+	SearchSuggestDuration  prometheus.Histogram
+	QueryCountDuration     prometheus.Histogram
+	SearchBarParseDuration prometheus.Histogram
+	ArchiveScriptDuration  *prometheus.HistogramVec
 }
 
 // Options configures the metrics registration. The closure fields are

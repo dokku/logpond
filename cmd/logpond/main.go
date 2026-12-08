@@ -618,9 +618,9 @@ type reloadErrResponse struct {
 }
 
 type reloadErrBody struct {
-	Code           string         `json:"code"`
-	Message        string         `json:"message"`
-	Details        map[string]any `json:"details,omitempty"`
+	Code    string         `json:"code"`
+	Message string         `json:"message"`
+	Details map[string]any `json:"details,omitempty"`
 }
 
 // HandleReload is bound to POST /api/admin/reload (§13.20). On success

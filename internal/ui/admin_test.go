@@ -100,9 +100,9 @@ func TestAdminPage_ScriptBackendVariant(t *testing.T) {
 	reg := facets.New(facets.Options{Catalog: cat})
 	_ = reg.Load(context.Background(), config.Defaults())
 	s, err := New(Options{
-		Catalog: cat,
-		Facets:  reg,
-		Archive: ArchiveInfo{Kind: "script", Detail: "/etc/logpond/archive.sh", Path: "/etc/logpond/archive.sh", Timeout: "10m"},
+		Catalog:       cat,
+		Facets:        reg,
+		Archive:       ArchiveInfo{Kind: "script", Detail: "/etc/logpond/archive.sh", Path: "/etc/logpond/archive.sh", Timeout: "10m"},
 		RetentionInfo: RetentionInfo{MaxAge: "30d"},
 	})
 	if err != nil {
