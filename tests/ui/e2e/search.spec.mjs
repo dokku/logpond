@@ -22,6 +22,20 @@ test("the count indicator updates while typing", async ({ page }) => {
   await input.press("Escape");
 });
 
+test("the count indicator updates after a paste", async ({ page }) => {
+  await page.goto("/");
+  const count = page.locator("#count-indicator");
+  await expect(count).toContainText(/≈ [\d,]+\+? events/);
+  await expect(count).not.toContainText(/≈ 0 events/);
+  const input = page.locator("input[name='q']");
+  await input.focus();
+  // insertText changes the value with no key events, like a paste from
+  // the context menu, a drop or IME input.
+  await waitForSwap(page, "#count-indicator", () => page.keyboard.insertText("service:no-such-service-pw"));
+  await expect(count).toContainText(/≈ 0 events/);
+  await input.press("Escape");
+});
+
 test("load more appends rows", async ({ page }) => {
   await search(page, "");
   const rows = page.locator("#results .result-row");
