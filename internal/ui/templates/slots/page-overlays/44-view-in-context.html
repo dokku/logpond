@@ -1,0 +1,14 @@
+{{define "slots/page-overlays/44-view-in-context.html" -}}
+{{if eq .View "search"}}
+<aside id="vic-drawer" class="vic-drawer" role="dialog" aria-labelledby="vic-title" tabindex="-1"
+  x-data="viewContext()" x-show="open" x-cloak
+  x-on:keydown.escape.stop="close()">
+  <header class="vic-head">
+    <h2 id="vic-title" class="vic-title" x-text="title">Context</h2>
+    <button type="button" class="btn vic-swap-btn" x-on:click="openInResults()" :disabled="loading">Open in results</button>
+    <button type="button" class="icon-btn" aria-label="Close context" x-on:click="close()">{{icon "x"}}</button>
+  </header>
+  <div id="vic-body" class="vic-body"></div>
+</aside>
+{{end}}
+{{- end}}
