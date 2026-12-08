@@ -21,13 +21,19 @@ retention:
   evaluation_interval: 5m
 ```
 
-- **`max_age`** deletes segments older than the given duration. Common units: `s`, `m`, `h`, `d`. So `30d` keeps a rolling 30 days of logs.
+- **`max_age`** deletes sealed and archived segments older than the given duration. Common units: `s`, `m`, `h`, `d`. So `30d` keeps a rolling 30 days of logs. Rehydrated and imported segments are exempt (see [Rehydrated segments](#rehydrated-segments)).
 - **`max_size`** deletes the oldest segments until total local sealed-plus-rehydrated size is under the cap. Supports `KB`, `MB`, `GB`. So `20GB` keeps a rolling 20 GB of logs.
 - If both are set, whichever is hit first triggers. Most operators set `max_age` for predictability and `max_size` as a safety net on smaller disks.
 - **`archive_before_delete`** is `true` by default. When an archive backend is configured (`archive.backend: s3` or `archive.backend: script`), each segment is archived first and only deleted after the archive succeeds. With `archive.backend: none`, the flag has no effect - there is nowhere to archive to, so retention just deletes.
 - **`evaluation_interval`** controls how often retention runs. Default `5m`. Lower for fast feedback when testing; you do not normally need to touch this.
 
-Both `max_age` and `max_size` count **sealed plus rehydrated local segments**. The active segment (the one currently being written) and segments that have been archived-only (with no local Parquet remaining) are not counted - active is volatile and capped by the segment window, archived-only is already off-disk.
+`max_size` counts **sealed plus rehydrated local segments**. The active segment (the one currently being written) and segments that have been archived-only (with no local Parquet remaining) are not counted - active is volatile and capped by the segment window, archived-only is already off-disk.
+
+## Rehydrated segments
+
+Rehydrated and imported segments are not subject to `max_age`. You usually rehydrate data precisely because it is older than `max_age`, so applying the age rule would delete it again on the next evaluation. Instead, a rehydrated segment stays on local disk until its rehydrate TTL ends (`rehydration.ttl_days`, default 7 days), or forever if it is persistent. See [Rehydration and import](rehydration-and-import.md).
+
+Rehydrated segments still count toward `max_size`, and `max_size` can still delete them. When the total is over the cap, retention deletes the oldest local segments first by time range, so rehydrated data from far back is usually the first to go. A rehydrated segment deleted this way returns to `archived` (the archive copy is untouched and you can rehydrate it again), or to `lost` if it was imported and has no archive copy.
 
 ## A worked example
 

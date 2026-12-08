@@ -1487,3 +1487,25 @@ the results summary line with NDJSON and CSV and the cap noted.
   that put 200,000 ~1KB rows in one active segment (more than its 128MB
   DuckDB limit) hit DuckDB out-of-memory errors; normal 100-row queries
   on it worked, so the test seals its data, like a real hour would be.
+
+### #69 rehydrated segments and max_age
+
+PRD §7.8 counts rehydrated segments toward `max_size` but does not say
+they are subject to `max_age`. The evaluator applied `max_age` to every
+local segment, so a segment rehydrated from further back than `max_age`
+went back to `archived` on the next cycle, regardless of its TTL.
+
+- **Rehydrated segments skip the age check.** They leave through the
+  TTL evictor (`api.Evictor`, §7.10), or stay forever when persistent.
+  They still count toward `max_size` and are still evicted under size
+  pressure, oldest `time_end` first like any other local segment, so a
+  persistent segment is not exempt from `max_size` either.
+- **A size eviction of a sideload goes to `lost`.** `decide()` sent
+  every rehydrated segment to `archived`, which is wrong for an import
+  with no `s3_url` or `archive_ref`. It now matches
+  `evictRehydratedSegment`: `archived` when an archive copy exists,
+  `lost` otherwise. The Phase 7 "State transitions on deletion" note
+  predates sideload.
+- **The manifest goes with the Parquet.** Retention's delete removes
+  the rehydrated segment's manifest file as well, as the TTL evictor
+  does, so a size eviction does not leave it behind in `rehydrated/`.
