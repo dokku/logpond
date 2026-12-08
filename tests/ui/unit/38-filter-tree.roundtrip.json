@@ -1,0 +1,772 @@
+[
+  {
+    "q": "service:api",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "service",
+          "op": "eq",
+          "value": "api"
+        }
+      ]
+    },
+    "search": null,
+    "text": "service:api"
+  },
+  {
+    "q": "service:api level:error",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "service",
+          "op": "eq",
+          "value": "api"
+        },
+        {
+          "field": "level",
+          "op": "eq",
+          "value": "error"
+        }
+      ]
+    },
+    "search": null,
+    "text": "service:api level:error"
+  },
+  {
+    "q": "level:(error OR warn)",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "level",
+          "op": "in",
+          "value": [
+            "error",
+            "warn"
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "level:(error OR warn)"
+  },
+  {
+    "q": "level:(error, \"warn\", 42)",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "level",
+          "op": "in",
+          "value": [
+            "error",
+            "warn",
+            42
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "level:(error OR warn OR 42)"
+  },
+  {
+    "q": "level:(\"a b\", c)",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "level",
+          "op": "in",
+          "value": [
+            "a b",
+            "c"
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "level:(\"a b\" OR c)"
+  },
+  {
+    "q": "service:api -level:debug",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "service",
+          "op": "eq",
+          "value": "api"
+        },
+        {
+          "op": "and",
+          "not": true,
+          "children": [
+            {
+              "field": "level",
+              "op": "eq",
+              "value": "debug"
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "service:api -level:debug"
+  },
+  {
+    "q": "NOT level:debug",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "op": "and",
+          "not": true,
+          "children": [
+            {
+              "field": "level",
+              "op": "eq",
+              "value": "debug"
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "-level:debug"
+  },
+  {
+    "q": "@user.id:42",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.user.id",
+          "op": "eq",
+          "value": 42
+        }
+      ]
+    },
+    "search": null,
+    "text": "@user.id:42"
+  },
+  {
+    "q": "@user.id:\"42\"",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.user.id",
+          "op": "eq",
+          "value": "42"
+        }
+      ]
+    },
+    "search": null,
+    "text": "@user.id:\"42\""
+  },
+  {
+    "q": "@http.status_code:>=500",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.http.status_code",
+          "op": "gte",
+          "value": 500
+        }
+      ]
+    },
+    "search": null,
+    "text": "@http.status_code:>=500"
+  },
+  {
+    "q": "@ratio:>0.5 @count:<10 @x:<=3 @n:-5",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.ratio",
+          "op": "gt",
+          "value": 0.5
+        },
+        {
+          "field": "attributes.count",
+          "op": "lt",
+          "value": 10
+        },
+        {
+          "field": "attributes.x",
+          "op": "lte",
+          "value": 3
+        },
+        {
+          "field": "attributes.n",
+          "op": "eq",
+          "value": -5
+        }
+      ]
+    },
+    "search": null,
+    "text": "@ratio:>0.5 @count:<10 @x:<=3 @n:-5"
+  },
+  {
+    "q": "@duration_ms:[1000 TO 5000]",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "op": "and",
+          "children": [
+            {
+              "field": "attributes.duration_ms",
+              "op": "gte",
+              "value": 1000
+            },
+            {
+              "field": "attributes.duration_ms",
+              "op": "lte",
+              "value": 5000
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "@duration_ms:[1000 TO 5000]"
+  },
+  {
+    "q": "@duration_ms:{1000 TO 5000}",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "op": "and",
+          "children": [
+            {
+              "field": "attributes.duration_ms",
+              "op": "gt",
+              "value": 1000
+            },
+            {
+              "field": "attributes.duration_ms",
+              "op": "lt",
+              "value": 5000
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "@duration_ms:{1000 TO 5000}"
+  },
+  {
+    "q": "@duration_ms:[1000 TO *]",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.duration_ms",
+          "op": "gte",
+          "value": 1000
+        }
+      ]
+    },
+    "search": null,
+    "text": "@duration_ms:>=1000"
+  },
+  {
+    "q": "@duration_ms:[1000 TO 5000] OR level:error",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "op": "or",
+          "children": [
+            {
+              "op": "and",
+              "children": [
+                {
+                  "field": "attributes.duration_ms",
+                  "op": "gte",
+                  "value": 1000
+                },
+                {
+                  "field": "attributes.duration_ms",
+                  "op": "lte",
+                  "value": 5000
+                }
+              ]
+            },
+            {
+              "field": "level",
+              "op": "eq",
+              "value": "error"
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "@duration_ms:[1000 TO 5000] OR level:error"
+  },
+  {
+    "q": "@user.id:*",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.user.id",
+          "op": "exists"
+        }
+      ]
+    },
+    "search": null,
+    "text": "@user.id:*"
+  },
+  {
+    "q": "@user.id",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.user.id",
+          "op": "exists"
+        }
+      ]
+    },
+    "search": null,
+    "text": "@user.id:*"
+  },
+  {
+    "q": "-@user.id:*",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "op": "and",
+          "not": true,
+          "children": [
+            {
+              "field": "attributes.user.id",
+              "op": "exists"
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "-@user.id:*"
+  },
+  {
+    "q": "service:api-*",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "service",
+          "op": "starts_with",
+          "value": "api-"
+        }
+      ]
+    },
+    "search": null,
+    "text": "service:api-*"
+  },
+  {
+    "q": "host:*web*",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "host",
+          "op": "contains",
+          "value": "web"
+        }
+      ]
+    },
+    "search": null,
+    "text": "host:*web*"
+  },
+  {
+    "q": "service:api AND (level:error OR (level:warn AND @duration_ms:>1000))",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "service",
+          "op": "eq",
+          "value": "api"
+        },
+        {
+          "op": "or",
+          "children": [
+            {
+              "field": "level",
+              "op": "eq",
+              "value": "error"
+            },
+            {
+              "op": "and",
+              "children": [
+                {
+                  "field": "level",
+                  "op": "eq",
+                  "value": "warn"
+                },
+                {
+                  "field": "attributes.duration_ms",
+                  "op": "gt",
+                  "value": 1000
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "service:api (level:error OR (level:warn @duration_ms:>1000))"
+  },
+  {
+    "q": "service:api (level:error OR @duration_ms:>1000) -host:debug-*",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "service",
+          "op": "eq",
+          "value": "api"
+        },
+        {
+          "op": "or",
+          "children": [
+            {
+              "field": "level",
+              "op": "eq",
+              "value": "error"
+            },
+            {
+              "field": "attributes.duration_ms",
+              "op": "gt",
+              "value": 1000
+            }
+          ]
+        },
+        {
+          "op": "and",
+          "not": true,
+          "children": [
+            {
+              "field": "host",
+              "op": "starts_with",
+              "value": "debug-"
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "service:api (level:error OR @duration_ms:>1000) -host:debug-*"
+  },
+  {
+    "q": "\"connection refused\"",
+    "filter": null,
+    "search": "connection refused",
+    "text": "\"connection refused\""
+  },
+  {
+    "q": "timeout",
+    "filter": null,
+    "search": "timeout",
+    "text": "timeout"
+  },
+  {
+    "q": "service:api \"connection refused\"",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "service",
+          "op": "eq",
+          "value": "api"
+        }
+      ]
+    },
+    "search": "connection refused",
+    "text": "service:api \"connection refused\""
+  },
+  {
+    "q": "timeout level:error",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "level",
+          "op": "eq",
+          "value": "error"
+        }
+      ]
+    },
+    "search": "timeout",
+    "text": "level:error timeout"
+  },
+  {
+    "q": "@msg:\"connection refused\"",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.msg",
+          "op": "eq",
+          "value": "connection refused"
+        }
+      ]
+    },
+    "search": null,
+    "text": "@msg:\"connection refused\""
+  },
+  {
+    "q": "@path:\"C:\\\\tmp \\\"x\\\"\"",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.path",
+          "op": "eq",
+          "value": "C:\\tmp \"x\""
+        }
+      ]
+    },
+    "search": null,
+    "text": "@path:\"C:\\\\tmp \\\"x\\\"\""
+  },
+  {
+    "q": "@kw:\"OR\"",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.kw",
+          "op": "eq",
+          "value": "OR"
+        }
+      ]
+    },
+    "search": null,
+    "text": "@kw:\"OR\""
+  },
+  {
+    "q": "@http.endpoint:\"/api/orders/:id\"",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.http.endpoint",
+          "op": "eq",
+          "value": "/api/orders/:id"
+        }
+      ]
+    },
+    "search": null,
+    "text": "@http.endpoint:\"/api/orders/:id\""
+  },
+  {
+    "q": "@a.b.c:\"x y\"",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.a.b.c",
+          "op": "eq",
+          "value": "x y"
+        }
+      ]
+    },
+    "search": null,
+    "text": "@a.b.c:\"x y\""
+  },
+  {
+    "q": "-(level:error OR level:warn)",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "op": "and",
+          "not": true,
+          "children": [
+            {
+              "op": "or",
+              "children": [
+                {
+                  "field": "level",
+                  "op": "eq",
+                  "value": "error"
+                },
+                {
+                  "field": "level",
+                  "op": "eq",
+                  "value": "warn"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "-(level:error OR level:warn)"
+  },
+  {
+    "q": "NOT (NOT service:api)",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "op": "and",
+          "not": true,
+          "children": [
+            {
+              "op": "and",
+              "not": true,
+              "children": [
+                {
+                  "field": "service",
+                  "op": "eq",
+                  "value": "api"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "NOT (-service:api)"
+  },
+  {
+    "q": "(level:error OR \"time out\")",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "op": "or",
+          "children": [
+            {
+              "field": "level",
+              "op": "eq",
+              "value": "error"
+            },
+            {
+              "field": "message",
+              "op": "contains",
+              "value": "time out"
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "level:error OR \"time out\""
+  },
+  {
+    "q": "(level:error OR timeout)",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "op": "or",
+          "children": [
+            {
+              "field": "level",
+              "op": "eq",
+              "value": "error"
+            },
+            {
+              "field": "message",
+              "op": "contains",
+              "value": "timeout"
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "level:error OR \"timeout\""
+  },
+  {
+    "q": "level:error OR service:api",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "op": "or",
+          "children": [
+            {
+              "field": "level",
+              "op": "eq",
+              "value": "error"
+            },
+            {
+              "field": "service",
+              "op": "eq",
+              "value": "api"
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "level:error OR service:api"
+  },
+  {
+    "q": "service:api (host:a host:b)",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "service",
+          "op": "eq",
+          "value": "api"
+        },
+        {
+          "op": "and",
+          "children": [
+            {
+              "field": "host",
+              "op": "eq",
+              "value": "a"
+            },
+            {
+              "field": "host",
+              "op": "eq",
+              "value": "b"
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "service:api (host:a host:b)"
+  },
+  {
+    "q": "level:(info OR \"nan\" OR \"Inf\")",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "level",
+          "op": "in",
+          "value": [
+            "info",
+            "nan",
+            "Inf"
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "level:(info OR \"nan\" OR \"Inf\")"
+  }
+]

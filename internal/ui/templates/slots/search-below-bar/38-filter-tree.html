@@ -1,0 +1,63 @@
+{{define "slots/search-below-bar/38-filter-tree.html" -}}
+{{- /* #38: the "Advanced" toggle and the filter-tree editor. filterTree
+       lives in static/js/38-filter-tree.js and renders the tree into
+       .ft38-tree. The popover's inputs have no name, so the search form
+       does not send them. */ -}}
+<div class="ft38" x-data="filterTree()">
+  <button type="button" class="btn ft38-toggle" aria-controls="ft38-editor"
+    aria-expanded="false" :aria-expanded="open.toString()" x-on:click="toggle()">
+    Advanced <span class="ft38-chev" aria-hidden="true">{{icon "chevron-down"}}</span>
+  </button>
+  <div id="ft38-editor" class="ft38-editor" role="group" aria-label="Filter tree" x-show="open" x-cloak>
+    <div class="ft38-tree" :class="error && 'ft38-stale'" x-ref="tree" x-on:click="onClick($event)"></div>
+    <p class="ft38-error" role="status" x-show="error" x-text="error"></p>
+    <div class="ft38-pop" role="dialog" x-ref="pop" x-show="pop" x-cloak :class="pop && pop.mode === 'menu' && 'ft38-pop-menu'"
+      :aria-label="pop && pop.mode === 'menu' ? 'Group actions' : 'Edit condition'"
+      :style="'left:' + popX + 'px;top:' + popY + 'px'"
+      x-on:keydown="onPopKey($event)">
+      <div class="ft38-form" x-show="pop && pop.mode === 'leaf'">
+        <div class="ft38-inputs">
+          <input type="text" class="ft38-field" x-ref="field" x-model="fField" list="ft38-fields"
+            aria-label="Field" placeholder="field" autocomplete="off" spellcheck="false">
+          <select x-model="fOp" aria-label="Operator">
+            <option value="eq">=</option>
+            <option value="in">is one of</option>
+            <option value="contains">contains</option>
+            <option value="starts_with">starts with</option>
+            <option value="gt">&gt;</option>
+            <option value="gte">&gt;=</option>
+            <option value="lt">&lt;</option>
+            <option value="lte">&lt;=</option>
+            <option value="exists">exists</option>
+          </select>
+          <input type="text" class="ft38-value" x-model="fValue" x-show="fOp !== 'exists'"
+            :placeholder="fOp === 'in' ? 'a, b, c' : 'value'"
+            aria-label="Value" autocomplete="off" spellcheck="false">
+        </div>
+        <label class="ft38-check"><input type="checkbox" x-model="fNot"> <span>Exclude (NOT)</span></label>
+        <p class="ft38-perr" role="alert" x-show="fError" x-text="fError"></p>
+        <div class="ft38-actions">
+          <button type="button" class="btn" x-show="pop && !pop.add" x-on:click="removeLeaf()">Remove</button>
+          <span class="grow"></span>
+          <button type="button" class="btn" x-on:click="closePop()">Cancel</button>
+          <button type="button" class="btn btn-primary" x-on:click="apply()">Apply</button>
+        </div>
+      </div>
+      <div class="ft38-menu" x-show="pop && pop.mode === 'menu'">
+        <button type="button" x-on:click="menuAdd(false)">Add condition</button>
+        <button type="button" x-on:click="menuAdd(true)">Add group</button>
+        <button type="button" x-show="pop && pop.path.length" x-on:click="menuNegate()"
+          x-text="pop && pop.negated ? 'Remove NOT' : 'Negate group (NOT)'"></button>
+        <button type="button" x-show="pop && pop.path.length" x-on:click="menuRemove()">Remove group</button>
+      </div>
+    </div>
+    <datalist id="ft38-fields">
+      <option value="service"></option>
+      <option value="level"></option>
+      <option value="host"></option>
+      <option value="source"></option>
+      <option value="message"></option>
+    </datalist>
+  </div>
+</div>
+{{- end}}

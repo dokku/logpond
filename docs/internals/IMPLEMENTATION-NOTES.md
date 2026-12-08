@@ -1267,6 +1267,49 @@ routes.
 
 ### #38 filter-tree editor
 
+The editor is design C from the comp, an inline token builder: leaves
+are pills, groups are dashed brackets, and a popover edits a leaf. It
+is one Alpine component (`filterTree`, `js/38-filter-tree.js`) plus a
+`search-below-bar` fragment; the tree DOM is built by plain functions
+from the tree JSON, since Alpine has no recursive templates. HTMX +
+Alpine was enough, so Preact + htm (§11.6) was not used.
+
+- **The tree is rendered client-side, not server-side.** §11.2 says
+  the tree is rendered server-side at first. The editor is closed by
+  default, so it parses the search bar with `POST /api/parse-query`
+  when opened and on each search-bar change (250ms debounce) instead.
+  This keeps one renderer and needs no Go change.
+- **Searches submit `q`, not a hidden filter field.** §11.2 has the
+  editor serialize the tree into a hidden form field. Instead every
+  edit writes the tree back to the search bar as query text and
+  submits the form as usual. The search bar stays the one source of
+  truth for #43 (URL state), #37 (saved queries), #45 and the facets,
+  and `/ui/query` needs no `filter` path. The text is exactly
+  equivalent: the editor only offers operators the syntax can write
+  (no `neq` / `not_in` / `case_sensitive`; NOT wraps a leaf the way
+  the parser does), refuses a leaf it cannot write (for example
+  `contains` with a space), and `TestFilterTreeRoundTrip` plus the
+  Vitest suite check, over a shared fixture
+  (`tests/ui/unit/38-filter-tree.roundtrip.json`), that the text for
+  each parser tree parses back to the same tree.
+- **Shapes the syntax cannot keep.** A group the editor creates with
+  one condition is written as `(a)`, which parses to just `a`; the
+  editor keeps showing the bracket until the search bar changes, so a
+  second condition can be added to it. Switching the top-level group
+  to OR wraps it in an AND root, the shape the parser returns for
+  `a OR b`.
+- **Parse errors** keep the last good tree, dimmed, with the error and
+  column under it. Typing back the text the tree came from clears it.
+- **Payload.** Gzipped (`gzip -9`, concatenated), `app.js` grows from
+  11,475 to 16,911 bytes and `app.css` from 5,319 to 5,937 bytes.
+  About 1.2KB of the JS growth is comments, which #64's minification
+  removes.
+- **Payload budget raised.** With #64's minification and #46 below it,
+  `TestStaticPayload` measured 57,862 bytes gzipped, over the 54 KiB
+  `payloadBudget`. The user decided on 2026-12-08 to raise the budget
+  to 60 KiB (61,440 bytes), the PRD §3.1 target, instead of trimming
+  the editor.
+
 ### #39 rehydrate banner
 
 The banner from the §14.2 sketch sits in the `results-above-list` slot
