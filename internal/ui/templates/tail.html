@@ -18,12 +18,11 @@
             x-on:keydown="onKeydown($event)"
             x-on:focus="focused = true"
             hx-post="/ui/search-suggest"
-            hx-trigger="keyup changed delay:50ms, focus"
+            hx-trigger="input changed delay:50ms, focus"
             hx-target="#tail-suggestions"
             hx-swap="innerHTML"
             hx-include="closest .search-bar"
             aria-label="Search query">
-          <input type="hidden" name="cursor_pos" :value="cursorPos()">
           <button type="button" class="icon-btn" aria-label="Clear" x-on:click="clear()" x-show="q.length > 0">{{icon "x"}}</button>
           <div id="tail-suggestions" class="suggestions" x-show="focused" x-on:click.outside="focused = false"></div>
         </div>

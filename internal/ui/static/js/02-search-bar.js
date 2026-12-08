@@ -7,10 +7,34 @@ document.addEventListener("alpine:init", () => {
     focused: false,
     activeIndex: 0,
     init() {
-      this.q = this.$refs.input ? this.$refs.input.value : "";
+      const input = this.$refs.input;
+      this.q = input ? input.value : "";
+      if (!input) return;
+      input.addEventListener("input", () => this.onInput());
+      input.addEventListener("htmx:configRequest", (e) => this.onConfigRequest(e));
     },
+    // The cursor as a byte offset into the query, which is what the
+    // server slices on. selectionStart counts UTF-16 code units.
     cursorPos() {
-      return this.$refs.input ? this.$refs.input.selectionStart : 0;
+      const input = this.$refs.input;
+      if (!input) return 0;
+      const pos = input.selectionStart ?? input.value.length;
+      return new TextEncoder().encode(input.value.slice(0, pos)).length;
+    },
+    // Typing (or pasting) reopens a dropdown closed by Escape or by a
+    // picked suggestion, and the refreshed list starts at its first item.
+    // Other code (filter tree, facets, quick filters) rewrites the query
+    // and dispatches input too; that must not open the list.
+    onInput() {
+      const input = this.$refs.input;
+      if (!input || input.ownerDocument.activeElement !== input) return;
+      this.focused = true;
+      this.activeIndex = 0;
+    },
+    // Reads the cursor when htmx builds the suggest request, so the server
+    // completes the token under the cursor rather than a stale position.
+    onConfigRequest(e) {
+      e.detail.parameters.cursor_pos = String(this.cursorPos());
     },
     clear() {
       this.q = "";
