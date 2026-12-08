@@ -53,6 +53,11 @@ curl -X POST http://localhost:8080/ingest/default \
 
 Open <http://localhost:8080/> to search, browse facets, and live-tail.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/search-dark.webp">
+  <img alt="The Logpond search view: a service:api query over the last 24 hours, with facet counts for service, level, host, endpoint and status code in the sidebar and matching events in the result list" src="docs/images/search-light.webp">
+</picture>
+
 ## Documentation
 
 Full documentation lives in [`docs/`](docs/). Start with [Getting Started](docs/getting-started.md).

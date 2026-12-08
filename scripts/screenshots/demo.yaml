@@ -1,0 +1,33 @@
+# Logpond config used by the screenshot harness. `demodata seed` writes
+# history into data_dir before Logpond starts, and `demodata feed` keeps
+# ingesting into the `default` source while the browser captures pages.
+data_dir: /data
+segment_window: 1h
+sealing_interval: 60s
+
+sources:
+  - name: default
+    extract:
+      timestamp: [timestamp]
+      level: [level]
+      message: [message]
+      service: [service]
+      host: [host]
+
+facets:
+  custom:
+    - name: endpoint
+      field: attributes.http.endpoint
+      display_label: Endpoint
+      cardinality_cap: 20
+    - name: status_code
+      field: attributes.http.status_code
+      display_label: Status code
+      cardinality_cap: 20
+      value_type: number
+
+retention:
+  max_age: 7d
+  max_size: 5GB
+  # There is no archive backend in the demo, so say so on the admin page.
+  archive_before_delete: false

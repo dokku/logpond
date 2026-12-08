@@ -2,6 +2,7 @@ docs/internals/IMPLEMENTATION-PLAN.md
 /logpond
 /loadgen
 /querybench
+/demodata
 tmp/
 
 # Vendored frontend dependencies - fetched by scripts/vendor.sh into the
@@ -15,3 +16,7 @@ internal/ui/static/vendor/*
 # frontend assets (see scripts/vendor.sh); nothing is ever installed from
 # npm, so no node_modules should ever appear here.
 internal/ui/node_modules/
+
+# The screenshot harness installs Playwright from npm inside its Docker
+# image; a local `npm ci` there must not be committed.
+scripts/screenshots/node_modules/

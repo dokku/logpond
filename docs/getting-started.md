@@ -79,6 +79,11 @@ The body is NDJSON: one JSON object per line, terminated with `\n`. The endpoint
 
 Open <http://localhost:8080/> in a browser. The search bar lives at the top, the facet sidebar on the left, the result list in the middle. Set the time range to "Last 1 hour" (the default `5m` will exclude an event timestamped exactly one minute ago less precisely than you might want) and your event appears.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/search-dark.webp">
+  <img alt="The Logpond search view with the facet sidebar on the left and the result list in the middle" src="images/search-light.webp">
+</picture>
+
 Try clicking the `info` value under the **Level** facet: the search bar fills in `level:info` and the result list re-runs. Or type free text directly:
 
 ```
@@ -86,6 +91,13 @@ service:api "hello"
 ```
 
 Both predicates and free-text search are detailed in [Search Syntax](search-syntax.md).
+
+Click any row to expand it. The detail shows the full message, the source and host, every attribute that was not mapped to a core field, and the raw JSON line as it was ingested.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/event-detail-dark.webp">
+  <img alt="An expanded error event showing its full message, source, host, nested attributes such as dokku.app and job.name flattened to dotted keys, and a collapsible raw section" src="images/event-detail-light.webp">
+</picture>
 
 ## What to read next
 

@@ -4,6 +4,13 @@ Without retention, Logpond keeps every event you ingest forever, and your disk e
 
 You set retention by **age**, by **total local size**, or both. At least one is required for retention to do anything.
 
+The admin view shows the active policy, lets you dry-run or run retention on demand, and lists every segment with its state, time range, row count and size:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/admin-dark.webp">
+  <img alt="The Logpond admin view showing a retention policy of max age 7d and max size 5GB above the segment list" src="images/admin-light.webp">
+</picture>
+
 ## The two policy axes
 
 ```yaml

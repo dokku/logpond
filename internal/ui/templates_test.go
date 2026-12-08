@@ -67,10 +67,72 @@ func TestSearchPage_RendersTopBarAndForm(t *testing.T) {
 		`id="results"`,
 		`Last 1 hour`,
 		`<a href="/" class="active">Search</a>`, // active nav highlights search view
-		`s3`, // archive pill mentions the backend kind
+		`s3`,                                    // archive pill mentions the backend kind
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("search.html missing %q", want)
+		}
+	}
+}
+
+// TestPages_LoadAppJSBeforeAlpine guards the script order in the shared
+// head. Alpine starts as soon as its script executes, so app.js (which
+// registers every Alpine.data component from an alpine:init listener)
+// must come first or every x-data="searchView()" / "tailView()" /
+// "themeController()" on the page is undefined.
+func TestPages_LoadAppJSBeforeAlpine(t *testing.T) {
+	t.Parallel()
+	tmpl, err := loadTemplates(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := map[string]any{
+		"search.html": searchPage{},
+		"tail.html":   nil,
+		"admin.html":  adminPage{},
+	}
+	for name, page := range pages {
+		body, err := tmpl.render(name, pageData{Title: "T", View: strings.TrimSuffix(name, ".html"), Page: page})
+		if err != nil {
+			t.Fatalf("render %s: %v", name, err)
+		}
+		html := string(body)
+		app := strings.Index(html, `src="/static/js/app.js"`)
+		alpine := strings.Index(html, `src="/static/vendor/alpine.min.js"`)
+		if app < 0 || alpine < 0 {
+			t.Fatalf("%s: missing app.js (%d) or alpine (%d) script tag", name, app, alpine)
+		}
+		if app > alpine {
+			t.Errorf("%s: app.js loads after alpine.min.js; Alpine components would never register", name)
+		}
+	}
+}
+
+// TestTailPage_FilterBarWiring checks the hooks the live tail view relies
+// on: the filter input feeds tailView via tail-filter-change, handles
+// keyboard navigation (Escape closes the dropdown covering the controls),
+// and the placeholder hides once a tail is running.
+func TestTailPage_FilterBarWiring(t *testing.T) {
+	t.Parallel()
+	tmpl, err := loadTemplates(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := tmpl.render("tail.html", pageData{Title: "Live tail", View: "tail"})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	html := string(body)
+	for _, want := range []string{
+		`x-data="tailView()"`,
+		`ws-connect="/ui/query/stream"`,
+		`x-on:input="$dispatch('tail-filter-change', q)"`,
+		`x-on:keydown="onKeydown($event)"`,
+		`:disabled="!canStart() || running"`,
+		`<p class="placeholder muted" x-show="!running">`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("tail.html missing %q", want)
 		}
 	}
 }
@@ -204,5 +266,68 @@ func TestSuggestionListFragment_RendersItems(t *testing.T) {
 		if !strings.Contains(html, want) {
 			t.Errorf("suggestion_list missing %q", want)
 		}
+	}
+}
+
+// TestEventView_AttributeRowsFlattensNestedObjects covers how an expanded
+// row lists attributes: nested objects become dotted keys matching the
+// `@a.b` search path, arrays render as JSON, large integers stay exact,
+// and rows are sorted.
+func TestEventView_AttributeRowsFlattensNestedObjects(t *testing.T) {
+	t.Parallel()
+	v := toEventView(query.ResultEvent{
+		Timestamp:  time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC),
+		Source:     "default",
+		Attributes: `{"http":{"method":"GET","status_code":500},"dokku":{"app":"shop-web"},"tags":["a","b"],"id":9007199254740993,"ok":true,"none":null,"empty":{}}`,
+	})
+	got := v.AttributeRows()
+	want := []attributeRow{
+		{"dokku.app", "shop-web"},
+		{"empty", "{}"},
+		{"http.method", "GET"},
+		{"http.status_code", "500"},
+		{"id", "9007199254740993"},
+		{"none", "null"},
+		{"ok", "true"},
+		{"tags", `["a","b"]`},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("AttributeRows = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("row %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
+// TestResultRowFragment_RendersFlattenedAttributes makes sure the row
+// detail never falls back to Go's map formatting for nested attributes.
+func TestResultRowFragment_RendersFlattenedAttributes(t *testing.T) {
+	t.Parallel()
+	tmpl, err := loadTemplates(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := toEventView(query.ResultEvent{
+		Timestamp:  time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC),
+		Source:     "default",
+		Attributes: `{"dokku":{"app":"shop-worker","process_type":"worker"}}`,
+	})
+	body, err := tmpl.render("fragments/result_row.html", v)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	html := string(body)
+	for _, want := range []string{
+		"<dt>dokku.app</dt><dd>shop-worker</dd>",
+		"<dt>dokku.process_type</dt><dd>worker</dd>",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("result_row missing %q", want)
+		}
+	}
+	if strings.Contains(html, "map[") {
+		t.Errorf("result_row renders a Go map: %s", html)
 	}
 }

@@ -7,7 +7,10 @@
   <link rel="stylesheet" href="/static/css/app.css">
   <script src="/static/vendor/htmx.min.js" defer></script>
   <script src="/static/vendor/htmx-ws.js" defer></script>
-  <script src="/static/vendor/alpine.min.js" defer></script>
+  {{/* app.js must run before Alpine: Alpine starts as soon as its script
+       executes, so the alpine:init listener that registers every
+       Alpine.data component has to be attached first. */ -}}
   <script src="/static/js/app.js" defer></script>
+  <script src="/static/vendor/alpine.min.js" defer></script>
 </head>
 {{- end}}

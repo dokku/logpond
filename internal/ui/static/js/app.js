@@ -72,7 +72,12 @@ document.addEventListener("alpine:init", () => {
       }
     },
     onKeydown(e) {
-      const list = document.querySelector("#suggestions .suggestion-list");
+      if (e.key === "Escape") {
+        this.focused = false;
+        return;
+      }
+      // Each search bar (search view, live tail) owns its own dropdown.
+      const list = this.$root.querySelector(".suggestions .suggestion-list");
       if (!list) return;
       const items = list.querySelectorAll(".suggestion");
       switch (e.key) {
@@ -92,9 +97,6 @@ document.addEventListener("alpine:init", () => {
             if (sel) this.applySuggestion(sel);
           }
           break;
-        case "Escape":
-          this.focused = false;
-          break;
       }
     },
     applySuggestion(el) {
@@ -112,11 +114,13 @@ document.addEventListener("alpine:init", () => {
       const newPos = (head + text + suffix).length;
       input.setSelectionRange(newPos, newPos);
       this.q = input.value;
+      // Let listeners such as the live tail's filter tracking see the change.
+      input.dispatchEvent(new Event("input", { bubbles: true }));
       this.focused = false;
       input.focus();
     },
     select(text, kind) {
-      const items = document.querySelectorAll("#suggestions .suggestion");
+      const items = this.$root.querySelectorAll(".suggestions .suggestion");
       for (const el of items) {
         if (el.getAttribute("data-text") === text) {
           this.applySuggestion(el);
@@ -131,50 +135,77 @@ document.addEventListener("alpine:init", () => {
     importModal: false,
   }));
 
-  Alpine.data("tailView", () => ({
-    running: false,
-    paused: false,
-    status: "idle",
-    dropped: 0,
-    canStart() {
-      const input = document.querySelector(".search-bar input[name='q']");
-      return input && input.value.trim().length > 0;
-    },
-    start() {
-      const input = document.querySelector(".search-bar input[name='q']");
-      if (!input || !this.canStart()) return;
-      this.running = true;
-      this.status = "connecting";
-      // The WebSocket element is wired via HTMX-ws extension; we kick a
-      // ws-send by dispatching a synthetic message containing the
-      // current query. The WS endpoint expects JSON {q: "..."}.
-      const ws = document.querySelector("#tail-events");
-      if (!ws) return;
-      const payload = JSON.stringify({ q: input.value.trim() });
-      const detail = { message: payload };
-      ws.dispatchEvent(new CustomEvent("htmx:wsBeforeSend", { detail }));
-      // HTMX-ws sends on form submit; build a one-off WebSocket for the
-      // subscription frame separately.
-      if (ws._wsSubmit) ws._wsSubmit(payload);
-      this.status = "live";
-    },
-    stop() {
-      this.running = false;
-      this.status = "idle";
-      const ws = document.querySelector("#tail-events");
-      if (ws && ws._lpClose) ws._lpClose();
-    },
-    togglePause() {
-      this.paused = !this.paused;
-    },
-    clearEvents() {
-      const el = this.$refs.events;
-      if (el) {
-        // Keep the placeholder; remove appended rows.
-        el.querySelectorAll(".tail-row").forEach((n) => n.remove());
-      }
-    },
-  }));
+  Alpine.data("tailView", () => {
+    // The htmx-ws extension owns the WebSocket on #tail-events (ws-connect)
+    // and swaps each incoming oob fragment into the list. We only need its
+    // socket wrapper to send the subscription frame. Kept outside Alpine's
+    // reactive state so it is not wrapped in a Proxy.
+    let socket = null;
+
+    return {
+      running: false,
+      paused: false,
+      status: "idle",
+      dropped: 0,
+      filter: "",
+      connected: false,
+      init() {
+        // The filter input dispatches this on every keystroke; tracking it
+        // here keeps the Start button's :disabled binding reactive.
+        this.$el.addEventListener("tail-filter-change", (e) => {
+          this.filter = e.target && "value" in e.target ? e.target.value : String(e.detail || "");
+        });
+
+        const el = this.$refs.events;
+        el.addEventListener("htmx:wsOpen", (e) => {
+          socket = e.detail.socketWrapper;
+          this.connected = true;
+          // htmx-ws reconnects on abnormal closes; a new connection has no
+          // subscription, so re-send it if a tail is running.
+          if (this.running) this.subscribe();
+        });
+        el.addEventListener("htmx:wsClose", () => {
+          this.connected = false;
+          if (this.running) this.status = "error";
+        });
+        // The server has no unsubscribe frame: while stopped, drop frames
+        // instead of swapping them in.
+        el.addEventListener("htmx:wsBeforeMessage", (e) => {
+          if (!this.running) e.preventDefault();
+        });
+      },
+      canStart() {
+        return this.filter.trim().length > 0;
+      },
+      subscribe() {
+        if (!socket) return;
+        // The WS endpoint expects a JSON subscription frame: {"q": "..."}.
+        // send() queues the frame until the socket is open.
+        socket.send(JSON.stringify({ q: this.filter.trim() }));
+        this.status = this.connected ? "live" : "connecting";
+      },
+      start() {
+        if (!this.canStart()) return;
+        this.running = true;
+        this.status = "connecting";
+        this.subscribe();
+      },
+      stop() {
+        this.running = false;
+        this.status = "idle";
+      },
+      togglePause() {
+        this.paused = !this.paused;
+      },
+      clearEvents() {
+        const el = this.$refs.events;
+        if (el) {
+          // Keep the placeholder; remove appended rows.
+          el.querySelectorAll(".tail-row").forEach((n) => n.remove());
+        }
+      },
+    };
+  });
 });
 
 function composeFacetToken(field, value) {

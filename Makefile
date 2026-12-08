@@ -20,7 +20,18 @@ COMPOSE_EXEC_DOKKU := $(COMPOSE_COMPOSE_MODE) exec -T dokku
 .PHONY: setup build-image push-image build-stack wait-stack install-logpond \
 	unit-tests test clean logs \
 	setup-native bring-up-services install-logpond-native unit-tests-native test-native clean-native \
-	go-build go-test vendor
+	go-build go-test vendor screenshots
+
+# --- Documentation screenshots (see docs/internals/screenshots.md) ---
+
+SCREENSHOTS_COMPOSE := HOST_UID=$$(id -u) HOST_GID=$$(id -g) docker compose -f scripts/screenshots/docker-compose.yml
+
+screenshots:
+	mkdir -p docs/images
+	$(SCREENSHOTS_COMPOSE) up --build --abort-on-container-exit --exit-code-from capture; \
+	status=$$?; \
+	$(SCREENSHOTS_COMPOSE) down -v --remove-orphans; \
+	exit $$status
 
 # --- Local Go workflow ---
 

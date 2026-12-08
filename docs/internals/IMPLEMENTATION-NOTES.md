@@ -1063,3 +1063,62 @@ renders the configured networks as `external: true` attachments; when
 set, the Vector container leaves the default bridge entirely and joins
 only the configured user-defined networks. This makes the helper script
 unnecessary and is the documented path in `docs/dokku-deployment.md`.
+
+## Post-Phase 16: documentation screenshots
+
+### Browser tooling exists for screenshots only
+
+Issue #32 adds generated UI screenshots to the README and user docs
+(`docs/images/`, regenerated with `make screenshots`; see
+`docs/internals/screenshots.md`). This brings Playwright into the repo
+for the first time, but only inside the screenshot harness's own Docker
+image (`scripts/screenshots/Dockerfile.capture`). The browser end-to-end
+tests deferred from Phase 12 are still deferred: the regular `ci`
+workflow is unchanged and pulls no browser, and the harness runs in CI
+only through the manual `screenshots` workflow.
+
+- **History without late rows.** Backdated events posted to
+  `/ingest/<source>` land in the current segment tagged `logpond_late`
+  (PRD §7.2), which would show up in every expanded row. `cmd/demodata
+  seed` instead writes history offline through `segments.Manager` with
+  an injected clock pinned inside each past window, then `SealOnce`s it,
+  so the seeded data dir holds real sealed Parquet plus catalog rows and
+  the current window is left for `Recover`.
+- **Single version pin.** The capture image starts from a Node base
+  image and installs Chromium via `npx playwright install`, rather than
+  using the official Playwright image, so the lockfile's Playwright
+  version is the only browser pin and Dependabot cannot bump the npm
+  package and the image tag out of step.
+
+### UI bugs found while capturing
+
+Driving the UI with a real browser for the first time surfaced three
+bugs that the template-render tests could not see. They are fixed
+alongside the screenshots because the live tail and event detail shots
+depend on them.
+
+- **Alpine components never registered.** `fragments/head.html` loaded
+  `alpine.min.js` before `app.js`. Alpine starts as soon as its script
+  runs, so the `alpine:init` listener in `app.js` was attached too late
+  and every `x-data="searchView()"` / `tailView()` / `themeController()`
+  was undefined: the theme toggle, facet click-to-filter, search-bar
+  keyboard handling and all live tail controls were inert. `app.js` now
+  loads first, and `TestPages_LoadAppJSBeforeAlpine` pins the order.
+- **Live tail never subscribed.** `tailView.start()` called `_wsSubmit`
+  / `_lpClose` helpers that nothing defined, so no `{"q": ...}` frame was
+  ever sent. It now takes the socket wrapper from htmx-ws's
+  `htmx:wsOpen` event, sends the subscription through it (re-sending on
+  reconnect), and stops by cancelling `htmx:wsBeforeMessage` since the
+  protocol has no unsubscribe frame. The Start button's enabled state
+  now tracks the filter reactively, the tail filter input gets the
+  search bar's keyboard handling (Escape closes the suggestion dropdown,
+  which otherwise covers the controls row), and the search bar looks up
+  its own dropdown instead of the Search view's `#suggestions`.
+- **Nested attributes rendered as Go maps.** The expanded row ranged
+  over `Attributes` directly, so `{"dokku":{"app":"x"}}` showed as
+  `map[app:x]`. `eventView.AttributeRows` flattens nested objects to
+  dotted keys matching the `@a.b` search path, renders arrays as JSON,
+  and decodes with `UseNumber` so large integer IDs stay exact.
+
+There is still no JavaScript unit-test framework; the screenshot
+harness is the only thing that exercises `app.js` in a browser.
