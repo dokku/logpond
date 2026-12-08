@@ -25,6 +25,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/dokku/logpond/internal/api"
+	"github.com/dokku/logpond/internal/alerts"
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
@@ -219,6 +220,11 @@ func run() error {
 		return fmt.Errorf("configuring jobs manager: %w", err)
 	}
 
+	alertEval, err := buildAlerts(cfg, cat, executor, maxTimeRange, m, logger)
+	if err != nil {
+		return fmt.Errorf("configuring alerts: %w", err)
+	}
+
 	rehydrationTTL := time.Duration(cfg.Rehydration.TTLDays) * 24 * time.Hour
 	if rehydrationTTL <= 0 {
 		rehydrationTTL = 7 * 24 * time.Hour
@@ -263,6 +269,7 @@ func run() error {
 		StartTime:       startTime,
 		Version:         version,
 		IngestTokens:    initialTokens,
+		Alerts:          alertEval,
 	})
 	reloader.tokenSink = srv.SetIngestTokens
 
@@ -357,6 +364,12 @@ func run() error {
 		evictor.Run(ctx, 5*time.Minute)
 	}()
 
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		alertEval.RunLoop(ctx)
+	}()
+
 	refresher := metrics.Refresher{M: m, Catalog: cat, Facets: facetRegistry}
 	wg.Add(1)
 	go func() {
@@ -439,6 +452,45 @@ func newLogger(level string) *slog.Logger {
 	}
 	h := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lvl})
 	return slog.New(h)
+}
+
+// buildAlerts builds the saved-query alert evaluator from the alerts
+// block (PRD §7.13). Config.Validate has already checked the values.
+func buildAlerts(cfg *config.Config, cat *catalog.Catalog, executor *query.Executor, maxTimeRange time.Duration, m *metrics.Metrics, logger *slog.Logger) (*alerts.Evaluator, error) {
+	parse := func(name, s string) (time.Duration, error) {
+		if s == "" {
+			return 0, nil
+		}
+		d, err := config.ParseDuration(s)
+		if err != nil {
+			return 0, fmt.Errorf("parsing alerts.%s: %w", name, err)
+		}
+		return d, nil
+	}
+	interval, err := parse("check_interval", cfg.Alerts.CheckInterval)
+	if err != nil {
+		return nil, err
+	}
+	webhookTimeout, err := parse("webhook_timeout", cfg.Alerts.WebhookTimeout)
+	if err != nil {
+		return nil, err
+	}
+	scriptTimeout, err := parse("script_timeout", cfg.Alerts.ScriptTimeout)
+	if err != nil {
+		return nil, err
+	}
+	return alerts.New(alerts.Options{
+		Catalog:        cat,
+		Counter:        executor,
+		Logger:         logger,
+		Interval:       interval,
+		MaxConcurrent:  cfg.Alerts.MaxConcurrentChecks,
+		MaxTimeRange:   maxTimeRange,
+		WebhookTimeout: webhookTimeout,
+		ScriptTimeout:  scriptTimeout,
+		BaseURL:        cfg.Alerts.BaseURL,
+		Registerer:     m.Registry,
+	}), nil
 }
 
 // buildRetention parses the retention block in cfg and returns a

@@ -146,17 +146,26 @@ document.addEventListener("alpine:init", () => {
         this.error = "Set the custom From and To times first.";
         return;
       }
+      const body = {
+        name,
+        freeze_times: this.freeze,
+        query: { time_range: timeRange, q: input ? input.value.trim() : "" },
+      };
+      // Sections in the save-query-dialog slot add fields to the request
+      // (#80 adds "alert") or stop it by setting detail.error.
+      const before = new CustomEvent("saved-query-before-save", { detail: { body, error: "" } });
+      if (this.$root) this.$root.dispatchEvent(before);
+      if (before.detail.error) {
+        this.error = before.detail.error;
+        return;
+      }
       this.saving = true;
       this.error = "";
       try {
         const res = await fetch("/api/saved-queries", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name,
-            freeze_times: this.freeze,
-            query: { time_range: timeRange, q: input ? input.value.trim() : "" },
-          }),
+          body: JSON.stringify(body),
         });
         if (res.status === 201) {
           document.dispatchEvent(new CustomEvent("saved-queries-changed"));

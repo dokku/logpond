@@ -1,0 +1,20 @@
+{{define "slots/save-query-dialog/80-alerts.html" -}}
+{{- /* #80: the optional "Alert on this query" section of the save
+       dialog (design A). savedQueryAlert lives in static/js/80-alerts.js;
+       it adds "alert" to the save request through the
+       saved-query-before-save event. */ -}}
+<div class="al-section" x-data="savedQueryAlert()" :class="{ 'al-on': form.enabled }">
+  <label class="sq-check al-toggle">
+    <input type="checkbox" x-model="form.enabled">
+    <span>Alert on this query</span>
+  </label>
+  <div class="al-body" x-show="form.enabled" x-cloak>
+    {{template "fragments/alert_fields.html" .}}
+    <p class="al-hint muted">Checked every <span x-text="intervalText"></span>. Notifies once when triggered and once on recovery.</p>
+    <div class="al-test">
+      <span class="al-test-result" role="status" :class="testOK ? 'al-ok-text' : 'al-bad-text'" x-text="testResult"></span>
+      <button type="button" class="btn" x-on:click="sendTest()" :disabled="testing">Send test</button>
+    </div>
+  </div>
+</div>
+{{- end}}

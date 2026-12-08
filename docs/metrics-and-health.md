@@ -62,6 +62,14 @@ Prometheus exposition. Scrape on a 15-second interval for a typical small deploy
 | `logpond_archive_invocations_total{result}`                  | Counter per outcome (`ok`, `fail`).                          |
 | `logpond_archive_script_invocations_total{mode,exit}`        | Counter per script mode and exit code. Useful for debugging script failures. |
 
+### Alerts
+
+| Metric                                                          | What it tells you                                            |
+| --------------------------------------------------------------- | ------------------------------------------------------------ |
+| `logpond_alert_checks_total{result}`                            | Counter of [alert](alerts.md) checks by result (`ok`, `triggered`, `error`). A steady `error` rate means a saved query or window no longer runs. |
+| `logpond_alert_notifications_total{delivery,event,outcome}`     | Counter of notifications by delivery (`webhook`, `script`), event (`triggered`, `recovered`, `test`) and outcome (`ok`, `failed`). |
+| `logpond_alert_check_duration_seconds`                          | Histogram. Time per check; a cycle takes about this times the number of alerts, divided by `alerts.max_concurrent_checks`. |
+
 ### Live tail and facets
 
 | Metric                       | What it tells you                                                |

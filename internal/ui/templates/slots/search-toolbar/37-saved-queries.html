@@ -24,6 +24,7 @@
       <input type="checkbox" x-model="freeze" :disabled="timePreset === 'custom'">
       <span>Freeze times (store the absolute range)</span>
     </label>
+    {{template "slot/save-query-dialog" .}}
     <div class="sq-actions">
       <button type="button" class="btn" x-on:click="close()">Cancel</button>
       <button type="button" class="btn btn-primary" x-on:click="save()"

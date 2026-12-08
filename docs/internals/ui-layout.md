@@ -83,6 +83,10 @@ A slot is a named place in a host template that renders every fragment in `inter
 | `row-attr-actions` | `fragments/result_row.html` | inside each `<dd>` of an expanded row's attribute list, after the value: `source`, `host` and every attribute | `attrSlotData` (`.Event`, `.Field`, `.Key`, `.Value`) |
 | `page-overlays` | `search.html`, `tail.html`, `admin.html` | after `</main>`, before `</body>` | `pageData` (check `.View` to target one page) |
 | `search-more-menu` | `slots/search-toolbar/43-search-share.html` | inside the "More" menu next to Search, after its own items | `pageData` |
+| `save-query-dialog` | `slots/search-toolbar/37-saved-queries.html` | inside the Save query popover, after Freeze times, before Cancel and Save | `pageData` |
+| `admin-sections` | `admin.html` | at the end of the admin page, after the Segments section | `pageData` |
+
+A `save-query-dialog` fragment sits inside `savedQuerySave`'s scope, so it can read `open` and `name`. Just before posting, `savedQuerySave` dispatches a `saved-query-before-save` event on its root (`.sq-anchor`) with `detail.body`, the request body, and `detail.error`; a listener adds fields to the body, or sets `detail.error` to show that message and stop the save. Give its inputs no `name`, so the search form does not send them.
 
 For `search-more-menu`, give each item `role="menuitem"` and `tabindex="-1"` (class `more-menu-item` matches the built-in items). It then joins the menu's arrow-key navigation, and the menu closes after a click on it.
 

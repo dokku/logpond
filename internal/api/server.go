@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dokku/logpond/internal/alerts"
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/facets"
@@ -62,6 +63,7 @@ type Server struct {
 	startTime       time.Time
 	version         string
 	auth            *authChecker
+	alerts          *alerts.Evaluator
 }
 
 // Metrics is the subset of the central metrics struct that the API
@@ -103,6 +105,9 @@ type Options struct {
 	// the per-source bearer-token check on /ingest. An empty map (or a
 	// nil value) means every source accepts unauthenticated POSTs (PRD §7.1.5).
 	IngestTokens map[string][]string
+	// Alerts sends saved-query alert test notifications (§13.29). Nil
+	// leaves the alert endpoints storing rules but unable to send.
+	Alerts *alerts.Evaluator
 }
 
 // New builds a Server with all currently-implemented routes registered.
@@ -151,6 +156,7 @@ func New(opts Options) *Server {
 		startTime:       start,
 		version:         version,
 		auth:            newAuthChecker(tokenMap(opts.IngestTokens), opts.Logger, authCounter),
+		alerts:          opts.Alerts,
 	}
 
 	r.Get("/healthz", s.handleHealthz)

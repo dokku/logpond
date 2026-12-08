@@ -104,6 +104,11 @@ The **Reloadable** column says whether changing the value at runtime via `POST /
 | `sources`                               | `LOGPOND_SOURCES_JSON`                     | one `default` source | Yes        |
 | `sources[].ingest_tokens`               | (see `LOGPOND_INGEST_TOKEN__*` below)      | (none)               | Yes        |
 | (n/a)                                   | `LOGPOND_INGEST_TOKEN__<source>`           | (none)               | No         |
+| `alerts.check_interval`                 | `LOGPOND_ALERTS_CHECK_INTERVAL`            | `1m`                 | No         |
+| `alerts.max_concurrent_checks`          | `LOGPOND_ALERTS_MAX_CONCURRENT_CHECKS`     | `2`                  | No         |
+| `alerts.webhook_timeout`                | `LOGPOND_ALERTS_WEBHOOK_TIMEOUT`           | `10s`                | No         |
+| `alerts.script_timeout`                 | `LOGPOND_ALERTS_SCRIPT_TIMEOUT`            | `30s`                | No         |
+| `alerts.base_url`                       | `LOGPOND_ALERTS_BASE_URL`                  | (unset)              | No         |
 | `theme.default`                         | `LOGPOND_THEME_DEFAULT`                    | `auto`               | Yes        |
 
 A few of these need elaboration:
@@ -146,6 +151,27 @@ The type decides how the field compares:
 Wildcards (`@http.status_code:5*`) still match the field's text on every type. Pick `string` for identifiers that only look like numbers, such as large user IDs: a `number` stores a double, which loses precision past 2^53.
 
 Promoted attributes reload. A change applies to segments sealed after the reload; sealed segments keep the columns they were written with, and a segment whose column has a different type than the current config reads the JSON instead. Each promoted field adds a little work to sealing, which extracts it from every event's JSON once.
+
+## Alerts
+
+The `alerts` block sets how [alerts on saved queries](alerts.md) are checked and delivered. The alerts themselves are set in the UI or the API and stored in the catalog.
+
+```yaml
+alerts:
+  check_interval: 1m
+  max_concurrent_checks: 2
+  webhook_timeout: 10s
+  script_timeout: 30s
+  base_url: https://logs.example.com
+```
+
+- **`alerts.check_interval`** is how often every enabled alert is checked, at least `10s`. Each check is one count over the alert's window. A cycle that takes longer than the interval delays the next one instead of overlapping it.
+- **`alerts.max_concurrent_checks`** (1-16) is how many checks run at once. Each check is a count query like the Search page's live count, so keep it low on small hosts; with the default of 2, a cycle of a few hundred alerts on short windows takes a few seconds.
+- **`alerts.webhook_timeout`** bounds each webhook request. A failed request is retried twice (1s and 2s later) for network errors, timeouts, 429 and 5xx.
+- **`alerts.script_timeout`** bounds each alert script run. The script gets `SIGTERM` at the timeout and `SIGKILL` 5s later.
+- **`alerts.base_url`** is the address users open Logpond at. It makes the `link` in notifications a full URL; unset, the link is a path such as `/?q=...`.
+
+These settings need a restart.
 
 ## Reloading config without a restart
 

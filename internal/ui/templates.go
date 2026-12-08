@@ -33,6 +33,8 @@ var slotNames = []string{
 	"row-attr-actions",
 	"page-overlays",
 	"search-more-menu",
+	"save-query-dialog",
+	"admin-sections",
 }
 
 func loadTemplates(fsys fs.FS) (*templates, error) {

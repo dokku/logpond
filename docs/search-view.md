@@ -64,6 +64,8 @@ The **Saved** menu beside the time range lists every saved query by name, with i
 
 Both menus work from the keyboard: Escape closes them and returns focus to their button, and in the **Saved** menu the arrow keys move between entries. Saved queries are stored in the catalog and shared by everyone using this Logpond server. You can also manage them with the [saved-query API](api-reference.md#post-apisaved-queries).
 
+Tick **Alert on this query** in the Save query form to be notified when the query's count goes above or below a threshold. Deleting a saved query also deletes its alert. See [Alerts](alerts.md).
+
 <!-- #38 advanced filter editor -->
 
 ## Advanced filter editor

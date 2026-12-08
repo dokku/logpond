@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"reflect"
 	"regexp"
@@ -42,6 +43,7 @@ type Config struct {
 	Retention    Retention    `yaml:"retention"`
 	Rehydration  Rehydration  `yaml:"rehydration"`
 	Archive      Archive      `yaml:"archive"`
+	Alerts       Alerts       `yaml:"alerts"`
 
 	// PromotedAttributes lists attribute fields sealing also stores as
 	// typed top-level columns (PRD §7.2). A reload applies to segments
@@ -104,6 +106,15 @@ type Retention struct {
 	MaxSize             string `yaml:"max_size" reloadable:"true"`
 	ArchiveBeforeDelete bool   `yaml:"archive_before_delete" reloadable:"true"`
 	EvaluationInterval  string `yaml:"evaluation_interval" reloadable:"true"`
+}
+
+// Alerts configures the saved-query alert checks (PRD §7.13).
+type Alerts struct {
+	CheckInterval       string `yaml:"check_interval" reloadable:"false"`
+	MaxConcurrentChecks int    `yaml:"max_concurrent_checks" reloadable:"false"`
+	WebhookTimeout      string `yaml:"webhook_timeout" reloadable:"false"`
+	ScriptTimeout       string `yaml:"script_timeout" reloadable:"false"`
+	BaseURL             string `yaml:"base_url" reloadable:"false"`
 }
 
 type Rehydration struct {
@@ -175,6 +186,12 @@ func Defaults() *Config {
 			EvaluationInterval:  "5m",
 		},
 		Rehydration: Rehydration{TTLDays: 7},
+		Alerts: Alerts{
+			CheckInterval:       "1m",
+			MaxConcurrentChecks: 2,
+			WebhookTimeout:      "10s",
+			ScriptTimeout:       "30s",
+		},
 		Archive: Archive{
 			Backend: "none",
 			S3:      S3{Prefix: "logpond/", Region: "auto"},
@@ -547,6 +564,7 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	errs = append(errs, c.Alerts.validate()...)
 	errs = append(errs, validatePromoted(c.PromotedAttributes)...)
 
 	switch c.Theme.Default {
@@ -665,4 +683,31 @@ func (c *Config) Redacted() *Config {
 		cp.Sources = srcs
 	}
 	return &cp
+}
+
+// validate checks the alerts block (PRD §7.13).
+func (a Alerts) validate() []string {
+	var errs []string
+	for _, f := range []struct{ name, value string }{
+		{"alerts.check_interval", a.CheckInterval},
+		{"alerts.webhook_timeout", a.WebhookTimeout},
+		{"alerts.script_timeout", a.ScriptTimeout},
+	} {
+		if d, err := ParseDuration(f.value); err != nil || d <= 0 {
+			errs = append(errs, fmt.Sprintf("%s: invalid duration %q", f.name, f.value))
+		}
+	}
+	if d, err := ParseDuration(a.CheckInterval); err == nil && d > 0 && d < 10*time.Second {
+		errs = append(errs, fmt.Sprintf("alerts.check_interval: must be at least 10s; got %s", a.CheckInterval))
+	}
+	if a.MaxConcurrentChecks < 1 || a.MaxConcurrentChecks > 16 {
+		errs = append(errs, fmt.Sprintf("alerts.max_concurrent_checks: must be 1-16; got %d", a.MaxConcurrentChecks))
+	}
+	if a.BaseURL != "" {
+		u, err := url.Parse(a.BaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			errs = append(errs, fmt.Sprintf("alerts.base_url: must be an http or https URL; got %q", a.BaseURL))
+		}
+	}
+	return errs
 }

@@ -562,6 +562,11 @@ func (b *ScriptBackend) buildEnv(mode, invocationID string, extra map[string]str
 	return env
 }
 
+// ScrubInheritedEnv is scrubInheritedEnv for other script runners,
+// such as the alert script hook (PRD §7.13), so every script Logpond
+// starts sees the same environment.
+func ScrubInheritedEnv(env []string) []string { return scrubInheritedEnv(env) }
+
 // scrubInheritedEnv drops env entries whose keys match a Logpond-owned
 // secret namespace before passing the rest to the script subprocess.
 // Returns a fresh slice; the input is not modified.
