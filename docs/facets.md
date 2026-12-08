@@ -81,6 +81,43 @@ If a config-defined facet and a UI-defined facet share a name, **config wins**. 
 
 To resolve, either rename one or remove the loser. UI facets are deleted with `DELETE /api/facets/<name>`; config facets are removed from the YAML or env var and a reload applied.
 
+## Facet sets
+
+A **facet set** is a saved sidebar layout: which facets the sidebar shows, in what order, and which start expanded. Keep one set for incidents (level and service at the top, everything else hidden) and another for HTTP traffic (endpoint and status code first), and switch between them instead of scrolling past facets you don't need right now.
+
+Sets only change how the sidebar is laid out. They don't change which facets exist, and hidden facets are still computed with every search.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/facet-sets-dark.webp">
+  <img alt="The Customize facets panel in place of the facet sidebar, with Level moved above Service, Host and Source unticked, Service set to start collapsed and the set named Incidents" src="images/facet-sets-light.webp">
+</picture>
+
+### Making a set
+
+Click **Customize** at the top of the sidebar. The panel lists every facet, built-in and custom:
+
+- Tick or untick a facet to show or hide it.
+- Reorder by dragging a row by its handle, or with the up and down arrow buttons (they work from the keyboard: Tab to a button and press Enter or Space).
+- The chevron button sets whether a facet starts expanded or collapsed.
+
+Type a name under **Set name** and click **Save set**. The panel closes and the sidebar takes the new layout. **Cancel**, the close button or Escape closes the panel without saving.
+
+### Switching, renaming and deleting
+
+The **Facet set** picker at the top of the panel switches sets. Picking one applies it to the sidebar right away; pick **All facets (default)** to go back to every facet in its usual order. The sidebar header shows the active set's name.
+
+With a set picked, the panel edits it: change the facets or the name and click **Save set** to update it, or click **Save as new** to keep the original and save a copy under the new name. **Delete set** removes it.
+
+### Where sets are stored
+
+Sets are stored in the catalog, like UI-managed facets and saved queries, so every browser sees the same sets and they survive restarts. Names are unique. Scripts can manage them with the [facet set endpoints](api-reference.md#get-apifacet-sets).
+
+Which set is active is remembered per browser, in local storage, so it stays in place across searches, reloads and new tabs. It is not part of the search URL: a shared search link opens with the reader's own facet layout. If someone deletes or edits the active set from another browser, the change is picked up on the next page load.
+
+### When a facet is deleted
+
+If a custom facet in a set is deleted, applying the set skips it and shows the rest. The panel notes which facets are gone, and the next **Save set** drops them from the set. A new custom facet is not added to existing sets; tick it in the panel to add it.
+
 ## How facets are computed
 
 When you run a query, Logpond computes the result list and every enabled facet's value counts in a single DuckDB scan per segment. The facet aggregation is `GROUP BY <field> ORDER BY count DESC LIMIT <cap>`.

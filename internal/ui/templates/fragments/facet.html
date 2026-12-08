@@ -1,5 +1,5 @@
 {{define "fragments/facet.html" -}}
-<section class="facet" x-data="{ expanded: true }">
+<section class="facet" data-facet="{{.Name}}" x-data="{ expanded: true }">
   <header class="facet-header">
     <button type="button" class="facet-toggle" x-on:click="expanded = !expanded" :aria-expanded="expanded">
       <span class="caret" x-show="expanded">{{icon "chevron-down"}}</span>

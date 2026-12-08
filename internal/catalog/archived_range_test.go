@@ -118,8 +118,8 @@ func TestStateTimeEndIndex_FreshAndUpgradedCatalogs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(applied, []int{1, 2}) {
-			t.Errorf("%s: applied %v, want [1 2]", name, applied)
+		if !reflect.DeepEqual(applied, coreVersions()) {
+			t.Errorf("%s: applied %v, want %v", name, applied, coreVersions())
 		}
 		if !hasIndex(t, cat, "idx_segments_state_time_end") {
 			t.Errorf("%s: idx_segments_state_time_end missing", name)

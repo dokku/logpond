@@ -26,6 +26,7 @@ var slotNames = []string{
 	"search-toolbar",
 	"search-below-bar",
 	"search-time-row",
+	"facets-sidebar",
 	"results-header-actions",
 	"results-above-list",
 	"row-detail-actions",

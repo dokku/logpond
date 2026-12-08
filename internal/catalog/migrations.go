@@ -88,6 +88,7 @@ func CoreMigrations() []Migration {
 				`CREATE INDEX idx_segments_state_time_end ON segments(state, time_end)`,
 			},
 		},
+		facetSetsMigration(), // v3, #79 (facet_sets.go)
 	}
 }
 

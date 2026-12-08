@@ -552,6 +552,15 @@ Facet values are computed alongside query results in the same DuckDB query, usin
 
 **Promoted fields.** A facet (or value suggestion, §7.5) on a promoted attribute groups by the typed value, from the column where the segment has it and from `attributes` otherwise, and shows whole numbers without a fraction (`200`, not `200.0`).
 
+#### 7.4.4 Facet sets
+
+A facet set is a named sidebar layout: an ordered list of facets to show, each marked expanded or collapsed. Facets the set does not list are hidden. Sets are stored in the catalog (`facet_sets`, §10.2) like UI-managed facets and saved queries, so every browser sees the same sets, and they are managed through §13.28.
+
+- **Customize panel.** A Customize button at the top of the sidebar opens a panel in place of the facets: a checkbox per facet (built-in and custom) to show or hide it, a drag handle plus move up and move down buttons to reorder, a toggle for whether it starts expanded, a set name, and Save set and Cancel. A picker at the top switches sets, and with a set picked the panel also offers Save as new and Delete set. Escape closes the panel.
+- **Applying.** The sidebar is laid out in the browser after each search: the set's facets in its order, the rest hidden. Hidden facets are still computed with the query; a set only changes the layout.
+- **Active set.** The active set is remembered per browser in local storage, not in the search URL (§7.12.1): it is a viewing preference that should survive new searches and tabs, and a shared search link opens with the reader's own layout.
+- **Deleted facets.** A set stores facet names. When a listed facet no longer exists (a deleted custom facet), applying the set skips it; the panel names the missing facets and the next save drops them. The API rejects unknown names on create and update.
+
 ### 7.5 Search bar autocomplete
 
 The search bar offers context-aware autocomplete as the user types. Suggestions come from a `POST /api/search-suggest` endpoint that returns ranked completions for a given cursor position in a partial query.
@@ -984,6 +993,15 @@ CREATE TABLE custom_facets (
   created_at        TIMESTAMP NOT NULL,
   updated_at        TIMESTAMP NOT NULL,
   source            TEXT NOT NULL          -- 'ui' or 'config'
+);
+
+-- migration 3: saved facet sets (§7.4.4)
+CREATE TABLE facet_sets (
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL UNIQUE,
+  facets_json TEXT NOT NULL,               -- JSON array of {"name","expanded"}, in sidebar order
+  created_at  TIMESTAMP NOT NULL,
+  updated_at  TIMESTAMP NOT NULL
 );
 ```
 
@@ -1931,6 +1949,56 @@ Rows are sorted within each segment and segments are read in time order, as in �
 
 **Other responses.** 400 (`bad_request`, `invalid_time_range`, `time_range_too_large`, `invalid_query_syntax`, `invalid_filter`, `filter_too_deep`) with the §13.1 envelope, before any row. An error after the status line is sent aborts the connection.
 
+### 13.28 Facet sets
+
+Saved sidebar layouts (§7.4.4). A set is `{ "id", "name", "facets": [ { "name", "expanded" } ], "created_at", "updated_at" }`, with `facets` in sidebar order. `name` is trimmed, required, at most 200 characters and unique. `facets` holds at most 200 entries, each naming a facet that §13.16 lists, with no name twice; `expanded` defaults to `false`. A set keeps the names it was saved with, so a facet deleted later stays listed until the set is saved again.
+
+#### 13.28.1 `GET /api/facet-sets`
+
+**Response: 200 OK.** Every set, ordered by name ignoring case.
+
+```json
+{
+  "facet_sets": [
+    {
+      "id": "fs-3c1d9a02",
+      "name": "Incidents",
+      "facets": [ { "name": "level", "expanded": true }, { "name": "service", "expanded": false } ],
+      "created_at": "2026-12-08T14:35:00Z",
+      "updated_at": "2026-12-08T15:02:00Z"
+    }
+  ]
+}
+```
+
+#### 13.28.2 `POST /api/facet-sets`
+
+**Request.** `name` and `facets` are required.
+
+```json
+{ "name": "Incidents", "facets": [ { "name": "level", "expanded": true }, { "name": "service", "expanded": false } ] }
+```
+
+**Response: 201 Created.** The set, as in the list.
+
+**Other responses.** 400 `bad_request` with `details.field` (`name`, `facets`, `facets[1].name`); 409 `facet_set_conflict` when the name is taken.
+
+#### 13.28.3 `PATCH /api/facet-sets/:id`
+
+**Request.** Partial: `name` renames, `facets` replaces the list, with the rules above.
+
+```json
+{ "name": "On call" }
+```
+
+**Response: 200 OK.** The updated set; `updated_at` changes.
+
+**Other responses.** 400 `bad_request`, 404 `not_found`, 409 `facet_set_conflict`.
+
+#### 13.28.4 `DELETE /api/facet-sets/:id`
+
+**Response.** 204 or 404.
+
 ## 14. Web UI sketches
 
 ### 14.1 Top bar (all views)
@@ -2010,6 +2078,7 @@ Behaviors:
 - A "Tail this query" action opens the live tail view with the current query (§7.12.4).
 - An event-count histogram strip sits above the results; dragging across it sets the time range (§7.12.5).
 - The current results can be exported as NDJSON or CSV (§7.12.6).
+- The sidebar header shows the active facet set and a Customize button that opens the facet set panel in place of the facets (§7.4.4).
 
 ### 14.3 Live tail view (`GET /tail`)
 
@@ -2344,7 +2413,6 @@ Catalog rebuild from scratch is supported: on startup, Logpond scans `/data/segm
 - Multi-node clustering.
 - Field-level access control and PII redaction at ingest.
 - Multiple archive backends configured simultaneously.
-- Saved facet sets (preset configurations of which facets are shown / expanded by default).
 - Density toggle (compact / comfortable spacing).
 
 The search-workflow features previously listed here (shareable URLs, view in context, row quick filters, search to live tail handoff, event-count histogram, and export) are v1 scope in §7.12. Saved queries in the UI are part of the search view (§14.2). Configurable attribute promotion, also listed here before, is `promoted_attributes` (§7.2, §7.11.1).

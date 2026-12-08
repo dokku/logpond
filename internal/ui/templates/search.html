@@ -68,6 +68,7 @@
 
       <div class="search-body">
         <aside class="sidebar">
+          {{- template "slot/facets-sidebar" $}}
           <div id="facets" class="facets"></div>
         </aside>
         <section id="results" class="results" aria-live="polite">
