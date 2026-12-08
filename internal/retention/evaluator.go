@@ -1,7 +1,8 @@
 // Package retention implements the local-disk retention policy
 // described in PRD §7.8. The evaluator inspects sealed, archived (with
 // a local file), and rehydrated segments and decides which can be
-// removed under the configured max_age / max_size policy. Active
+// removed under the configured max_age / max_size policy. Rehydrated
+// segments are subject to max_size only; their TTL handles age. Active
 // segments are never touched, and segments sealed within the protected
 // window (default one hour) are spared regardless of policy.
 package retention
@@ -13,11 +14,13 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/segments"
 )
 
 // Default tunables. ProtectedWindow matches §7.8 ("segments sealed
@@ -237,7 +240,6 @@ func (e *Evaluator) archiveThenDelete(ctx context.Context, a *Action) error {
 	return nil
 }
 
-
 func (e *Evaluator) plan(ctx context.Context) (Result, error) {
 	segs, err := e.opts.Catalog.ListLocalSegments(ctx)
 	if err != nil {
@@ -257,7 +259,11 @@ func (e *Evaluator) plan(ctx context.Context) (Result, error) {
 		if s.State == catalog.StateSealed && s.SealedAt.Valid && s.SealedAt.Time.After(protectedUntil) {
 			c.protected = true
 		}
-		if e.opts.MaxAge > 0 {
+		// Rehydrated segments are exempt from max_age: they were brought
+		// back on purpose, usually from further back than max_age, and
+		// leave through their rehydrate TTL (§7.10) instead. They still
+		// count toward max_size below (§7.8).
+		if e.opts.MaxAge > 0 && s.State != catalog.StateRehydrated {
 			ageCutoff := now.Add(-e.opts.MaxAge)
 			if s.TimeEnd.Before(ageCutoff) {
 				c.ageReason = fmt.Sprintf("age > %s", e.opts.MaxAge)
@@ -328,7 +334,8 @@ func (e *Evaluator) plan(ctx context.Context) (Result, error) {
 // sealed + archive_before_delete + no archive yet → archive_then_delete
 // sealed + (no archive backend or archive_before_delete=false) → delete → lost
 // archived (with local file) → delete → archived (file gone, archive remains)
-// rehydrated → delete → archived (TTL expiry path).
+// rehydrated (max_size only) → delete → archived, or lost for a sideload
+// with no archive copy (matches the TTL evictor).
 func (e *Evaluator) decide(s catalog.Segment) (string, string) {
 	archived := s.S3URL.Valid || s.ArchiveRef.Valid || s.State == catalog.StateArchived
 	switch s.State {
@@ -340,6 +347,9 @@ func (e *Evaluator) decide(s catalog.Segment) (string, string) {
 	case catalog.StateArchived:
 		return ActionDelete, catalog.StateArchived
 	case catalog.StateRehydrated:
+		if !archived {
+			return ActionDelete, catalog.StateLost
+		}
 		return ActionDelete, catalog.StateArchived
 	default:
 		// Should never appear in ListLocalSegments, but keep the
@@ -356,6 +366,14 @@ func (e *Evaluator) execute(ctx context.Context, a *Action) error {
 	if seg.LocalPath.Valid && seg.LocalPath.String != "" {
 		if err := os.Remove(seg.LocalPath.String); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("removing %s: %w", seg.LocalPath.String, err)
+		}
+		if seg.State == catalog.StateRehydrated {
+			// Rehydrated and sideloaded segments keep their manifest
+			// beside the Parquet; drop it too, as the TTL evictor does.
+			manifestPath := filepath.Join(filepath.Dir(seg.LocalPath.String), segments.ManifestFilename(seg.ID))
+			if err := os.Remove(manifestPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("removing %s: %w", manifestPath, err)
+			}
 		}
 	}
 	if err := e.opts.Catalog.ClearLocalFile(ctx, a.SegmentID, a.NextState); err != nil {

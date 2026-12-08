@@ -66,6 +66,8 @@ By default, rehydrated segments live on disk for 7 days (`rehydration.ttl_days`)
 
 Persistent rehydrated segments still count toward `retention.max_size`, so do not pin so many that retention starts deleting your fresh sealed segments to make room.
 
+Retention's `max_age` does not apply to rehydrated or imported segments, so data older than `max_age` stays searchable until its TTL ends. Only `max_size` pressure can remove it sooner: retention deletes the oldest local segments first, rehydrated ones included, and a rehydrated segment it removes goes back to `archived` (or to `lost` for an import with no archive copy). See [Retention](retention.md).
+
 To evict a rehydrated segment immediately:
 
 ```bash
