@@ -1,0 +1,16 @@
+{{define "slots/results-header-actions/47-export.html" -}}
+{{/* Export menu on the results summary line (PRD §7.12.6). The links
+     carry the query, exact time range and sort of these results; the
+     browser downloads the file the endpoint streams. Behavior lives in
+     static/js/47-export.js. */ -}}
+{{- if and .Events .Export.Ready}}
+<div class="export-menu" x-data="export47Menu()" x-on:keydown="onKeydown($event)" x-on:click.outside="close(false)" x-on:focusout="onFocusOut($event)">
+  <button type="button" class="btn export-menu-button" x-ref="button" aria-haspopup="menu" aria-controls="export-menu-list" aria-expanded="false" :aria-expanded="open ? 'true' : 'false'" x-on:click="toggle()">{{icon "download"}} Export {{icon "chevron-down"}}</button>
+  <div id="export-menu-list" class="export-menu-list" role="menu" aria-label="Export results" x-ref="menu" x-show="open" x-cloak x-on:click="onItemClick($event)">
+    <a role="menuitem" tabindex="-1" class="export-menu-item" href="{{.Export.Href "ndjson"}}" download>NDJSON<small>One event per line, raw fields</small></a>
+    <a role="menuitem" tabindex="-1" class="export-menu-item" href="{{.Export.Href "csv"}}" download>CSV<small>Core fields plus attributes as columns</small></a>
+    <span class="export-menu-cap">Stops at {{.Export.RowCap}} rows</span>
+  </div>
+</div>
+{{- end}}
+{{- end}}

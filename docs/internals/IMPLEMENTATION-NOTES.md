@@ -1436,3 +1436,54 @@ attributes.
 ### #46 histogram
 
 ### #47 export
+
+PRD §7.12.6, endpoint in §13.27. Design pick A: an Export dropdown on
+the results summary line with NDJSON and CSV and the cap noted.
+
+- **`GET /api/query/export`, not a POST body.** A GET link lets the
+  browser download and write the stream to disk itself, with no
+  JavaScript holding the file. Parameters are `q`, `from`, `to`,
+  `format` and `sort`; the filter-tree forms of §13.4 are not offered,
+  since the search view only ever has `q`.
+- **Row cap: 10,000, a constant (`query.ExportMaxRows`).** Go holds one
+  row at a time, but each segment is still read with `ORDER BY ...
+  LIMIT <rows left>`, a top-N that DuckDB keeps in memory, and the
+  active segment's DuckDB shares its 128MB `memory_limit` with ingest
+  (§8.2). At ~1KB a row, 10,000 rows is ~10MB, inside the 20MB query
+  headroom; 100,000 would not be. It also matches the count indicator,
+  which is exact up to 10,000, so "more than 10,000 events" there means
+  the export is cut. Not a config setting: it would need new config,
+  reload and wiring in `main.go` for a value with one sensible setting.
+- **Truncation is a response header set before streaming.** NDJSON runs
+  the §13.5 count with a guard of cap + 1 first; CSV's first pass reads
+  up to cap + 1 rows anyway. A trailer or a last line would either be
+  invisible to browsers or corrupt the file for other tools. The header
+  can be stale if events land in the range during the export; the docs
+  say so.
+- **CSV columns.** Core columns, then the sorted union of flattened
+  attribute keys (`attributes.http.status_code`) over every exported
+  row, found by a first pass that reads only `timestamp, attributes`.
+  Sampling the first N rows would silently drop later keys, and a
+  single JSON column defeats the point of CSV. The prefix keeps an
+  attribute named `message` apart from the core column and keeps
+  headers from starting with `@`. No `raw` column (NDJSON has it).
+- **Formula injection.** Text cells starting with `=`, `+`, `-`, `@`,
+  tab or CR get a leading `'` (OWASP). Log text is attacker-written and
+  the main use of the CSV is a spreadsheet. JSON numbers are left as is.
+- **Order.** Rows are sorted per segment and segments read in time
+  order, like `Executor.Run`, without Run's final in-memory sort.
+  Overlapping segments (imports) can interleave.
+- **Errors mid-stream** panic with `http.ErrAbortHandler` so the client
+  sees a broken download instead of a short file.
+- **Exact window.** The UI links carry the executed request's absolute
+  `from`/`to` and sort, not the URL's preset, so the file matches the
+  list being shown. This needs one field on `resultsView` (`Export`,
+  view.go) and one line in `handleQuery`.
+- **Memory.** `TestExport_MemoryBounded` exports from 200,000 rows in
+  four sealed segments over a real HTTP connection: NDJSON 10,000 rows
+  (7.0 MiB) with the Go heap +1.0 MiB and RSS +2 MiB; CSV +2.6 MiB heap,
+  +3 MiB RSS. With the cap temporarily at 100,000 the NDJSON export
+  grew RSS by 16 MiB (DuckDB's top-N), Go heap still +3 MiB. A test
+  that put 200,000 ~1KB rows in one active segment (more than its 128MB
+  DuckDB limit) hit DuckDB out-of-memory errors; normal 100-row queries
+  on it worked, so the test seals its data, like a real hour would be.

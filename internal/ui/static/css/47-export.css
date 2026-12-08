@@ -1,0 +1,40 @@
+/* Export menu on the results summary line (#47). The :not([hidden]) keeps
+ * the hidden attribute (view in context hides the header) winning. */
+.result-header:has(.export-menu):not([hidden]) { display: flex; align-items: center; gap: var(--size-px-2); }
+.export-menu { position: relative; display: inline-flex; margin-left: auto; }
+.export-menu-button { height: 26px; font-size: var(--logpond-text-xs); }
+.export-menu-button svg { width: 14px; height: 14px; }
+.export-menu-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  width: 240px;
+  display: flex;
+  flex-direction: column;
+  padding: var(--size-px-1);
+  background: var(--bg-page);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--logpond-radius-modal);
+  box-shadow: var(--shadow-2);
+}
+.export-menu-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--size-px-2);
+  border-radius: var(--logpond-radius-control);
+  color: var(--text-body);
+  font-size: var(--logpond-text-sm);
+  text-decoration: none;
+}
+.export-menu-item small { color: var(--text-muted); font-size: var(--logpond-text-xs); }
+.export-menu-item:hover, .export-menu-item:focus-visible { background: var(--bg-panel); text-decoration: none; outline: none; }
+.export-menu-item:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.export-menu-cap {
+  padding: var(--size-px-2) var(--size-px-2) var(--size-px-1);
+  margin-top: var(--size-px-1);
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-size: var(--logpond-text-xs);
+}

@@ -806,7 +806,7 @@ This is the costliest of the search workflow features. It needs a new count-by-b
 
 #### 7.12.6 Export current results (NDJSON / CSV)
 
-The current search (query and time range) can be downloaded as NDJSON or CSV, for sharing evidence or loading the data into another tool. The export streams rows to the response instead of buffering them, and has a hard row cap so memory stays within the 256MB budget (§8.2).
+The current search (query and time range) can be downloaded as NDJSON or CSV, for sharing evidence or loading the data into another tool. The export streams rows to the response instead of buffering them, and has a hard row cap so memory stays within the 256MB budget (§8.2). Endpoint: §13.27.
 
 ## 8. Non-functional requirements
 
@@ -1854,6 +1854,30 @@ Above 10,000:
 ### 13.25 `GET /metrics`
 
 Prometheus format. Notable v1 metrics include `logpond_ingest_events_total`, `logpond_ingest_skipped_lines_total`, `logpond_query_duration_seconds`, `logpond_facet_compute_duration_seconds`, `logpond_search_suggest_duration_seconds`, `logpond_query_count_duration_seconds`, `logpond_search_bar_parse_duration_seconds`, `logpond_archive_script_invocations_total{mode,exit}`, `logpond_segments{state}`, `logpond_disk_bytes{state}`, `logpond_facets{kind,source}`, `logpond_live_tail_clients`.
+
+### 13.27 `GET /api/query/export`
+
+**Purpose.** Download the events matching a search as NDJSON or CSV (§7.12.6).
+
+**Query parameters.** `from`, `to` (RFC 3339, required; `query.max_time_range` applies), `q` (search-bar string, optional), `format` (`ndjson` default, or `csv`), `sort` (`desc` default, or `asc`; timestamp order). A GET so a browser link downloads the file directly.
+
+**Response: 200 OK.** A streamed attachment, written as rows are read and flushed every 500 rows, ending at a hard cap of 10,000 rows.
+
+```
+Content-Type: application/x-ndjson | text/csv; charset=utf-8
+Content-Disposition: attachment; filename="logpond-<from>-<to>.<format>"   (UTC, 20060102T150405Z)
+X-Logpond-Export-Truncated: true | false
+X-Logpond-Export-Row-Cap: 10000
+```
+
+`X-Logpond-Export-Truncated` is decided before the first byte: NDJSON runs the §13.5 count with a guard of cap + 1; CSV's first pass (below) reads up to cap + 1 rows.
+
+- NDJSON: one §13.4 event object per line, `attributes` copied through as stored.
+- CSV: header row, then `timestamp,level,service,host,source,message`, then one `attributes.<path>` column per flattened attribute key found in the exported rows (a first pass reads only the attributes), sorted by name. Arrays and empty objects are JSON text; null or missing is empty. Text cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading `'`. No `raw` column.
+
+Rows are sorted within each segment and segments are read in time order, as in §13.4.
+
+**Other responses.** 400 (`bad_request`, `invalid_time_range`, `time_range_too_large`, `invalid_query_syntax`, `invalid_filter`, `filter_too_deep`) with the §13.1 envelope, before any row. An error after the status line is sent aborts the connection.
 
 ## 14. Web UI sketches
 
