@@ -1,0 +1,7 @@
+{{define "slots/results-above-list/46-histogram.html" -}}
+{{- /* The event-count histogram (#46) loads in its own request once the
+     results are on the page, from the same form fields as the search. */ -}}
+{{if .Events}}
+<div class="hist46 hist46-loading" hx-post="/ui/query/histogram" hx-trigger="load" hx-include=".search-form" hx-swap="outerHTML"></div>
+{{end}}
+{{- end}}

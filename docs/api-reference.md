@@ -216,6 +216,32 @@ Counts above 10,000 short-circuit:
 { "count": 10000, "exact": false, "lower_bound": true, "duration_ms": 18 }
 ```
 
+## `POST /api/query/histogram`
+
+Count matching events per time bucket across the time range. This backs the search view's event-count histogram. Body shape matches `/api/query`, with the same filter forms and the same time range rules; `sort`, `limit`, `cursor`, and `facets` are ignored.
+
+The bucket width is picked from the range: the smallest of 1, 2, 5, 10, 15 or 30 seconds, 1, 2, 5, 10, 15 or 30 minutes, 1, 2, 3, 6 or 12 hours, or 1, 2, 7, 14 or 30 days that splits the range into at most 60 buckets. A range over 1,800 days uses a multiple of 30 days. Bucket edges are aligned to the width in UTC (a 30 minute bucket starts on the hour or the half hour), so a range that does not start on an edge gets one more bucket. The first and last buckets are clipped to the range, and buckets with no events are included with a count of 0.
+
+**Response `200 OK`:**
+
+```json
+{
+  "time_range": { "from": "2026-05-12T10:00:30Z", "to": "2026-05-12T11:00:30Z" },
+  "interval_ms": 60000,
+  "buckets": [
+    { "start": "2026-05-12T10:00:30Z", "end": "2026-05-12T10:01:00Z", "count": 12 },
+    { "start": "2026-05-12T10:01:00Z", "end": "2026-05-12T10:02:00Z", "count": 0 },
+    { "start": "2026-05-12T11:00:00Z", "end": "2026-05-12T11:00:30Z", "count": 3 }
+  ],
+  "total": 1243,
+  "duration_ms": 38
+}
+```
+
+`total` is the sum of the bucket counts, which is the exact number of matching events (it has no 10,000 cap, unlike `/api/query/count`). An event exactly at `to` is counted in the last bucket.
+
+**Errors:** `400 bad_request`, `400 invalid_time_range`, `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large`, `400 filter_too_deep`.
+
 ## `POST /api/search-suggest`
 
 Context-aware autocomplete suggestions for a partial query.

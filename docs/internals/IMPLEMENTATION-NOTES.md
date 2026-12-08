@@ -1498,6 +1498,63 @@ attributes.
 
 ### #46 histogram
 
+§7.12.5 asked for a count-by-bucket endpoint with its shape added to
+§13. It is `POST /api/query/histogram` (§13.26), backed by
+`Executor.Histogram` in `internal/query/histogram.go`, and the strip is
+the "B" design: one accent colour, 32px, hover for the count.
+
+- **Bucket width.** The smallest step of a fixed ladder (1s up to 30d)
+  that splits the range into at most 60 buckets, so presets get 61
+  (15m, 1h), 37 (6h), 49 (24h) and 57 (7d) bars. Edges are aligned to
+  the width in UTC epoch time, so zooming lands on readable times; the
+  first and last buckets are clipped to the range. The query is
+  `GROUP BY epoch_ms("timestamp") // width` per segment, with the same
+  compiled WHERE as Count, and empty buckets are filled in Go. An event
+  exactly at `to` (the range is inclusive) is folded into the last
+  bucket instead of opening a zero-width one.
+- **`total` is exact.** It is the sum of the buckets, so unlike
+  `/api/query/count` it has no 10,000 cap.
+- **Loaded after the results.** The `results-above-list` fragment is a
+  placeholder that posts the search form to `/ui/query/histogram` on
+  `load`, so the strip is a second request once the rows are on the
+  page and never holds them up. It re-reads the form, so a preset range
+  is resolved again at that request's "now"; the strip can trail the
+  results by the gap between the two requests (milliseconds). Passing
+  the resolved range through would have meant new `resultsView` fields.
+  A search with no matches shows no strip.
+- **Server-drawn SVG.** The bars are `<rect>`s in a 1000 x 32 viewBox
+  stretched to the width, drawn by the fragment; `46-histogram.js` only
+  adds the tooltip, the axis labels and the zoom. Because the viewBox
+  stretches, the gap between bars is 15% of a bucket rather than the
+  comp's 1px.
+- **Zooming.** A drag snaps outward to the bucket edges it covers. A
+  click without a drag zooms to the bar under the pointer, the mouse
+  version of Enter on a focused bar (not in the comp). The zoom writes
+  the custom range into the existing `time_preset`, `from` and `to`
+  fields in UTC (the server reads them as UTC, as #37 notes) and
+  submits the form, so #43 pushes the URL and back returns to the
+  previous range. Bucket edges under a minute need seconds, which the
+  `datetime-local` inputs reject at their default 60s step, and htmx
+  validates the form before sending it; the zoom sets `step=1` on an
+  input when it writes seconds.
+- **Accessibility.** The plot is one tab stop with `role="slider"`:
+  arrow keys, Home and End move between buckets, `aria-valuetext` and
+  the tooltip carry the bucket's range and count, and Enter zooms. A
+  visually hidden paragraph gives the interval, the range, the total
+  and the busiest bucket. Labels follow the Local/UTC toggle through
+  the inherited `tz` (`x-effect`).
+- **No new metric.** The endpoint is not timed into a Prometheus
+  histogram; `cmd/querybench` covers it instead.
+- **querybench.** New cases time the histogram over 1h and 24h
+  (best-effort, no §8.1 target) and rerun the 1h and 24h searches with
+  a histogram request sent at the same moment, against the search
+  targets. On 24h of `demodata seed -per-minute 8000` (7.5M events,
+  DuckDB limit raised to 1GB so the seed could seal), p95 was: 1h search
+  47ms before, 46ms with the histogram alongside; 24h search 1,032ms
+  before, 1,073ms alongside; histogram 13ms (1h) and 252ms (24h).
+- **Payload.** Gzipped (`gzip -9`, before #64's minification), `app.js`
+  grows from 10,083 to 12,804 bytes and `app.css` from 4,791 to 5,109.
+
 ### #47 export
 
 PRD §7.12.6, endpoint in §13.27. Design pick A: an Export dropdown on

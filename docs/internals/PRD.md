@@ -1855,6 +1855,33 @@ Above 10,000:
 
 Prometheus format. Notable v1 metrics include `logpond_ingest_events_total`, `logpond_ingest_skipped_lines_total`, `logpond_query_duration_seconds`, `logpond_facet_compute_duration_seconds`, `logpond_search_suggest_duration_seconds`, `logpond_query_count_duration_seconds`, `logpond_search_bar_parse_duration_seconds`, `logpond_archive_script_invocations_total{mode,exit}`, `logpond_segments{state}`, `logpond_disk_bytes{state}`, `logpond_facets{kind,source}`, `logpond_live_tail_clients`.
 
+### 13.26 `POST /api/query/histogram`
+
+**Purpose.** Return matching event counts per time bucket, for the event-count histogram (§7.12.5).
+
+**Request body.** Same as `/api/query` (§13.4); `sort`, `limit`, `cursor`, `facets` are ignored if present.
+
+**Buckets.** The bucket width is the smallest step of 1s, 2s, 5s, 10s, 15s, 30s, 1m, 2m, 5m, 10m, 15m, 30m, 1h, 2h, 3h, 6h, 12h, 1d, 2d, 7d, 14d, 30d that splits the range into at most 60 buckets; longer ranges use a multiple of 30d. Bucket edges are aligned to the width in UTC, so a range that does not start on an edge gets one more bucket. The first and last buckets are clipped to the range. Empty buckets are included with `count: 0`. An event exactly at `to` counts in the last bucket.
+
+**Response: 200 OK.**
+
+```json
+{
+  "time_range": { "from": "2026-05-12T10:00:30Z", "to": "2026-05-12T11:00:30Z" },
+  "interval_ms": 60000,
+  "buckets": [
+    { "start": "2026-05-12T10:00:30Z", "end": "2026-05-12T10:01:00Z", "count": 12 },
+    { "start": "2026-05-12T10:01:00Z", "end": "2026-05-12T10:02:00Z", "count": 0 }
+  ],
+  "total": 1243,
+  "duration_ms": 38
+}
+```
+
+`total` is the exact sum of the bucket counts; it has no 10,000 cap.
+
+**Other responses.** 400 (`bad_request`, `invalid_time_range`, `invalid_filter`, `invalid_query_syntax`, `time_range_too_large`, `filter_too_deep`).
+
 ### 13.27 `GET /api/query/export`
 
 **Purpose.** Download the events matching a search as NDJSON or CSV (§7.12.6).
