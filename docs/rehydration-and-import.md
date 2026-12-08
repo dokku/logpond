@@ -8,14 +8,15 @@ Both paths put the segment into the `rehydrated` state. The catalog tracks it an
 
 ### From the UI
 
-In the Search view, if your time range falls outside what is locally resident, a banner appears below the result list:
+In the Search view, if your time range reaches archived segments that are no longer on local disk, a banner appears above the results:
 
 ```
-Older than 30d not in local storage.
-[ Rehydrate Apr 1–14 (~2.6 GB) ]
+Older than 30d not in local storage.  [ Rehydrate Apr 1-14 (~2.6 GB) ]
 ```
 
-Click the button. The admin UI's Jobs section will show the rehydrate job progressing. When it finishes, re-run the query and the events appear.
+Click the button to rehydrate that span. It calls `POST /api/rehydrate` (below) with the archived span, and the banner follows the job with a progress bar. When it finishes, click **Search again** and the events appear. If the backend can't retrieve, the banner says so instead of showing the button. See [Archived time ranges](search-view.md#archived-time-ranges) in the Search view guide.
+
+You can also rehydrate a single segment from the Admin view's segment list.
 
 ### From the API
 

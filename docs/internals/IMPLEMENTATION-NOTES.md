@@ -1269,6 +1269,69 @@ routes.
 
 ### #39 rehydrate banner
 
+The banner from the §14.2 sketch sits in the `results-above-list` slot
+(above the results, per the chosen design, where the sketch drew it at
+the bottom of the list). `handleQuery` sets `resultsView.Rehydrate`
+from `rehydrateBanner` (`internal/ui/rehydrate_banner.go`); it is nil
+when every segment in the range is local.
+
+- **What counts as archived.** `catalog.ArchivedOnlyInRange`: segments
+  in state `archived` with no `local_path` whose `[time_start,
+  time_end]` overlaps the search range, with the same inclusive bounds
+  as `SegmentsInRange`. Sealed, rehydrated and archived-with-local-copy
+  segments are already searchable; lost segments have no archive copy.
+- **Cost.** One indexed SQLite query on catalog metadata, plus a query
+  on unfinished `rehydrate` jobs only when something is archived. No
+  segment data is read. `BenchmarkRehydrateBanner` (a year of hourly
+  segments, the older half archived): 1.35 ms for a 1h or 7d range,
+  2.5 ms for 200 days, 13 ms for the full year (where the banner holds
+  4,380 segments). The range scan is the same one the executor runs
+  for every search; a `(state, time_end)` index would make the common
+  "nothing archived" case near free but needs a catalog migration, so
+  it is left for a follow-up.
+- **Wording.** "Older than `<max_age>` not in local storage." when
+  `retention.max_age` is set and the whole archived span ends before
+  `now - max_age`; otherwise "`<span>` is not in local storage." (for
+  example after `max_size` eviction), so the banner never claims an
+  age that does not explain the gap. The span is in UTC ("Apr 1-14",
+  "Mar 28 - Apr 3", "Apr 1 10:00-14:00 UTC", with the year when it is
+  not the current one); the button's tooltip has the exact RFC 3339
+  bounds. The size is the sum of `size_bytes` (the Parquet size), the
+  same total `POST /api/rehydrate` reports.
+- **Rehydrate call.** The client posts the archived span (earliest
+  `time_start` to latest `time_end`) to `POST /api/rehydrate` and polls
+  `GET /api/jobs/:id` every second; no UI endpoint duplicates the
+  rehydrate logic. Because the API selects every segment with an
+  archive copy in the range, a rehydrated or archived-with-local
+  segment inside the span is also touched (TTL bump or re-download);
+  the estimate counts only the archived-only ones.
+- **States.** The server renders `offer`, `running` (a pending or
+  running rehydrate job covers one of the archived segments, so a
+  search during the job resumes the progress bar) and `unsupported`
+  (no backend, `none`, or `Capabilities().Retrieve` false, which for
+  the script backend means the probe or a real call returned exit 64).
+  The client adds `done` and `failed`, and switches to `unsupported` on
+  a `501 rehydrate_unsupported` or a job that failed with that error.
+- **Search again, not automatic.** When the job finishes the banner
+  offers "Search again" rather than re-running the search under the
+  reader.
+- **e2e stack.** The main stack has no archive backend, so a
+  test-only `logpond-archive` compose service runs two Logponds with a
+  script backend (`tests/ui/archive/`): one that can retrieve (8080)
+  and one whose `retrieve` exits 64 (8081). Retention alone would not
+  produce archived-only segments right after seeding, since every
+  seeded segment was just sealed and is protected for an hour, so
+  `archive-old.sh` archives the old segments through `POST
+  /api/archive` and then runs retention, which deletes their local
+  files. Retention's interval is 24h so the segments the spec
+  rehydrates stay local; the spec evicts them again when it ends.
+- **Rehydrated segments and `max_age`.** Retention used to evict a
+  segment rehydrated from beyond `max_age` on its next cycle; #69 made
+  retention skip `max_age` for rehydrated segments, so a rehydrate from
+  the banner stays searchable until its TTL.
+- **Payload.** Gzipped (`gzip -9`), `app.js` grows from 11,757 to
+  12,478 bytes and `app.css` from 5,509 to 5,677 bytes.
+
 ### #40 local/UTC toggle
 
 A `Local | UTC` button group (`aria-pressed`) sits in the
