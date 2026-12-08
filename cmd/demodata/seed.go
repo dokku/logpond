@@ -17,6 +17,10 @@ import (
 	"github.com/dokku/logpond/internal/segments"
 )
 
+// seedBatch is how many events the seed writes per Flush, a few seconds
+// of ingest at the PRD target rate.
+const seedBatch = 5000
+
 // seedOptions configures runSeed.
 type seedOptions struct {
 	Config    *config.Config
@@ -147,18 +151,34 @@ func runSeed(ctx context.Context, opts seedOptions) (seedResult, error) {
 		// current segment rather than routing events to a later one as
 		// late arrivals.
 		clock.Set(lo)
-		events := make([]ingest.Event, 0, 1024)
+		// Flush in batches, like the ingest flusher does, so the seed
+		// holds one batch of events rather than the whole window.
+		events := make([]ingest.Event, 0, seedBatch)
+		windowEvents := 0
+		flush := func() error {
+			if err := mgr.Flush(ctx, events); err != nil {
+				return fmt.Errorf("flushing window %s: %w", segments.SegmentID(ws, window), err)
+			}
+			windowEvents += len(events)
+			events = events[:0]
+			return nil
+		}
 		for _, ts := range gen.Timestamps(lo, hi, opts.PerMinute) {
 			ev, err := ex.Extract(gen.Line(ts))
 			if err != nil {
 				return res, fmt.Errorf("extracting generated event: %w", err)
 			}
 			events = append(events, ev)
+			if len(events) == seedBatch {
+				if err := flush(); err != nil {
+					return res, err
+				}
+			}
 		}
-		if err := mgr.Flush(ctx, events); err != nil {
-			return res, fmt.Errorf("flushing window %s: %w", segments.SegmentID(ws, window), err)
+		if err := flush(); err != nil {
+			return res, err
 		}
-		res.Events += len(events)
+		res.Events += windowEvents
 
 		if !we.After(now) {
 			clock.Set(we.Add(grace))
@@ -170,7 +190,7 @@ func runSeed(ctx context.Context, opts seedOptions) (seedResult, error) {
 		} else {
 			res.Active = segments.SegmentID(ws, window)
 		}
-		opts.Logger.Info("seeded window", "segment", segments.SegmentID(ws, window), "events", len(events))
+		opts.Logger.Info("seeded window", "segment", segments.SegmentID(ws, window), "events", windowEvents)
 	}
 	return res, nil
 }
