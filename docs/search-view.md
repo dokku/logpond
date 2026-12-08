@@ -40,6 +40,16 @@ The **More** menu works from the keyboard: Down or Up on the button opens it, th
 
 <!-- #37 saved queries -->
 
+## Saved queries
+
+To keep a search for later, click **Save query** next to **Search**. Give it a name and click **Save** (or press Enter). The saved query keeps the search bar text and the time range. If the name is already taken, the form says so and stays open so you can pick another name.
+
+A preset time range such as **Last 24 hours** is saved as a relative range, so the saved query always covers the 24 hours before you run it. Tick **Freeze times** to save the exact window instead, from 24 hours before you saved it to the moment you saved it. A custom range is always saved as its fixed From and To times.
+
+The **Saved** menu beside the time range lists every saved query by name, with its query and range underneath. Click one to load its query and time range into the search form and run it. A relative range that matches a preset selects that preset; any other range loads as a custom From and To in UTC. Click the trash icon beside an entry to delete it.
+
+Both menus work from the keyboard: Escape closes them and returns focus to their button, and in the **Saved** menu the arrow keys move between entries. Saved queries are stored in the catalog and shared by everyone using this Logpond server. You can also manage them with the [saved-query API](api-reference.md#post-apisaved-queries).
+
 <!-- #38 advanced filter editor -->
 
 <!-- #46 histogram -->

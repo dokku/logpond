@@ -1,0 +1,34 @@
+{{define "slots/search-toolbar/37-saved-queries.html" -}}
+{{- /* #37: "Save query" and its popover. savedQuerySave lives in
+       static/js/37-saved-queries.js and reads searchView's time range.
+       The popover's inputs have no name, so the search form does not
+       send them. */ -}}
+<div class="sq-anchor" x-data="savedQuerySave()"
+  x-on:keydown.escape.stop="close()"
+  x-on:click.outside="close(false)">
+  <button type="button" class="btn" x-ref="button"
+    aria-haspopup="dialog" aria-controls="sq-save-popover"
+    :aria-expanded="open.toString()" aria-expanded="false"
+    x-on:click="toggle()">Save query</button>
+  <div id="sq-save-popover" class="sq-popover sq-save" role="dialog" aria-label="Save query"
+    x-show="open" x-cloak>
+    <label class="sq-field">
+      <span>Name</span>
+      <input type="text" x-ref="name" x-model="name" autocomplete="off"
+        aria-describedby="sq-save-error"
+        :aria-invalid="(error !== '').toString()"
+        x-on:keydown.enter.prevent="save()">
+    </label>
+    <p id="sq-save-error" class="sq-error" role="alert" x-show="error" x-text="error"></p>
+    <label class="sq-check">
+      <input type="checkbox" x-model="freeze" :disabled="timePreset === 'custom'">
+      <span>Freeze times (store the absolute range)</span>
+    </label>
+    <div class="sq-actions">
+      <button type="button" class="btn" x-on:click="close()">Cancel</button>
+      <button type="button" class="btn btn-primary" x-on:click="save()"
+        :disabled="saving || name.trim() === ''">Save</button>
+    </div>
+  </div>
+</div>
+{{- end}}

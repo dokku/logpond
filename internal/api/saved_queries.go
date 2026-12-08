@@ -1,0 +1,214 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/config"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+)
+
+// Saved queries (PRD §13.13-§13.15): a named query object, stored in
+// the catalog's saved_queries table.
+func init() {
+	registerRoutes(func(s *Server, r chi.Router) {
+		r.Get("/api/saved-queries", s.handleListSavedQueries)
+		r.Post("/api/saved-queries", s.handleCreateSavedQuery)
+		r.Delete("/api/saved-queries/{id}", s.handleDeleteSavedQuery)
+	})
+}
+
+const (
+	savedQueryMaxBody = 64 << 10
+	savedQueryMaxName = 200
+)
+
+type savedQueryRequest struct {
+	Name        string          `json:"name"`
+	FreezeTimes bool            `json:"freeze_times"`
+	Query       json.RawMessage `json:"query"`
+}
+
+type savedQueryDTO struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Query     json.RawMessage `json:"query,omitempty"`
+	CreatedAt string          `json:"created_at"`
+}
+
+// savedTimeRange is the time_range of a saved query. Each end is either
+// an RFC 3339 timestamp or a relative time: "now" or "now-<duration>",
+// where the duration takes Go units plus "d" for days (now-15m, now-24h,
+// now-7d).
+type savedTimeRange struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+func (s *Server) handleListSavedQueries(w http.ResponseWriter, r *http.Request) {
+	if s.catalog == nil {
+		writeError(w, http.StatusServiceUnavailable, "internal_error", "catalog not configured", nil)
+		return
+	}
+	rows, err := s.catalog.ListSavedQueries(r.Context())
+	if err != nil {
+		s.logger.Error("listing saved queries", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		return
+	}
+	out := struct {
+		SavedQueries []savedQueryDTO `json:"saved_queries"`
+	}{SavedQueries: make([]savedQueryDTO, 0, len(rows))}
+	for _, q := range rows {
+		out.SavedQueries = append(out.SavedQueries, savedQueryDTO{
+			ID:        q.ID,
+			Name:      q.Name,
+			Query:     json.RawMessage(q.QueryJSON),
+			CreatedAt: q.CreatedAt.UTC().Format(time.RFC3339),
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleCreateSavedQuery(w http.ResponseWriter, r *http.Request) {
+	if s.catalog == nil {
+		writeError(w, http.StatusServiceUnavailable, "internal_error", "catalog not configured", nil)
+		return
+	}
+	defer r.Body.Close()
+	var req savedQueryRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, savedQueryMaxBody)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON: "+err.Error(), nil)
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "name is required", map[string]any{"field": "name"})
+		return
+	}
+	if utf8.RuneCountInString(name) > savedQueryMaxName {
+		writeError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("name is longer than %d characters", savedQueryMaxName), map[string]any{"field": "name"})
+		return
+	}
+	var q map[string]json.RawMessage
+	if len(bytes.TrimSpace(req.Query)) == 0 || json.Unmarshal(req.Query, &q) != nil || q == nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "query must be a JSON object", map[string]any{"field": "query"})
+		return
+	}
+	now := time.Now().UTC()
+	tr, field, err := normalizeSavedTimeRange(q["time_range"], req.FreezeTimes, now)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_time_range", err.Error(), map[string]any{"field": field})
+		return
+	}
+	q["time_range"], _ = json.Marshal(tr)
+	queryJSON, err := json.Marshal(q)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), map[string]any{"field": "query"})
+		return
+	}
+
+	row := catalog.SavedQuery{
+		ID:        "sq-" + uuid.NewString()[:8],
+		Name:      name,
+		QueryJSON: string(queryJSON),
+		CreatedAt: now.Truncate(time.Second),
+	}
+	if err := s.catalog.InsertSavedQuery(r.Context(), row); err != nil {
+		if errors.Is(err, catalog.ErrSavedQueryNameTaken) {
+			writeError(w, http.StatusConflict, "saved_query_conflict",
+				fmt.Sprintf("a saved query named %q already exists", name), map[string]any{"field": "name"})
+			return
+		}
+		s.logger.Error("saving query", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		return
+	}
+	writeJSON(w, http.StatusCreated, savedQueryDTO{
+		ID:        row.ID,
+		Name:      row.Name,
+		CreatedAt: row.CreatedAt.Format(time.RFC3339),
+	})
+}
+
+func (s *Server) handleDeleteSavedQuery(w http.ResponseWriter, r *http.Request) {
+	if s.catalog == nil {
+		writeError(w, http.StatusServiceUnavailable, "internal_error", "catalog not configured", nil)
+		return
+	}
+	id := chi.URLParam(r, "id")
+	ok, err := s.catalog.DeleteSavedQuery(r.Context(), id)
+	if err != nil {
+		s.logger.Error("deleting saved query", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		return
+	}
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("saved query %q not found", id), nil)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// normalizeSavedTimeRange validates a saved query's time_range and
+// returns the range to store. With freeze, relative ends are resolved
+// against now and stored as absolute RFC 3339 times; without it, they
+// are stored as given. The second result names the offending field on
+// error.
+func normalizeSavedTimeRange(raw json.RawMessage, freeze bool, now time.Time) (savedTimeRange, string, error) {
+	var tr savedTimeRange
+	if len(raw) == 0 || string(raw) == "null" {
+		return tr, "query.time_range", errors.New("query.time_range is required")
+	}
+	if err := json.Unmarshal(raw, &tr); err != nil {
+		return tr, "query.time_range", fmt.Errorf("query.time_range: %w", err)
+	}
+	tr.From, tr.To = strings.TrimSpace(tr.From), strings.TrimSpace(tr.To)
+	from, err := parseSavedTime(tr.From, now)
+	if err != nil {
+		return tr, "query.time_range.from", fmt.Errorf("query.time_range.from: %w", err)
+	}
+	to, err := parseSavedTime(tr.To, now)
+	if err != nil {
+		return tr, "query.time_range.to", fmt.Errorf("query.time_range.to: %w", err)
+	}
+	if !from.Before(to) {
+		return tr, "query.time_range", errors.New("query.time_range.from must be before to")
+	}
+	if freeze {
+		tr.From = from.UTC().Format(time.RFC3339)
+		tr.To = to.UTC().Format(time.RFC3339)
+	}
+	return tr, "", nil
+}
+
+// parseSavedTime resolves one end of a saved time range: "now",
+// "now-<duration>" or an RFC 3339 timestamp.
+func parseSavedTime(s string, now time.Time) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, errors.New("is required")
+	}
+	if s == "now" {
+		return now, nil
+	}
+	if rest, ok := strings.CutPrefix(s, "now-"); ok {
+		d, err := config.ParseDuration(rest)
+		if err != nil || d <= 0 {
+			return time.Time{}, fmt.Errorf("invalid relative time %q (want now-<duration>, such as now-24h)", s)
+		}
+		return now.Add(-d), nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid time %q (want RFC 3339, now or now-<duration>)", s)
+	}
+	return t, nil
+}

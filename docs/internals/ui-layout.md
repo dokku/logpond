@@ -61,6 +61,7 @@ A slot is a named place in a host template that renders every fragment in `inter
 | Slot | Host template | Position | Fragment data |
 | --- | --- | --- | --- |
 | `topbar-controls` | `fragments/topbar.html` (every page) | after the archive status pill, before the theme toggle | `pageData` (`.Title`, `.View`, `.Archive`, `.Page`) |
+| `search-time-row` | `search.html` | at the end of the time range row, after the custom From and To inputs | `pageData` |
 | `search-toolbar` | `search.html` | in the submit row, right after the Search button | `pageData` |
 | `search-below-bar` | `search.html` | inside the search form, between the search bar row and the submit row | `pageData` |
 | `results-header-actions` | `fragments/result_list.html` | inside `<header class="result-header">`, after the match summary | `resultsView` (`.Events`, `.Stats`, `.NextCursor`, `.RequestB64`, `.Sidebar`) |
