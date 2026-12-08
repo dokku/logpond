@@ -6,21 +6,25 @@ import (
 	"time"
 )
 
-// ArchivedOnlyInRange returns the archived segments with no local file
-// whose [time_start, time_end] overlaps [from, to], oldest first, with
-// the same inclusive bounds as SegmentsInRange. These are the parts of a
-// search range that only a rehydrate can bring back (#39). It reads
-// catalog metadata only, through the idx_segments_time index.
-func (c *Catalog) ArchivedOnlyInRange(ctx context.Context, from, to time.Time) ([]Segment, error) {
-	rows, err := c.db.QueryContext(ctx, `
-        SELECT `+segmentColumns+` FROM segments
+// archivedOnlyInRangeQuery takes (to, from, state). Its test checks the
+// plan seeks idx_segments_state_time_end.
+const archivedOnlyInRangeQuery = `
+        SELECT ` + segmentColumns + ` FROM segments
         WHERE time_start <= ?
           AND time_end   >= ?
           AND state = ?
           AND (local_path IS NULL OR local_path = '')
-        ORDER BY time_start ASC`,
-		to.UTC(), from.UTC(), StateArchived,
-	)
+        ORDER BY time_start ASC`
+
+// ArchivedOnlyInRange returns the archived segments with no local file
+// whose [time_start, time_end] overlaps [from, to], oldest first, with
+// the same inclusive bounds as SegmentsInRange. These are the parts of a
+// search range that only a rehydrate can bring back (#39). It reads
+// catalog metadata only, seeking idx_segments_state_time_end on
+// (state, time_end) so a range with nothing archived costs an empty
+// index seek (#81).
+func (c *Catalog) ArchivedOnlyInRange(ctx context.Context, from, to time.Time) ([]Segment, error) {
+	rows, err := c.db.QueryContext(ctx, archivedOnlyInRangeQuery, to.UTC(), from.UTC(), StateArchived)
 	if err != nil {
 		return nil, fmt.Errorf("listing archived-only segments in range: %w", err)
 	}

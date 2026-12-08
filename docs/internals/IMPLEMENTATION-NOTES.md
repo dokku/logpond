@@ -1687,3 +1687,21 @@ went back to `archived` on the next cycle, regardless of its TTL.
 - **Types are checked as the readers report them.** pyarrow must see `timestamp[us]` and `string`, and duckdb `TIMESTAMP` and `VARCHAR`; the UTC-adjusted and JSON forms are accepted too. The check also compares the file's SHA-256 with the manifest, requires `source` to be non-NULL and `attributes` to parse as JSON, and requires timestamps to fall inside the manifest's time bounds.
 - **Two PRD divergences are warnings for now.** The sealer writes `timestamp` with `isAdjustedToUTC=false` and `attributes` with the String logical type, where PRD §7.2 asks for `isAdjustedToUTC=true` and JSON. Both readers open the file either way, so the check prints a warning naming #86, the writer fix. #86 turns these warnings into failures.
 - **`scripts/verify-parquet.sh` stays.** It is the operator-facing check for any Parquet file and needs no manifest; the new script is the stricter CI check.
+
+### #81 segments index on (state, time_end)
+
+- **Catalog migration 2** adds `idx_segments_state_time_end ON segments(state, time_end)`. It is the first migration after the v1 schema; `Open` applies it to existing catalogs on the next start, and building the index on a catalog of a few thousand segments is instant.
+- **What the banner's range check used before.** `EXPLAIN QUERY PLAN` showed `ArchivedOnlyInRange` searching `idx_segments_state (state=?)`, not `idx_segments_time` as the #39 note says, so every search walked every archived segment and sorted the overlapping ones. With the new index the plan is `idx_segments_state_time_end (state=? AND time_end>?)`, which SQLite picks without a hint; a range with nothing archived is an empty index seek. `TestArchivedOnlyInRange_PlanUsesStateTimeEndIndex` pins the plan.
+- **Why this column order.** `(state, time_start)` keeps the `ORDER BY time_start` sort away but bounds the seek by `time_start <= to`, which for a recent range is every archived segment, the case the index exists to make cheap. A partial index `ON segments(time_end) WHERE state = 'archived'` is never used, since the query binds the state as a parameter and SQLite only uses a partial index when the WHERE clause names the literal.
+- **`idx_segments_state` stays.** The new index's prefix covers it, but other state queries are planned around it and dropping it is outside this ticket. `ListUnfinishedJobs` reads the `jobs` table, so the segments index does not help it and it is unchanged.
+- **Runner tests.** The migration-runner tests used version 2 for a test-only migration; they now derive the core versions and the next free version from `CoreMigrations()`.
+- **`BenchmarkRehydrateBanner`** (a year of hourly segments, the older half archived, median of 5 runs, Apple M1 Pro):
+
+| Range | Before | After |
+| --- | --- | --- |
+| 1h, nothing archived | 1.33 ms | 0.023 ms |
+| 7d, nothing archived | 1.33 ms | 0.023 ms |
+| 200 days | 2.27 ms | 1.04 ms |
+| Whole year (4,380 archived segments) | 11.1 ms | 11.0 ms |
+
+  The whole-year case is unchanged because it reads and decodes every archived row either way.

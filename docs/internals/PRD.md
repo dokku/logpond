@@ -927,6 +927,9 @@ CREATE TABLE segments (
 
 CREATE INDEX idx_segments_time ON segments(time_start, time_end);
 CREATE INDEX idx_segments_state ON segments(state);
+-- migration 2: the rehydrate banner's archived-only range check
+-- (state = 'archived' AND time_end >= <from>) seeks this index
+CREATE INDEX idx_segments_state_time_end ON segments(state, time_end);
 
 CREATE TABLE saved_queries (
   id         TEXT PRIMARY KEY,

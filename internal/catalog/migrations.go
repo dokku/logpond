@@ -77,6 +77,17 @@ func CoreMigrations() []Migration {
 )`,
 			},
 		},
+		{
+			// #81: ArchivedOnlyInRange (the rehydrate banner, run on
+			// every search) filters on state = ? AND time_end >= ?.
+			// Without this index SQLite walks every archived segment
+			// through idx_segments_state; with it, a range with nothing
+			// archived is an empty index seek.
+			Version: 2,
+			Stmts: []string{
+				`CREATE INDEX idx_segments_state_time_end ON segments(state, time_end)`,
+			},
+		},
 	}
 }
 

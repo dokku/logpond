@@ -14,6 +14,22 @@ func tempCatalogPath(t *testing.T) string {
 	return filepath.Join(t.TempDir(), "catalog.db")
 }
 
+// coreVersions lists the CoreMigrations versions in order.
+func coreVersions() []int {
+	var out []int
+	for _, m := range CoreMigrations() {
+		out = append(out, m.Version)
+	}
+	return out
+}
+
+// nextVersion is the first version after CoreMigrations, for test-only
+// migrations.
+func nextVersion() int {
+	v := coreVersions()
+	return v[len(v)-1] + 1
+}
+
 func TestOpen_AppliesCoreMigrations(t *testing.T) {
 	ctx := context.Background()
 	path := tempCatalogPath(t)
@@ -28,8 +44,8 @@ func TestOpen_AppliesCoreMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations: %v", err)
 	}
-	if !reflect.DeepEqual(applied, []int{1}) {
-		t.Errorf("applied: want [1], got %v", applied)
+	if !reflect.DeepEqual(applied, coreVersions()) {
+		t.Errorf("applied: want %v, got %v", coreVersions(), applied)
 	}
 
 	expectedTables := []string{"segments", "saved_queries", "jobs", "custom_facets", "migrations"}
@@ -62,8 +78,8 @@ func TestOpen_IsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations: %v", err)
 	}
-	if len(applied) != 1 {
-		t.Errorf("expected 1 migration after re-open, got %v", applied)
+	if !reflect.DeepEqual(applied, coreVersions()) {
+		t.Errorf("expected %v after re-open, got %v", coreVersions(), applied)
 	}
 }
 
@@ -77,11 +93,13 @@ func TestOpen_AppliesAddedMigrationOnReopen(t *testing.T) {
 	}
 	c1.Close()
 
-	withV2 := append(CoreMigrations(), Migration{
-		Version: 2,
-		Stmts:   []string{`CREATE TABLE test_v2(id INTEGER PRIMARY KEY)`},
+	next := nextVersion()
+	withNext := append(CoreMigrations(), Migration{
+		Version: next,
+		Stmts:   []string{`CREATE TABLE test_next(id INTEGER PRIMARY KEY)`},
 	})
-	c2, err := Open(ctx, path, withV2)
+	want := append(coreVersions(), next)
+	c2, err := Open(ctx, path, withNext)
 	if err != nil {
 		t.Fatalf("second Open: %v", err)
 	}
@@ -91,14 +109,14 @@ func TestOpen_AppliesAddedMigrationOnReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations: %v", err)
 	}
-	if !reflect.DeepEqual(applied, []int{1, 2}) {
-		t.Errorf("applied: want [1 2], got %v", applied)
+	if !reflect.DeepEqual(applied, want) {
+		t.Errorf("applied: want %v, got %v", want, applied)
 	}
 
 	// Re-opening with the same set should be a no-op.
 	c3path := path
 	c2.Close()
-	c3, err := Open(ctx, c3path, withV2)
+	c3, err := Open(ctx, c3path, withNext)
 	if err != nil {
 		t.Fatalf("third Open: %v", err)
 	}
@@ -107,7 +125,7 @@ func TestOpen_AppliesAddedMigrationOnReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AppliedMigrations: %v", err)
 	}
-	if !reflect.DeepEqual(applied, []int{1, 2}) {
+	if !reflect.DeepEqual(applied, want) {
 		t.Errorf("expected migrations not to re-run: %v", applied)
 	}
 }
@@ -116,12 +134,13 @@ func TestOpen_RejectsOutOfOrderMigration(t *testing.T) {
 	ctx := context.Background()
 	path := tempCatalogPath(t)
 
-	// Apply v1+v2.
-	withV2 := append(CoreMigrations(), Migration{
-		Version: 2,
-		Stmts:   []string{`CREATE TABLE test_v2(id INTEGER PRIMARY KEY)`},
+	// Apply the core migrations plus next.
+	next := nextVersion()
+	withNext := append(CoreMigrations(), Migration{
+		Version: next,
+		Stmts:   []string{`CREATE TABLE test_next(id INTEGER PRIMARY KEY)`},
 	})
-	c1, err := Open(ctx, path, withV2)
+	c1, err := Open(ctx, path, withNext)
 	if err != nil {
 		t.Fatalf("first Open: %v", err)
 	}
@@ -134,18 +153,18 @@ func TestOpen_RejectsOutOfOrderMigration(t *testing.T) {
 	}
 	skewed[1].Version = 1 // already applied, this is fine (skipped)
 
-	bad := append(CoreMigrations(), Migration{Version: 2, Stmts: []string{`CREATE TABLE conflict(id INT)`}})
+	bad := append(CoreMigrations(), Migration{Version: next, Stmts: []string{`CREATE TABLE conflict(id INT)`}})
 	bad = append(bad, Migration{Version: 1, Stmts: []string{`-- noop`}})
 	// Insert a strictly-out-of-order migration: v=1 will be skipped (already applied), v=2 too.
 	// To exercise the out-of-order path, add a migration with version=2 that is unseen and another with version=3.
 	// More direct: apply CoreMigrations() through Open above (v1+v2 applied). Now pass only [v3 then v2].
 	mig := []Migration{
-		{Version: 3, Stmts: []string{`CREATE TABLE v3(id INT)`}},
-		{Version: 2, Stmts: []string{`CREATE TABLE v2dup(id INT)`}}, // already applied
+		{Version: next + 1, Stmts: []string{`CREATE TABLE v_after(id INT)`}},
+		{Version: next, Stmts: []string{`CREATE TABLE v_dup(id INT)`}}, // already applied
 	}
 	if _, err := Open(ctx, path, mig); err != nil {
-		// v2 is already applied, so it's skipped; v3 lands cleanly. No error expected.
-		t.Fatalf("Open with mixed-order list including already-applied v2 failed: %v", err)
+		// next is already applied, so it's skipped; next+1 lands cleanly. No error expected.
+		t.Fatalf("Open with mixed-order list including already-applied v%d failed: %v", next, err)
 	}
 
 	// Truly out-of-order: register an unseen v1.5 (encoded as v1 — already applied, so skipped) plus an unseen v2 (also skipped).
