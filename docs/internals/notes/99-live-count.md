@@ -1,0 +1,3 @@
+# #99 Refresh the live count on paste
+
+**The live count refreshes on `input`, not `keyup`.** PRD §11.2 gives the count indicator `hx-trigger="keyup changed delay:300ms"`. Pasting from the menu, dropping text, IME input and query rewrites by the filter tree or quick filters change the search text without a key event, so the count stayed stale until the next key press. The indicator now listens for `input changed delay:300ms` on the search bar, which fires for all of these. The 300ms debounce from §7.5 is unchanged, and typing still sends one request after the last keystroke, since `input` replaces `keyup` rather than being added to it.
