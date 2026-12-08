@@ -1318,7 +1318,7 @@ These are not optional, even in v1:
 
 ### 12.11 Density vs. spacious mode
 
-Logpond does not provide a "comfortable" / "compact" toggle in v1. The density chosen above is the only mode. If user feedback strongly requests it, a future version may add a single toggle that swaps spacing tokens.
+The spacing above is the default, **Compact** mode. A **Comfortable** mode adds vertical space to dense lists: result rows, live tail rows, facet values, the attribute list of an expanded row and the Admin tables. The choice is made in the top bar's Display menu (§14.1) and stored per browser in `localStorage` (`logpond.density`), like the theme. It is a class on the root element (`density-compact` or `density-comfortable`) that swaps a small set of spacing custom properties (`--density-*`); only vertical spacing changes, so column widths and the phone-width layout are the same in both modes. The class is set when the bundle runs, before Alpine starts, so a saved Comfortable choice does not first render compact rows.
 
 ## 13. API specification
 
@@ -1938,7 +1938,7 @@ Rows are sorted within each segment and segments are read in time order, as in �
 └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Theme toggle on the right cycles through Auto/Light/Dark; click for an explicit dropdown. Archive status: ● green / yellow / red; hover for backend type.
+Theme toggle on the right cycles through Auto/Light/Dark; click for an explicit dropdown. Archive status: ● green / yellow / red; hover for backend type. Before the theme toggle sit the Local | UTC timestamp switch and a **Display** button. Display opens a small panel of per-browser display options, saved in this browser: today a "Density" group of two radios, Compact (the default) and Comfortable (§12.11). Later display options join the panel as their own groups. The panel is a disclosure, not an ARIA menu, since it holds form controls: the button carries `aria-expanded`, opening it focuses the checked radio, Escape closes it and returns focus to the button, and clicking outside or tabbing away closes it.
 
 ### 14.2 Search view (`GET /`)
 
