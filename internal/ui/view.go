@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"sort"
+	"strconv"
 	"time"
 
 	"github.com/dokku/logpond/internal/facets"
@@ -89,14 +93,14 @@ type archiveCapsView struct {
 }
 
 type verifyResultView struct {
-	Backend           string
-	Scanned           int
-	Verified          int
-	Orphaned          []string
-	Dangling          []string
-	Missing           []string
-	Failed            []verifyFailedView
-	Error             string
+	Backend  string
+	Scanned  int
+	Verified int
+	Orphaned []string
+	Dangling []string
+	Missing  []string
+	Failed   []verifyFailedView
+	Error    string
 }
 
 type verifyFailedView struct {
@@ -163,18 +167,18 @@ type segmentsTableView struct {
 }
 
 type segmentRowView struct {
-	ID         string
-	State      string
-	StateLabel string
-	TimeStart  string
-	TimeEnd    string
-	TimeRange  string
-	Rows       int64
+	ID          string
+	State       string
+	StateLabel  string
+	TimeStart   string
+	TimeEnd     string
+	TimeRange   string
+	Rows        int64
 	RowsDisplay string
-	SizeBytes  int64
+	SizeBytes   int64
 	SizeDisplay string
-	Sources    []string
-	IsCurrent  bool
+	Sources     []string
+	IsCurrent   bool
 
 	// Action shapes the per-row affordance the template renders.
 	Action segmentActionView
@@ -247,6 +251,59 @@ type eventView struct {
 	Attributes       map[string]any
 }
 
+// attributeRow is one line of an expanded event's attribute list.
+type attributeRow struct {
+	Key   string
+	Value string
+}
+
+// AttributeRows flattens Attributes for display. Nested objects become
+// dotted keys (`{"http":{"status_code":500}}` renders as
+// `http.status_code  500`), which is also the path the search syntax uses
+// (`@http.status_code:500`). Arrays render as compact JSON. Rows are
+// sorted by key.
+func (v eventView) AttributeRows() []attributeRow {
+	rows := make([]attributeRow, 0, len(v.Attributes))
+	flattenAttributes("", v.Attributes, &rows)
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Key < rows[j].Key })
+	return rows
+}
+
+func flattenAttributes(prefix string, m map[string]any, rows *[]attributeRow) {
+	for k, val := range m {
+		key := k
+		if prefix != "" {
+			key = prefix + "." + k
+		}
+		if nested, ok := val.(map[string]any); ok && len(nested) > 0 {
+			flattenAttributes(key, nested, rows)
+			continue
+		}
+		*rows = append(*rows, attributeRow{Key: key, Value: attributeValueString(val)})
+	}
+}
+
+func attributeValueString(val any) string {
+	switch x := val.(type) {
+	case nil:
+		return "null"
+	case string:
+		return x
+	case json.Number:
+		return x.String()
+	case bool:
+		return strconv.FormatBool(x)
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	default:
+		// Arrays, empty objects and anything else: compact JSON.
+		if b, err := json.Marshal(x); err == nil {
+			return string(b)
+		}
+		return fmt.Sprint(x)
+	}
+}
+
 // facetView shapes a single facet for the sidebar.
 type facetView struct {
 	Name           string
@@ -314,8 +371,12 @@ func toEventView(ev query.ResultEvent) eventView {
 		v.HasHost = true
 	}
 	if ev.Attributes != "" {
+		// UseNumber keeps integers such as large IDs exact instead of
+		// rounding them through float64.
 		var m map[string]any
-		if err := json.Unmarshal([]byte(ev.Attributes), &m); err == nil {
+		dec := json.NewDecoder(bytes.NewReader([]byte(ev.Attributes)))
+		dec.UseNumber()
+		if err := dec.Decode(&m); err == nil {
 			v.Attributes = m
 		}
 	}

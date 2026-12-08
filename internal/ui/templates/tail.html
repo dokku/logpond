@@ -15,6 +15,7 @@
             x-ref="input"
             x-model="q"
             x-on:input="$dispatch('tail-filter-change', q)"
+            x-on:keydown="onKeydown($event)"
             x-on:focus="focused = true"
             hx-post="/ui/search-suggest"
             hx-trigger="keyup changed delay:50ms, focus"
@@ -50,7 +51,7 @@
         hx-ext="ws"
         ws-connect="/ui/query/stream"
         ws-send="false">
-        <p class="placeholder muted">Enter a filter and click "Start tail".</p>
+        <p class="placeholder muted" x-show="!running">Enter a filter and click "Start tail".</p>
       </div>
 
       <div class="row tail-foot">
