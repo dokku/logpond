@@ -1,0 +1,44 @@
+name: ui
+
+# Browser end-to-end tests and app.js unit tests; see
+# docs/internals/ui-tests.md. Runs only when something the UI depends on
+# changes. That is most of the server, not just internal/ui: the views
+# render data from internal/query, internal/facets and internal/ws, among
+# others. Docs-only and bats-only changes skip it. Not a required check:
+# with a paths filter, a required check would block the PRs that skip it.
+on:
+  push:
+    paths: &paths
+      - "internal/**"
+      - "cmd/**"
+      - "tests/ui/**"
+      - "go.mod"
+      - "go.sum"
+      - "scripts/vendor.sh"
+      - ".github/workflows/ui.yml"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: make ui-unit
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: make ui-test
+        env:
+          CI: "true"
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-test-results
+          path: tests/ui/test-results/
+          if-no-files-found: ignore

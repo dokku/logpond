@@ -141,6 +141,11 @@ func compileEq(l Leaf, isAttr bool, args *[]any) (string, error) {
 		}
 		return col + " IS NOT NULL", nil
 	}
+	// Columns compare as text (attributes via json_extract_string), so a
+	// number or bool binds as its text form, the way Match compares it.
+	// That gives the lenient coercion of PRD §7.3.4 ("500" matches 500)
+	// and keeps LOWER() and the VARCHAR column from meeting a BIGINT.
+	val = scalarString(val)
 	left, right := col, "?"
 	if shouldLower(l) {
 		left = "LOWER(" + col + ")"
@@ -180,6 +185,7 @@ func compileIn(l Leaf, isAttr bool, args *[]any) (string, error) {
 			hasNull = true
 			continue
 		}
+		s = scalarString(s) // text comparison, as in compileEq
 		if useLower {
 			s = lowerString(s)
 		}

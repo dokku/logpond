@@ -20,18 +20,32 @@ COMPOSE_EXEC_DOKKU := $(COMPOSE_COMPOSE_MODE) exec -T dokku
 .PHONY: setup build-image push-image build-stack wait-stack install-logpond \
 	unit-tests test clean logs \
 	setup-native bring-up-services install-logpond-native unit-tests-native test-native clean-native \
-	go-build go-test vendor screenshots
+	go-build go-test vendor screenshots ui-test ui-unit
 
-# --- Documentation screenshots (see docs/internals/screenshots.md) ---
+# --- UI tests and documentation screenshots (see docs/internals/ui-tests.md) ---
 
-SCREENSHOTS_COMPOSE := HOST_UID=$$(id -u) HOST_GID=$$(id -g) docker compose -f scripts/screenshots/docker-compose.yml
+UI_COMPOSE := HOST_UID=$$(id -u) HOST_GID=$$(id -g) docker compose -f tests/ui/docker-compose.yml
+UI_UNIT_IMAGE ?= logpond-ui-unit
+
+# Brings up the seeded stack, runs one Playwright project to completion,
+# tears the stack down and exits with the project's status.
+define ui_playwright
+	mkdir -p docs/images tests/ui/test-results
+	PROJECT=$(1) $(UI_COMPOSE) up --build --abort-on-container-exit --exit-code-from playwright; \
+	status=$$?; \
+	$(UI_COMPOSE) down -v --remove-orphans; \
+	exit $$status
+endef
+
+ui-test:
+	$(call ui_playwright,e2e)
 
 screenshots:
-	mkdir -p docs/images
-	$(SCREENSHOTS_COMPOSE) up --build --abort-on-container-exit --exit-code-from capture; \
-	status=$$?; \
-	$(SCREENSHOTS_COMPOSE) down -v --remove-orphans; \
-	exit $$status
+	$(call ui_playwright,screenshots)
+
+ui-unit:
+	docker build --target unit -t $(UI_UNIT_IMAGE) -f tests/ui/Dockerfile.playwright .
+	docker run --rm $(UI_UNIT_IMAGE)
 
 # --- Local Go workflow ---
 

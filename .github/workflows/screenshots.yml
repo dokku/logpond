@@ -2,7 +2,7 @@ name: screenshots
 
 # Regenerates the documentation screenshots in docs/images/ and uploads them
 # as a build artifact for review. It never commits: download the artifact
-# and commit the images you want to keep. See docs/internals/screenshots.md.
+# and commit the images you want to keep. See docs/internals/ui-tests.md.
 on:
   workflow_dispatch:
 

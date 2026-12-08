@@ -1,6 +1,6 @@
-# Logpond config used by the screenshot harness. `demodata seed` writes
+# Logpond config used by the UI test harness. `demodata seed` writes
 # history into data_dir before Logpond starts, and `demodata feed` keeps
-# ingesting into the `default` source while the browser captures pages.
+# ingesting into the `default` source while the browser drives the UI.
 data_dir: /data
 segment_window: 1h
 sealing_interval: 60s

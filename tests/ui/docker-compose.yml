@@ -1,13 +1,14 @@
-# Screenshot harness. Run through `make screenshots`; see
-# docs/internals/screenshots.md. Nothing here persists between runs, so
-# every capture starts from a freshly seeded data dir.
-name: logpond-screenshots
+# UI test harness. Run through `make ui-test` (PROJECT=e2e) or
+# `make screenshots` (PROJECT=screenshots); see docs/internals/ui-tests.md.
+# Nothing here persists between runs, so every run starts from a freshly
+# seeded data dir.
+name: logpond-ui
 
 services:
   logpond:
     build:
       context: ../..
-      dockerfile: scripts/screenshots/Dockerfile.logpond
+      dockerfile: tests/ui/Dockerfile.logpond
     environment:
       SEED: ${SEED:-42}
       SEED_SPAN: ${SEED_SPAN:-24h}
@@ -19,20 +20,25 @@ services:
       retries: 60
       start_period: 120s
 
-  capture:
+  playwright:
     build:
       context: ../..
-      dockerfile: scripts/screenshots/Dockerfile.capture
-    # Run as the invoking user so the images written to docs/images are
-    # not owned by root. `make screenshots` sets these.
+      dockerfile: tests/ui/Dockerfile.playwright
+      target: playwright
+    # Run as the invoking user so screenshots and test results written to
+    # the mounted directories are not owned by root. The Makefile sets these.
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     environment:
       BASE_URL: http://logpond:8080
+      PROJECT: ${PROJECT:-e2e}
+      CI: ${CI:-}
       OUT_DIR: /out
       SHOTS: ${SHOTS:-}
       THEMES: ${THEMES:-}
+      GREP: ${GREP:-}
     volumes:
       - ../../docs/images:/out
+      - ./test-results:/work/tests/ui/test-results
     depends_on:
       logpond:
         condition: service_healthy

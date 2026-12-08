@@ -7,3 +7,6 @@ tmp/
 /loadgen
 /querybench
 /demodata
+# UI test run output; keeping it out stops a test run from invalidating
+# the image build cache.
+tests/ui/test-results

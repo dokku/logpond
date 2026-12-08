@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dokku/logpond/internal/facets"
@@ -306,8 +307,14 @@ func attributeValueString(val any) string {
 
 // facetView shapes a single facet for the sidebar.
 type facetView struct {
-	Name           string
-	Label          string
+	Name  string
+	Label string
+	// Field is the search-syntax path a click filters on: `@a.b` for an
+	// attribute facet, the column name for a core one.
+	Field string
+	// ValueType decides whether a clicked value is quoted (string) or
+	// left bare (number, bool).
+	ValueType      string
 	Values         []facetValueView
 	Truncated      bool
 	TruncatedCount int
@@ -396,6 +403,8 @@ func toFacetViews(defs []facets.Definition, results map[string]query.FacetResult
 		fv := facetView{
 			Name:           d.Name,
 			Label:          d.DisplayLabel,
+			Field:          facetQueryField(d),
+			ValueType:      d.ValueType,
 			Truncated:      fr.Truncated,
 			TruncatedCount: fr.TruncatedCount,
 			SampleSegments: fr.SampleSegments,
@@ -406,4 +415,17 @@ func toFacetViews(defs []facets.Definition, results map[string]query.FacetResult
 		out = append(out, fv)
 	}
 	return out
+}
+
+// facetQueryField returns the search-syntax field a facet filters on.
+// Facet names are not part of the query language (docs/facets.md), so
+// an attribute facet maps to its `@path` and a core facet to its column.
+func facetQueryField(d facets.Definition) string {
+	if rest, ok := strings.CutPrefix(d.Field, query.AttributePrefix); ok {
+		return "@" + rest
+	}
+	if d.Field != "" {
+		return d.Field
+	}
+	return d.Name
 }

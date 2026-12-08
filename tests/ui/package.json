@@ -1,0 +1,16 @@
+{
+  "name": "logpond-ui-tests",
+  "private": true,
+  "description": "Browser end-to-end tests, app.js unit tests and the documentation screenshots. Run via `make ui-test`, `make ui-unit` and `make screenshots`; see docs/internals/ui-tests.md.",
+  "type": "module",
+  "scripts": {
+    "test:e2e": "playwright test --project e2e",
+    "test:unit": "vitest run",
+    "screenshots": "playwright test --project screenshots"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "happy-dom": "21.0.4",
+    "vitest": "5.1.2"
+  }
+}
