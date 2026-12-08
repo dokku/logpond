@@ -19,3 +19,4 @@ Tracks progress against `IMPLEMENTATION-PLAN.md`.
 - [x] Phase 14 — Metrics, health, observability
 - [x] Phase 15 — Container image and Dokku deployment
 - [ ] Phase 16 — Soak test and hardening
+- [ ] Phase 17 - Search workflow and search view completion
