@@ -85,3 +85,17 @@ The drawer's rows work like search results: click one to expand it. **Show more 
 If the event has no service or no host, the list holds the events that also have none. If the event is no longer stored, for example after retention removed it, the list still shows the events around its time with a note.
 
 <!-- #47 export -->
+## Export results
+
+To download the results you are looking at, open **Export** at the right end of the results summary line and choose a format:
+
+- **NDJSON** - one event per line, with the same fields as the [API](api-reference.md#get-apiqueryexport): `timestamp`, `service`, `level`, `message`, `host`, `source`, `attributes` and `raw`.
+- **CSV** - the core fields `timestamp`, `level`, `service`, `host`, `source` and `message`, then one `attributes.<path>` column for each attribute in the export. Nested attributes are flattened to dotted paths such as `attributes.http.status_code`.
+
+The download uses the query, time range and sort of the results being shown. A preset such as "Last 1 hour" is exported as the exact hour the results cover, not the hour before you click, and the file is named after that window, for example `logpond-20260512T133500Z-20260512T143500Z.csv`.
+
+An export stops at 10,000 rows, the newest first (or the oldest first for a search sorted oldest first). The menu notes the cap. When the count next to the search bar reads more than 10,000 events, the export holds only the first 10,000, so narrow the time range or the query to export the rest in parts.
+
+In the CSV, a text value that starts with `=`, `+`, `-` or `@` is written with a leading `'`, so a spreadsheet shows it as text instead of running it as a formula. Numbers are written as they are.
+
+The **Export** menu works from the keyboard like the **More** menu: Down or Up on the button opens it, the arrow keys, Home and End move between formats, Enter downloads, and Escape closes it. The button is hidden when nothing matches.

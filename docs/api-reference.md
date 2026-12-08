@@ -155,6 +155,51 @@ Execute a query across the time range. The body accepts one of three filter form
 
 **Errors:** `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large`, `400 filter_too_deep`, `410 cursor_invalidated`.
 
+## `GET /api/query/export`
+
+Download the events matching a search as NDJSON or CSV. The response streams rows as they are read, so it starts quickly and does not hold the whole result in memory, and it stops at a hard cap of 10,000 rows.
+
+**Query parameters:**
+
+| Parameter | Required | Description |
+| --- | --- | --- |
+| `from`, `to` | yes | RFC 3339 time range, as `time_range` in `/api/query`. Subject to `query.max_time_range`. |
+| `q` | no | Search-bar string ([search syntax](search-syntax.md)), as `q` in `/api/query`. Empty matches everything in the range. |
+| `format` | no | `ndjson` (default) or `csv`. |
+| `sort` | no | Timestamp order: `desc` (newest first, default) or `asc`. |
+
+```bash
+curl -OJ 'http://localhost:8080/api/query/export?format=csv&q=level%3Aerror&from=2026-05-12T10:00:00Z&to=2026-05-12T11:00:00Z'
+```
+
+**Response `200 OK`.** The body is a file download:
+
+```
+Content-Type: application/x-ndjson            (text/csv; charset=utf-8 for CSV)
+Content-Disposition: attachment; filename="logpond-20260512T100000Z-20260512T110000Z.ndjson"
+X-Logpond-Export-Truncated: false
+X-Logpond-Export-Row-Cap: 10000
+```
+
+`X-Logpond-Export-Truncated` is `true` when the search matched more than 10,000 rows, so the file holds only the first 10,000 in sort order. It is worked out before the first row is sent. Rows ingested into the time range while the export runs can make an export that reported `false` stop at the cap; use a range that ends in the past for an exact export.
+
+**NDJSON.** One event per line, the same object as an element of `events` in `/api/query`, with `attributes` copied through as stored:
+
+```
+{"timestamp":"2026-05-12T10:58:14.221Z","service":"api","level":"error","message":"db connection refused","host":"app-1","source":"default","attributes":{"user_id":42,"http":{"status_code":503}},"raw":"{...}"}
+```
+
+**CSV.** RFC 4180, with a header row. The columns are `timestamp`, `level`, `service`, `host`, `source`, `message`, then one `attributes.<path>` column for every attribute key in the exported rows, sorted by name. Nested objects are flattened to dotted paths (`attributes.http.status_code`); arrays and empty objects are written as compact JSON; `null` and missing attributes are empty cells. The raw payload is not included; use NDJSON for it. A text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'` so spreadsheets do not run it as a formula.
+
+```
+timestamp,level,service,host,source,message,attributes.http.status_code,attributes.user_id
+2026-05-12T10:58:14.221Z,error,api,app-1,default,db connection refused,503,42
+```
+
+Rows come out in the requested order within each segment, and segments are read in time order, so the file is fully sorted unless segments overlap in time (for example after an [import](rehydration-and-import.md)). A CSV export reads the rows twice, once to find its columns and once to write them.
+
+**Errors:** returned with the usual envelope before any row is sent: `400 bad_request` (unknown `format` or `sort`), `400 invalid_time_range`, `400 time_range_too_large`, `400 invalid_query_syntax`, `400 invalid_filter`, `400 filter_too_deep`. A failure after rows have been sent, such as a segment that cannot be read, closes the connection without finishing the body, so the download fails instead of ending early as if it were complete.
+
 ## `POST /api/query/count`
 
 Return just the matching event count for a query. Body shape matches `/api/query`; `sort`, `limit`, `cursor`, and `facets` are ignored.
