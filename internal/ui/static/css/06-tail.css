@@ -14,7 +14,7 @@
 }
 .tail-row {
   display: grid;
-  grid-template-columns: 92px 64px 120px 100px 1fr;
+  grid-template-columns: 140px 64px 120px 100px 1fr;
   gap: var(--size-px-2);
   align-items: center;
   min-height: 28px;

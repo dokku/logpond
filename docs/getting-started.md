@@ -99,6 +99,8 @@ Click any row to expand it. The detail shows the full message, the source and ho
   <img alt="An expanded error event showing its full message, source, host, nested attributes such as dokku.app and job.name flattened to dotted keys, and a collapsible raw section" src="images/event-detail-light.webp">
 </picture>
 
+Timestamps show in your local time; the **Local | UTC** switch in the top bar flips them to UTC (see [Search view](search-view.md#timestamps)).
+
 ## What to read next
 
 - [Configuration](configuration.md) - every setting, what it does, and which ones hot-reload.

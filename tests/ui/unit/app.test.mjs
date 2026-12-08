@@ -112,14 +112,16 @@ describe("syncFacetChecks", () => {
 });
 
 describe("renderLocalTimes", () => {
-  it("rewrites time[data-ts] and keeps the ISO value as the title", () => {
+  it("rewrites time[data-ts] with the zone and the other zone as the title", () => {
     const { window, document } = loadApp(
       '<time data-ts="2026-05-12T14:55:33.882Z">raw</time><time data-ts="nonsense">keep</time>',
     );
     window.renderLocalTimes(document);
     const [good, bad] = document.querySelectorAll("time");
-    expect(good.textContent).toBe("14:55:33.882");
-    expect(good.title).toBe("2026-05-12T14:55:33.882Z (UTC)");
+    // Vitest runs in TZ=UTC, so local time is UTC here; the #40 tests
+    // cover other zones.
+    expect(good.textContent).toBe("14:55:33.882 UTC");
+    expect(good.title).toBe("2026-05-12 14:55:33.882 UTC");
     expect(bad.textContent).toBe("keep");
   });
 });

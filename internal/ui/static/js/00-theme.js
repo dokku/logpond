@@ -9,6 +9,13 @@
 document.addEventListener("alpine:init", () => {
   Alpine.data("themeController", () => ({
     theme: localStorage.getItem("logpond.theme") || "auto",
+    // Timestamp mode, "local" or "utc" (see 06-timestamps.js).
+    tz: timestampMode(),
+    setTz(mode) {
+      this.tz = mode === "utc" ? "utc" : "local";
+      localStorage.setItem("logpond.tz", this.tz);
+      renderLocalTimes(document);
+    },
     apply() {
       this._sync();
       this.$el.addEventListener("theme-cycle", () => this.cycle());

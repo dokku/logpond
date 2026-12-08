@@ -21,9 +21,9 @@
   {{- template "slot/topbar-controls" .}}
   <div class="theme" x-data>
     <button type="button" class="icon-btn" aria-label="Toggle theme" x-on:click="$dispatch('theme-cycle')">
-      <span x-show="$root.theme === 'light'">{{icon "sun"}}</span>
-      <span x-show="$root.theme === 'dark'">{{icon "moon"}}</span>
-      <span x-show="$root.theme === 'auto'">{{icon "monitor"}}</span>
+      <span x-show="theme === 'light'">{{icon "sun"}}</span>
+      <span x-show="theme === 'dark'">{{icon "moon"}}</span>
+      <span x-show="theme === 'auto'">{{icon "monitor"}}</span>
     </button>
   </div>
 </header>
