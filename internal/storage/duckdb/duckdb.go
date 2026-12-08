@@ -46,8 +46,19 @@ type Connection struct {
 // Open opens or creates a DuckDB database at path, applies the memory
 // limit (PRD §7.11.1 default 128MB), and ensures the events table
 // exists. Pass an empty memoryLimit to skip the pragma.
+//
+// Every connection pins the session time zone to UTC. DuckDB defaults it
+// to the host's local zone, and that zone is what converts between
+// TIMESTAMP and TIMESTAMP WITH TIME ZONE: sealing casts the active
+// table's UTC TIMESTAMP column to TIMESTAMPTZ, and queries compare
+// sealed TIMESTAMPTZ columns against bound time.Time values. Both must
+// read wall-clock values as UTC (PRD §7.2), or times shift by the
+// host's offset.
 func Open(ctx context.Context, path string, memoryLimit string) (*Connection, error) {
 	connector, err := duckdbdriver.NewConnector(path, func(execer driver.ExecerContext) error {
+		if _, err := execer.ExecContext(ctx, "SET TimeZone='UTC'", nil); err != nil {
+			return err
+		}
 		if memoryLimit == "" {
 			return nil
 		}
@@ -207,6 +218,13 @@ func (c *Connection) SourceNames(ctx context.Context) ([]string, error) {
 	return out, rows.Err()
 }
 
+// exportColumns is the column list sealing copies to Parquet. The active
+// table keeps timestamp as a UTC TIMESTAMP and attributes as VARCHAR;
+// the casts give the Parquet file the PRD §7.2 / §8.5 types instead:
+// TIMESTAMP_MICROS with isAdjustedToUTC=true, and the JSON logical type.
+// The JSON cast keeps the stored text byte for byte.
+const exportColumns = `CAST("timestamp" AS TIMESTAMPTZ) AS "timestamp", service, level, message, host, source, CAST(attributes AS JSON) AS attributes, raw`
+
 // ExportParquet writes the events table to outPath as Parquet with
 // zstd-3 compression. The file is written via DuckDB's COPY statement,
 // which guarantees a file readable by the DuckDB CLI and pyarrow.
@@ -215,8 +233,8 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string) error {
 		return err
 	}
 	stmt := fmt.Sprintf(
-		"COPY (SELECT * FROM events ORDER BY timestamp) TO %s (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL 3)",
-		quoteString(outPath),
+		`COPY (SELECT %s FROM events ORDER BY "timestamp") TO %s (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL 3)`,
+		exportColumns, quoteString(outPath),
 	)
 	if _, err := c.conn.ExecContext(ctx, stmt); err != nil {
 		return fmt.Errorf("copying to parquet %s: %w", outPath, err)

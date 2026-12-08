@@ -106,8 +106,19 @@ func compileLeaf(l Leaf, args *[]any) (string, error) {
 // columnExpr returns the SQL expression for the field. For core
 // columns it is the bare identifier; for attribute paths it is the
 // json_extract_string call.
+//
+// timestamp is compared as TIMESTAMPTZ so a bound string such as
+// "2026-05-12T15:20:00+02:00" keeps its offset, the way Match parses it.
+// Segments sealed since #86 already store TIMESTAMPTZ; active segments
+// and older sealed segments store a UTC TIMESTAMP, which the cast reads
+// as UTC (every connection pins TimeZone to UTC). Without the cast a
+// plain TIMESTAMP column drops the offset, so the same filter would
+// match differently on old and new segments.
 func columnExpr(field string, isAttr bool) string {
 	if !isAttr {
+		if field == "timestamp" {
+			return `CAST("timestamp" AS TIMESTAMPTZ)`
+		}
 		return quoteIdent(field)
 	}
 	path := field[len(AttributePrefix):]

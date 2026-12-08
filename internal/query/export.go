@@ -105,7 +105,7 @@ func (e *Executor) streamSegment(ctx context.Context, s catalog.Segment, where C
 
 	columns := selectColumns
 	if cols == StreamAttributes {
-		columns = `"timestamp", attributes`
+		columns = `"timestamp", ` + attributesColumn
 	}
 	tail := ""
 	if where.SQL != "" {
