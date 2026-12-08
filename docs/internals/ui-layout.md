@@ -68,6 +68,9 @@ A slot is a named place in a host template that renders every fragment in `inter
 | `row-detail-actions` | `fragments/result_row.html` | at the end of an expanded row's detail, after the raw payload | `eventView` (the row's event) |
 | `row-attr-actions` | `fragments/result_row.html` | inside each `<dd>` of an expanded row's attribute list, after the value: `source`, `host` and every attribute | `attrSlotData` (`.Event`, `.Field`, `.Key`, `.Value`) |
 | `page-overlays` | `search.html`, `tail.html`, `admin.html` | after `</main>`, before `</body>` | `pageData` (check `.View` to target one page) |
+| `search-more-menu` | `slots/search-toolbar/43-search-share.html` | inside the "More" menu next to Search, after its own items | `pageData` |
+
+For `search-more-menu`, give each item `role="menuitem"` and `tabindex="-1"` (class `more-menu-item` matches the built-in items). It then joins the menu's arrow-key navigation, and the menu closes after a click on it.
 
 For `row-attr-actions`, `.Field` is the search-syntax path for the row (`@http.status_code` for an attribute, `source` or `host` for a core field), `.Key` the label the row shows and `.Value` the displayed value. The slot names are listed in `slotNames` in `internal/ui/templates.go`. A folder under `templates/slots/` that is not a known slot fails at startup, so a typo does not silently render nothing.
 

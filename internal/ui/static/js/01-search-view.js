@@ -7,6 +7,9 @@ document.addEventListener("alpine:init", () => {
     customFrom: "",
     customTo: "",
     init() {
+      // Start from the range the server rendered from the URL (#43).
+      const f = this.$el && this.$el.querySelector("form");
+      if (f && f.time_preset) Object.assign(this, { timePreset: f.time_preset.value, customFrom: f.from.value, customTo: f.to.value });
       document.addEventListener("facet-toggle", (e) => this.onFacetToggle(e.detail));
       // Each search re-renders the sidebar with every box unticked; tick
       // the ones whose token is in the query, so a ticked value stays

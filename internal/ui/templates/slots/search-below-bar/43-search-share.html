@@ -1,0 +1,10 @@
+{{define "slots/search-below-bar/43-search-share.html" -}}
+{{with .Page}}{{with .URL}}
+{{/* The sort the URL asked for; there is no sort control yet. */ -}}
+<input type="hidden" name="sort" value="{{.SortOrder}}">
+{{- if .Active}}
+{{/* A shared link or a reload: run its search as soon as the page loads. */ -}}
+<span hidden class="share43-autorun" hx-post="/ui/query" hx-trigger="load" hx-include="closest form" hx-target="#results" hx-swap="innerHTML"></span>
+{{- end}}
+{{end}}{{end}}
+{{- end}}

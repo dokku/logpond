@@ -133,6 +133,7 @@ func TestSlots_FragmentRendersInHost(t *testing.T) {
 	}{
 		{"topbar-controls", search, `class="status"`, `class="theme"`, "ui.pageData"},
 		{"search-toolbar", search, `>Search</button>`, `id="facets"`, "ui.pageData"},
+		{"search-more-menu", search, `Tail this query</a>`, `class="more-menu-status"`, "ui.pageData"},
 		{"search-below-bar", search, `id="suggestions"`, `class="row submit-row"`, "ui.pageData"},
 		{"page-overlays", search, `</main>`, `</body>`, "ui.pageData"},
 		{"results-header-actions", string(results), `rows scanned</span>`, `</header>`, "ui.resultsView"},

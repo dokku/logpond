@@ -30,6 +30,7 @@ var slotNames = []string{
 	"row-detail-actions",
 	"row-attr-actions",
 	"page-overlays",
+	"search-more-menu",
 }
 
 func loadTemplates(fsys fs.FS) (*templates, error) {
