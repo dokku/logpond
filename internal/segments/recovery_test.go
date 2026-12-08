@@ -180,6 +180,63 @@ func TestRecover_RegistersSealedOrphan(t *testing.T) {
 	}
 }
 
+// TestRecover_RegistersSealedOrphanEitherFormat registers one Parquet
+// file with the types sealing writes since #86 (UTC-adjusted timestamp,
+// JSON attributes) and one with the older types (plain TIMESTAMP,
+// VARCHAR attributes). Both must record the same time range and sources.
+func TestRecover_RegistersSealedOrphanEitherFormat(t *testing.T) {
+	ctx := context.Background()
+	clock := &fakeClock{}
+	clock.Set(time.Date(2026, 5, 12, 14, 30, 0, 0, time.UTC))
+	mgr, cat, dir := newTestManager(t, clock)
+
+	lo := time.Date(2026, 5, 12, 13, 10, 0, 1000, time.UTC)
+	hi := time.Date(2026, 5, 12, 13, 50, 0, 2000, time.UTC)
+	c, err := duckdb.Open(ctx, filepath.Join(dir, "tmp.duckdb"), "")
+	if err != nil {
+		t.Fatalf("seed open: %v", err)
+	}
+	if err := c.InsertBatch(ctx, []ingest.Event{
+		{Timestamp: hi, Source: "nginx", Raw: "{}", Attributes: map[string]any{"a": 1}},
+		{Timestamp: lo, Source: "default", Raw: "{}", Attributes: map[string]any{}},
+	}); err != nil {
+		t.Fatalf("seed insert: %v", err)
+	}
+	sealedDir := filepath.Join(dir, "segments", "sealed")
+	newPath := filepath.Join(sealedDir, "segment-202605121300.parquet")
+	if err := c.ExportParquet(ctx, newPath); err != nil {
+		t.Fatalf("seed export: %v", err)
+	}
+	oldPath := filepath.Join(sealedDir, "segment-202605121200.parquet")
+	legacy := `COPY (SELECT CAST("timestamp" AS TIMESTAMP) AS "timestamp", service, level, message, host, source, CAST(attributes AS VARCHAR) AS attributes, raw FROM read_parquet('` +
+		newPath + `')) TO '` + oldPath + `' (FORMAT PARQUET)`
+	if _, err := c.Conn().ExecContext(ctx, legacy); err != nil {
+		t.Fatalf("seed legacy export: %v", err)
+	}
+	_ = c.Close()
+	_ = os.Remove(filepath.Join(dir, "tmp.duckdb"))
+
+	rec, err := mgr.Recover(ctx)
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if len(rec.SealedRegistered) != 2 {
+		t.Fatalf("SealedRegistered = %v, want 2 segments", rec.SealedRegistered)
+	}
+	for _, id := range []string{"202605121200", "202605121300"} {
+		seg, err := cat.GetSegment(ctx, id)
+		if err != nil {
+			t.Fatalf("get %s: %v", id, err)
+		}
+		if seg.RowCount != 2 || !seg.TimeStart.Equal(lo) || !seg.TimeEnd.Equal(hi) {
+			t.Errorf("%s: rows %d, range %s..%s, want 2 rows, %s..%s", id, seg.RowCount, seg.TimeStart, seg.TimeEnd, lo, hi)
+		}
+		if seg.SourceNames.String != `["default","nginx"]` {
+			t.Errorf("%s: source_names = %s", id, seg.SourceNames.String)
+		}
+	}
+}
+
 func TestRecover_OrphansDuckDBWhenSealedPresent(t *testing.T) {
 	ctx := context.Background()
 	clock := &fakeClock{}

@@ -272,7 +272,7 @@ Each archived segment is a pair of files - the Parquet (the data) and a JSON man
 }
 ```
 
-The Parquet is plain Apache Parquet, zstd-compressed at level 3, with timestamps stored as `TIMESTAMP_MICROS` with `isAdjustedToUTC=true`. Any DuckDB or pyarrow user can read it directly, without Logpond:
+The Parquet is plain Apache Parquet, zstd-compressed at level 3, with timestamps stored as `TIMESTAMP_MICROS` with `isAdjustedToUTC=true` and `attributes` stored with the Parquet `JSON` logical type. DuckDB reads those columns as `TIMESTAMP WITH TIME ZONE` and `JSON`, pyarrow as `timestamp[us, tz=UTC]` and a JSON string. Segments sealed by builds before this change have a plain timestamp (no `isAdjustedToUTC`) and a plain string `attributes` column; the values are the same, so read that timestamp as UTC. Any DuckDB or pyarrow user can read it directly, without Logpond:
 
 ```sql
 SELECT count(*) FROM read_parquet('segment-202605121400.parquet');

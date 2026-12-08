@@ -619,7 +619,13 @@ func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, where Co
 	return e.querySealed(ctx, s, where, orderBy, limit)
 }
 
-const selectColumns = `"timestamp", service, level, message, host, source, attributes, raw`
+// attributesColumn reads attributes as text. Segments sealed since #86
+// store it with the Parquet JSON logical type, which the driver would
+// decode into a map; the cast returns the stored JSON text unchanged and
+// is a no-op on VARCHAR (active segments, older sealed segments).
+const attributesColumn = `CAST(attributes AS VARCHAR) AS attributes`
+
+const selectColumns = `"timestamp", service, level, message, host, source, ` + attributesColumn + `, raw`
 
 func (e *Executor) queryActive(ctx context.Context, s catalog.Segment, where Compiled, orderBy string, limit int) ([]ResultEvent, int64, error) {
 	sqlText := "SELECT " + selectColumns + " FROM events"
