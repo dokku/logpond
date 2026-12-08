@@ -1231,6 +1231,40 @@ for byte the same HTML when no slot has a fragment.
 
 ### #37 saved queries
 
+The saved-query API (§13.13-13.15) was documented but never built, so
+this ticket adds it (`internal/api/saved_queries.go`,
+`internal/catalog/saved_queries.go`) on the existing `saved_queries`
+table, plus a "Save query" popover in the `search-toolbar` slot and a
+"Saved" picker in a new `search-time-row` slot at the end of the time
+range row. The UI calls the JSON API directly; there are no `/ui/`
+routes.
+
+- **Relative times.** `query.time_range.from`/`to` accept RFC 3339,
+  `now` or `now-<duration>` (Go units plus `d`). `/api/query` itself
+  still takes only absolute times; relative ends are resolved by the UI
+  when a saved query is loaded. `time_range` is required, since a saved
+  query without one cannot be loaded into the form.
+- **freeze_times.** With `true`, relative ends are resolved at save
+  time and stored as RFC 3339 (second precision); absolute ends are
+  stored as given either way. The flag itself is not stored, and `GET`
+  returns the §13.14 shape only.
+- **Error codes.** A name collision returns `409 saved_query_conflict`
+  (new; added to the stable list in `docs/api-reference.md`, mirroring
+  `facet_conflict`). An unknown id returns `404 not_found`, as the facet
+  endpoints already do. Names are trimmed, required and at most 200
+  characters; the `UNIQUE` constraint makes them case-sensitive.
+- **Ordering.** `GET` lists by name, ignoring case, so the picker is
+  alphabetical. §13.14 does not specify an order.
+- **Loading.** A relative range ending `now` whose length equals a
+  preset (`now-60m` counts as 1 hour) selects that preset. Anything
+  else loads as a custom range, in UTC, because the server reads the
+  custom `datetime-local` inputs as UTC (`parseLocalOrRFC3339`). A
+  custom range is saved the same way, so it round-trips.
+- **Delete** has no confirmation, matching the design comp; a deleted
+  query can be saved again in two clicks.
+- **Payload.** Gzipped (`gzip -9`), `app.js` grows from 7,415 to 10,083
+  bytes and `app.css` from 4,296 to 4,791 bytes.
+
 ### #38 filter-tree editor
 
 ### #39 rehydrate banner

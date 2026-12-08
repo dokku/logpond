@@ -1,0 +1,33 @@
+{{define "slots/search-time-row/37-saved-queries.html" -}}
+{{- /* #37: the "Saved" picker. savedQueryPicker lives in
+       static/js/37-saved-queries.js; picking an entry sets searchView's
+       time range and the search bar, then runs the search. */ -}}
+<div class="sq-anchor sq-picker" x-data="savedQueryPicker()"
+  x-on:keydown.escape.stop="close()"
+  x-on:click.outside="close(false)">
+  <button type="button" class="btn sq-toggle" x-ref="button"
+    aria-controls="sq-picker-panel"
+    :aria-expanded="open.toString()" aria-expanded="false"
+    x-on:click="toggle()">Saved {{icon "chevron-down"}}</button>
+  <div id="sq-picker-panel" class="sq-popover sq-list" x-ref="panel" role="region" aria-label="Saved queries"
+    x-show="open" x-cloak
+    x-on:keydown.down.prevent="moveFocus(1)"
+    x-on:keydown.up.prevent="moveFocus(-1)">
+    <p class="sq-empty muted" x-show="loading && !loaded">Loading saved queries…</p>
+    <p class="sq-error" role="alert" x-show="error" x-text="error"></p>
+    <p class="sq-empty muted" x-show="loaded && items.length === 0">No saved queries yet. Use Save query to add one.</p>
+    <ul x-show="items.length > 0">
+      <template x-for="(item, index) in items" :key="item.id">
+        <li class="sq-item">
+          <button type="button" class="sq-load" x-on:click="pick(item)" :title="label(item)">
+            <span class="sq-name" x-text="item.name"></span>
+            <span class="sq-query" x-text="label(item)"></span>
+          </button>
+          <button type="button" class="sq-delete" x-on:click="remove(item, index)"
+            :aria-label="'Delete ' + item.name" :title="'Delete ' + item.name">{{icon "trash"}}</button>
+        </li>
+      </template>
+    </ul>
+  </div>
+</div>
+{{- end}}

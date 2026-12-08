@@ -29,6 +29,7 @@
             <span class="muted">To</span>
             <input type="datetime-local" name="to" value="{{.URL.To}}" x-model="customTo">
           </label>
+          {{- template "slot/search-time-row" $}}
         </div>
 
         <div class="row search-bar-row">
