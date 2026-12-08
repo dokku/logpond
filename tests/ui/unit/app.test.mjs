@@ -178,6 +178,53 @@ describe("searchBar.applySuggestion", () => {
   });
 });
 
+describe("searchBar suggest requests", () => {
+  const configRequest = (input) => {
+    const e = new input.ownerDocument.defaultView.CustomEvent("htmx:configRequest", {
+      detail: { parameters: { q: input.value } },
+    });
+    input.dispatchEvent(e);
+    return e.detail.parameters;
+  };
+
+  it("sends the cursor as it is when the request is built", () => {
+    const { input } = newSearchBar([], "");
+    expect(configRequest(input).cursor_pos).toBe("0");
+
+    input.value = "service:ap";
+    input.setSelectionRange(10, 10);
+    expect(configRequest(input).cursor_pos).toBe("10");
+
+    input.setSelectionRange(4, 4);
+    expect(configRequest(input).cursor_pos).toBe("4");
+  });
+
+  it("counts the cursor in UTF-8 bytes, as the server slices the query", () => {
+    const { input } = newSearchBar([], "héllo serv");
+    expect(configRequest(input).cursor_pos).toBe("11");
+  });
+
+  it("typing reopens the dropdown at its first item", () => {
+    const { bar, input } = newSearchBar([["service", "field"]], "s");
+    input.focus();
+    bar.focused = false;
+    bar.activeIndex = 3;
+    input.value = "se";
+    input.dispatchEvent(new input.ownerDocument.defaultView.Event("input", { bubbles: true }));
+    expect(bar.focused).toBe(true);
+    expect(bar.activeIndex).toBe(0);
+  });
+
+  it("a query rewritten by other code leaves the dropdown closed", () => {
+    const { bar, input } = newSearchBar([["service", "field"]], "s");
+    input.blur();
+    bar.focused = false;
+    input.value = "level:error";
+    input.dispatchEvent(new input.ownerDocument.defaultView.Event("input", { bubbles: true }));
+    expect(bar.focused).toBe(false);
+  });
+});
+
 describe("searchBar.onKeydown", () => {
   const items = [
     ["service", "field"],
