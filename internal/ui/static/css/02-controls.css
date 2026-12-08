@@ -1,0 +1,45 @@
+/* Buttons */
+.btn {
+  font-size: var(--logpond-text-sm);
+  height: 32px;
+  padding: 0 var(--size-px-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-control);
+  background: transparent;
+  color: var(--text-body);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-px-1);
+}
+.btn:hover { background: var(--bg-panel); }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-on);
+  border-color: var(--accent);
+}
+.btn-primary:hover { background: var(--accent); filter: brightness(0.95); }
+
+.btn-danger {
+  border-color: var(--status-failing);
+  color: var(--status-failing);
+}
+
+/* Inputs */
+input[type="text"], input[type="datetime-local"], select {
+  background: var(--bg-page);
+  color: var(--text-body);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-control);
+  padding: 0 var(--size-px-2);
+  height: 32px;
+  font-size: var(--logpond-text-sm);
+}
+input[type="text"]:focus, select:focus, input[type="datetime-local"]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+

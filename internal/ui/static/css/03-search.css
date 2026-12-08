@@ -1,0 +1,62 @@
+/* Views */
+main.view { padding: var(--size-px-3) var(--size-px-5); }
+
+/* Search view */
+.search-form { display: flex; flex-direction: column; gap: var(--size-px-2); }
+.search-form .row { display: flex; align-items: center; gap: var(--size-px-2); }
+.search-form .submit-row { padding-top: var(--size-px-1); }
+.search-form label { display: flex; flex-direction: column; gap: var(--size-px-1); font-size: var(--logpond-text-xs); }
+
+.search-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  height: 40px;
+  background: var(--bg-page);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--logpond-radius-control);
+  padding: 0 var(--size-px-2);
+  gap: var(--size-px-2);
+}
+.search-bar input[type="text"] {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  height: 100%;
+  font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace;
+  font-size: var(--logpond-text-base);
+}
+.search-bar-icon { color: var(--text-muted); display: inline-flex; }
+
+.suggestions {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  margin-top: 4px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--logpond-radius-control);
+  box-shadow: var(--shadow-2);
+  z-index: 10;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.suggestion-list { list-style: none; margin: 0; padding: var(--size-px-1) 0; }
+.suggestion {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: var(--size-px-2);
+  padding: var(--size-px-1) var(--size-px-2);
+  font-size: var(--logpond-text-sm);
+  cursor: pointer;
+}
+.suggestion.active { background: var(--bg-page); outline: 1px solid var(--border-subtle); }
+.suggestion-text { font-family: ui-monospace, monospace; }
+.suggestion-kind { font-size: var(--logpond-text-xs); text-transform: lowercase; }
+
+.count-indicator { font-size: var(--logpond-text-sm); display: inline-flex; gap: var(--size-px-1); align-items: baseline; }
+

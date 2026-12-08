@@ -1184,3 +1184,65 @@ from `scripts/screenshots/` to `tests/ui/`, and
   unticked. `searchView` now re-ticks boxes from the query after every
   htmx settle, and token lookup matches whole terms so `level:error`
   is not found inside `level:errors`.
+
+## Phase 17 - Search workflow and search view completion
+
+Each ticket writes its notes under its own heading below, so tickets
+merged in any order never edit the same lines.
+
+### #54 split the UI into per-feature files and template slots
+
+The nine Phase 17 feature tickets all add to the same few files, so
+#54 split those files first. [ui-layout.md](ui-layout.md) describes
+the result for contributors. Behavior and markup are unchanged: the
+search, tail and admin pages and the `/ui/query` fragment render byte
+for byte the same HTML when no slot has a fragment.
+
+- **Assets are concatenated by the server, not listed in the head.**
+  `css/*.css` and `js/*.js` are joined in file name order into the
+  existing `/static/css/app.css` and `/static/js/app.js` URLs at
+  startup, each with an ETag over its content. This keeps one request
+  per asset type, keeps the head template and its script order
+  unchanged, and needs no template func. A globbed list in the head
+  would have added a request per file. The CSS was cut into
+  contiguous slices, so the new `app.css` is byte-identical to the old
+  one. The JS files each got their own `alpine:init` listener and a
+  header comment, which grows `app.js` from 3,786 to 4,029 bytes
+  gzipped.
+- **Slots are generated templates.** For each name in `slotNames`,
+  `loadTemplates` defines a `slot/<name>` template that calls every
+  fragment under `templates/slots/<name>/` in file name order. Hosts
+  call it with `{{template "slot/<name>" .}}`, so html/template's
+  contextual escaping applies to fragments as to any other template.
+  An unknown slot folder is a startup error.
+- **`row-attr-actions` gets the event as well as the row.** A fragment
+  inside the attribute loop would otherwise only see the row's key and
+  value. `attrSlotData` carries the event, the row's search-syntax
+  field (`@a.b`, or `source` / `host`), its key and its value, and the
+  slot also renders for the `source` and `host` rows.
+- **Routes and icons register from `init`.** `registerRoutes` in
+  `internal/ui` and `internal/api` adds feature routes after the core
+  routes, on the same router and middleware. `registerIcons` adds
+  icons; the same name with different markup panics at startup.
+- **Shared test lists.** The Vitest registration test now checks that
+  the core components are among those registered instead of the exact
+  list, so a feature's components do not edit it. The screenshot
+  `SHOTS` map has one comment line per ticket to add shots under.
+
+### #37 saved queries
+
+### #38 filter-tree editor
+
+### #39 rehydrate banner
+
+### #40 local/UTC toggle
+
+### #43 shareable URLs and the live tail handoff
+
+### #44 view in context
+
+### #45 quick filter actions
+
+### #46 histogram
+
+### #47 export

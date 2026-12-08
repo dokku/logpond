@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -12,24 +13,85 @@ import (
 	"time"
 )
 
-// staticHandler serves embedded assets with ETag + Cache-Control headers.
+// staticServer serves embedded assets with ETag + Cache-Control headers.
 // Assets under /static/vendor/ are dependency-pinned (htmx, alpine,
 // open-props) and get a long max-age; Logpond's own CSS/JS get a short
 // max-age so dev edits show up immediately. Both paths use ETag so
 // repeat requests skip the body entirely.
+//
+// Logpond's own CSS and JS are written as one file per feature under
+// css/ and js/ and served as a single bundle each (see assetBundles), so
+// a new feature adds a file without editing a shared list and the page
+// still makes one request per asset type.
 type staticServer struct {
-	fs     fs.FS
-	logger *slog.Logger
-	etags  map[string]string
+	fs      fs.FS
+	logger  *slog.Logger
+	etags   map[string]string
+	bundles map[string][]byte
 }
 
-func newStaticHandler(f fs.FS, logger *slog.Logger) http.Handler {
+// assetBundle concatenates every file in Dir with the given extension,
+// in file name order, and serves the result at Path. File names start
+// with a number so the order is explicit: core files use 00-09, feature
+// files use their issue number (see docs/internals/ui-layout.md).
+type assetBundle struct {
+	Path string // served path under /static/, e.g. "js/app.js"
+	Dir  string // source directory under static/
+	Ext  string // source file extension
+}
+
+// assetBundles lists the first-party bundles the head template loads.
+var assetBundles = []assetBundle{
+	{Path: "css/app.css", Dir: "css", Ext: ".css"},
+	{Path: "js/app.js", Dir: "js", Ext: ".js"},
+}
+
+func newStaticHandler(f fs.FS, logger *slog.Logger) (http.Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	s := &staticServer{fs: f, logger: logger, etags: map[string]string{}}
+	s := &staticServer{fs: f, logger: logger, etags: map[string]string{}, bundles: map[string][]byte{}}
+	for _, b := range assetBundles {
+		body, err := buildBundle(f, b)
+		if err != nil {
+			return nil, err
+		}
+		s.bundles[b.Path] = body
+	}
 	s.computeEtags()
-	return s
+	return s, nil
+}
+
+// buildBundle joins the bundle's source files in name order. A file
+// that does not end in a newline gets one, so the last line of one file
+// never runs into the first line of the next. The bundle's own name is
+// skipped in case a stray source file shares it.
+func buildBundle(f fs.FS, b assetBundle) ([]byte, error) {
+	entries, err := fs.ReadDir(f, b.Dir)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	for _, e := range entries { // fs.ReadDir sorts by file name
+		name := path.Join(b.Dir, e.Name())
+		if e.IsDir() || !strings.HasSuffix(name, b.Ext) || name == b.Path {
+			continue
+		}
+		data, err := fs.ReadFile(f, name)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(data)
+		if len(data) > 0 && data[len(data)-1] != '\n' {
+			buf.WriteByte('\n')
+		}
+	}
+	return buf.Bytes(), nil
+}
+
+func etagFor(data []byte) string {
+	sum := sha256.Sum256(data)
+	return `"` + hex.EncodeToString(sum[:])[:16] + `"`
 }
 
 func (s *staticServer) computeEtags() {
@@ -49,6 +111,9 @@ func (s *staticServer) computeEtags() {
 		s.etags[p] = `"` + hex.EncodeToString(h.Sum(nil))[:16] + `"`
 		return nil
 	})
+	for p, body := range s.bundles {
+		s.etags[p] = etagFor(body)
+	}
 }
 
 func (s *staticServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -58,17 +123,29 @@ func (s *staticServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f, err := s.fs.Open(clean)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	defer f.Close()
+	var content io.ReadSeeker
+	if body, ok := s.bundles[clean]; ok {
+		content = bytes.NewReader(body)
+	} else {
+		f, err := s.fs.Open(clean)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer f.Close()
 
-	info, err := f.Stat()
-	if err != nil || info.IsDir() {
-		http.NotFound(w, r)
-		return
+		info, err := f.Stat()
+		if err != nil || info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		rs, ok := f.(io.ReadSeeker)
+		if !ok {
+			// embed.FS files implement Seek; this branch is for tests with
+			// in-memory FS that don't.
+			rs = readSeekerFallback(f)
+		}
+		content = rs
 	}
 
 	etag := s.etags[clean]
@@ -89,14 +166,7 @@ func (s *staticServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", contentTypeFor(clean))
-	rs, ok := f.(io.ReadSeeker)
-	if !ok {
-		// embed.FS files implement Seek; this branch is for tests with
-		// in-memory FS that don't.
-		http.ServeContent(w, r, clean, time.Time{}, readSeekerFallback(f))
-		return
-	}
-	http.ServeContent(w, r, clean, time.Time{}, rs)
+	http.ServeContent(w, r, clean, time.Time{}, content)
 }
 
 func contentTypeFor(p string) string {

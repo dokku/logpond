@@ -1,0 +1,17 @@
+/* Modals */
+[x-cloak] { display: none !important; }
+.modal-overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.4);
+  display: flex; align-items: center; justify-content: center; z-index: 50;
+}
+.modal {
+  background: var(--bg-page); color: var(--text-body);
+  border: 1px solid var(--border-strong); border-radius: var(--logpond-radius-modal);
+  padding: var(--size-px-4); min-width: 320px; max-width: 90vw;
+  display: flex; flex-direction: column; gap: var(--size-px-2);
+}
+.modal h3 { margin: 0 0 var(--size-px-1); }
+.modal form { display: flex; flex-direction: column; gap: var(--size-px-2); }
+.modal label { display: flex; flex-direction: column; gap: var(--size-px-1); font-size: var(--logpond-text-sm); }
+.modal-actions { display: flex; justify-content: flex-end; gap: var(--size-px-2); }
+

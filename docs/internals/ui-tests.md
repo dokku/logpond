@@ -3,7 +3,7 @@
 `tests/ui/` holds everything that drives the web UI from outside the Go process:
 
 - **End-to-end tests** (`e2e/`): Playwright specs that click through the Search, Live tail and Admin views of a real Logpond in headless Chromium.
-- **Unit tests** (`unit/`): Vitest tests for `internal/ui/static/js/app.js`, run in a happy-dom window without a browser.
+- **Unit tests** (`unit/`): Vitest tests for the `app.js` bundle built from `internal/ui/static/js/*.js` (see [ui-layout.md](ui-layout.md)), run in a happy-dom window without a browser.
 - **Documentation screenshots** (`screenshots/`): the Playwright project that generates `docs/images/`.
 
 The end-to-end tests and the screenshots are two projects of one `@playwright/test` suite. They share one Docker stack, one Playwright pin and the fixtures in `fixtures.mjs`. The Go template tests in `internal/ui` check what the server renders. These tests check that the rendered page actually works once htmx and Alpine run in a browser.
@@ -86,7 +86,7 @@ If a new test fails because of a real UI bug, fix the bug, or mark the test `tes
 
 ## Writing unit tests
 
-`unit/load-app.mjs` loads `app.js` into a fresh happy-dom window, unchanged, with a fake `Alpine.data` that records each component factory, then dispatches `alpine:init`. `loadApp(html)` returns the window and a `component(name, magics)` helper that instantiates a component with the Alpine magics its methods use (`$el`, `$refs`, `$root`) bound onto it. The top-level helpers such as `composeFacetToken` are globals on the returned window.
+`unit/load-app.mjs` builds the `app.js` bundle the way the server does (every `internal/ui/static/js/*.js` file in name order) and loads it into a fresh happy-dom window, unchanged, with a fake `Alpine.data` that records each component factory, then dispatches `alpine:init`. `loadApp(html)` returns the window and a `component(name, magics)` helper that instantiates a component with the Alpine magics its methods use (`$el`, `$refs`, `$root`) bound onto it. The top-level helpers such as `composeFacetToken` are globals on the returned window.
 
 Unit tests suit logic that is awkward to reach from a browser: token quoting, keyboard edge cases, and the live tail's socket handling driven by synthetic `htmx:wsOpen`, `htmx:wsClose` and `htmx:wsBeforeMessage` events. Behaviour that depends on htmx, Alpine and the server working together belongs in an e2e spec.
 

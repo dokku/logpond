@@ -1,13 +1,44 @@
 package ui
 
-import "html/template"
+import (
+	"fmt"
+	"html/template"
+)
 
 // lucideIcons is a small, manually-curated subset of Lucide
 // (https://lucide.dev) used across the views. Inlining the SVG avoids a
 // separate font/svg-sprite request and keeps the icons themable via
-// currentColor. The set tracks the table in PRD §12.6 plus a few extras
-// the Phase-13 admin sketch needs.
-var lucideIcons = map[string]template.HTML{
+// currentColor. The core set below tracks the table in PRD §12.6 plus a
+// few extras the Phase-13 admin sketch needs; features add their own
+// with registerIcons from their own files.
+var lucideIcons = map[string]template.HTML{}
+
+// registerIcons adds icons to the set the `icon` template func serves.
+// Call it from an init function in the feature's own file, with the
+// Lucide path data wrapped by lucide():
+//
+//	func init() {
+//		registerIcons(map[string]template.HTML{
+//			"bookmark": lucide(`<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>`),
+//		})
+//	}
+//
+// Two features may register the same icon with the same markup; the
+// same name with different markup panics at startup.
+func registerIcons(icons map[string]template.HTML) {
+	for name, svg := range icons {
+		if prev, ok := lucideIcons[name]; ok && prev != svg {
+			panic(fmt.Sprintf("ui: icon %q registered twice with different markup", name))
+		}
+		lucideIcons[name] = svg
+	}
+}
+
+func init() {
+	registerIcons(coreIcons)
+}
+
+var coreIcons = map[string]template.HTML{
 	"search":         lucide(`<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>`),
 	"x":              lucide(`<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`),
 	"chevron-right":  lucide(`<path d="m9 18 6-6-6-6"/>`),

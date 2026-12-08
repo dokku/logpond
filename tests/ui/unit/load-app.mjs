@@ -1,16 +1,30 @@
-// Loads internal/ui/static/js/app.js into a fresh happy-dom Window, the
-// way the browser does, without changing app.js.
+// Loads the /static/js/app.js bundle into a fresh happy-dom Window, the
+// way the browser does, without changing it.
 //
-// app.js registers its components from an `alpine:init` listener through
-// the global `Alpine.data`, so a recording fake stands in for Alpine and
-// the test dispatches `alpine:init` itself. Its top-level helpers
+// The server builds app.js by concatenating every internal/ui/static/js/*.js
+// file in name order, adding a newline after a file that lacks one
+// (buildBundle in internal/ui/static.go). APP_JS is built the same way,
+// so a new feature file is picked up here with no edit.
+//
+// Each file registers its components from an `alpine:init` listener
+// through the global `Alpine.data`, so a recording fake stands in for
+// Alpine and the test dispatches `alpine:init` itself. Top-level helpers
 // (composeFacetToken, ...) are plain function declarations and so become
 // globals on the window.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { Window } from "happy-dom";
 import { vi } from "vitest";
 
-const APP_JS = readFileSync(new URL("../../../internal/ui/static/js/app.js", import.meta.url), "utf8");
+const JS_DIR = new URL("../../../internal/ui/static/js/", import.meta.url);
+
+export const JS_FILES = readdirSync(JS_DIR)
+  .filter((name) => name.endsWith(".js") && name !== "app.js")
+  .sort();
+
+const APP_JS = JS_FILES.map((name) => {
+  const src = readFileSync(new URL(name, JS_DIR), "utf8");
+  return src === "" || src.endsWith("\n") ? src : src + "\n";
+}).join("");
 
 export function loadApp(bodyHTML = "") {
   const window = new Window({

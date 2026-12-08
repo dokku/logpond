@@ -115,6 +115,10 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	staticHandler, err := newStaticHandler(staticFS, opts.Logger)
+	if err != nil {
+		return nil, err
+	}
 	return &Server{
 		logger:          opts.Logger,
 		executor:        opts.Executor,
@@ -124,7 +128,7 @@ func New(opts Options) (*Server, error) {
 		retention:       opts.Retention,
 		archiveBackend:  opts.ArchiveBackend,
 		tmpl:            tmpl,
-		staticHandler:   newStaticHandler(staticFS, opts.Logger),
+		staticHandler:   staticHandler,
 		maxTimeRange:    opts.MaxTimeRange,
 		facetSampleSize: opts.FacetSampleSize,
 		dataDir:         opts.DataDir,
@@ -134,15 +138,21 @@ func New(opts Options) (*Server, error) {
 	}, nil
 }
 
-// Register wires the UI routes onto the supplied mux. The mux is the
-// same chi router the JSON API uses, so /ui/* paths sit beside /api/*.
-func (s *Server) Register(r interface {
+// Router is the subset of chi.Router the UI registers its routes on.
+type Router interface {
 	Get(pattern string, h http.HandlerFunc)
 	Post(pattern string, h http.HandlerFunc)
+	Put(pattern string, h http.HandlerFunc)
 	Patch(pattern string, h http.HandlerFunc)
 	Delete(pattern string, h http.HandlerFunc)
 	Handle(pattern string, h http.Handler)
-}) {
+}
+
+// Register wires the UI routes onto the supplied mux. The mux is the
+// same chi router the JSON API uses, so /ui/* paths sit beside /api/*.
+// The core routes are listed here; each feature adds its own from its
+// own file with registerRoutes (see routes.go).
+func (s *Server) Register(r Router) {
 	r.Get("/", s.handleSearchPage)
 	r.Get("/tail", s.handleTailPage)
 	r.Get("/admin", s.handleAdminPage)
@@ -166,6 +176,10 @@ func (s *Server) Register(r interface {
 	r.Delete("/ui/admin/rehydrated/{id}", s.handleAdminRehydratedDelete)
 	r.Get("/ui/admin/jobs/{id}", s.handleAdminJob)
 	r.Post("/ui/admin/import", s.handleAdminImport)
+
+	for _, fn := range featureRoutes {
+		fn(s, r)
+	}
 
 	r.Handle("/static/*", http.StripPrefix("/static/", s.staticHandler))
 }
