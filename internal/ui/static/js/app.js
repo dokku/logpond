@@ -34,6 +34,14 @@ document.addEventListener("alpine:init", () => {
     customTo: "",
     init() {
       document.addEventListener("facet-toggle", (e) => this.onFacetToggle(e.detail));
+      // Each search re-renders the sidebar with every box unticked; tick
+      // the ones whose token is in the query, so a ticked value stays
+      // ticked (and can be unticked) after the search it triggered.
+      document.addEventListener("htmx:afterSettle", () => {
+        const input = document.querySelector("input[name='q']");
+        const facets = document.getElementById("facets");
+        if (input && facets) syncFacetChecks(facets, input.value);
+      });
     },
     onFacetToggle(detail) {
       const input = document.querySelector("input[name='q']");
@@ -229,12 +237,36 @@ function composeFacetToken(field, value, valueType) {
   return field + ':"' + value.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
 }
 
+// Index of `token` in `query` as a whole term: bounded by the start or
+// end of the query, whitespace or a parenthesis, so `level:error` is not
+// found inside `level:errors`. -1 when absent.
+function findFacetToken(query, token) {
+  const boundary = /[\s()]/;
+  for (let idx = query.indexOf(token); idx !== -1; idx = query.indexOf(token, idx + 1)) {
+    const before = idx === 0 ? "" : query[idx - 1];
+    const after = query[idx + token.length] || "";
+    if ((before === "" || boundary.test(before)) && (after === "" || boundary.test(after))) {
+      return idx;
+    }
+  }
+  return -1;
+}
+
 function stripFacetToken(query, token) {
-  const idx = query.indexOf(token);
+  const idx = findFacetToken(query, token);
   if (idx === -1) return query;
   let next = query.slice(0, idx) + query.slice(idx + token.length);
   next = next.replace(/\s{2,}/g, " ").trim();
   return next;
+}
+
+// Ticks each facet checkbox under `root` whose token is in `query`, and
+// unticks the rest.
+function syncFacetChecks(root, query) {
+  root.querySelectorAll("input[type=checkbox][data-field]").forEach((box) => {
+    const token = composeFacetToken(box.dataset.field, box.dataset.value, box.dataset.valueType);
+    box.checked = findFacetToken(query, token) !== -1;
+  });
 }
 
 // Render data-ts attributes into local-time on the user's clock. The
