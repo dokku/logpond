@@ -7,3 +7,9 @@ Design spec and dev-process notes. These docs are written for contributors to Lo
 - [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) - the phase checklist.
 - [ui-layout.md](ui-layout.md) - where UI code lives and how a feature adds JS, CSS, template slot fragments, routes and icons.
 - `IMPLEMENTATION-PLAN.md` - the 16-phase build plan. Not checked into git (see `.gitignore`); keep your local copy alongside the others.
+
+## Parquet reader check
+
+PRD §19 #5 says a sealed segment opens in `duckdb` and `pyarrow` without Logpond running. The `parquet-readers` job in the `ci` workflow checks this on every push and pull request: `scripts/check-parquet-readers.sh` seals a fresh segment through the real segment manager (`TestParquetReadersFixture` in `internal/segments`, which only runs when `LOGPOND_PARQUET_FIXTURE_DIR` is set), writes its manifest the way the archive backends do, then `scripts/check_parquet_readers.py` opens the Parquet file with the duckdb CLI and pyarrow and compares the row count, column names and column types against the manifest and the schema_version 1 columns. The duckdb CLI version is pinned in the job (`DUCKDB_VERSION`) and pyarrow in `scripts/parquet-readers-requirements.txt`.
+
+To run it locally you need Go, a duckdb CLI (`DUCKDB=/path/to/duckdb` if it is not on `PATH`) and a Python with the pinned pyarrow (`PYTHON=...`). Passing a `segment-<id>.manifest.json` instead of an output directory checks that segment without sealing a new one, so the Python half can run in a container against a segment sealed on the host.
