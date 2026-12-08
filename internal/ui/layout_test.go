@@ -58,6 +58,10 @@ func TestSlots_EmptyRenderNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, slot := range slotNames {
+		// Only slots no feature has filled yet are expected to be empty.
+		if frags, _ := fs.Glob(assets, "templates/slots/"+slot+"/*.html"); len(frags) > 0 {
+			continue
+		}
 		body, err := tmpl.render("slot/"+slot, pageData{})
 		if err != nil {
 			t.Fatalf("slot %s: %v", slot, err)
