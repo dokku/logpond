@@ -715,6 +715,8 @@ These follow `sysexits.h` conventions.
 
 **TTL and persistence.** Default 7-day TTL. Persistence flags clear the TTL.
 
+**Offline reading.** `logpond read [flags] <file|dir|glob>... ['<query>']` searches sealed, rehydrated, imported or archived Parquet segments (and their manifests, when present) without the service, a catalog or a config file. The query uses the search bar's syntax and the server's parser and compiler, so it matches the same events the UI does for the same range; promoted fields are taken from the files' own `attributes.*` columns. Flags: `--query`/`-q`, `--from`/`--to` (inclusive), `--limit` (default 100, `0` for all), `--sort desc|asc` (default `desc`), `--format text|json|csv` (NDJSON and CSV in the export shapes of §13.27), `--memory-limit` (DuckDB, default 64MB) and `--color`. Output streams in timestamp order across all files. A Logpond data dir is read from `segments/sealed/` and `rehydrated/`. Exit codes: 0 success, 1 read failure, 2 usage or query error, 3 input error (missing path, not Parquet, not a segment). Reading from S3 directly is out of scope; download the objects first.
+
 ### 7.11 Configuration
 
 Two sources, combinable:
@@ -897,6 +899,7 @@ Other targets:
 - Parquet: zstd 1–22, default 3.
 - Independently versioned manifest and Parquet schema.
 - Timestamps `TIMESTAMP_MICROS` with `isAdjustedToUTC=true`.
+- Segments stay readable without the service: by `duckdb` and `pyarrow` (§19 #5), and by `logpond read` with the search syntax (§7.10).
 
 ## 9. Architecture overview
 

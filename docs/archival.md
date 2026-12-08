@@ -283,6 +283,12 @@ import pyarrow.parquet as pq
 table = pq.read_table('segment-202605121400.parquet')
 ```
 
+The `logpond` binary can also search them itself, with the search bar's query syntax and no service running. See [Reading segments](reading-segments.md):
+
+```bash
+logpond read ./segments 'service:api level:error'
+```
+
 That portability is the point. Your archived logs are a flat object-storage tree of Parquet files, not a service-specific blob, and they outlive Logpond if you decide to move on.
 
 ## Triggering an archive manually

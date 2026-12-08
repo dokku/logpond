@@ -1,0 +1,638 @@
+// Package reader reads sealed and archived Parquet segments without the
+// Logpond service: no catalog, no config file, no running server. It
+// powers the `logpond read` command.
+//
+// Queries use the server's own search parser and SQL compiler, so a
+// query copied from the search bar matches the same rows. Each file's
+// WHERE clause is compiled for the promoted columns that file stores,
+// and old (plain TIMESTAMP, VARCHAR attributes) and new (TIMESTAMPTZ,
+// JSON attributes) segments are read side by side.
+//
+// The DuckDB Go driver materializes a query's whole result before the
+// first row comes back, so one ORDER BY over every file cannot stream.
+// The reader instead walks the time line in windows sized from each
+// file's row-group timestamp statistics, runs one bounded query per
+// window, and halves a window that holds more rows than one batch.
+// DuckDB prunes row groups outside the window, memory stays bounded by
+// the batch, and rows come out in timestamp order across all files.
+package reader
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/dokku/logpond/internal/promote"
+	"github.com/dokku/logpond/internal/query"
+	"github.com/dokku/logpond/internal/query/parser"
+	"github.com/dokku/logpond/internal/storage/duckdb"
+)
+
+// Defaults for Options.
+const (
+	DefaultMemoryLimit = "64MB"
+	DefaultBatchSize   = 5000
+	DefaultThreads     = 2
+)
+
+// requiredColumns are the PRD §7.2 row schema columns every segment has.
+var requiredColumns = []string{"timestamp", "service", "level", "message", "host", "source", "attributes", "raw"}
+
+// Options configures a Reader.
+type Options struct {
+	// Paths are files, directories (walked for *.parquet), manifests
+	// or glob patterns.
+	Paths []string
+	// Query is a search bar query; empty matches every event.
+	Query string
+	// From and To bound event time, inclusive, like the server's time
+	// range. A zero value leaves that side open.
+	From, To time.Time
+	// Desc returns newest events first, as the search view does.
+	Desc bool
+	// MemoryLimit is DuckDB's memory_limit, for example "64MB".
+	MemoryLimit string
+	// BatchSize caps the rows one window query returns.
+	BatchSize int
+	// Threads is DuckDB's thread count.
+	Threads int
+}
+
+// QueryError reports a query that does not parse or compile.
+type QueryError struct {
+	Col int
+	Msg string
+}
+
+func (e *QueryError) Error() string {
+	if e.Col > 0 {
+		return fmt.Sprintf("invalid query at column %d: %s", e.Col, e.Msg)
+	}
+	return "invalid query: " + e.Msg
+}
+
+// IsQueryError reports whether err is a *QueryError.
+func IsQueryError(err error) bool {
+	var qe *QueryError
+	return errors.As(err, &qe)
+}
+
+// interval is one row group's (or one file's) time span in UTC
+// microseconds, inclusive at both ends.
+type interval struct {
+	min, max int64
+	rows     int64
+}
+
+// file is one input file after inspection.
+type file struct {
+	segmentFile
+	schemaKey string
+	layout    query.Layout
+	intervals []interval
+	min, max  int64
+}
+
+// group is the files sharing one schema, read with one read_parquet
+// call and one compiled WHERE clause.
+type group struct {
+	files []*file
+	where query.Compiled
+}
+
+// Reader reads events from a set of segment files.
+type Reader struct {
+	opts    Options
+	conn    *duckdb.Connection
+	tmpDir  string
+	files   []*file
+	groups  []*group
+	from    int64 // inclusive, UTC microseconds
+	toEx    int64 // exclusive
+	hasData bool
+}
+
+// Open resolves the paths, parses the query and inspects every file.
+func Open(ctx context.Context, opts Options) (*Reader, error) {
+	if len(opts.Paths) == 0 {
+		return nil, &InputError{Path: ".", Msg: "no files given"}
+	}
+	if opts.MemoryLimit == "" {
+		opts.MemoryLimit = DefaultMemoryLimit
+	}
+	if opts.BatchSize <= 0 {
+		opts.BatchSize = DefaultBatchSize
+	}
+	if opts.Threads <= 0 {
+		opts.Threads = DefaultThreads
+	}
+	if !opts.From.IsZero() && !opts.To.IsZero() && opts.To.Before(opts.From) {
+		return nil, fmt.Errorf("--to %s is before --from %s", opts.To.UTC().Format(time.RFC3339), opts.From.UTC().Format(time.RFC3339))
+	}
+
+	pres, err := parser.Parse(opts.Query)
+	if err != nil {
+		var pe parser.ParseError
+		if errors.As(err, &pe) {
+			return nil, &QueryError{Col: pe.Col, Msg: pe.Msg}
+		}
+		return nil, &QueryError{Msg: err.Error()}
+	}
+	if pres.Filter != nil {
+		if err := query.Validate(pres.Filter); err != nil {
+			return nil, &QueryError{Msg: err.Error()}
+		}
+	}
+
+	segs, err := resolve(opts.Paths)
+	if err != nil {
+		return nil, err
+	}
+
+	r := &Reader{opts: opts, from: minMicros, toEx: maxMicros}
+	if !opts.From.IsZero() {
+		r.from = opts.From.UTC().UnixMicro()
+	}
+	if !opts.To.IsZero() {
+		r.toEx = opts.To.UTC().UnixMicro() + 1
+	}
+
+	if err := r.openDB(ctx); err != nil {
+		return nil, err
+	}
+	for _, s := range segs {
+		if s.Manifest != nil && !r.overlaps(s.Manifest.TimeStart.UnixMicro(), s.Manifest.TimeEnd.UnixMicro()) {
+			continue // the manifest's bounds are the file's min and max event time
+		}
+		f, err := r.inspect(ctx, s)
+		if err != nil {
+			_ = r.Close()
+			return nil, err
+		}
+		if len(f.intervals) > 0 && r.overlaps(f.min, f.max) {
+			r.files = append(r.files, f)
+		}
+	}
+	if err := r.compile(pres); err != nil {
+		_ = r.Close()
+		return nil, err
+	}
+	return r, nil
+}
+
+const (
+	minMicros = int64(-1) << 62
+	maxMicros = int64(1) << 62
+)
+
+func (r *Reader) overlaps(lo, hi int64) bool { return lo < r.toEx && hi >= r.from }
+
+func (r *Reader) openDB(ctx context.Context) error {
+	tmp, err := os.MkdirTemp("", "logpond-read-")
+	if err != nil {
+		return fmt.Errorf("creating temp dir: %w", err)
+	}
+	r.tmpDir = tmp
+	conn, err := duckdb.Open(ctx, "", r.opts.MemoryLimit)
+	if err != nil {
+		_ = os.RemoveAll(tmp)
+		return fmt.Errorf("opening duckdb: %w", err)
+	}
+	r.conn = conn
+	// Every statement runs on the connection duckdb.Open keeps open:
+	// the reader runs one query at a time.
+	for _, stmt := range []string{
+		fmt.Sprintf("SET GLOBAL threads=%d", r.opts.Threads),
+		"SET GLOBAL temp_directory='" + escape(tmp) + "'",
+		"SET enable_progress_bar=false",
+		"SET GLOBAL parquet_metadata_cache=true",
+	} {
+		if _, err := conn.Conn().ExecContext(ctx, stmt); err != nil {
+			_ = r.Close()
+			return fmt.Errorf("configuring duckdb (%s): %w", stmt, err)
+		}
+	}
+	return nil
+}
+
+// Close releases DuckDB and its temp directory.
+func (r *Reader) Close() error {
+	var err error
+	if r.conn != nil {
+		err = r.conn.Close()
+		r.conn = nil
+	}
+	if r.tmpDir != "" {
+		_ = os.RemoveAll(r.tmpDir)
+		r.tmpDir = ""
+	}
+	return err
+}
+
+// Files reports how many files the reader will query after time
+// pruning.
+func (r *Reader) Files() int { return len(r.files) }
+
+// inspect reads a file's schema and its row-group time statistics.
+func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
+	db := r.conn.Conn()
+	src := "read_parquet('" + escape(s.Path) + "')"
+	rows, err := db.QueryContext(ctx, "DESCRIBE SELECT * FROM "+src)
+	if err != nil {
+		return nil, &InputError{Path: s.Path, Msg: "reading Parquet schema: " + firstLine(err.Error())}
+	}
+	cols := map[string]string{}
+	var schema []string
+	for rows.Next() {
+		var name, typ string
+		var a, b, c, d sql.NullString
+		if err := rows.Scan(&name, &typ, &a, &b, &c, &d); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("%s: scanning schema: %w", s.Path, err)
+		}
+		cols[name] = typ
+		schema = append(schema, name+" "+typ)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, &InputError{Path: s.Path, Msg: "reading Parquet schema: " + firstLine(err.Error())}
+	}
+	var missing []string
+	for _, c := range requiredColumns {
+		if _, ok := cols[c]; !ok {
+			missing = append(missing, c)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, &InputError{Path: s.Path, Msg: "not a Logpond segment (missing columns: " + strings.Join(missing, ", ") + ")"}
+	}
+	if t := cols["timestamp"]; t != "TIMESTAMP" && t != "TIMESTAMP WITH TIME ZONE" {
+		return nil, &InputError{Path: s.Path, Msg: "not a Logpond segment (timestamp column is " + t + ")"}
+	}
+	f := &file{segmentFile: s, schemaKey: strings.Join(schema, ","), layout: query.Layout{}}
+	for name, typ := range cols {
+		if strings.HasPrefix(name, query.AttributePrefix) {
+			f.layout[name] = typ
+		}
+	}
+
+	stats, err := db.QueryContext(ctx, `SELECT row_group_num_rows,
+		epoch_us(TRY_CAST(stats_min_value AS TIMESTAMPTZ)), epoch_us(TRY_CAST(stats_max_value AS TIMESTAMPTZ))
+		FROM parquet_metadata('`+escape(s.Path)+`') WHERE path_in_schema = 'timestamp'`)
+	if err != nil {
+		return nil, &InputError{Path: s.Path, Msg: "reading Parquet metadata: " + firstLine(err.Error())}
+	}
+	complete := true
+	for stats.Next() {
+		var n int64
+		var lo, hi sql.NullInt64
+		if err := stats.Scan(&n, &lo, &hi); err != nil {
+			stats.Close()
+			return nil, fmt.Errorf("%s: scanning metadata: %w", s.Path, err)
+		}
+		if n == 0 {
+			continue
+		}
+		if !lo.Valid || !hi.Valid {
+			complete = false
+			continue
+		}
+		f.intervals = append(f.intervals, interval{min: lo.Int64, max: hi.Int64, rows: n})
+	}
+	stats.Close()
+	if !complete {
+		// No usable statistics: one interval for the whole file.
+		var n int64
+		var lo, hi sql.NullInt64
+		q := `SELECT count(*), epoch_us(min(CAST("timestamp" AS TIMESTAMPTZ))), epoch_us(max(CAST("timestamp" AS TIMESTAMPTZ))) FROM ` + src
+		if err := db.QueryRowContext(ctx, q).Scan(&n, &lo, &hi); err != nil {
+			return nil, fmt.Errorf("%s: reading time range: %w", s.Path, err)
+		}
+		f.intervals = nil
+		if n > 0 && lo.Valid && hi.Valid {
+			f.intervals = []interval{{min: lo.Int64, max: hi.Int64, rows: n}}
+		}
+	}
+	for i, iv := range f.intervals {
+		if i == 0 || iv.min < f.min {
+			f.min = iv.min
+		}
+		if i == 0 || iv.max > f.max {
+			f.max = iv.max
+		}
+	}
+	return f, nil
+}
+
+// promotedFromFiles derives the promoted fields from the files' own
+// columns, since there is no config to read them from. A field stored
+// with different types in different files takes the type of the file
+// with the newest events, the closest thing to the current config.
+func promotedFromFiles(files []*file) promote.Snapshot {
+	type pick struct {
+		typ promote.Type
+		at  int64
+	}
+	picks := map[string]pick{}
+	for _, f := range files {
+		for name, sqlType := range f.layout {
+			var t promote.Type
+			switch sqlType {
+			case "VARCHAR":
+				t = promote.TypeString
+			case "DOUBLE":
+				t = promote.TypeNumber
+			case "BOOLEAN":
+				t = promote.TypeBool
+			default:
+				continue
+			}
+			if p, ok := picks[name]; !ok || f.max > p.at {
+				picks[name] = pick{typ: t, at: f.max}
+			}
+		}
+	}
+	fields := make([]promote.Field, 0, len(picks))
+	for name, p := range picks {
+		fields = append(fields, promote.Field{Name: name, Type: p.typ})
+	}
+	sort.Slice(fields, func(i, j int) bool { return fields[i].Name < fields[j].Name })
+	return promote.NewSnapshot(fields)
+}
+
+// compile groups the files by schema and compiles the query's WHERE
+// clause once per group, for the promoted columns that group stores.
+func (r *Reader) compile(pres parser.Result) error {
+	promoted := promotedFromFiles(r.files)
+	search := query.CompileSearch(pres.Search)
+	byKey := map[string]*group{}
+	for _, f := range r.files {
+		g, ok := byKey[f.schemaKey]
+		if !ok {
+			var filterC query.Compiled
+			if pres.Filter != nil {
+				c, err := query.CompileWith(pres.Filter, promoted, f.layout)
+				if err != nil {
+					return &QueryError{Msg: err.Error()}
+				}
+				filterC = c
+			}
+			g = &group{where: query.CombineAnd(filterC, search)}
+			byKey[f.schemaKey] = g
+			r.groups = append(r.groups, g)
+		}
+		g.files = append(g.files, f)
+	}
+	return nil
+}
+
+// Columns selects what a pass reads.
+type Columns int
+
+const (
+	// AllColumns reads every field of an event.
+	AllColumns Columns = iota
+	// AttributesOnly reads the timestamp and attributes, for the CSV
+	// header pass.
+	AttributesOnly
+)
+
+// Each hands every matching event to fn in timestamp order (newest
+// first when Options.Desc is set) and stops after limit events (no
+// limit when limit <= 0). It returns the number of events handed to fn.
+func (r *Reader) Each(ctx context.Context, cols Columns, limit int, fn func(query.ResultEvent) error) (int, error) {
+	var all []interval
+	lo, hi := maxMicros, minMicros
+	for _, f := range r.files {
+		for _, iv := range f.intervals {
+			all = append(all, iv)
+			if iv.min < lo {
+				lo = iv.min
+			}
+			if iv.max > hi {
+				hi = iv.max
+			}
+		}
+	}
+	if len(all) == 0 {
+		return 0, nil
+	}
+	start, end := max(lo, r.from), min(hi+1, r.toEx) // [start, end)
+	if start >= end {
+		return 0, nil
+	}
+	est := func(a, b int64) float64 {
+		var n float64
+		for _, iv := range all {
+			s, e := max(a, iv.min), min(b, iv.max+1)
+			if e > s {
+				n += float64(iv.rows) * float64(e-s) / float64(iv.max+1-iv.min)
+			}
+		}
+		return n
+	}
+
+	batch := r.opts.BatchSize
+	target := float64(batch)
+	sent := 0
+	cursor := start
+	if r.opts.Desc {
+		cursor = end
+	}
+	for {
+		if limit > 0 && sent >= limit {
+			return sent, nil
+		}
+		if (!r.opts.Desc && cursor >= end) || (r.opts.Desc && cursor <= start) {
+			return sent, nil
+		}
+		// Pick the window [a, b) next to the cursor holding about target
+		// rows by the statistics.
+		var a, b int64
+		if r.opts.Desc {
+			b = cursor
+			a = searchBound(start, b, func(x int64) bool { return est(x, b) <= target })
+		} else {
+			a = cursor
+			b = searchBoundUp(a, end, func(x int64) bool { return est(a, x) >= target })
+		}
+		want := batch
+		limited := false
+		if limit > 0 && limit-sent <= batch {
+			want, limited = limit-sent, true
+		}
+		for {
+			n := want + 1
+			if limited {
+				n = want
+			}
+			if b-a <= 1 {
+				n = 0 // one microsecond cannot be split; read all of it
+			}
+			evs, err := r.window(ctx, cols, a, b, n)
+			if err != nil {
+				return sent, err
+			}
+			if !limited && n > 0 && len(evs) > want {
+				// Too many rows for one batch: halve the window and retry.
+				if r.opts.Desc {
+					a = a + (b-a)/2
+				} else {
+					b = a + (b-a)/2
+				}
+				target = max(est(a, b), 1)
+				continue
+			}
+			for _, ev := range evs {
+				if err := fn(ev); err != nil {
+					return sent, err
+				}
+				sent++
+				if limit > 0 && sent >= limit {
+					return sent, nil
+				}
+			}
+			// A selective query leaves windows mostly empty: widen the
+			// next one toward three quarters of a batch, at most 4x.
+			if len(evs) < batch/2 {
+				target *= min(4, float64(batch)*0.75/float64(max(len(evs), 1)))
+			}
+			break
+		}
+		if r.opts.Desc {
+			cursor = a
+		} else {
+			cursor = b
+		}
+	}
+}
+
+// searchBoundUp returns the smallest x in (lo, hi] with ok(x), or hi.
+// ok must be monotone (false then true).
+func searchBoundUp(lo, hi int64, ok func(int64) bool) int64 {
+	if !ok(hi) {
+		return hi
+	}
+	l, h := lo+1, hi
+	for l < h {
+		m := l + (h-l)/2
+		if ok(m) {
+			h = m
+		} else {
+			l = m + 1
+		}
+	}
+	return l
+}
+
+// searchBound returns the smallest x in [lo, hi) with ok(x), where ok
+// is monotone (false then true), so the window [x, hi) is as wide as
+// possible while ok holds. It returns hi-1 when ok(hi-1) is false.
+func searchBound(lo, hi int64, ok func(int64) bool) int64 {
+	if ok(lo) {
+		return lo
+	}
+	l, h := lo, hi-1
+	if !ok(h) {
+		return h
+	}
+	for h-l > 1 {
+		m := l + (h-l)/2
+		if ok(m) {
+			h = m
+		} else {
+			l = m
+		}
+	}
+	return h
+}
+
+// window reads the events in [a, b) (UTC microseconds) across every
+// file that overlaps it, sorted, at most n of them (n <= 0: all).
+func (r *Reader) window(ctx context.Context, cols Columns, a, b int64, n int) ([]query.ResultEvent, error) {
+	selectCols := `CAST("timestamp" AS TIMESTAMPTZ) AS "timestamp", filename AS lp_file, file_row_number AS lp_row, service, level, message, host, source, CAST(attributes AS VARCHAR) AS attributes, raw`
+	if cols == AttributesOnly {
+		selectCols = `CAST("timestamp" AS TIMESTAMPTZ) AS "timestamp", filename AS lp_file, file_row_number AS lp_row, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, source, CAST(attributes AS VARCHAR) AS attributes, NULL::VARCHAR`
+	}
+	from := time.UnixMicro(a).UTC()
+	to := time.UnixMicro(b).UTC()
+	var parts []string
+	var args []any
+	for _, g := range r.groups {
+		var paths []string
+		for _, f := range g.files {
+			if f.min < b && f.max >= a {
+				paths = append(paths, "'"+escape(f.Path)+"'")
+			}
+		}
+		if len(paths) == 0 {
+			continue
+		}
+		where := `"timestamp" >= ? AND "timestamp" < ?`
+		args = append(args, from, to)
+		if g.where.SQL != "" {
+			where += " AND (" + g.where.SQL + ")"
+			args = append(args, g.where.Args...)
+		}
+		parts = append(parts, "SELECT "+selectCols+" FROM read_parquet(["+strings.Join(paths, ", ")+
+			"], filename=true, file_row_number=true) WHERE "+where)
+	}
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	dir := "ASC"
+	if r.opts.Desc {
+		dir = "DESC"
+	}
+	sqlText := "SELECT * FROM (" + strings.Join(parts, " UNION ALL ") + `) ORDER BY "timestamp" ` + dir + ", lp_file " + dir + ", lp_row " + dir
+	if n > 0 {
+		sqlText += fmt.Sprintf(" LIMIT %d", n)
+	}
+	rows, err := r.conn.Conn().QueryContext(ctx, sqlText, args...)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", describeFiles(r.segmentFiles()), err)
+	}
+	defer rows.Close()
+	var out []query.ResultEvent
+	for rows.Next() {
+		var ev query.ResultEvent
+		var file string
+		var row int64
+		var source, attrs, raw sql.NullString
+		if err := rows.Scan(&ev.Timestamp, &file, &row, &ev.Service, &ev.Level, &ev.Message, &ev.Host, &source, &attrs, &raw); err != nil {
+			return nil, fmt.Errorf("scanning row: %w", err)
+		}
+		ev.Timestamp = ev.Timestamp.UTC()
+		ev.Source = source.String
+		ev.Attributes = "{}"
+		if attrs.Valid {
+			ev.Attributes = attrs.String
+		}
+		ev.Raw = raw.String
+		ev.SegmentID = file
+		out = append(out, ev)
+	}
+	return out, rows.Err()
+}
+
+func (r *Reader) segmentFiles() []segmentFile {
+	out := make([]segmentFile, len(r.files))
+	for i, f := range r.files {
+		out[i] = f.segmentFile
+	}
+	return out
+}
+
+func escape(s string) string { return strings.ReplaceAll(s, "'", "''") }
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}

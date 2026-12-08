@@ -60,6 +60,16 @@ jobs:
           tar -xzf "$RUNNER_TEMP/duckdb.tar.gz" -C "$RUNNER_TEMP"
           echo "DUCKDB=$RUNNER_TEMP/duckdb" >> "$GITHUB_ENV"
       - run: bash scripts/check-parquet-readers.sh "$RUNNER_TEMP/parquet-readers"
+      # The same segment through `logpond read`, Logpond's own offline
+      # reader: every event, then a query on a promoted field.
+      - run: |
+          go build -o "$RUNNER_TEMP/logpond" ./cmd/logpond
+          sealed="$RUNNER_TEMP/parquet-readers/data/segments/sealed"
+          all="$("$RUNNER_TEMP/logpond" read --limit 0 --format json "$sealed" | wc -l)"
+          matched="$("$RUNNER_TEMP/logpond" read --limit 0 --format json -q '@status:200' "$sealed" | wc -l)"
+          echo "logpond read: $all events, $matched with @status:200"
+          test "$all" -eq 250
+          test "$matched" -eq 50
 
   vendor:
     runs-on: ubuntu-latest
