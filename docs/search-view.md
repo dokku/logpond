@@ -25,6 +25,20 @@ Timestamps show in your browser's local time with the zone abbreviation, for exa
 <!-- #39 archived time ranges -->
 
 <!-- #45 quick filter actions -->
+## Quick filter actions
+
+An expanded result row lets you narrow the search from the event in front of you. Hover over an attribute, or move keyboard focus onto it, and two buttons appear at the end of its row:
+
+- "Filter to value" adds `field:value` to the search bar and re-runs the search.
+- "Exclude" adds `-field:value` to the search bar and re-runs the search.
+
+Both work for every attribute, not only the ones configured as [facets](facets.md). Attributes use their `@` path, so a nested `dokku.app` attribute becomes `@dokku.app:shop-web`, and the `source` and `host` rows use their bare core field names, such as `host:dokku-02`. Values are written the way the [search syntax](search-syntax.md) reads them back: a value with spaces or reserved characters is quoted and escaped (`@msg:"connection refused"`), and a string that looks like a number is quoted so it still matches as a string (`@user.id:"42"`).
+
+The new term is added to the end of the query you already have. Clicking "Exclude" on a value the query is filtered to swaps `field:value` for `-field:value`, and the other way around, rather than leaving both. A term that is already in the query is not added twice. Attributes whose value is `null`, an array or an object have no filter buttons, since the search syntax cannot match them as a single value. `service` and `level` are shown in the row header rather than the attribute list, so filter on them from the facet sidebar.
+
+On touch screens, which have no hover, the buttons stay visible.
+
+The "Copy raw JSON" button at the top of the expanded row copies the event's raw payload to the clipboard and briefly reads "Copied" to confirm.
 
 <!-- #44 view in context -->
 

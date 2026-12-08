@@ -321,8 +321,8 @@ func TestResultRowFragment_RendersFlattenedAttributes(t *testing.T) {
 	}
 	html := string(body)
 	for _, want := range []string{
-		"<dt>dokku.app</dt><dd>shop-worker</dd>",
-		"<dt>dokku.process_type</dt><dd>worker</dd>",
+		"<dt>dokku.app</dt><dd>shop-worker<",
+		"<dt>dokku.process_type</dt><dd>worker<",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("result_row missing %q", want)

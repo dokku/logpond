@@ -1,0 +1,5 @@
+{{define "slots/row-attr-actions/45-quick-filters.html" -}}
+{{- $type := .QuickFilterType}}{{if $type -}}
+<span class="qf-actions"><button type="button" class="icon-btn qf-btn" data-qf-action="filter" data-field="{{.Field}}" data-value="{{.Value}}" data-value-type="{{$type}}" aria-label="Filter to {{.Key}}:{{.Value}}" title="Filter to value">{{icon "zoom-in"}}</button><button type="button" class="icon-btn qf-btn" data-qf-action="exclude" data-field="{{.Field}}" data-value="{{.Value}}" data-value-type="{{$type}}" aria-label="Exclude {{.Key}}:{{.Value}}" title="Exclude value">{{icon "zoom-out"}}</button></span>
+{{- end}}
+{{- end}}

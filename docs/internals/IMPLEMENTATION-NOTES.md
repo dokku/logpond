@@ -1271,6 +1271,45 @@ mode lives on `themeController` as `tz` / `setTz` and is stored in
 
 ### #45 quick filter actions
 
+PRD §7.12.3. Design pick A: filter and exclude icons appear at the end
+of the hovered or focused attribute, and "Copy raw JSON" sits above the
+attributes.
+
+- **No filter on `service`, `level` or `message`.** §7.12.3 says
+  "each attribute". The `row-attr-actions` slot covers `source`, `host`
+  and the attributes; `service` and `level` live in the row header and
+  are already filterable from the facet sidebar, so the core row
+  template is unchanged.
+- **No filter on `null`, array or object values, or on keys the syntax
+  cannot write.** `@a:null` would match the string `"null"`, and there
+  is no single-value syntax for arrays or objects. A key with
+  characters outside the lexer's identifier set, or a top-level key
+  holding a dot (which `@a.b` would read as a nested path), gets no
+  buttons either. `attrSlotData.QuickFilterType` decides this, so
+  `view.go` is unchanged.
+- **Numbers are bare only when they read back as the same text.** A
+  bare number binds as its normalised text (`1.0` binds as `1`), so
+  `1.0`, `1e3` and integers past int64 are quoted to match the stored
+  text exactly.
+- **Rewrite.** The token comes from `composeFacetToken`, the facet
+  checkboxes' helper, prefixed with `-` for exclude. Adding a token
+  first removes its opposite when that sits at the top level of the
+  query (outside parentheses and quotes, not next to `AND`, `OR` or
+  `NOT`), so exclude after filter swaps rather than matching nothing,
+  and a token already present is not added twice. The input/submit
+  steps repeat the four lines of `onFacetToggle` instead of extracting
+  them from the core file.
+- **Copy.** The Clipboard API needs a secure context, and the usual
+  self-hosted deployment is plain http on a LAN name, so a refused or
+  missing Clipboard API falls back to `execCommand("copy")`. The text is
+  read from the row's existing raw `<pre>` rather than a second copy in
+  the markup. The `row-detail-actions` slot renders after the raw
+  payload; the feature CSS makes `.row-detail` a flex column and orders
+  the button first to match the design.
+- **Touch.** The design comp says "hidden on touch"; the buttons stay
+  visible under `(hover: none)` instead, since otherwise touch users
+  would have no way to reach them.
+
 ### #46 histogram
 
 ### #47 export
