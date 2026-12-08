@@ -1,15 +1,30 @@
-// Unit tests for internal/ui/static/js/app.js. The browser behaviour as a
-// whole is covered by the Playwright e2e project; these pin the logic in
-// each helper and component method.
+// Unit tests for the core files in internal/ui/static/js/ (00-*.js to
+// 09-*.js). The browser behaviour as a whole is covered by the Playwright
+// e2e project; these pin the logic in each helper and component method.
+// A feature's tests go in their own unit/<issue>-<feature>.test.mjs file.
 import { describe, expect, it, vi } from "vitest";
-import { loadApp } from "./load-app.mjs";
+import { JS_FILES, loadApp } from "./load-app.mjs";
 
 describe("registration", () => {
-  it("registers every component on alpine:init", () => {
+  it("registers every core component on alpine:init", () => {
     const { factories } = loadApp();
-    expect(Object.keys(factories).sort()).toEqual(
-      ["adminView", "searchBar", "searchView", "tailView", "themeController"].sort(),
+    // Feature files register their own components and check them in
+    // their own test file, so this lists only the core ones.
+    expect(Object.keys(factories)).toEqual(
+      expect.arrayContaining(["adminView", "searchBar", "searchView", "tailView", "themeController"]),
     );
+  });
+
+  it("loads the js files in name order, core files first", () => {
+    expect(JS_FILES.slice(0, 7)).toEqual([
+      "00-theme.js",
+      "01-search-view.js",
+      "02-search-bar.js",
+      "03-facets.js",
+      "04-tail.js",
+      "05-admin.js",
+      "06-timestamps.js",
+    ]);
   });
 });
 

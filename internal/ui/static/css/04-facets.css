@@ -1,0 +1,38 @@
+/* Search body layout */
+.search-body {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: var(--size-px-3);
+  margin-top: var(--size-px-3);
+}
+
+.sidebar { border-right: 1px solid var(--border-subtle); padding-right: var(--size-px-3); }
+.facet { margin-bottom: var(--size-px-3); }
+.facet-header { font-size: var(--logpond-text-sm); }
+.facet-toggle {
+  background: transparent;
+  border: none;
+  color: var(--text-body);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: var(--size-px-1);
+  width: 100%;
+  text-align: left;
+  padding: var(--size-px-1) 0;
+}
+.facet-label { font-weight: 600; }
+.facet-count { margin-left: auto; }
+.facet-values { list-style: none; padding: 0; margin: 0; }
+.facet-value {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-px-1);
+  height: 26px;
+  font-size: var(--logpond-text-sm);
+}
+.facet-value label { display: flex; align-items: center; gap: var(--size-px-1); flex: 1; min-width: 0; }
+.value-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.facet-truncated { font-size: var(--logpond-text-xs); margin: var(--size-px-1) 0 0; }
+

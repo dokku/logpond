@@ -1,0 +1,56 @@
+/* Top bar */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--size-px-3);
+  padding: var(--size-px-2) var(--size-px-5);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+}
+.topbar .brand {
+  font-weight: 600;
+  color: var(--text-body);
+}
+.topbar .nav { display: flex; gap: var(--size-px-3); }
+.topbar .nav a {
+  color: var(--text-body);
+  font-size: var(--logpond-text-sm);
+  padding: var(--size-px-1) 0;
+  border-bottom: 2px solid transparent;
+}
+.topbar .nav a.active {
+  border-bottom-color: var(--accent);
+  color: var(--text-body);
+}
+.topbar .status {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--size-px-2);
+}
+.topbar .theme { display: flex; align-items: center; }
+.pill {
+  font-size: var(--logpond-text-xs);
+  color: var(--text-muted);
+  padding: var(--size-px-1) var(--size-px-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-control);
+}
+.dot { font-size: 0.85em; }
+.dot-healthy { color: var(--status-healthy); }
+.dot-degraded { color: var(--status-degraded); }
+.dot-failing { color: var(--status-failing); }
+
+.icon-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-body);
+  cursor: pointer;
+  padding: var(--size-px-1) var(--size-px-1);
+  border-radius: var(--logpond-radius-control);
+  display: inline-flex;
+  align-items: center;
+}
+.icon-btn:hover { background: var(--bg-panel); border-color: var(--border-subtle); }
+.icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+

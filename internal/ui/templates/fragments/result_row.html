@@ -12,11 +12,12 @@
   <div class="row-detail" x-show="open" x-cloak>
     {{if .HasMessage}}<p class="row-message">{{.Message}}</p>{{end}}
     <dl class="attrs">
-      <dt>source</dt><dd>{{.Source}}</dd>
-      {{if .HasHost}}<dt>host</dt><dd>{{.Host}}</dd>{{end}}
-      {{range .AttributeRows}}<dt>{{.Key}}</dt><dd>{{.Value}}</dd>{{end}}
+      <dt>source</dt><dd>{{.Source}}{{template "slot/row-attr-actions" (attrSlot . "source" "source" .Source)}}</dd>
+      {{if .HasHost}}<dt>host</dt><dd>{{.Host}}{{template "slot/row-attr-actions" (attrSlot . "host" "host" .Host)}}</dd>{{end}}
+      {{range .AttributeRows}}<dt>{{.Key}}</dt><dd>{{.Value}}{{template "slot/row-attr-actions" (attrSlot $ (printf "@%s" .Key) .Key .Value)}}</dd>{{end}}
     </dl>
     {{if .Raw}}<details class="raw"><summary>raw</summary><pre>{{.Raw}}</pre></details>{{end}}
+    {{- template "slot/row-detail-actions" .}}
   </div>
 </li>
 {{- end}}

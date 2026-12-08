@@ -9,7 +9,9 @@
 
 <header class="result-header">
   <span>{{formatCount .Stats.RowsReturned}} matches in {{.Stats.DurationMs}}ms · {{.Stats.SegmentsRead}} segments · {{formatCount .Stats.RowsScanned}} rows scanned</span>
+  {{- template "slot/results-header-actions" .}}
 </header>
+{{- template "slot/results-above-list" .}}
 
 {{if .Events}}
 <ul class="result-rows">

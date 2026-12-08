@@ -1,0 +1,15 @@
+/* Errors */
+.inline-error {
+  border-left: 3px solid var(--status-failing);
+  padding: var(--size-px-2) var(--size-px-3);
+  background: var(--bg-panel);
+  margin: var(--size-px-2) 0;
+  font-size: var(--logpond-text-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0ms !important;
+    transition-duration: 0ms !important;
+  }
+}

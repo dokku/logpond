@@ -46,6 +46,17 @@ const SHOTS = {
       await page.locator("#segment-table tbody tr td", { hasText: "sealed" }).first().waitFor();
     },
   },
+  // Phase 17: each ticket adds its shots directly under its own line, so
+  // tickets merged in any order never edit the same lines.
+  // #37 saved queries
+  // #38 filter-tree editor
+  // #39 rehydrate banner
+  // #40 local/UTC toggle
+  // #43 shareable URLs
+  // #44 view in context
+  // #45 quick filter actions
+  // #46 histogram
+  // #47 export
 };
 
 async function searchWithFacets(page, query) {

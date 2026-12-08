@@ -1,0 +1,133 @@
+/* Logpond custom styles per PRD §12.
+ * Open Props supplies the design tokens; this file composes them into
+ * semantic role variables and the dense developer-tool layout. */
+
+:root {
+  /* Custom font tokens (§12.2). */
+  --logpond-text-xs: 0.75rem;
+  --logpond-text-sm: 0.8125rem;
+  --logpond-text-base: 0.875rem;
+  --logpond-text-md: 1rem;
+
+  /* Custom radii (§12.5). */
+  --logpond-radius-control: 4px;
+  --logpond-radius-modal: 8px;
+
+  /* Light-mode role tokens (§12.3). */
+  --bg-page: var(--gray-0);
+  --bg-panel: var(--gray-1);
+  --border-subtle: var(--gray-2);
+  --border-strong: var(--gray-4);
+  --text-body: var(--gray-10);
+  --text-muted: var(--gray-7);
+  --accent: var(--blue-6);
+  --accent-on: white;
+  --status-healthy: var(--green-6);
+  --status-degraded: var(--yellow-6);
+  --status-failing: var(--red-6);
+  --level-debug: var(--gray-6);
+  --level-info: var(--blue-7);
+  --level-warn-text: var(--orange-6);
+  --level-warn-bg: var(--orange-0);
+  --level-error-text: var(--red-0);
+  --level-error-bg: var(--red-7);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-page: var(--gray-12);
+    --bg-panel: var(--gray-11);
+    --border-subtle: var(--gray-9);
+    --border-strong: var(--gray-7);
+    --text-body: var(--gray-1);
+    --text-muted: var(--gray-5);
+    --accent: var(--blue-4);
+    --accent-on: var(--gray-12);
+    --status-healthy: var(--green-4);
+    --status-degraded: var(--yellow-4);
+    --status-failing: var(--red-4);
+    --level-debug: var(--gray-5);
+    --level-info: var(--blue-4);
+    --level-warn-text: var(--orange-3);
+    --level-warn-bg: transparent;
+    --level-error-text: var(--red-2);
+    --level-error-bg: var(--red-9);
+  }
+}
+
+[data-theme="dark"] {
+  --bg-page: var(--gray-12);
+  --bg-panel: var(--gray-11);
+  --border-subtle: var(--gray-9);
+  --border-strong: var(--gray-7);
+  --text-body: var(--gray-1);
+  --text-muted: var(--gray-5);
+  --accent: var(--blue-4);
+  --accent-on: var(--gray-12);
+  --status-healthy: var(--green-4);
+  --status-degraded: var(--yellow-4);
+  --status-failing: var(--red-4);
+  --level-debug: var(--gray-5);
+  --level-info: var(--blue-4);
+  --level-warn-text: var(--orange-3);
+  --level-warn-bg: transparent;
+  --level-error-text: var(--red-2);
+  --level-error-bg: var(--red-9);
+}
+
+[data-theme="light"] {
+  --bg-page: var(--gray-0);
+  --bg-panel: var(--gray-1);
+  --border-subtle: var(--gray-2);
+  --border-strong: var(--gray-4);
+  --text-body: var(--gray-10);
+  --text-muted: var(--gray-7);
+  --accent: var(--blue-6);
+  --accent-on: white;
+  --status-healthy: var(--green-6);
+  --status-degraded: var(--yellow-6);
+  --status-failing: var(--red-6);
+  --level-debug: var(--gray-6);
+  --level-info: var(--blue-7);
+  --level-warn-text: var(--orange-6);
+  --level-warn-bg: var(--orange-0);
+  --level-error-text: var(--red-0);
+  --level-error-bg: var(--red-7);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+
+body {
+  background: var(--bg-page);
+  color: var(--text-body);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: var(--logpond-text-base);
+  line-height: 1.4;
+  accent-color: var(--accent);
+}
+
+code, pre, time, .ts, .raw, .msg {
+  font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace;
+}
+
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.muted { color: var(--text-muted); }
+.small { font-size: var(--logpond-text-xs); }
+.grow { flex: 1; }
+
+.skip {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  background: var(--accent);
+  color: var(--accent-on);
+  padding: var(--size-px-2) var(--size-px-3);
+  z-index: 100;
+}
+.skip:focus { left: var(--size-px-3); top: var(--size-px-2); }
+
+[x-cloak] { display: none !important; }
+

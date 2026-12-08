@@ -1,0 +1,62 @@
+/* Result list */
+.results { min-width: 0; }
+.result-header {
+  font-size: var(--logpond-text-xs);
+  color: var(--text-muted);
+  padding: var(--size-px-1) 0 var(--size-px-2);
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: var(--size-px-2);
+}
+.result-rows { list-style: none; padding: 0; margin: 0; }
+.result-row { border-bottom: 1px solid var(--border-subtle); }
+.row-toggle {
+  display: grid;
+  grid-template-columns: 16px 92px 64px 120px 100px 1fr;
+  gap: var(--size-px-2);
+  align-items: center;
+  min-height: 28px;
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: var(--text-body);
+  cursor: pointer;
+  text-align: left;
+  padding: 0;
+  line-height: 1.25;
+  font-size: var(--logpond-text-sm);
+}
+.row-toggle:hover { background: var(--bg-panel); }
+.caret { color: var(--text-muted); display: inline-flex; }
+.ts { color: var(--text-muted); font-size: var(--logpond-text-xs); }
+.svc { font-weight: 500; }
+.msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.row-detail {
+  padding: var(--size-px-2) var(--size-px-3);
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border-subtle);
+}
+.row-message { margin: 0 0 var(--size-px-2); font-family: ui-monospace, monospace; }
+.attrs { display: grid; grid-template-columns: max-content 1fr; column-gap: var(--size-px-3); row-gap: var(--size-px-1); margin: 0; font-size: var(--logpond-text-sm); }
+.attrs dt { color: var(--text-muted); font-family: ui-monospace, monospace; }
+.attrs dd { margin: 0; font-family: ui-monospace, monospace; }
+.raw { margin-top: var(--size-px-2); }
+.raw pre { background: var(--bg-page); padding: var(--size-px-2); margin: 0; overflow-x: auto; font-size: var(--logpond-text-xs); }
+
+/* Level chips */
+.level-chip {
+  font-size: var(--logpond-text-xs);
+  text-transform: uppercase;
+  padding: 0 var(--size-px-1);
+  border-radius: var(--logpond-radius-control);
+  font-weight: 600;
+}
+.level-debug { color: var(--level-debug); }
+.level-info { color: var(--level-info); }
+.level-warn { color: var(--level-warn-text); background: var(--level-warn-bg); }
+.level-error { color: var(--level-error-text); background: var(--level-error-bg); }
+
+.placeholder { padding: var(--size-px-3); }
+.empty-state { padding: var(--size-px-3); }
+.load-more-wrap { padding: var(--size-px-2) 0; }
+

@@ -175,6 +175,11 @@ func New(opts Options) *Server {
 	if s.liveTail != nil {
 		r.Get("/api/query/stream", s.liveTail.ServeHTTP)
 	}
+	// Feature routes register themselves from their own files; see
+	// routes.go.
+	for _, fn := range featureRoutes {
+		fn(s, r)
+	}
 
 	return s
 }

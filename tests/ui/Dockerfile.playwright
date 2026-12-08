@@ -2,7 +2,7 @@
 # package-lock.json the only Playwright (and so Chromium) pin, so
 # Dependabot can bump each without a second place falling out of step.
 #
-#   unit        Vitest against internal/ui/static/js/app.js, no browser.
+#   unit        Vitest against internal/ui/static/js/*.js, no browser.
 #               Built and run by `make ui-unit`.
 #   playwright  Headless Chromium running one Playwright project
 #               ($PROJECT: e2e or screenshots) against the logpond
@@ -10,7 +10,7 @@
 FROM node:26.14.0-bookworm AS base
 
 # Mirror the repo layout so relative paths such as
-# ../../internal/ui/static/js/app.js resolve the same as on a checkout.
+# ../../internal/ui/static/js/ resolve the same as on a checkout.
 WORKDIR /work/tests/ui
 ENV HOME=/tmp \
     npm_config_update_notifier=false
@@ -20,7 +20,7 @@ RUN npm ci --no-audit --no-fund
 
 FROM base AS unit
 
-COPY internal/ui/static/js/app.js /work/internal/ui/static/js/app.js
+COPY internal/ui/static/js /work/internal/ui/static/js
 COPY tests/ui/vitest.config.mjs ./
 COPY tests/ui/unit ./unit
 
