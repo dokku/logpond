@@ -15,6 +15,20 @@ async function download(page, format) {
   return { name: file.suggestedFilename(), lines: text.split("\n").filter((l) => l !== "") };
 }
 
+// Opens a level:error search over a fixed 24h range that ends two
+// minutes ago. The live feed stamps events up to a second before it
+// posts them and the server makes them searchable on its next flush, so
+// a range ending "now" can gain rows between the search and the
+// download. Nothing new lands in a range that closed minutes ago.
+async function pinnedErrorSearch(page, sort) {
+  const to = new Date(Date.now() - 2 * 60 * 1000);
+  to.setUTCSeconds(0, 0);
+  const from = new Date(to.getTime() - 24 * 3600 * 1000);
+  const local = (d) => d.toISOString().slice(0, 16);
+  await page.goto(`/?q=level%3Aerror&range=custom&from=${local(from)}&to=${local(to)}&sort=${sort}`);
+  await expect(page.locator("#results .result-row").first()).toBeVisible();
+}
+
 test("the Export menu opens from the results header and closes with Escape", async ({ page }) => {
   await search(page, "level:error", "24h");
   const button = exportButton(page);
@@ -40,7 +54,7 @@ test("the Export menu opens from the results header and closes with Escape", asy
 });
 
 test("NDJSON download holds the shown search, one event per line", async ({ page }) => {
-  await search(page, "level:error", "24h");
+  await pinnedErrorSearch(page, "desc");
   const shown = await page.locator("#results .result-row time[data-ts]").first().getAttribute("data-ts");
 
   const { name, lines } = await download(page, /NDJSON/);
@@ -65,8 +79,7 @@ test("CSV download has core columns then attribute columns", async ({ page }) =>
 });
 
 test("the export follows the sort of the results shown", async ({ page }) => {
-  await page.goto("/?q=level%3Aerror&range=24h&sort=asc");
-  await expect(page.locator("#results .result-row").first()).toBeVisible();
+  await pinnedErrorSearch(page, "asc");
   const shown = await page.locator("#results .result-row time[data-ts]").first().getAttribute("data-ts");
   const { lines } = await download(page, /NDJSON/);
   expect(Date.parse(JSON.parse(lines[0]).timestamp)).toBe(Date.parse(shown));
