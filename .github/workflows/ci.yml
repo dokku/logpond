@@ -30,6 +30,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      # The vendored assets are gitignored. TestStaticPayload_UnderBudget
+      # needs them to check the gzipped /static/ payload, and fails
+      # rather than skips when CI is set and they are missing.
+      - run: bash scripts/vendor.sh
       - run: go test ./...
 
   vendor:

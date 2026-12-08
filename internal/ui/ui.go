@@ -115,7 +115,11 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	staticHandler, err := newStaticHandler(staticFS, opts.Logger)
+	templatesFS, err := fs.Sub(assets, "templates")
+	if err != nil {
+		return nil, err
+	}
+	staticHandler, err := newStaticHandler(staticFS, templatesFS, opts.Logger)
 	if err != nil {
 		return nil, err
 	}

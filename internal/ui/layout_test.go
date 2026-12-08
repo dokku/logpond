@@ -191,11 +191,11 @@ func TestStaticBundles_ConcatenateInNameOrder(t *testing.T) {
 		"js/00-a.js":           {Data: []byte("a();\n")},
 		"js/37-feature.js":     {Data: []byte("feature();\n")},
 		"js/notes.txt":         {Data: []byte("skip")},
-		"css/00-base.css":      {Data: []byte("a{}\n")},
-		"css/40-feature.css":   {Data: []byte("b{}\n")},
+		"css/00-base.css":      {Data: []byte("a { color: red; }\n")},
+		"css/40-feature.css":   {Data: []byte("b { color: blue; }\n")},
 		"vendor/alpine.min.js": {Data: []byte("alpine")},
 	}
-	h, err := newStaticHandler(f, nil)
+	h, err := newStaticHandler(f, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,18 +208,22 @@ func TestStaticBundles_ConcatenateInNameOrder(t *testing.T) {
 		h.ServeHTTP(rr, req)
 		return rr
 	}
+	// The bundles are served minified.
 	js := get("js/app.js", "")
-	if got, want := js.Body.String(), "a();\nb();\nfeature();\n"; got != want {
+	if got, want := js.Body.String(), "a(),b(),feature()"; got != want {
 		t.Errorf("js bundle = %q, want %q", got, want)
 	}
 	if ct := js.Header().Get("Content-Type"); ct != "application/javascript; charset=utf-8" {
 		t.Errorf("js content-type %q", ct)
 	}
-	if got, want := get("css/app.css", "").Body.String(), "a{}\nb{}\n"; got != want {
+	if cc := js.Header().Get("Cache-Control"); cc != "public, max-age=300" {
+		t.Errorf("js Cache-Control %q", cc)
+	}
+	if got, want := get("css/app.css", "").Body.String(), "a{color:red}b{color:blue}"; got != want {
 		t.Errorf("css bundle = %q, want %q", got, want)
 	}
 	etag := js.Header().Get("ETag")
-	if etag == "" || etag != etagFor([]byte("a();\nb();\nfeature();\n")) {
+	if etag == "" || etag != etagFor([]byte("a(),b(),feature()")) {
 		t.Errorf("js bundle etag %q does not match its content", etag)
 	}
 	if rr := get("js/app.js", etag); rr.Code != http.StatusNotModified {
@@ -230,8 +234,9 @@ func TestStaticBundles_ConcatenateInNameOrder(t *testing.T) {
 	}
 }
 
-// TestStaticBundles_MatchSourceFiles checks the served bundles against
-// the files on disk, so the unit test loader (tests/ui/unit/load-app.mjs)
+// TestStaticBundles_MatchSourceFiles checks the served bundles are the
+// files on disk, concatenated and then minified, so the unit test loader
+// (tests/ui/unit/load-app.mjs, which loads the readable concatenation)
 // and the server agree on the order.
 func TestStaticBundles_MatchSourceFiles(t *testing.T) {
 	t.Parallel()
@@ -260,10 +265,14 @@ func TestStaticBundles_MatchSourceFiles(t *testing.T) {
 				want.WriteByte('\n')
 			}
 		}
+		minified, err := minifyBundle(b, []byte(want.String()))
+		if err != nil {
+			t.Fatal(err)
+		}
 		rr := httptest.NewRecorder()
 		r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/static/"+b.Path, nil))
-		if rr.Code != http.StatusOK || rr.Body.String() != want.String() {
-			t.Errorf("%s: status %d, body does not match the concatenated sources", b.Path, rr.Code)
+		if rr.Code != http.StatusOK || rr.Body.String() != string(minified) {
+			t.Errorf("%s: status %d, body does not match the minified concatenated sources", b.Path, rr.Code)
 		}
 	}
 }
