@@ -1,0 +1,29 @@
+# Test-only Logpond for the rehydrate banner e2e (#39), see entrypoint.sh.
+# Its archive backend can archive but not retrieve.
+port: 8081
+data_dir: /data/noretrieve
+segment_window: 1h
+sealing_interval: 60s
+
+sources:
+  - name: default
+    extract:
+      timestamp: [timestamp]
+      level: [level]
+      message: [message]
+      service: [service]
+      host: [host]
+
+retention:
+  max_age: 1d
+  archive_before_delete: true
+  evaluation_interval: 24h
+
+archive:
+  backend: script
+  script:
+    path: /opt/archive39/archive.sh
+    timeout: 60s
+    env:
+      ARCHIVE_DIR: /data/noretrieve-store
+      RETRIEVE: "0"

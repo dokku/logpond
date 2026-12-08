@@ -233,7 +233,8 @@ type resultsView struct {
 	Stats      query.Stats
 	// Export holds the query, exact time range and sort of the results
 	// shown, for the export links (export.go).
-	Export exportSearch
+	Export    exportSearch
+	Rehydrate *rehydrateBannerView // #39, nil when the range is all local
 }
 
 // eventView is a flat, template-friendly projection of query.ResultEvent.

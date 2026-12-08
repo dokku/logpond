@@ -1,0 +1,8 @@
+/* #39 Rehydrate banner above the search results. */
+.rh39 { margin: 8px 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: 6px; background: color-mix(in srgb, var(--accent) 10%, transparent); font-size: var(--logpond-text-sm); }
+.rh39-warn { border-color: color-mix(in srgb, var(--status-degraded) 60%, transparent); background: color-mix(in srgb, var(--status-degraded) 15%, transparent); }
+.rh39-row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.rh39-col { display: flex; flex-direction: column; gap: 6px; }
+.rh39-msg { flex: 1 1 auto; }
+.rh39-bar { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--accent) 20%, transparent); overflow: hidden; }
+.rh39-bar > span { display: block; height: 100%; background: var(--accent); transition: width 0.3s; }

@@ -1,0 +1,39 @@
+{{define "slots/results-above-list/39-rehydrate-banner.html" -}}
+{{- /* #39: archived time in the search range. rehydrate39 lives in
+       static/js/39-rehydrate-banner.js; it starts the job through
+       POST /api/rehydrate and polls GET /api/jobs/:id. The server
+       renders the offer, running or unsupported state; the client
+       adds done and failed. */ -}}
+{{with .Rehydrate -}}
+<section class="rh39{{if eq .State "unsupported"}} rh39-warn{{end}}" aria-label="Archived time range"
+  x-data="rehydrate39" :class="{ 'rh39-warn': state === 'unsupported' }"
+  data-state="{{.State}}" data-from="{{.From}}" data-to="{{.To}}"
+  data-job="{{.JobID}}" data-done="{{.Completed}}" data-total="{{.Total}}">
+  <div class="rh39-row" x-show="state === 'offer'"{{if ne .State "offer"}} style="display: none"{{end}}>
+    <span class="rh39-msg">{{.Headline}}</span>
+    <button type="button" class="btn btn-primary" title="{{.Segments}} segments, {{.SpanISO}}"
+      x-on:click="start()" :disabled="busy">Rehydrate {{.Span}} ({{.Size}})</button>
+  </div>
+  <div class="rh39-col" x-show="state === 'running'"{{if ne .State "running"}} style="display: none"{{end}}>
+    <div class="rh39-row">
+      <span class="rh39-msg">Rehydrating {{.Span}}</span>
+      <span class="muted" aria-live="polite" x-text="done + ' of ' + total + ' segments'">{{.Completed}} of {{.Total}} segments</span>
+    </div>
+    <div class="rh39-bar" role="progressbar" aria-label="Rehydrating {{.Span}}"
+      aria-valuemin="0" aria-valuemax="{{.Total}}" aria-valuenow="{{.Completed}}"
+      :aria-valuemax="total" :aria-valuenow="done"><span style="width: {{.Percent}}%" :style="{ width: percent() + '%' }"></span></div>
+  </div>
+  <div class="rh39-row" x-show="state === 'done'" style="display: none">
+    <span class="rh39-msg" role="status">Rehydrated {{.Span}}. Search again to include its events.</span>
+    <button type="button" class="btn btn-primary" x-on:click="rerun()">Search again</button>
+  </div>
+  <div class="rh39-row" x-show="state === 'failed'" style="display: none">
+    <span class="rh39-msg" role="alert" x-text="'Rehydrate failed: ' + error"></span>
+    <button type="button" class="btn" x-on:click="start()" :disabled="busy">Retry</button>
+  </div>
+  <div class="rh39-row" x-show="state === 'unsupported'"{{if ne .State "unsupported"}} style="display: none"{{end}}>
+    <span class="rh39-msg">{{.Headline}} This archive backend can't retrieve segments.</span>
+  </div>
+</section>
+{{- end}}
+{{- end}}

@@ -52,6 +52,7 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	view := s.buildResultsViewQ(resp, req, in.Q)
 	view.Export = newExportSearch(req, in.Q)
+	view.Rehydrate = s.rehydrateBanner(r.Context(), req.From, req.To)
 	setSearchHistoryHeader(w, r, in)
 	s.renderHTML(w, "fragments/result_list.html", view, http.StatusOK)
 }

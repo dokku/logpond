@@ -56,6 +56,20 @@ Both menus work from the keyboard: Escape closes them and returns focus to their
 
 <!-- #39 archived time ranges -->
 
+## Archived time ranges
+
+Logpond only searches segments that are on local disk. When part of your time range has been [archived](archival.md) and its local copy deleted, a banner above the results says which part is missing, so fewer results don't go unexplained:
+
+```
+Older than 30d not in local storage.  [ Rehydrate Apr 1-14 (~2.6 GB) ]
+```
+
+When the archived part is explained by `retention.max_age`, the banner names that age. Otherwise, for example when `retention.max_size` removed the local copy, it names the archived span instead ("Apr 1-14 is not in local storage."). Dates in the banner are UTC. The size is the archived Parquet the rehydrate would download.
+
+Click the button to [rehydrate](rehydration-and-import.md) that span. The banner shows a progress bar and how many segments are done ("4 of 14 segments"). When the job finishes, click **Search again** to run the search with the rehydrated events. If you search again while the job runs, the banner picks up its progress.
+
+If the archive backend can't retrieve segments, for example a script backend without a `retrieve` mode or `archive.backend: none`, the banner says so in yellow instead of offering the button. The [rehydration guide](rehydration-and-import.md#when-the-backend-cannot-retrieve) covers what to do then.
+
 <!-- #45 quick filter actions -->
 ## Quick filter actions
 

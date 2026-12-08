@@ -20,6 +20,25 @@ services:
       retries: 60
       start_period: 120s
 
+  # Archived segments with no local copy, for the rehydrate banner spec
+  # (#39): a backend that can retrieve on 8080, one that can't on 8081.
+  # See tests/ui/archive/entrypoint.sh.
+  logpond-archive:
+    build:
+      context: ../..
+      dockerfile: tests/ui/Dockerfile.logpond
+    entrypoint: ["/opt/archive39/entrypoint.sh"]
+    volumes:
+      - ./archive:/opt/archive39:ro
+    environment:
+      SEED: ${SEED:-42}
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+      start_period: 120s
+
   playwright:
     build:
       context: ../..
@@ -30,6 +49,8 @@ services:
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     environment:
       BASE_URL: http://logpond:8080
+      ARCHIVE_URL: http://logpond-archive:8080
+      NO_RETRIEVE_URL: http://logpond-archive:8081
       PROJECT: ${PROJECT:-e2e}
       CI: ${CI:-}
       OUT_DIR: /out
@@ -41,4 +62,6 @@ services:
       - ./test-results:/work/tests/ui/test-results
     depends_on:
       logpond:
+        condition: service_healthy
+      logpond-archive:
         condition: service_healthy
