@@ -1347,6 +1347,51 @@ mode lives on `themeController` as `tz` / `setTz` and is stored in
 
 ### #44 view in context
 
+PRD §7.12.2. Design pick: the side drawer (variant B), with "Open in
+results" swapping the results area for the context list under a banner
+with "Back to results" (variant A's banner).
+
+- **A UI fragment endpoint, not a call to `POST /api/query`.**
+  `GET /ui/context` (`internal/ui/view_context.go`) runs the same
+  `query.Executor` that `POST /api/query` uses, with a canonical filter
+  tree, and renders HTML for htmx like `/ui/query`. No query engine
+  change.
+- **Two queries over a fixed window.** N is 10 by default; "Show more
+  around" adds 10, up to 100. Each side looks 15 minutes from the event
+  (capped at `max_time_range`). One query takes the N newest events
+  strictly before the event; the other takes the event, anything
+  sharing its timestamp and the N events after it, oldest first. A
+  quiet stream can come back with fewer than N on a side; the banner
+  then shows both counts ("3 before and 10 after").
+- **Same service and host, exactly.** Each field is an `eq` leaf with
+  `case_sensitive` set, so `Worker` is not `worker`. A missing field
+  matches events that are also missing it (`NOT exists`), rather than
+  dropping that half of the filter.
+- **Finding the event.** Events have no ID, so the row's button carries
+  a hash of the event's timestamp, source, message and raw payload
+  (`eventView.ContextKey`), and the handler looks for it among the
+  events at that exact timestamp. Ties that sort ahead of it count as
+  before it. If it is gone (retention, or more than 50 ties), the list
+  shows the events around its time with a note, and nothing is
+  highlighted.
+- **Highlight without editing the row template.** The rows before, the
+  event, and the rows after render as three `ul.result-rows` lists
+  using `fragments/result_row.html`; CSS highlights the middle one.
+- **Back to results keeps the results.** "Open in results" hides the
+  results' elements and appends the context list, instead of removing
+  them, so "Back to results" shows them again as they were (expanded
+  rows and Load more pages included) without a request. The context
+  list is fetched again into the results area rather than moving the
+  drawer's nodes, which would make Alpine re-initialise its rows. A new
+  search replaces `#results` and with it the hidden results. None of
+  this changes the URL or browser history.
+- **Drawer.** Non-modal `role="dialog"` with no backdrop, half the
+  viewport wide (full width under 640px), so the results stay readable
+  and usable. Focus moves to the drawer on open; Escape (while focus is
+  in the drawer) and the close button close it and return focus to the
+  button that opened it. The drawer hides the service and host columns
+  of its rows, which its title already names.
+
 ### #45 quick filter actions
 
 PRD §7.12.3. Design pick A: filter and exclude icons appear at the end

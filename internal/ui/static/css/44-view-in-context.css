@@ -1,0 +1,78 @@
+/* View in context (PRD §7.12.2). */
+
+/* The entry point sits after the raw toggle in an expanded row. */
+.vic-action { margin-top: var(--size-px-2); }
+.vic-open-btn { height: 26px; font-size: var(--logpond-text-xs); background: var(--bg-page); }
+
+/* The drawer: over the right half of the results, no backdrop, so the
+ * search results stay readable and usable beside it. */
+.vic-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  width: min(40rem, 50vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-page);
+  color: var(--text-body);
+  border-left: 1px solid var(--border-strong);
+  box-shadow: -4px 0 12px rgb(0 0 0 / 0.12);
+}
+.vic-drawer:focus { outline: none; }
+.vic-drawer:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.vic-head {
+  display: flex;
+  align-items: center;
+  gap: var(--size-px-2);
+  padding: var(--size-px-2) var(--size-px-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+}
+.vic-title {
+  flex-grow: 1;
+  margin: 0;
+  font-size: var(--logpond-text-base);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vic-swap-btn { height: 26px; font-size: var(--logpond-text-xs); }
+.vic-body { flex-grow: 1; overflow-y: auto; padding: var(--size-px-2) var(--size-px-3); }
+
+/* The drawer title already names the service and host, so its rows drop
+ * those columns and give the message the room. */
+.vic-drawer .vic-banner { display: none; }
+.vic-drawer .row-toggle { grid-template-columns: 16px 140px 64px 1fr; }
+.vic-drawer .row-toggle .svc,
+.vic-drawer .row-toggle .host { display: none; }
+
+/* The banner above the list once it is shown in the results area. */
+.vic-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--size-px-2);
+  padding: var(--size-px-2) var(--size-px-3);
+  margin-bottom: var(--size-px-2);
+  font-size: var(--logpond-text-sm);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-page));
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: var(--logpond-radius-modal);
+}
+.vic-banner-text { flex-grow: 1; }
+.vic-banner .btn { background: var(--bg-page); }
+.vic-banner .ts { font-size: inherit; color: inherit; }
+
+/* The chosen event. */
+.vic-original > .result-row {
+  background: color-mix(in srgb, var(--level-warn-text) 16%, transparent);
+  box-shadow: inset 3px 0 0 var(--level-warn-text);
+}
+
+.vic-note { padding: var(--size-px-2) 0; margin: 0; font-size: var(--logpond-text-sm); }
+.vic-more { display: flex; justify-content: center; padding: var(--size-px-2) 0; }
+
+@media (max-width: 640px) {
+  .vic-drawer { width: 100vw; }
+}

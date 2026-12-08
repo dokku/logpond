@@ -74,4 +74,14 @@ The "Copy raw JSON" button at the top of the expanded row copies the event's raw
 
 <!-- #44 view in context -->
 
+## View in context
+
+When an event catches your eye, the next question is usually what happened around it. Expand a result row and click **View in context**. A drawer opens over the right side of the results with the 10 events before and the 10 events after that one from the same service and host, oldest first, with the event you picked highlighted. The active search does not apply to this list, so you see every event from that service and host, not only the ones that match. Events more than 15 minutes either side are not included.
+
+The drawer's rows work like search results: click one to expand it. **Show more around** adds 10 more events on each side, up to 100. Press Escape or the close button to close the drawer and go back to the row you opened it from.
+
+**Open in results** moves the list into the results area, with a banner such as "Context: 10 before and after 03:31:13.886 UTC from worker on dokku-02". **Back to results** brings your search results back as you left them, without running the search again.
+
+If the event has no service or no host, the list holds the events that also have none. If the event is no longer stored, for example after retention removed it, the list still shows the events around its time with a note.
+
 <!-- #47 export -->

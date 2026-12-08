@@ -1,0 +1,33 @@
+{{define "fragments/view_context.html" -}}
+<div class="vic-context" data-vic-title="Context · {{.ServiceLabel}} · {{.HostLabel}}">
+  <div class="vic-banner">
+    <span class="vic-banner-text">Context: {{.Summary}} <time class="ts" data-ts="{{.TimestampISO}}">{{.TimestampDisplay}}</time> from <b>{{.ServiceLabel}}</b> on <b>{{.HostLabel}}</b></span>
+    <button type="button" class="btn" data-vic-back>Back to results</button>
+  </div>
+  {{- if not .Found}}
+  <p class="vic-note muted">The event itself was not found; these are the events around its time.</p>
+  {{- end}}
+  {{- if .Empty}}
+  <p class="empty-state">No events from this service and host within 15 minutes of this event.</p>
+  {{- else}}
+  {{- if .Before}}
+  <ul class="result-rows vic-rows" aria-label="Earlier events">
+    {{range .Before}}{{template "fragments/result_row.html" .}}{{end}}
+  </ul>
+  {{- end}}
+  {{- with .Original}}
+  <ul class="result-rows vic-rows vic-original" aria-label="The chosen event">
+    {{template "fragments/result_row.html" .}}
+  </ul>
+  {{- end}}
+  {{- if .After}}
+  <ul class="result-rows vic-rows" aria-label="Later events">
+    {{range .After}}{{template "fragments/result_row.html" .}}{{end}}
+  </ul>
+  {{- end}}
+  {{- end}}
+  {{- if .MoreURL}}
+  <div class="vic-more"><button type="button" class="btn" data-vic-more="{{.MoreURL}}">Show more around</button></div>
+  {{- end}}
+</div>
+{{- end}}
