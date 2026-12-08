@@ -122,3 +122,47 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
+
+  # The documentation screenshot harness (scripts/screenshots). Playwright
+  # is pinned exactly in package.json, and its version alone picks the
+  # Chromium build, so the capture image has no second pin to keep in step.
+  - package-ecosystem: npm
+    directory: /scripts/screenshots
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: chore
+    groups:
+      screenshots:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+      screenshots-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  # Base images of Dockerfile.logpond and Dockerfile.capture.
+  - package-ecosystem: docker
+    directory: /scripts/screenshots
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: chore
+    groups:
+      screenshots-docker:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+      screenshots-docker-security:
+        applies-to: security-updates
+        patterns:
+          - "*"

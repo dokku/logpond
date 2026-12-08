@@ -4,6 +4,11 @@ The search bar accepts a single line of text in a Datadog-style query language. 
 
 If you have used Datadog's log explorer, this will feel familiar. If you have not: the rest of this page builds it up operator by operator with worked examples. Every example shows the search-bar string and notes its effect.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/search-dark.webp">
+  <img alt="The search bar running service:api over the last 24 hours, with the result list and facet sidebar below it" src="images/search-light.webp">
+</picture>
+
 ## Field equality
 
 Type `field:value` for an exact-equal predicate. The value is unquoted unless it contains whitespace or one of the reserved characters `:()[]{}"\`.

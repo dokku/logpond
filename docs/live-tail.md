@@ -4,6 +4,11 @@ Live tail streams matching events to your browser (or any WebSocket client) with
 
 It is **not** a way to back-fill - the stream only shows events ingested after you subscribe. Use the Search view for anything that already happened.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/live-tail-dark.webp">
+  <img alt="The live tail view streaming events that match service:(api OR web OR billing), newest first" src="images/live-tail-light.webp">
+</picture>
+
 ## The endpoint
 
 ```

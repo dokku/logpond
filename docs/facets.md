@@ -4,6 +4,11 @@ A **facet** is a field whose distinct values are summarized in the Search view's
 
 Logpond ships with four built-in facets and lets you declare any number of custom ones, either statically in config or interactively through the admin UI.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/search-dark.webp">
+  <img alt="The facet sidebar showing value counts for the built-in service, level, host and source facets and the custom endpoint and status code facets" src="images/search-light.webp">
+</picture>
+
 ## Built-in facets
 
 These four are always available and cannot be disabled:
@@ -60,6 +65,13 @@ curl -X POST http://localhost:8080/api/facets \
 ```
 
 UI-managed facets are stored in the SQLite catalog and survive restarts. Edit with `PATCH /api/facets/<name>`; delete with `DELETE /api/facets/<name>`.
+
+The admin view lists every facet, built-in and custom, alongside the retention policy, storage usage and segment table:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/admin-dark.webp">
+  <img alt="The Logpond admin view with the retention policy, archive backend, facet table, storage summary and segment list" src="images/admin-light.webp">
+</picture>
 
 ### When config and UI facets collide
 

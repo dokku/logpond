@@ -1,0 +1,22 @@
+name: screenshots
+
+# Regenerates the documentation screenshots in docs/images/ and uploads them
+# as a build artifact for review. It never commits: download the artifact
+# and commit the images you want to keep. See docs/internals/screenshots.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: make screenshots
+      - uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: docs/images/*.webp
+          if-no-files-found: error
