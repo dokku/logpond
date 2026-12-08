@@ -1,0 +1,14 @@
+{{define "slots/search-toolbar/43-search-share.html" -}}
+{{/* The "More" menu next to Search. Other features add items through the
+     search-more-menu slot: any element with role="menuitem" joins the
+     menu's keyboard handling, and the menu closes after a click on one. */ -}}
+<div class="more-menu" x-data="share43Menu()" x-on:keydown="onKeydown($event)" x-on:click.outside="close(false)" x-on:focusout="onFocusOut($event)">
+  <button type="button" class="btn more-menu-button" x-ref="button" aria-haspopup="menu" aria-controls="search-more-menu" aria-expanded="false" :aria-expanded="open ? 'true' : 'false'" x-on:click="toggle()">More {{icon "chevron-down"}}</button>
+  <div id="search-more-menu" class="more-menu-list" role="menu" aria-label="More actions" x-ref="menu" x-show="open" x-cloak x-on:click="onItemClick($event)">
+    <button type="button" role="menuitem" tabindex="-1" class="more-menu-item" x-on:click="copyLink()">{{icon "link"}} Copy link to this search</button>
+    <a role="menuitem" tabindex="-1" class="more-menu-item" href="/tail" :href="tailHref">{{icon "activity"}} Tail this query</a>
+    {{- template "slot/search-more-menu" .}}
+  </div>
+  <span class="more-menu-status" role="status" x-text="status"></span>
+</div>
+{{- end}}

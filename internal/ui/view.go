@@ -27,6 +27,8 @@ type searchPage struct {
 	// Filled when a query was already submitted via traditional form
 	// (no-JS fallback). Empty on first GET.
 	InitialResults *resultsView
+	// URL is the search state read from the GET / query string.
+	URL searchURLState
 }
 
 // adminPage is the body of the Admin view (PRD §14.4).

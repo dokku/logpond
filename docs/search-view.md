@@ -15,6 +15,28 @@ only when its section is written.
 Timestamps show in your browser's local time with the zone abbreviation, for example `10:55:33.882 EDT`. The **Local | UTC** switch in the top bar, beside the theme button, changes every timestamp on the page to UTC and back: search results, expanded rows and the live tail. Hover a timestamp to see its full date and time in the other zone. Your choice is saved in the browser, like the theme, and applies to rows that arrive later, such as **Load more** results and new live tail events.
 
 <!-- #43 shareable links and live tail handoff -->
+## Shareable links
+
+Every search you run is saved in the page's address, so you can bookmark a search, paste it into an incident channel, or reload the page without losing it. The browser's back and forward buttons step through the searches you ran.
+
+The address carries the query (`q`), the time range (`range`, plus `from` and `to` for a custom range) and the sort order (`sort`):
+
+```
+/?q=service%3Aapi+level%3Aerror&range=1h&sort=desc
+/?q=level%3Aerror&range=custom&from=2026-05-12T13:35&to=2026-05-12T14:35&sort=asc
+```
+
+`range` is one of `15m`, `1h`, `6h`, `24h`, `7d` or `custom`. Custom `from` and `to` times are read as UTC and also accept RFC 3339 values such as `2026-05-12T13:35:00Z`. `sort` is `desc` (newest first, the default) or `asc` (oldest first). There is no sort control in the page, so `sort=asc` is only reachable from a link. Opening a link with a query or a time range runs that search right away. A missing or unknown value falls back to its default.
+
+Because the range is stored as written, a link with a preset such as `range=1h` shows the last hour as of when it is opened, not when it was shared. Use a custom range to share a fixed window.
+
+To copy the link, open **More** next to the Search button and choose **Copy link to this search**. "Link copied" confirms it. The link is the address of the last search you ran, so run the search before copying if you have edited the query since.
+
+## Tail this query
+
+To watch new events that match a search as they arrive, open **More** and choose **Tail this query**. The [live tail](live-tail.md) opens with the query in its filter and starts streaming right away. It uses the query that is in the search bar.
+
+The **More** menu works from the keyboard: Down or Up on the button opens it, the arrow keys, Home and End move between items, and Escape closes it.
 
 <!-- #37 saved queries -->
 

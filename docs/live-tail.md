@@ -9,6 +9,10 @@ It is **not** a way to back-fill - the stream only shows events ingested after y
   <img alt="The live tail view streaming events that match service:(api OR web OR billing), newest first" src="images/live-tail-light.webp">
 </picture>
 
+## Starting from a search
+
+**Tail this query** in the Search view's **More** menu opens the live tail with the current query in the filter and starts streaming (see [Search view](search-view.md#tail-this-query)). You can also link straight to a tail: `/tail?q=service%3Aapi+level%3Aerror` fills the filter from `q` and starts it. A `/tail` link without `q` opens the view with an empty filter, as before.
+
 ## The endpoint
 
 ```

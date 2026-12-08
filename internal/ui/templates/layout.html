@@ -2,6 +2,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  {{/* Back/forward reloads the page from its URL instead of restoring an
+       htmx snapshot, which would lose Alpine state and typed input. */ -}}
+  <meta name="htmx-config" content='{"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
   <title>{{.Title}} · Logpond</title>
   <link rel="stylesheet" href="/static/vendor/open-props.min.css">
   <link rel="stylesheet" href="/static/css/app.css">

@@ -1267,6 +1267,50 @@ mode lives on `themeController` as `tz` / `setTz` and is stored in
 
 ### #43 shareable URLs and the live tail handoff
 
+- **The URL is pushed with a response header, not `hx-push-url`.**
+  §7.12.1 says the search pushes its state "via `hx-push-url`". The
+  form posts to `/ui/query`, so `hx-push-url="true"` would push that
+  path, and the attribute cannot build `/?q=...` from the form
+  without client-side code. Instead `/ui/query` answers with htmx's
+  `HX-Push-Url` header holding the canonical `/?q=&range=&sort=`
+  URL. When `HX-Current-URL` already shows the same search (a reload
+  or an opened link runs its search on load), it sends
+  `HX-Replace-Url`, so back never lands on the same search twice.
+  The URL logic is in Go (`search_url.go`) and tested there.
+- **Back/forward reloads the page.** htmx's history cache restores a
+  saved `innerHTML` snapshot, which loses Alpine state and the typed
+  query. The head sets `historyCacheSize: 0` and
+  `refreshOnHistoryMiss: true`, so back/forward reloads the URL and
+  the server renders that search. The cost is a full page load per
+  step.
+- **URL format.** `range` is the form's preset (`15m` to `7d`, or
+  `custom` with `from`/`to`). The range and sort are always spelled
+  out so a link does not depend on defaults. A preset stays relative
+  ("last hour" when opened); only a custom range shares a fixed
+  window.
+- **Sort.** `buildQueryRequest` read the form's `sort` field but never
+  passed it on. It now maps `sort=asc` to `timestamp asc`. The page
+  has no sort control yet, so the sort rides in a hidden input that
+  the URL fills, and only a link can change it.
+- **The search runs on load from a hidden element.** When the URL has a
+  query or a range, a hidden `hx-trigger="load"` element in the
+  `search-below-bar` slot posts the form. `searchView` now reads its
+  initial range from the server-rendered form, since its `x-model`
+  defaults would otherwise reset the select to the last hour.
+- **Tail handoff starts the tail.** `/tail?q=` fills the filter and
+  starts streaming, matching the design comp ("Streaming" after the
+  handoff). The prefill is client-side in `43-search-share.js`, so
+  `tail.html` and its page data are unchanged. "Tail this query" uses
+  what is in the search bar, while "Copy link" copies the address,
+  which is the last search run.
+- **More menu and its slot.** The menu lives in the `search-toolbar`
+  slot. A new `search-more-menu` slot inside it lets later features
+  add `role="menuitem"` items without editing the menu.
+- **Copy fallback.** `navigator.clipboard` only exists in secure
+  contexts, and Logpond is often served over plain http on a private
+  host. The copy falls back to a hidden textarea and
+  `document.execCommand("copy")`.
+
 ### #44 view in context
 
 ### #45 quick filter actions

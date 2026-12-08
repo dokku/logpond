@@ -11,7 +11,7 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 		Title:   "Search",
 		View:    "search",
 		Archive: s.archiveInfo,
-		Page:    searchPage{},
+		Page:    searchPage{URL: parseSearchURLState(r.URL.Query())},
 	}
 	s.renderHTML(w, "search.html", data, http.StatusOK)
 }
