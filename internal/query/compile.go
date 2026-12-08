@@ -89,7 +89,7 @@ func (c *compiler) node(n Node) (string, error) {
 		}
 		s := strings.Join(parts, sep)
 		if x.Not {
-			s = "NOT (" + s + ")"
+			s = negate(s)
 		}
 		return s, nil
 	case Leaf:
@@ -119,7 +119,37 @@ func PromotedExpr(field string, promoted promote.Snapshot, layout Layout) (promo
 	return f, promote.ValueSQL(f), true
 }
 
+// negate returns the complement of predicate s. A predicate on a field
+// a row lacks is NULL in SQL, and NOT NULL is NULL, which drops the
+// row; Logpond negates as the complement instead (PRD §7.3.4), so a
+// row without the field matches a negated filter, as Match has it.
+// COALESCE turns NULL into FALSE before NOT.
+func negate(s string) string {
+	return "NOT COALESCE(" + s + ", FALSE)"
+}
+
+// positiveOp maps neq and not_in to the op they negate.
+func positiveOp(o Op) (Op, bool) {
+	switch o {
+	case OpNeq:
+		return OpEq, true
+	case OpNotIn:
+		return OpIn, true
+	}
+	return o, false
+}
+
 func (c *compiler) leaf(l Leaf) (string, error) {
+	// neq and not_in are the complement of eq and in, the same as a
+	// negated group around them (PRD §7.3.2 folds one into the other).
+	if pos, ok := positiveOp(l.Op); ok {
+		l.Op = pos
+		s, err := c.leaf(l)
+		if err != nil {
+			return "", err
+		}
+		return negate(s), nil
+	}
 	if l.Field == "" {
 		return "", fmt.Errorf("leaf missing field")
 	}
@@ -128,31 +158,28 @@ func (c *compiler) leaf(l Leaf) (string, error) {
 		return "", fmt.Errorf("unknown field %q", l.Field)
 	}
 
+	// An attribute's text form (json_extract_string) is NULL for a
+	// missing key and for an explicit JSON null, so exists is false for
+	// both (PRD §7.3.4).
 	col := columnExpr(l.Field, isAttr)
-	exists := col + " IS NOT NULL"
 	if isAttr {
-		// json_extract keeps an explicit JSON null as a value, so an
-		// unpromoted exists matches it.
-		exists = columnRawJSON(l.Field) + " IS NOT NULL"
 		if f, expr, ok := c.promotedExpr(l.Field); ok {
 			if f.Type != promote.TypeString {
 				return c.typedLeaf(l, f, expr, col)
 			}
 			// A string field's typed value is its text form, the
-			// expression unpromoted filters use, so every op but exists
-			// compiles as before against the column. exists tests the
-			// typed value, which is NULL for an explicit JSON null.
+			// expression unpromoted filters use, so it compiles the
+			// same against the column.
 			col = expr
-			exists = expr + " IS NOT NULL"
 		}
 	}
 
 	switch l.Op {
 	case OpExists:
-		return exists, nil
-	case OpEq, OpNeq:
+		return col + " IS NOT NULL", nil
+	case OpEq:
 		return c.eq(l, col)
-	case OpIn, OpNotIn:
+	case OpIn:
 		return c.in(l, col)
 	case OpContains:
 		return c.like(l, col, "%", "%")
@@ -197,32 +224,22 @@ func (c *compiler) typedLeaf(l Leaf, f promote.Field, expr, text string) (string
 		}
 		c.args = append(c.args, tv)
 		return expr + " " + sqlRangeOp(l.Op) + " ?", nil
-	case OpEq, OpNeq:
+	case OpEq:
 		v, isNil, err := scalarValue(l.Value)
 		if err != nil {
 			return "", err
 		}
 		if isNil {
-			if l.Op == OpEq {
-				return expr + " IS NULL", nil
-			}
-			return expr + " IS NOT NULL", nil
+			return expr + " IS NULL", nil
 		}
 		tv, ok := promote.CoerceValue(v, f.Type)
 		if !ok {
-			// Nothing equals a value of the wrong type, and every
-			// typed value differs from it.
-			if l.Op == OpEq {
-				return "FALSE", nil
-			}
-			return expr + " IS NOT NULL", nil
+			// Nothing equals a value of the wrong type.
+			return "FALSE", nil
 		}
 		c.args = append(c.args, tv)
-		if l.Op == OpNeq {
-			return expr + " != ?", nil
-		}
 		return expr + " = ?", nil
-	case OpIn, OpNotIn:
+	case OpIn:
 		arr, ok := l.Value.([]any)
 		if !ok {
 			return "", fmt.Errorf("op %q requires an array value", l.Op)
@@ -245,7 +262,7 @@ func (c *compiler) typedLeaf(l Leaf, f promote.Field, expr, text string) (string
 				values = append(values, tv)
 			}
 		}
-		return c.inSQL(l.Op, expr, expr, values, "?", hasNull), nil
+		return c.inSQL(expr, expr, values, "?", hasNull), nil
 	default:
 		return "", fmt.Errorf("invalid op %q", l.Op)
 	}
@@ -273,23 +290,13 @@ func columnExpr(field string, isAttr bool) string {
 	return fmt.Sprintf("json_extract_string(attributes, '$.%s')", escapeSingleQuotes(path))
 }
 
-// columnRawJSON returns the raw json_extract expression (returns JSON
-// value, not text). Used for `exists` checks on unpromoted attributes.
-func columnRawJSON(field string) string {
-	path := field[len(AttributePrefix):]
-	return fmt.Sprintf("json_extract(attributes, '$.%s')", escapeSingleQuotes(path))
-}
-
 func (c *compiler) eq(l Leaf, col string) (string, error) {
 	val, isNil, err := scalarValue(l.Value)
 	if err != nil {
 		return "", err
 	}
 	if isNil {
-		if l.Op == OpEq {
-			return col + " IS NULL", nil
-		}
-		return col + " IS NOT NULL", nil
+		return col + " IS NULL", nil
 	}
 	// Columns compare as text (attributes via json_extract_string), so a
 	// number or bool binds as its text form, the way Match compares it.
@@ -302,12 +309,8 @@ func (c *compiler) eq(l Leaf, col string) (string, error) {
 		right = "LOWER(?)"
 		val = lowerString(val)
 	}
-	op := "="
-	if l.Op == OpNeq {
-		op = "!="
-	}
 	c.args = append(c.args, val)
-	return left + " " + op + " " + right, nil
+	return left + " = " + right, nil
 }
 
 func (c *compiler) in(l Leaf, col string) (string, error) {
@@ -342,47 +345,33 @@ func (c *compiler) in(l Leaf, col string) (string, error) {
 		}
 		values = append(values, s)
 	}
-	return c.inSQL(l.Op, col, left, values, placeholder, hasNull), nil
+	return c.inSQL(col, left, values, placeholder, hasNull), nil
 }
 
-// inSQL builds an IN / NOT IN predicate. col is the value tested for
-// NULL, left the (possibly lowered) value compared with the list.
-// With no usable values and no null in the list, IN matches nothing
-// and NOT IN matches every row with a value.
-func (c *compiler) inSQL(op Op, col, left string, values []any, placeholder string, hasNull bool) string {
-	var sql string
+// inSQL builds an IN predicate. col is the value tested for NULL,
+// left the (possibly lowered) value compared with the list. A null in
+// the list also matches rows without a value; with no usable values
+// and no null, IN matches nothing.
+func (c *compiler) inSQL(col, left string, values []any, placeholder string, hasNull bool) string {
+	var parts []string
 	if len(values) > 0 {
 		placeholders := make([]string, len(values))
 		for i := range placeholders {
 			placeholders[i] = placeholder
 		}
-		if op == OpNotIn {
-			sql = left + " NOT IN (" + strings.Join(placeholders, ", ") + ")"
-		} else {
-			sql = left + " IN (" + strings.Join(placeholders, ", ") + ")"
-		}
+		parts = append(parts, left+" IN ("+strings.Join(placeholders, ", ")+")")
 		c.args = append(c.args, values...)
 	}
 	if hasNull {
-		nullPred := col + " IS NULL"
-		if op == OpNotIn {
-			nullPred = col + " IS NOT NULL"
-		}
-		if sql == "" {
-			sql = nullPred
-		} else if op == OpNotIn {
-			sql = "(" + sql + " AND " + nullPred + ")"
-		} else {
-			sql = "(" + sql + " OR " + nullPred + ")"
-		}
+		parts = append(parts, col+" IS NULL")
 	}
-	if sql == "" {
-		if op == OpNotIn {
-			return col + " IS NOT NULL"
-		}
+	switch len(parts) {
+	case 0:
 		return "FALSE"
+	case 1:
+		return parts[0]
 	}
-	return sql
+	return "(" + parts[0] + " OR " + parts[1] + ")"
 }
 
 func (c *compiler) like(l Leaf, col, leftWild, rightWild string) (string, error) {

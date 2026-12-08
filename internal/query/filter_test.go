@@ -114,8 +114,28 @@ func TestCompile_CoreFields(t *testing.T) {
 		{
 			name:     "exists attribute",
 			node:     query.Leaf{Field: "attributes.user_id", Op: query.OpExists},
-			wantSQL:  `json_extract(attributes, '$.user_id') IS NOT NULL`,
+			wantSQL:  `json_extract_string(attributes, '$.user_id') IS NOT NULL`,
 			wantArgs: 0,
+		},
+		{
+			name:     "neq is the complement of eq",
+			node:     query.Leaf{Field: "service", Op: query.OpNeq, Value: "api", CaseSensitive: true},
+			wantSQL:  `NOT COALESCE("service" = ?, FALSE)`,
+			wantArgs: 1,
+		},
+		{
+			name:     "not_in is the complement of in",
+			node:     query.Leaf{Field: "level", Op: query.OpNotIn, Value: []any{"error", nil}, CaseSensitive: true},
+			wantSQL:  `NOT COALESCE(("level" IN (?) OR "level" IS NULL), FALSE)`,
+			wantArgs: 1,
+		},
+		{
+			name: "negated group",
+			node: query.Group{Op: query.OpAnd, Not: true, Children: []query.Node{
+				query.Leaf{Field: "level", Op: query.OpEq, Value: "debug", CaseSensitive: true},
+			}},
+			wantSQL:  `NOT COALESCE(("level" = ?), FALSE)`,
+			wantArgs: 1,
 		},
 		{
 			name:     "gt attribute numeric coercion",

@@ -81,6 +81,8 @@ service:api NOT level:debug
 
 The leading `-` is shorter; `NOT` reads better when you are building up a complex query. Both produce a negated predicate, not an inequality. (For one-off `!=`, the API supports a `neq` op directly; the search bar does not have a syntax for it.)
 
+A negated filter matches every event the filter itself doesn't, including events that don't have the field at all. `-@http.status_code:200` returns events with any other status and events with no status; `-host:web-1` also returns events with no host. To keep only events that have the field, add an existence check: `@http.status_code:* -@http.status_code:200`. Search, counts, the histogram, facets and live tail all follow this rule, and the API's `neq` and `not_in` ops behave the same as a negated `eq` and `in`.
+
 ## Boolean combinators
 
 `AND` between two predicates is implicit:
@@ -158,7 +160,7 @@ Leading or middle wildcards (`*-api`, `ap*i`) and single-character `?` wildcards
 @user.id:*
 ```
 
-That matches any event with a `user.id` attribute, whatever value it has. Useful for finding events from a code path that adds a tracing field, regardless of its value.
+That matches any event with a `user.id` attribute, whatever value it has, including an empty string, `0` or `false`. An attribute sent as an explicit JSON `null` counts as absent, so `@user.id:*` skips it and `-@user.id:*` matches it. Useful for finding events from a code path that adds a tracing field, regardless of its value.
 
 ## Free text
 

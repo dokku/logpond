@@ -204,46 +204,41 @@ func TestPromoted_MixedSegmentsMatchTheSameRows(t *testing.T) {
 	snap := fx.set.Snapshot()
 	cases := []struct {
 		q    string
-		want []int // matching row indexes in promotedAttrs
-		// live, when set, is what the live-tail matcher matches. Search
-		// negates a predicate with SQL NOT, under which a row without a
-		// value stays unmatched; Match negates in Go and keeps it. That
-		// difference predates promotion and applies to every field.
-		live []int
+		want []int // matching row indexes in promotedAttrs; search and live tail agree
 	}{
 		// number: lenient coercion, "404" and 500.0 and " 503 " and
 		// 1e3 are numbers; "abc", true, an object and null are not.
-		{"@status:200", []int{0}, nil},
-		{"@status:404", []int{1}, nil},
-		{"@status:500", []int{2}, nil},
-		{`@status:"500"`, []int{2}, nil},
-		{"@status:1000", []int{7}, nil},
-		{"@status:abc", nil, nil},
-		{"@status:[400 TO 599]", []int{1, 2, 6}, nil},
-		{"@status:>=1000", []int{7}, nil},
-		{"@status:>abc", nil, nil},
-		{"@status:*", []int{0, 1, 2, 6, 7}, nil},
-		{"-@status:*", []int{3, 4, 5, 8, 9}, nil},
-		{"-@status:200", []int{1, 2, 6, 7}, []int{1, 2, 3, 4, 5, 6, 7, 8, 9}},
-		{"@status:(200 OR 404 OR abc)", []int{0, 1}, nil},
-		{"-@status:(200 OR 404)", []int{2, 6, 7}, []int{2, 3, 4, 5, 6, 7, 8, 9}},
+		{"@status:200", []int{0}},
+		{"@status:404", []int{1}},
+		{"@status:500", []int{2}},
+		{`@status:"500"`, []int{2}},
+		{"@status:1000", []int{7}},
+		{"@status:abc", nil},
+		{"@status:[400 TO 599]", []int{1, 2, 6}},
+		{"@status:>=1000", []int{7}},
+		{"@status:>abc", nil},
+		{"@status:*", []int{0, 1, 2, 6, 7}},
+		{"-@status:*", []int{3, 4, 5, 8, 9}},
+		{"-@status:200", []int{1, 2, 3, 4, 5, 6, 7, 8, 9}},
+		{"@status:(200 OR 404 OR abc)", []int{0, 1}},
+		{"-@status:(200 OR 404)", []int{2, 3, 4, 5, 6, 7, 8, 9}},
 		// contains / starts_with compare the text form.
-		{"@status:5*", []int{2}, nil},
-		{"@status:*bc*", []int{3}, nil},
+		{"@status:5*", []int{2}},
+		{"@status:*bc*", []int{3}},
 		// string: the text form, case-insensitive; a JSON number is text.
-		{"@http.method:get", []int{0, 2}, nil},
-		{"@http.method:5", []int{3}, nil},
-		{"@http.method:*", []int{0, 1, 2, 3, 5}, nil},
-		{"@http.method:(post OR delete)", []int{1, 5}, nil},
-		{"-@http.method:get", []int{1, 3, 5}, []int{1, 3, 4, 5, 6, 7, 8, 9}},
+		{"@http.method:get", []int{0, 2}},
+		{"@http.method:5", []int{3}},
+		{"@http.method:*", []int{0, 1, 2, 3, 5}},
+		{"@http.method:(post OR delete)", []int{1, 5}},
+		{"-@http.method:get", []int{1, 3, 4, 5, 6, 7, 8, 9}},
 		// bool: "true"/"false" in any case; 1, "yes" and [true] are not.
-		{"@ok:true", []int{0, 2}, nil},
-		{"@ok:false", []int{1, 6, 8}, nil},
-		{`@ok:"FALSE"`, []int{1, 6, 8}, nil},
-		{"@ok:maybe", nil, nil},
-		{"@ok:*", []int{0, 1, 2, 6, 8}, nil},
-		{"@status:>300 @ok:true", []int{2}, nil},
-		{"@status:404 OR @ok:true", []int{0, 1, 2}, nil},
+		{"@ok:true", []int{0, 2}},
+		{"@ok:false", []int{1, 6, 8}},
+		{`@ok:"FALSE"`, []int{1, 6, 8}},
+		{"@ok:maybe", nil},
+		{"@ok:*", []int{0, 1, 2, 6, 8}},
+		{"@status:>300 @ok:true", []int{2}},
+		{"@status:404 OR @ok:true", []int{0, 1, 2}},
 	}
 	rowNames := func(idx []int) []string {
 		out := []string{}
@@ -256,10 +251,6 @@ func TestPromoted_MixedSegmentsMatchTheSameRows(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.q, func(t *testing.T) {
 			want := rowNames(tc.want)
-			wantLive := want
-			if tc.live != nil {
-				wantLive = rowNames(tc.live)
-			}
 			got := rowsBySegment(t, fx.exec, tc.q)
 			for seg, rows := range got {
 				if !reflect.DeepEqual(rows, want) {
@@ -275,8 +266,8 @@ func TestPromoted_MixedSegmentsMatchTheSameRows(t *testing.T) {
 				}
 			}
 			sort.Strings(live)
-			if !reflect.DeepEqual(live, wantLive) {
-				t.Errorf("MatchWith matched %v, want %v", live, wantLive)
+			if !reflect.DeepEqual(live, want) {
+				t.Errorf("MatchWith matched %v, want %v", live, want)
 			}
 		})
 	}
