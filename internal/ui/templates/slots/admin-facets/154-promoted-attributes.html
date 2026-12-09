@@ -1,0 +1,40 @@
+{{define "slots/admin-facets/154-promoted-attributes.html" -}}
+{{- /* #154: the Promoted fields card (design A). promote154Admin lives in
+       static/js/154-promote.js and reads /api/admin/promoted-attributes. */ -}}
+<section class="admin-section pf154-card" id="promoted-pane" x-data="promote154Admin()">
+  <div class="admin-section-head">
+    <h2>Promoted fields <span class="muted pf154-count" x-show="loaded" x-cloak
+      :aria-label="used + ' of ' + limit + ' promoted fields used'" x-text="used + ' of ' + limit"></span></h2>
+    <button type="button" class="btn" x-on:click="add($event)" :disabled="full()"
+      aria-describedby="pf154-limit">+ Promote field</button>
+  </div>
+  <p class="muted pf154-note">Changes apply to segments sealed after you save. Sealed segments keep their columns.</p>
+  <p id="pf154-limit" class="pf154-limit" x-show="limitText()" x-text="limitText()"></p>
+  <p class="sq-error" role="alert" x-show="error" x-text="error"></p>
+  <p class="muted" x-show="loading && !loaded">Loading promoted fields…</p>
+  <p class="muted" x-show="loaded && entries.length === 0">No promoted fields yet.</p>
+  <div class="pf154-table-wrap" x-show="entries.length > 0" x-cloak>
+  <table class="meta-table pf154-table">
+    <thead><tr><th>Field</th><th>Type</th><th>Source</th><th class="actions">Actions</th></tr></thead>
+    <tbody>
+      <template x-for="row in rows()" :key="row.source + ':' + row.field">
+        <tr :data-promoted-field="row.field">
+          <td>
+            <code x-text="row.field"></code>
+            <span class="pf154-badge pf154-badge-warn" x-show="badge(row)" x-text="badge(row)"></span>
+          </td>
+          <td x-text="row.type"></td>
+          <td x-text="row.source === 'ui' ? 'UI' : 'config'"></td>
+          <td class="actions">
+            <button type="button" class="btn" x-show="row.source === 'ui'" x-on:click="edit(row, $event)"
+              :aria-label="'Edit ' + row.field">Edit</button>
+            <span class="muted" x-show="row.source !== 'ui'">-</span>
+          </td>
+        </tr>
+      </template>
+    </tbody>
+  </table>
+  </div>
+  {{template "fragments/promote_dialog.html"}}
+</section>
+{{- end}}

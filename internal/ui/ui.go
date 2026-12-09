@@ -32,6 +32,7 @@ type Server struct {
 	executor        *query.Executor
 	facets          *facets.Registry
 	promoted        *promote.Set
+	promotions      *promote.Registry
 	jobs            *jobs.Manager
 	catalog         *catalog.Catalog
 	retention       *retention.Evaluator
@@ -95,6 +96,9 @@ type Options struct {
 	Archive         ArchiveInfo
 	RetentionInfo   RetentionInfo
 	LiveTail        http.Handler
+	// Promotions is the promoted attribute registry (#154): the facet
+	// menu offers Promote only for fields it doesn't know.
+	Promotions *promote.Registry
 }
 
 // RetentionInfo carries the retention policy summary the admin view
@@ -131,6 +135,7 @@ func New(opts Options) (*Server, error) {
 		executor:        opts.Executor,
 		facets:          opts.Facets,
 		promoted:        opts.Promoted,
+		promotions:      opts.Promotions,
 		jobs:            opts.Jobs,
 		catalog:         opts.Catalog,
 		retention:       opts.Retention,

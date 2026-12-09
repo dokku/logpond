@@ -92,6 +92,9 @@ func (s *Server) handleLoadMore(w http.ResponseWriter, r *http.Request) {
 // back to continue pagination.
 func (s *Server) buildResultsViewQ(resp query.Response, req query.Request, q string) resultsView {
 	view := s.buildResultsView(resp, req)
+	if s.promotions != nil {
+		markFacetMenus(view.Sidebar, s.promotions.Known, true) // #157: view.IsAdmin
+	}
 	if view.NextCursor != "" {
 		saved := savedFromRequest(req)
 		saved.Q = q

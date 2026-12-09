@@ -66,6 +66,11 @@ type Server struct {
 	version         string
 	auth            *authChecker
 	alerts          *alerts.Evaluator
+	promotions      *promote.Registry
+	// auditPromotion annotates a promotion write for the audit log
+	// (#154, filled by #157; see promoted_attributes.go). The default
+	// is a no-op.
+	auditPromotion promote154AuditFunc
 }
 
 // Metrics is the subset of the central metrics struct that the API
@@ -113,6 +118,9 @@ type Options struct {
 	// Inflight bounds the decoded body bytes held by in-flight ingest
 	// requests (memory_limits.ingest_requests). Nil places no limit.
 	Inflight *ingest.InflightLimiter
+	// Promotions manages promoted attributes from the UI and API
+	// (#154). Nil leaves those endpoints answering 503.
+	Promotions *promote.Registry
 }
 
 // New builds a Server with all currently-implemented routes registered.
@@ -163,6 +171,8 @@ func New(opts Options) *Server {
 		version:         version,
 		auth:            newAuthChecker(tokenMap(opts.IngestTokens), opts.Logger, authCounter),
 		alerts:          opts.Alerts,
+		promotions:      opts.Promotions,
+		auditPromotion:  promote154NoAudit,
 	}
 
 	r.Get("/healthz", s.handleHealthz)

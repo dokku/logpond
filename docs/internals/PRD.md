@@ -172,7 +172,7 @@ This is a deliberate exception to §3.2's "auth is the reverse proxy's problem" 
 | `attributes`| `VARCHAR`   | JSON-encoded string; Parquet logical type `JSON`.                    |
 | `raw`       | `VARCHAR`   | The original NDJSON line as received.                                |
 
-**Promoted attribute columns.** Operators can name attribute fields to promote (`promoted_attributes`, §7.11.1), each with a type: `string`, `number` or `bool`. Sealing appends one column per promoted field after `raw`, named after the field (`attributes.http.status_code`) and typed `VARCHAR`, `DOUBLE` or `BOOLEAN`. The column holds the field's typed value computed from `attributes` at sealing: the text form for `string`; for `number` the value when its text is a decimal number (`200`, `"200"`, `200.0`, `" 1.5e3 "`), else NULL; for `bool` true or false when its text is `true` or `false` in any case, else NULL. A missing key or JSON null is NULL for every type. The active segment keeps the eight columns above; a config change applies to segments sealed after it, and sealed segments keep the columns they were written with. The columns are additive: the eight columns keep their names, order and types, so the segment stays `schema_version` 1 (§10.3), and readers find promoted columns by name.
+**Promoted attribute columns.** Operators can name attribute fields to promote (`promoted_attributes`, §7.11.1, or from the UI and API, §13.31), each with a type: `string`, `number` or `bool`. Sealing appends one column per promoted field after `raw`, named after the field (`attributes.http.status_code`) and typed `VARCHAR`, `DOUBLE` or `BOOLEAN`. The column holds the field's typed value computed from `attributes` at sealing: the text form for `string`; for `number` the value when its text is a decimal number (`200`, `"200"`, `200.0`, `" 1.5e3 "`), else NULL; for `bool` true or false when its text is `true` or `false` in any case, else NULL. A missing key or JSON null is NULL for every type. The active segment keeps the eight columns above; a config change applies to segments sealed after it, and sealed segments keep the columns they were written with. The columns are additive: the eight columns keep their names, order and types, so the segment stays `schema_version` 1 (§10.3), and readers find promoted columns by name.
 
 > **⚖ Trade-off.** A promoted field stays inside `attributes` as well, unlike the core fields extraction removes (§7.1). Results, exports and the expanded row keep showing it, a value that does not fit the declared type is not lost, and dropping or retyping a promotion needs no migration because the JSON is still there. The cost is storing the value twice; a typed column of one field compresses well, so the duplicate is small next to the JSON. Computing the column at sealing rather than at ingest keeps the active table's schema fixed across config reloads, and makes the column the same SQL expression queries use on segments without it.
 
@@ -788,7 +788,7 @@ Source, facet and promoted attribute definitions can be set as single JSON env v
 
 `facets.builtin.<name>.cap` sets per-built-in caps; custom facets specify their own in the `facets.custom` array entry.
 
-`promoted_attributes` is a list of `{field, type}` entries: `field` is an `attributes.` path whose segments use letters, digits, `_` and `-` (`attributes.http.status_code`), and `type` is `string`, `number` or `bool`. At most 32 fields; duplicates are rejected. A reload applies to segments sealed afterwards (§7.2).
+`promoted_attributes` is a list of `{field, type}` entries: `field` is an `attributes.` path whose segments use letters, digits, `_` and `-` (`attributes.http.status_code`), and `type` is `string`, `number` or `bool`. At most 32 fields; duplicates are rejected, including names that differ only in case, since DuckDB column names are case-insensitive. A reload applies to segments sealed afterwards (§7.2). Fields can also be promoted from the UI and API (§13.31); the 32-field limit counts both, and when both name the same field (ignoring case) the config entry wins.
 
 ```yaml
 promoted_attributes:
@@ -927,6 +927,8 @@ Added after v1 by #80, as the one exception to the alerting non-goal (§3.2). A 
 **Measured with 1KB events (#145).** The standard soak's events are 1KB. The same setup with 1KB events, stopped after the first full-hour seal (1h31m), measured resident memory at a median of 163MB and a p95 of 187MB, but the seals went over budget: a 28-minute window sealed in 21s with a peak of 269MiB, and the full hour (3.6M rows) in 84s with a peak of 304MiB, with 1s samples over 256MiB for most of that seal. Outside the seals, checkpoint peaks late in the hour reached 254MiB, and two peaks of 257 and 261MiB came while the closed hour waited for its seal.
 
 **In-flight ingest requests (#136).** Request bodies being read and extracted are capped together by `memory_limits.ingest_requests` (default 32MB, the size of one maximum body). At the target rate, batches of about 25KB keep this under 1MB, inside the Go runtime + HTTP row. A burst of maximum-size bodies can reach the cap, plus about twice that in events being extracted, which the table's peak does not include.
+
+**Type suggestions (#154).** Suggesting a type for a promoted field (§13.31.4) runs one sample at a time, reading sealed files with a 32MB `memory_limit` and one thread and skipping files whose `attributes` column chunks are over 12MB. Measured next to a seal of 1KB events, it added 15-19MiB at peak.
 
 **Memory pressure.** Watchdog sheds live-tail clients (oldest first) when RSS exceeds 95% of `GOMEMLIMIT` for >30s.
 
@@ -2142,6 +2144,26 @@ Send test notifications. **Request**, one of: `{"alert": {...}, "name": "...", "
 
 **Other responses.** 400 (bad `alert`), 404 (`saved_query_id` without an alert), 503 (alerts not configured).
 
+### 13.31 Promoted attributes
+
+Promoted attribute fields (§7.2) can be managed from the Admin Facets tab and this API as well as from `promoted_attributes` (§7.11.1). UI rows are stored in the catalog's `promoted_attributes` table (`field` unique ignoring case, `type`, `created_at`, `updated_at`), read at startup and kept in memory; each write updates the table and the in-memory list together, and a reload re-merges them with the new config without reading the catalog. The merge keeps config entries first, in config order, then UI rows oldest first. A UI row whose field the config also names (ignoring case) is `config_wins` and not applied; UI rows past the 32-field limit are `over_limit` and not applied until a slot frees, with a warning logged at startup and reload for each. A change applies to segments sealed afterwards, as a reload does.
+
+#### 13.31.1 `GET /api/admin/promoted-attributes`
+
+**Response: 200 OK.** `{"limit": 32, "used": N, "promoted_attributes": [ {"field", "type", "source": "config"|"ui", "status": "applied"|"config_wins"|"over_limit", "config_type"?, "created_at"?, "updated_at"?} ]}`. `config_type` is the config's type on a `config_wins` row; timestamps are on UI rows.
+
+#### 13.31.2 `POST /api/admin/promoted-attributes`
+
+**Request:** `{"field": "attributes.region", "type": "string"}`. **Response: 201 Created**, the entry. **Other responses.** 400 `bad_request` (`details.field`), 409 `promoted_attribute_conflict` when the field is already promoted ignoring case (`details.source`, `details.existing`), 409 `promoted_attribute_limit` when the list is full (`details.limit`).
+
+#### 13.31.3 `PATCH /api/admin/promoted-attributes/{field}` and `DELETE /api/admin/promoted-attributes/{field}`
+
+Change a UI row's type (`{"type": "number"}`, **200 OK** with the entry) or remove it (**204**). The field matches ignoring case. **Other responses.** 400, 404, 409 `promoted_attribute_conflict` for a field only in the config.
+
+#### 13.31.4 `GET /api/admin/promoted-attributes/suggest-type?field=`
+
+Samples up to 2,000 non-null values of the field from the active segment and the newest local sealed segments (at most the facet segment sample size), and counts the values each type couldn't hold, using sealing's conversions (§7.2). **Response: 200 OK.** `{"field", "sampled", "segments", "partial", "suggested", "types": [{"type", "wouldnt_fit"}]}`. `suggested` is `bool` when every value is a boolean, else `number` when every value is a number, else `string`. One sample runs at a time across the server; sealed files are read by a DuckDB instance with a 32MB `memory_limit` and one thread, and the request has a 5s budget. `partial` is true when the budget ran out, the sampler was busy, or a segment was skipped: unreadable, or a sealed file whose largest `attributes` column chunk is over 12MB (from its footer), which the 32MB reader can't hold.
+
 ## 14. Web UI sketches
 
 ### 14.1 Top bar (all views)
@@ -2317,6 +2339,14 @@ The Admin view is split into four underline tabs under the top bar, each its own
 │   region      attributes.region           Region      20      ui         [Edit][Del]   │
 │                                                                                        │
 │   Segment sample size: 24   [ Edit ]                                                   │
+│                                                                                        │
+│   Promoted fields  2 of 32                                    [ + Promote field ]      │
+│   ─────────────────────────────────────────────────────────────────────────────────    │
+│   Field                          Type      Source                     Actions          │
+│   attributes.http.status_code    number    config                     —                │
+│   attributes.region              string    UI                         [Edit]           │
+│   attributes.Http.Status_Code    string    UI  config says number;    [Edit]           │
+│                                                config wins                             │
 ```
 
 **Script backend variant** (the Overview tab's Archive backend section replaces the S3 version):

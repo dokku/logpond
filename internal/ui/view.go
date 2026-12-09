@@ -337,6 +337,11 @@ type facetView struct {
 	Truncated      bool
 	TruncatedCount int
 	SampleSegments int
+	// Promotable and EditInAdmin drive the facet header menu (#154; see
+	// promote.go): an admin may promote this attribute field, and may
+	// open the facet on the Admin page.
+	Promotable  bool
+	EditInAdmin bool
 }
 
 type facetValueView struct {

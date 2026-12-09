@@ -1,0 +1,43 @@
+{{define "fragments/promote_dialog.html" -}}
+{{- /* #154: the promote dialog (design A), shared by the Admin card and
+       the facet header menu. Opened with a promote154-open event. */ -}}
+<div class="modal-overlay pf154-overlay" x-data="promote154Dialog()" x-show="isOpen" x-cloak
+  x-on:promote154-open.window="openWith($event.detail)" x-on:click.self="close()"
+  x-on:keydown.escape.stop="close()" x-on:keydown.tab="trap($event)">
+  <div class="modal pf154-dialog" role="dialog" aria-modal="true" aria-labelledby="pf154-title" x-ref="dialog">
+    <h3 id="pf154-title" x-text="editing ? 'Edit promoted field' : 'Promote field'">Promote field</h3>
+    <form x-on:submit.prevent="save()" novalidate>
+      <label>Field
+        <input type="text" class="pf154-field" x-ref="field" x-model="field" :readonly="readonlyField"
+          x-on:input="fieldChanged()" autocomplete="off" spellcheck="false" placeholder="attributes.region"
+          aria-describedby="pf154-field-error">
+      </label>
+      <p id="pf154-field-error" class="sq-error" x-show="fieldError()" x-text="fieldError()"></p>
+      <fieldset class="pf154-types" :aria-busy="sampling ? 'true' : 'false'">
+        <legend>Type</legend>
+        <p class="muted pf154-status-line" role="status">
+          <span x-text="sampleStatus()"></span>
+          <button type="button" class="btn pf154-retry" x-show="retryable()" x-on:click="runSample()">Retry</button>
+        </p>
+        <template x-for="t in types" :key="t">
+          <label class="pf154-type">
+            <input type="radio" name="pf154-type" :value="t" x-model="type" x-on:change="picked = true"
+              :aria-describedby="'pf154-fit-' + t">
+            <span class="pf154-type-name" x-text="t"></span>
+            <span class="pf154-badge pf154-badge-ok" x-show="suggested === t">suggested</span>
+            <span class="muted pf154-fit" :id="'pf154-fit-' + t" x-text="fitLine(t)"></span>
+          </label>
+        </template>
+      </fieldset>
+      <p class="muted pf154-note">Applies to segments sealed after you save. Values that don't fit stay in attributes.</p>
+      <p class="sq-error" role="alert" x-show="error" x-text="error"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-danger" x-show="editing" x-on:click="remove()" :disabled="saving">Remove</button>
+        <span class="pf154-spacer"></span>
+        <button type="button" class="btn" x-on:click="close()">Cancel</button>
+        <button type="submit" class="btn btn-primary" :disabled="saving" x-text="editing ? 'Save' : 'Promote'">Promote</button>
+      </div>
+    </form>
+  </div>
+</div>
+{{- end}}

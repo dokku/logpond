@@ -98,6 +98,7 @@ A slot is a named place in a host template that renders every fragment in `inter
 | `topbar-controls` | `fragments/topbar.html` (every page) | after the archive status pill, before the theme toggle | `pageData` (`.Title`, `.View`, `.Archive`, `.Page`) |
 | `search-time-row` | `search.html` | at the end of the time range row, after the custom From and To inputs | `pageData` |
 | `facets-sidebar` | `search.html` | at the top of the facet sidebar, before `#facets`, outside the search form | `pageData` |
+| `facet-header-actions` | `fragments/facet.html` | inside each facet's `<header>`, after the toggle button (the #154 facet menu) | `facetView` |
 | `search-toolbar` | `search.html` | in the submit row, right after the Search button | `pageData` |
 | `search-below-bar` | `search.html` | inside the search form, between the search bar row and the submit row | `pageData` |
 | `results-header-actions` | `fragments/result_list.html` | inside `<header class="result-header">`, after the match summary | `resultsView` (`.Events`, `.Stats`, `.NextCursor`, `.RequestB64`, `.Sidebar`) |

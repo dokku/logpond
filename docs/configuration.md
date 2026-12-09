@@ -156,6 +156,14 @@ Wildcards (`@http.status_code:5*`) still match the field's text on every type. P
 
 Promoted attributes reload. A change applies to segments sealed after the reload; sealed segments keep the columns they were written with, and a segment whose column has a different type than the current config reads the JSON instead. Each promoted field adds a little work to sealing, which extracts it from every event's JSON once.
 
+### Promoting from the UI
+
+You can also promote fields without editing the config: the Promoted fields card on Admin, Facets, and the Promote this field item in a facet's header menu on Search, both described in [Facets](facets.md#the-facet-header-menu). The API is `/api/admin/promoted-attributes` ([API reference](api-reference.md#promoted-attributes)). UI promotions are stored in the catalog, so they survive restarts and reloads, and they take effect like config ones: on segments sealed after the change.
+
+Config and UI promotions share the 32-field limit. A field name matches either list ignoring case, since DuckDB treats column names that differ only in case as the same. When the config names a field the UI also promoted, the config entry wins and the UI row is kept but not applied; removing the field from the config applies the UI row again. Config fields can only be changed in the config. If config and UI together have more than 32 fields, the newest UI rows wait, not applied, until slots free up; Logpond logs a warning for each one at startup and on reload.
+
+When you promote a field from the UI, Logpond suggests a type from up to 2,000 recent values: `bool` when every value is a boolean, `number` when every value is a number, otherwise `string`. It reads the active segment and the newest sealed segments, at most one sample at a time, within 32MB of memory and five seconds. Sealed segments of very large events (around 8KB or more per event) need more than that to read, so they are skipped and the suggestion is based on the active segment only, marked as a partial sample.
+
 ## Alerts
 
 The `alerts` block sets how [alerts on saved queries](alerts.md) are checked and delivered. The alerts themselves are set in the UI or the API and stored in the catalog.

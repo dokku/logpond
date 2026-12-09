@@ -599,10 +599,13 @@ func validatePromoted(list []PromotedAttribute) []string {
 		if !promote.Type(p.Type).Valid() {
 			errs = append(errs, fmt.Sprintf("promoted_attributes[%d].type: must be string|number|bool; got %q", i, p.Type))
 		}
-		if prev, ok := seen[p.Field]; ok {
+		// #154: field identity ignores case, so attributes.Region next
+		// to attributes.region is a duplicate too.
+		key := strings.ToLower(p.Field)
+		if prev, ok := seen[key]; ok {
 			errs = append(errs, fmt.Sprintf("promoted_attributes[%d].field: duplicate of promoted_attributes[%d]", i, prev))
 		}
-		seen[p.Field] = i
+		seen[key] = i
 	}
 	return errs
 }

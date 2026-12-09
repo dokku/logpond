@@ -81,6 +81,26 @@ If a config-defined facet and a UI-defined facet share a name, **config wins**. 
 
 To resolve, either rename one or remove the loser. UI facets are deleted with `DELETE /api/facets/<name>`; config facets are removed from the YAML or env var and a reload applied.
 
+## The facet header menu
+
+Each facet in the Search sidebar has a menu button (**⋯**) in its header, next to the facet's name. It holds:
+
+- **Promote this field**, on attribute facets whose field isn't promoted yet. It opens a dialog with the field filled in and a type suggested from recent values, and promotes the field when you confirm. The item is gone on the next search once the field is promoted. See [Promoting attributes](configuration.md#promoting-attributes).
+- **Copy field name**, which copies the field as you'd type it in the search bar (`@http.endpoint`, or `service` for a built-in facet).
+- **Edit facet in Admin**, which opens the Admin **Facets** tab with that facet's row highlighted.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/facet-menu-dark.webp">
+  <img alt="The Endpoint facet's header menu open in the Search sidebar, with Promote this field, Copy field name and Edit facet in Admin" src="images/facet-menu-light.webp">
+</picture>
+
+The Admin **Facets** tab also has a **Promoted fields** card listing every promoted field with its type and whether it comes from the config or the UI, with a count of the 32 slots in use. **+ Promote field** opens the same dialog; UI-promoted fields have Edit, to change the type or remove the field. Config fields are listed without actions: change them in the config. A changed type or a removed field applies to segments sealed afterwards; segments already sealed keep their columns.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/promoted-fields-dark.webp">
+  <img alt="The Promote field dialog over the Admin Facets tab, with attributes.duration_ms entered and number suggested because all 2,000 sampled values fit, above the Promoted fields card listing the config field attributes.http.status_code" src="images/promoted-fields-light.webp">
+</picture>
+
 ## Facet sets
 
 A **facet set** is a saved sidebar layout: which facets the sidebar shows, in what order, and which start expanded. Keep one set for incidents (level and service at the top, everything else hidden) and another for HTTP traffic (endpoint and status code first), and switch between them instead of scrolling past facets you don't need right now.
