@@ -2559,9 +2559,8 @@ Catalog rebuild from scratch is supported: on startup, Logpond scans `/data/segm
 - Multi-node clustering.
 - Field-level access control and PII redaction at ingest.
 - Multiple archive backends configured simultaneously.
-- Density toggle (compact / comfortable spacing).
 
-The search-workflow features previously listed here (shareable URLs, view in context, row quick filters, search to live tail handoff, event-count histogram, and export) are v1 scope in §7.12. Saved queries in the UI are part of the search view (§14.2). Configurable attribute promotion, also listed here before, is `promoted_attributes` (§7.2, §7.11.1). Alerting on saved-query result counts, also listed here before, is §7.13.
+The search-workflow features previously listed here (shareable URLs, view in context, row quick filters, search to live tail handoff, event-count histogram, and export) are v1 scope in §7.12. Saved queries in the UI are part of the search view (§14.2). Configurable attribute promotion, also listed here before, is `promoted_attributes` (§7.2, §7.11.1). Alerting on saved-query result counts, also listed here before, is §7.13. The density toggle, also listed here before, is the Display menu (§12.11, §14.1).
 
 ## 19. Success criteria
 
