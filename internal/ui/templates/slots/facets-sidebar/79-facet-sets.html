@@ -1,0 +1,72 @@
+{{define "slots/facets-sidebar/79-facet-sets.html" -}}
+{{- /* #79: the sidebar header with the active facet set and the
+       Customize facets panel. facetSets lives in
+       static/js/79-facet-sets.js. The slot is outside the search form,
+       so the panel's inputs are never sent with a search. */ -}}
+<div class="fs79" x-data="facetSets()" x-on:keydown.escape="onEscape($event)">
+  <div class="fs79-bar">
+    <span class="fs79-title">Facets <span class="fs79-active muted" x-text="activeLabel">All facets</span></span>
+    <button type="button" class="btn fs79-customize" x-ref="button"
+      aria-controls="fs79-panel" :aria-expanded="open.toString()" aria-expanded="false"
+      x-on:click="open ? close() : openPanel()">{{icon "sliders-horizontal"}} Customize</button>
+  </div>
+  <section id="fs79-panel" class="fs79-panel" aria-labelledby="fs79-panel-title" x-show="open" x-cloak>
+    <header class="fs79-head">
+      <h2 id="fs79-panel-title">Customize facets</h2>
+      <button type="button" class="icon-btn" aria-label="Close" title="Close" x-on:click="close()">{{icon "x"}}</button>
+    </header>
+    <label class="fs79-field">
+      <span>Facet set</span>
+      <select x-ref="picker" x-on:change="pick($event.target.value)">
+        <option value="" :selected="selectedId === ''">All facets (default)</option>
+        <template x-for="s in sets" :key="s.id">
+          <option :value="s.id" x-text="s.name" :selected="s.id === selectedId"></option>
+        </template>
+      </select>
+    </label>
+    <p class="fs79-note muted" x-show="missing.length > 0" x-text="missingText"></p>
+    <ol class="fs79-rows" x-ref="rows" aria-label="Facets in sidebar order">
+      <template x-for="(row, i) in rows" :key="row.name">
+        <li class="fs79-row" draggable="true" :data-facet-row="row.name"
+          :class="{ 'is-dragging': dragIndex === i }"
+          x-on:dragstart="dragStart(i, $event)"
+          x-on:dragover.prevent
+          x-on:drop.prevent="drop(i)"
+          x-on:dragend="dragIndex = -1">
+          <span class="fs79-grip" aria-hidden="true" title="Drag to reorder">{{icon "grip-vertical"}}</span>
+          <label class="fs79-show">
+            <input type="checkbox" x-model="row.shown">
+            <span x-text="row.label"></span>
+          </label>
+          <button type="button" class="icon-btn fs79-expand"
+            :aria-pressed="row.expanded.toString()" :disabled="!row.shown"
+            :aria-label="'Expand ' + row.label + ' by default'" :title="row.expanded ? 'Starts expanded' : 'Starts collapsed'"
+            x-on:click="row.expanded = !row.expanded">
+            <span x-show="row.expanded">{{icon "chevron-down"}}</span>
+            <span x-show="!row.expanded">{{icon "chevron-right"}}</span>
+          </button>
+          <button type="button" class="icon-btn fs79-up" :disabled="i === 0"
+            :aria-label="'Move ' + row.label + ' up'" x-on:click="move(i, -1)">{{icon "arrow-up"}}</button>
+          <button type="button" class="icon-btn fs79-down" :disabled="i === rows.length - 1"
+            :aria-label="'Move ' + row.label + ' down'" x-on:click="move(i, 1)">{{icon "arrow-down"}}</button>
+        </li>
+      </template>
+    </ol>
+    <label class="fs79-field">
+      <span>Set name</span>
+      <input type="text" x-model="name" autocomplete="off" aria-describedby="fs79-error"
+        x-on:keydown.enter.prevent="save(false)">
+    </label>
+    <p id="fs79-error" class="fs79-error" role="alert" x-show="error" x-text="error"></p>
+    <div class="fs79-actions" x-show="editId !== ''">
+      <button type="button" class="btn btn-danger" x-on:click="remove()">{{icon "trash"}} Delete set</button>
+      <button type="button" class="btn" :disabled="!canSave" x-on:click="save(true)">Save as new</button>
+    </div>
+    <div class="fs79-actions">
+      <button type="button" class="btn" x-on:click="close()">Cancel</button>
+      <button type="button" class="btn btn-primary" :disabled="!canSave" x-on:click="save(false)">Save set</button>
+    </div>
+    <p class="fs79-status" role="status" x-text="status"></p>
+  </section>
+</div>
+{{- end}}

@@ -483,6 +483,63 @@ Delete a UI-managed facet.
 
 **Response:** `204`, `404`, or `409`.
 
+## `GET /api/facet-sets`
+
+List saved facet sets, ordered by name. A set is a sidebar layout: the facets it shows, in order, and whether each starts expanded (see [Facets](facets.md#facet-sets)).
+
+```json
+{
+  "facet_sets": [
+    {
+      "id": "fs-3c1d9a02",
+      "name": "Incidents",
+      "facets": [
+        { "name": "level",   "expanded": true },
+        { "name": "service", "expanded": false }
+      ],
+      "created_at": "2026-12-08T14:35:00Z",
+      "updated_at": "2026-12-08T15:02:00Z"
+    }
+  ]
+}
+```
+
+A set keeps the names it was saved with. If a custom facet is deleted later, its name stays in the list and the UI skips it when applying the set.
+
+## `POST /api/facet-sets`
+
+Save a facet set.
+
+```json
+{
+  "name": "Incidents",
+  "facets": [
+    { "name": "level",   "expanded": true },
+    { "name": "service", "expanded": false }
+  ]
+}
+```
+
+`name` is required, trimmed, at most 200 characters and unique. `facets` is required: up to 200 entries, each naming a facet that `GET /api/facets` lists, with no name twice. `expanded` defaults to `false`.
+
+**Response `201 Created`:** the set, in the list entry's shape. **Errors:** `400 bad_request` (with `details.field`, such as `facets[1].name`), `409 facet_set_conflict` on name collision.
+
+## `PATCH /api/facet-sets/:id`
+
+Rename a set, replace its facets, or both. Body is a partial update with the same fields and rules as create.
+
+```json
+{ "name": "On call" }
+```
+
+**Response `200 OK`:** the updated set. **Errors:** `400 bad_request`, `404 not_found`, `409 facet_set_conflict`.
+
+## `DELETE /api/facet-sets/:id`
+
+Remove a facet set.
+
+**Response:** `204` or `404`.
+
 ## `POST /api/admin/reload`
 
 Apply hot-reloadable config changes.

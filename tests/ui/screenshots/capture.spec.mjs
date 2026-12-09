@@ -57,6 +57,21 @@ const SHOTS = {
   // #45 quick filter actions
   // #46 histogram
   // #47 export
+  // #79 saved facet sets
+  "facet-sets": {
+    async prepare(page) {
+      await searchWithFacets(page, "level:(error OR warn)");
+      await page.getByRole("button", { name: "Customize", exact: true }).click();
+      const panel = page.getByRole("region", { name: "Customize facets" });
+      await panel.locator(".fs79-row").first().waitFor();
+      await panel.getByRole("checkbox", { name: "Host", exact: true }).uncheck();
+      await panel.getByRole("checkbox", { name: "Source", exact: true }).uncheck();
+      await panel.getByRole("button", { name: "Move Level up" }).click();
+      await panel.getByRole("button", { name: "Expand Service by default" }).click();
+      await panel.getByRole("textbox", { name: "Set name" }).fill("Incidents");
+      await panel.getByRole("textbox", { name: "Set name" }).blur();
+    },
+  },
 };
 
 async function searchWithFacets(page, query) {
