@@ -146,7 +146,7 @@ Tail `loadgen.log` from another shell to spot regressions early. Progress lines 
 
 ## What to watch
 
-Scrape Logpond's `/metrics` endpoint on a 15-second interval and watch these against the budget:
+Scrape Logpond's `/metrics` endpoint on a 15-second interval and watch these against the budget. The soak setup runs with sign-in off; with it on, `/metrics` and the `/api/segments` call below need a token (see [Authentication](authentication.md)):
 
 | Metric                                                        | Target                              |
 | ------------------------------------------------------------- | ----------------------------------- |

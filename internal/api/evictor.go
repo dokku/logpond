@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/query"
 )
@@ -18,7 +19,8 @@ type Evictor struct {
 		Warn(msg string, args ...any)
 		Info(msg string, args ...any)
 	}
-	now func() time.Time
+	now   func() time.Time
+	audit *audit.Recorder
 }
 
 // EvictorOptions configures an Evictor.
@@ -30,6 +32,9 @@ type EvictorOptions struct {
 		Info(msg string, args ...any)
 	}
 	Now func() time.Time
+	// Audit records each eviction as a system event (#157). Nil
+	// records nothing.
+	Audit *audit.Recorder
 }
 
 // NewEvictor constructs an Evictor.
@@ -42,6 +47,7 @@ func NewEvictor(opts EvictorOptions) *Evictor {
 		executor: opts.Executor,
 		logger:   opts.Logger,
 		now:      opts.Now,
+		audit:    opts.Audit,
 	}
 }
 
@@ -99,6 +105,9 @@ func (e *Evictor) Sweep(ctx context.Context) (int, error) {
 		if e.logger != nil {
 			e.logger.Info("evictor: evicted", "id", seg.ID)
 		}
+		sys := audit.System
+		e.audit.Record(ctx, audit.Event{Actor: &sys, Action: "rehydrated.evict",
+			Target: audit.Target{Type: "segment", ID: seg.ID}})
 		evicted++
 	}
 	return evicted, firstErr

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/archive"
+	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/segments"
 )
@@ -90,6 +91,11 @@ type Options struct {
 
 	Now    func() time.Time
 	Logger *slog.Logger
+
+	// Audit, when set, records scheduled runs that archive or delete
+	// as the system actor (#157). Manual runs are recorded by the API
+	// middleware, so Run itself never records.
+	Audit *audit.Recorder
 }
 
 // Evaluator owns the retention policy state. New goroutines may call
@@ -405,9 +411,36 @@ func (e *Evaluator) RunLoop(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if _, err := e.Run(ctx, false); err != nil {
+			res, err := e.Run(ctx, false)
+			if err != nil {
 				e.opts.Logger.Warn("retention: cycle failed", "err", err)
 			}
+			e.recordScheduled(ctx, res, err)
 		}
 	}
+}
+
+// recordScheduled writes the audit entry for a scheduled run that
+// archived or deleted segments, or failed.
+func (e *Evaluator) recordScheduled(ctx context.Context, res Result, err error) {
+	if e.opts.Audit == nil || (err == nil && len(res.Actions) == 0) {
+		return
+	}
+	ev := audit.Event{Actor: &audit.System, Action: "retention.run", Target: audit.Target{Type: "retention"}, Details: ActionCounts(res)}
+	if err != nil {
+		ev.Outcome = audit.OutcomeFailure
+		ev.Details["error"] = err.Error()
+	}
+	e.opts.Audit.Record(ctx, ev)
+}
+
+// ActionCounts summarizes a run for the audit log: how many segments
+// each action touched, and whether it was a dry run.
+func ActionCounts(r Result) map[string]any {
+	out := map[string]any{"dry_run": r.DryRun}
+	for _, a := range r.Actions {
+		n, _ := out[a.Action].(int)
+		out[a.Action] = n + 1
+	}
+	return out
 }

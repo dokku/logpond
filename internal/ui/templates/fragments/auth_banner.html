@@ -1,0 +1,11 @@
+{{define "fragments/auth_banner.html" -}}
+{{- /* #157: AuthBanner A. Shown on every page while sign-in is off,
+       unless auth.hide_unauthenticated_banner is set. */ -}}
+{{- if .Auth.ShowBanner}}
+<div class="auth-banner" role="status">
+  <span class="auth-banner-icon" aria-hidden="true">{{icon "triangle-alert"}}</span>
+  <span>The UI is unauthenticated. Anyone who can reach it can change settings and delete data.</span>
+  <a href="{{.Auth.DocsURL}}">Turn on sign-in</a>
+</div>
+{{- end}}
+{{- end}}

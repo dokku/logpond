@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/go-chi/chi/v5"
 )
@@ -75,10 +76,12 @@ func (s *Server) handleCreateFacet(w http.ResponseWriter, r *http.Request) {
 	}
 	defer r.Body.Close()
 	var req createFacetRequest
+	audit.Annotate(r.Context(), "facet.create", audit.Target{Type: "facet"}, nil)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON: "+err.Error(), nil)
 		return
 	}
+	audit.Annotate(r.Context(), "", audit.Target{Type: "facet", ID: req.Name, Name: req.Name}, nil)
 	def, err := s.facets.CreateUI(r.Context(), facets.CreateInput{
 		Name:           req.Name,
 		Field:          req.Field,
@@ -90,6 +93,7 @@ func (s *Server) handleCreateFacet(w http.ResponseWriter, r *http.Request) {
 		s.writeFacetError(w, err)
 		return
 	}
+	audit.SetChange(r.Context(), nil, FacetChange(def))
 	writeJSON(w, http.StatusCreated, definitionToDTO(def))
 }
 
@@ -104,6 +108,8 @@ func (s *Server) handlePatchFacet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := chi.URLParam(r, "name")
+	audit.Annotate(r.Context(), "facet.update", audit.Target{Type: "facet", ID: name, Name: name}, nil)
+	before, hadBefore := s.facets.Get(name)
 	defer r.Body.Close()
 	var req patchFacetRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -118,6 +124,9 @@ func (s *Server) handlePatchFacet(w http.ResponseWriter, r *http.Request) {
 		s.writeFacetError(w, err)
 		return
 	}
+	if hadBefore {
+		audit.SetChange(r.Context(), FacetChange(before), FacetChange(def))
+	}
 	writeJSON(w, http.StatusOK, definitionToDTO(def))
 }
 
@@ -127,11 +136,22 @@ func (s *Server) handleDeleteFacet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := chi.URLParam(r, "name")
+	audit.Annotate(r.Context(), "facet.delete", audit.Target{Type: "facet", ID: name, Name: name}, nil)
+	before, hadBefore := s.facets.Get(name)
 	if err := s.facets.DeleteUI(r.Context(), name); err != nil {
 		s.writeFacetError(w, err)
 		return
 	}
+	if hadBefore {
+		audit.SetChange(r.Context(), FacetChange(before), nil)
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// FacetChange is a custom facet's audit before/after shape.
+func FacetChange(d facets.Definition) map[string]any {
+	return map[string]any{"name": d.Name, "field": d.Field, "display_label": d.DisplayLabel,
+		"cardinality_cap": d.CardinalityCap, "value_type": d.ValueType}
 }
 
 func (s *Server) writeFacetError(w http.ResponseWriter, err error) {

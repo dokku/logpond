@@ -36,6 +36,8 @@ func exposedLogpondMetrics(t *testing.T) map[string]string {
 	m.IngestEventsTotal.WithLabelValues("default")
 	m.IngestSkippedLinesTotal.WithLabelValues("default", "parse_error")
 	m.IngestAuthFailuresTotal.WithLabelValues("default")
+	m.AuthFailuresTotal.WithLabelValues("password")
+	m.AuditEventsTotal.WithLabelValues("success")
 	m.ArchiveScriptInvocationsTotal.WithLabelValues("archive", "0")
 	m.ArchiveScriptDuration.WithLabelValues("archive")
 	m.Segments.WithLabelValues("sealed")

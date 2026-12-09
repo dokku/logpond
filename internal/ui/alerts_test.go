@@ -36,26 +36,26 @@ func TestSearchPage_RendersAlertSectionInSaveDialog(t *testing.T) {
 	}
 }
 
-func TestAdminPage_RendersAlertsSection(t *testing.T) {
+func TestAlertsPage_RendersAlertsSection(t *testing.T) {
 	t.Parallel()
 	tmpl, err := loadTemplates(assets)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := tmpl.render("admin.html", pageData{Title: "Admin", View: "admin", Page: adminPage{Tab: adminTabAlerts}})
+	body, err := tmpl.render("alerts.html", pageData{Title: "Alerts", View: "alerts", Page: alertsPage{}})
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	html := string(body)
-	// #124: the Alerts tab holds the section, on its own.
+	// #157: the /alerts page holds the section, on its own.
 	pane := strings.Index(html, `id="alerts-pane"`)
 	if pane < 0 {
-		t.Fatalf("alerts section missing from the Alerts tab")
+		t.Fatalf("alerts section missing from the Alerts page")
 	}
 	if strings.Contains(html, `id="segments-pane"`) {
-		t.Errorf("the Alerts tab also renders Segments")
+		t.Errorf("the Alerts page also renders Segments")
 	}
-	for _, want := range []string{`x-data="alertsAdmin()"`, "Send test to all", "<th>Last check</th>", "Delete alert"} {
+	for _, want := range []string{`x-data="alertsAdmin(false)"`, "Send test to all", "<th>Last check</th>", "Delete alert"} {
 		if !strings.Contains(html[pane:], want) {
 			t.Errorf("alerts section missing %q", want)
 		}

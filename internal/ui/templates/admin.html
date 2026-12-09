@@ -8,9 +8,7 @@
   {{with .Page}}
   <nav class="admin-tabs" aria-label="Admin sections">
     {{- range .Tabs}}
-    <a href="{{.URL}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}
-      {{- if .Count}}<span class="admin-tab-count" title="{{.Count}} triggered">{{.Count}}<span class="admin-tab-count-label"> triggered</span></span>{{end -}}
-    </a>
+    <a href="{{.URL}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a>
     {{- end}}
   </nav>
   {{end}}
@@ -82,8 +80,6 @@
           </div>
         </section>
         {{template "slot/admin-overview" $}}
-      {{- else if eq .Tab "alerts"}}
-        {{template "slot/admin-alerts" $}}
       {{- else if eq .Tab "segments"}}
         <section class="admin-section" id="segments-pane">
           <div class="admin-section-head">
@@ -162,6 +158,12 @@
           </div>
         </section>
         {{template "slot/admin-facets" $}}
+      {{- else if eq .Tab "users"}}
+        {{template "fragments/users_pane.html" .Users}}
+        {{template "slot/admin-users" $}}
+      {{- else if eq .Tab "audit"}}
+        {{template "fragments/audit_pane.html" .Audit}}
+        {{template "slot/admin-audit" $}}
       {{- end}}
     </div>
     {{end}}

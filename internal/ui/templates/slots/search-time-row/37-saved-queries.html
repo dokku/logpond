@@ -17,11 +17,13 @@
     <p class="sq-error" role="alert" x-show="error" x-text="error"></p>
     <p class="sq-empty muted" x-show="loaded && items.length === 0">No saved queries yet. Use Save query to add one.</p>
     <ul x-show="items.length > 0">
-      <template x-for="(item, index) in items" :key="item.id">
-        <li class="sq-item">
+      <template x-for="(item, index) in ordered()" :key="item.id">
+        <li class="sq-item" :class="groupHead(item) ? 'sq-group-start' : ''">
+          <span class="sq-group caption" x-show="groupHead(item)" x-text="groupHead(item)"></span>
           <button type="button" class="sq-load" x-on:click="pick(item)" :title="label(item)">
-            <span class="sq-name" x-text="item.name"></span>
+            <span class="sq-name"><span x-text="item.name"></span><span class="sq-bell" x-show="alertIds[item.id]" title="Has an alert" aria-label="Has an alert">{{icon "bell"}}</span></span>
             <span class="sq-query" x-text="label(item)"></span>
+            <span class="sq-by muted" x-show="creatorNote(item)" x-text="creatorNote(item)"></span>
           </button>
           <button type="button" class="sq-delete" x-on:click="remove(item, index)"
             :aria-label="'Delete ' + item.name" :title="'Delete ' + item.name">{{icon "trash"}}</button>

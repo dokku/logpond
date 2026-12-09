@@ -78,8 +78,10 @@ echo $?
 Exit `0` means it supports retrieve; `64` means it does not. If your script now supports retrieve, refresh the cached capability:
 
 ```bash
-curl -X POST http://localhost:8080/api/admin/archive/probe
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/admin/archive/probe
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 ### `Script backend: Path ... must be absolute / must be normalized`
 
@@ -147,10 +149,18 @@ The watchdog never sheds ingest or query work; only live-tail subscribers. So if
 | Question                                      | Command                                       |
 | --------------------------------------------- | --------------------------------------------- |
 | Is the service up?                            | `curl http://localhost:8080/healthz`          |
-| What's the effective config (secrets hidden)? | `curl http://localhost:8080/api/admin/config` |
+| What's the effective config (secrets hidden)? | `curl -H "Authorization: Bearer $LOGPOND_TOKEN" http://localhost:8080/api/admin/config` |
 | Recent jobs (archive, rehydrate, verify)?     | The Admin view, or `GET /api/jobs/<id>`.      |
-| Current segment list?                         | `curl http://localhost:8080/api/segments`     |
-| All metrics in one place?                     | `curl http://localhost:8080/metrics`          |
+| Current segment list?                         | `curl -H "Authorization: Bearer $LOGPOND_TOKEN" http://localhost:8080/api/segments` |
+| All metrics in one place?                     | `curl -H "Authorization: Bearer $LOGPOND_TOKEN" http://localhost:8080/metrics` |
+
+The `Authorization` header is needed only when sign-in is on: an admin's token for the admin routes, any token for `/metrics`.
+
+## Locked out of the admin account
+
+If nobody can sign in as an admin (the last admin forgot their password, or every admin is disabled), set `LOGPOND_AUTH_BOOTSTRAP_ADMIN=name:password` and restart. With no enabled admin, Logpond creates that admin, or re-enables and promotes the existing built-in user by that name with that password (which they must change at the next sign-in, and whose old tokens are revoked). See [Authentication](authentication.md#locked-out).
+
+A user who is only rate-limited waits: 1 minute after 5 failed sign-ins, doubling with each further 5, up to 15 minutes.
 
 ## When to file a bug
 

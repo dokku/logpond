@@ -185,7 +185,7 @@ func TestResultList_RendersRehydrateBanner(t *testing.T) {
 		t.Fatal(err)
 	}
 	render := func(b *rehydrateBannerView) string {
-		out, err := tmpl.render("fragments/result_list.html", resultsView{Rehydrate: b})
+		out, err := tmpl.render("fragments/result_list.html", resultsView{Rehydrate: b, IsAdmin: true})
 		if err != nil {
 			t.Fatalf("render: %v", err)
 		}
@@ -210,6 +210,14 @@ func TestResultList_RendersRehydrateBanner(t *testing.T) {
 		if !strings.Contains(html, want) {
 			t.Errorf("offer: missing %q", want)
 		}
+	}
+	// #157: a viewer is told to ask an admin, with no button.
+	viewer, err := tmpl.render("fragments/result_list.html", resultsView{Rehydrate: &offer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := string(viewer); !strings.Contains(v, "Older than 30d not in local storage. Ask an admin to rehydrate this range.") || strings.Contains(v, "Rehydrate Apr 1-14 (~2.6 GB)</button>") {
+		t.Errorf("viewer offer:\n%s", v)
 	}
 	if banner, empty := strings.Index(html, `class="rh39`), strings.Index(html, "empty-state"); banner < 0 || banner > empty {
 		t.Errorf("banner not above the empty state (banner=%d, empty=%d)", banner, empty)

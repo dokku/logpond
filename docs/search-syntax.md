@@ -240,10 +240,12 @@ If you are calling Logpond from a script, you have two choices: send the search 
 To see what a search string parses to without executing it, use `POST /api/parse-query`:
 
 ```bash
-curl -X POST http://localhost:8080/api/parse-query \
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/parse-query \
   -H 'Content-Type: application/json' \
   -d '{"q":"service:api level:(error OR warn) -host:debug-*"}'
 ```
+
+The `Authorization` header is needed only when sign-in is on; any token works (see [Authentication](authentication.md)).
 
 The response shows the canonical tree:
 

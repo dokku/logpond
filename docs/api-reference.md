@@ -20,9 +20,21 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   }
   ```
 
-  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `internal_error`.
+  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `internal_error`.
 - **Redirects.** Trailing slashes redirect with `308`. Wrong method returns `405` with `Allow`.
 - **CORS.** `GET` and `OPTIONS` allow any origin. Mutations are same-origin only.
+- **Authentication.** With sign-in on (see [Authentication](authentication.md)), every route except `POST /ingest/:source_name` and `GET /healthz` needs a principal: a browser session cookie, a trusted proxy's user header, or `Authorization: Bearer lp_...`. A request with none gets `401 unauthorized`; one without the role gets `403 forbidden`; a read-only token on a write gets `403 forbidden`; a user who must change their password gets `403 password_change_required`; a cross-site browser write gets `403 cross_origin`. `GET /metrics` takes a token only. The roles:
+
+  | Routes | Needs |
+  | --- | --- |
+  | `GET /healthz`, `POST /ingest/:source_name` | nothing |
+  | `GET /metrics` | any token |
+  | every `GET` not listed below, and the read-only `POST`s (`/api/query`, `/api/query/count`, `/api/query/histogram`, `/api/parse-query`, `/api/search-suggest`) | viewer (read-only tokens allowed) |
+  | saved queries, alerts (`PUT`/`DELETE /api/saved-queries/:id/alert`, `POST /api/alerts/test`), facet sets, and your own account and tokens (`/api/account/*`) | viewer |
+  | `/api/admin/*` (including its `GET`s), `/api/segments`, `/api/jobs/:id`, `/api/archive`, `/api/rehydrate`, `/api/rehydrated/:id`, `/api/import`, and facet writes (`POST`/`PATCH`/`DELETE /api/facets`) | admin |
+  | any other write | admin |
+
+  Token creation and user management writes also need a browser sign-in (`403 session_required` for a bearer token). Saved queries, alerts and facet sets carry `created_by: {id, name}` (`null` when made with sign-in off; name `"deleted user"` after the creator is deleted).
 
 ## `POST /ingest/:source_name`
 
@@ -169,8 +181,10 @@ Download the events matching a search as NDJSON or CSV. The response streams row
 | `sort` | no | Timestamp order: `desc` (newest first, default) or `asc`. |
 
 ```bash
-curl -OJ 'http://localhost:8080/api/query/export?format=csv&q=level%3Aerror&from=2026-05-12T10:00:00Z&to=2026-05-12T11:00:00Z'
+curl -OJ -H "Authorization: Bearer $LOGPOND_TOKEN" 'http://localhost:8080/api/query/export?format=csv&q=level%3Aerror&from=2026-05-12T10:00:00Z&to=2026-05-12T11:00:00Z'
 ```
+
+The `Authorization` header is needed only when sign-in is on; any token works.
 
 **Response `200 OK`.** The body is a file download:
 
@@ -421,7 +435,7 @@ Save a query by name for re-use.
 **Response `201 Created`:**
 
 ```json
-{ "id": "sq-9a01", "name": "api errors last 24h", "created_at": "2026-05-12T14:35:00Z" }
+{ "id": "sq-9a01", "name": "api errors last 24h", "created_at": "2026-05-12T14:35:00Z", "created_by": { "id": "1a2b...", "name": "admin" } }
 ```
 
 **Errors:** `409 saved_query_conflict` on name collision.
@@ -535,7 +549,7 @@ The body picks what to test:
 
 - `{"alert": {...}, "name": "...", "q": "..."}`: an alert that is not saved yet, as the save dialog's **Send test** does. `alert` is checked like the `PUT` body. Add `"saved_query_id"` to use a saved query's name and query instead.
 - `{"saved_query_id": "sq-9a01"}`: that saved query's alert.
-- An empty body or `{}`: every enabled alert, as Admin's **Send test to all** does.
+- An empty body or `{}`: every enabled alert, as the Alerts page's **Send test to all** does.
 
 **Response `200 OK`**, also when a delivery fails:
 
@@ -820,6 +834,109 @@ Poll job state. Used by the admin UI to display archive, rehydrate, and verify p
 
 `state` is one of `pending`, `running`, `completed`, `failed`.
 
+## Users and API tokens (admin)
+
+These need an admin and answer `404 auth_disabled` while sign-in is off. Creating, changing, resetting and deleting users needs a browser sign-in: a bearer token gets `403 session_required`. Reading users and revoking tokens work with an admin token. Request bodies are capped at 16KB (`413 payload_too_large`). See [Authentication](authentication.md).
+
+A `User` is:
+
+```json
+{
+  "id": "6f1c...", "username": "vera", "kind": "person", "source": "builtin", "role": "viewer",
+  "status": "must_change_password", "proxy_group_admin": false,
+  "created_at": "2026-12-09T10:00:00Z", "created_by": { "id": "1a2b...", "name": "admin" }, "created_via": "admin",
+  "last_seen_at": null, "token_count": 0, "tokens_last_used_at": null
+}
+```
+
+`kind` is `person` or `service`, `source` is `builtin` or `proxy`, `status` is `active`, `must_change_password` or `disabled`, and `created_via` is `admin`, `bootstrap` or `proxy`. `created_by` is `null` for bootstrap and proxy users, with the name `"deleted user"` when the creator was deleted.
+
+A `Token` is `{ "id", "name", "prefix", "read_only", "created_at", "created_by", "last_used_at" }`. The secret (`"token": "lp_..."`) is only in the create response.
+
+### `GET /api/admin/users`
+
+`{ "users": [User] }`.
+
+### `POST /api/admin/users`
+
+`{ "username": "vera", "kind": "person", "role": "viewer", "password": "a-temporary-password" }` creates a user who must change the password at first sign-in. Service accounts (`"kind": "service"`) take no password. **Response `201`** with the `User`. **Errors:** `409 user_conflict` for a name in use (without regard to case), `400 bad_request` for a bad name, role, kind or password.
+
+### `GET /api/admin/users/:id`
+
+The `User`.
+
+### `PATCH /api/admin/users/:id`
+
+`{ "role": "admin" }` and/or `{ "disabled": true }`. **Response `200`** with the `User`. **Errors:** `403 forbidden` for your own role or disable, `409 last_admin` when it would leave no enabled admin. Disabling signs the user out and stops their tokens.
+
+### `POST /api/admin/users/:id/password`
+
+`{ "password": "..." }` sets a temporary password, signs the user out and makes them change it at the next sign-in. Built-in people only, else `400 bad_request`. **Response `204`.**
+
+### `DELETE /api/admin/users/:id`
+
+`{ "confirm_username": "vera" }` (the exact stored name) deletes the user, their sessions and tokens. **Response `204`.** **Errors:** `400 bad_request` when the name doesn't match, `403 forbidden` for yourself, `409 last_admin`.
+
+### `GET /api/admin/users/:id/tokens`
+
+`{ "tokens": [Token] }`.
+
+### `POST /api/admin/users/:id/tokens`
+
+`{ "name": "deploy", "read_only": true }` creates a token for a service account. **Response `201`** with the `Token` and its `token`. **Errors:** `400 bad_request` for a person, `409 token_conflict` for a name in use, `409 token_limit` past 50 tokens.
+
+### `DELETE /api/admin/users/:id/tokens/:token_id`
+
+Revokes a token. **Response `204`.**
+
+## Account (signed-in user)
+
+### `GET /api/account`
+
+Your `User`.
+
+### `POST /api/account/password`
+
+`{ "current_password": "...", "new_password": "..." }` changes your password (no current password during a forced change). Built-in users with a browser session only: a bearer token gets `403 session_required` and a proxy user `404 not_found`. Your other sessions are signed out. **Response `204`.** **Errors:** `400 bad_request` (with `details.field`), `429 rate_limited` after repeated wrong current passwords. Body capped at 8KB.
+
+### `GET /api/account/tokens`, `POST /api/account/tokens`, `DELETE /api/account/tokens/:id`
+
+List, create (`{ "name", "read_only" }`, browser sign-in only) and revoke your own tokens, shaped as above.
+
+## Audit log (admin)
+
+### `GET /api/admin/audit`
+
+Query parameters: `q` (the [audit query language](authentication.md#audit-log)), `from` and `to` (RFC 3339; default the last 7 days), `limit` (default 50, at most 500) and `before` (an event id, for the next page).
+
+```json
+{
+  "events": [
+    {
+      "id": 412, "at": "2026-12-09T10:02:11Z", "last_at": null, "repeat_count": 1,
+      "actor": { "user_id": "1a2b...", "name": "admin", "deleted": false, "kind": "person", "method": "session", "token_name": null, "client_ip": "203.0.113.7" },
+      "action": "user.update", "result": "success", "status": 200, "error_code": null,
+      "target": { "type": "user", "id": "6f1c...", "name": "vera" },
+      "request": "PATCH /api/admin/users/{id}",
+      "details": { "before": { "role": "viewer" }, "after": { "role": "admin" } }
+    }
+  ],
+  "next_before": 411,
+  "total": 1,
+  "facets": { "who": { "values": [{ "value": "admin", "count": 1 }], "more": 0 }, "action": { "...": "..." }, "result": { "...": "..." } }
+}
+```
+
+**Errors:** `400 invalid_query_syntax` (with `details.column`), `400 filter_too_deep`, `400 invalid_time_range`.
+
+### `GET /api/admin/audit/:id`
+
+One event.
+
+### `GET /api/admin/audit/export`
+
+The same parameters as the list; the matching events as a CSV download, newest first, up to 100,000 rows. One export runs at a time (`429 rate_limited` otherwise).
+
 ## `GET /healthz`
 
 Liveness probe. Returns `200` when the service is healthy and `503` with a `reason` when it is not.
@@ -830,4 +947,4 @@ Liveness probe. Returns `200` when the service is healthy and `503` with a `reas
 
 ## `GET /metrics`
 
-Prometheus exposition. See [Metrics and Health](metrics-and-health.md) for the names that matter.
+Prometheus exposition. See [Metrics and Health](metrics-and-health.md) for the names that matter. With sign-in on it needs a token (`Authorization: Bearer lp_...`); see [Prometheus](authentication.md#prometheus).

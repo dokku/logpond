@@ -69,6 +69,16 @@ dokku config:set logpond \
 
 See [Archival](archival.md) for the full backend reference.
 
+To have people sign in (see [Step 6](#step-6-turn-on-sign-in)), add:
+
+```bash
+dokku config:set logpond \
+  LOGPOND_AUTH_ENABLED=true \
+  LOGPOND_AUTH_BOOTSTRAP_ADMIN='admin:a-long-temporary-password'
+```
+
+`LOGPOND_AUTH_PROXY_TRUSTED_PROXIES` defaults to loopback and private networks, which covers Dokku's nginx, so client addresses in the audit log and the sign-in rate limit come from nginx's `X-Forwarded-For`. Set it to nginx's actual address when you can: until you do, a client on a private network that reaches Logpond directly can choose the address it is recorded under. Dokku's nginx sets `X-Forwarded-For` to its own peer, so behind a further load balancer, configure nginx's `real_ip` for that balancer.
+
 ### Step 3: deploy
 
 The cleanest path is `git:from-image`, which deploys the published image directly without building anything on the Dokku host:
@@ -110,6 +120,28 @@ open https://logpond.example.com/
 ```
 
 `/healthz` should return `{"status":"ok",...}`. The UI's Admin view should show the archive backend status (a green dot once Logpond has successfully reached it).
+
+### Step 6: turn on sign-in
+
+Without sign-in, anyone who can reach the UI can change settings and delete data, and every page says so in a banner. To turn it on:
+
+1. Set `LOGPOND_AUTH_ENABLED=true` and `LOGPOND_AUTH_BOOTSTRAP_ADMIN=name:password` (Step 2) and restart.
+2. Open the UI, sign in as that admin and choose a new password.
+3. Optionally `dokku config:unset logpond LOGPOND_AUTH_BOOTSTRAP_ADMIN`. It is ignored while an enabled admin exists; it is how you get back in if you are ever locked out.
+4. Add people and service accounts on the Admin **Users** tab.
+5. For Prometheus, create a `prometheus` service account with a read-only token and add it to the scrape config (see [Metrics and Health](metrics-and-health.md)); `/metrics` returns `401` until then.
+
+Ingest and `/healthz` don't change. See [Authentication](authentication.md) for roles, tokens and the audit log.
+
+#### Behind an auth proxy
+
+If an auth proxy in front of Logpond already signs people in, set `LOGPOND_AUTH_PROXY_USER_HEADER` (and optionally the groups header and admin group) and set `LOGPOND_AUTH_PROXY_TRUSTED_PROXIES` to the proxy's exact address, not the Docker bridge subnet. The proxy must overwrite both headers on every request: in Dokku, set them in the app's `location /` block through a custom `nginx.conf.sigil` (files in `nginx.conf.d` are included at the server level and don't reach `location /`). Don't publish the container's port. Then check from outside that a forged header does nothing:
+
+```bash
+curl -s -H 'X-Forwarded-User: admin' https://logpond.example.com/api/account
+```
+
+`dokku http-auth` (Basic auth in front) is not a Logpond sign-in: Logpond doesn't see the user. See [Behind an auth proxy](authentication.md#behind-an-auth-proxy).
 
 ## 2. Wire Dokku to ship logs to Logpond
 
@@ -179,8 +211,10 @@ This launches the Vector container managed by Dokku. It survives restarts of ind
 
 ```bash
 dokku logs:vector-logs --tail
-curl https://logpond.example.com/metrics | grep logpond_ingest
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" https://logpond.example.com/metrics | grep logpond_ingest
 ```
+
+The `Authorization` header is needed only when sign-in is on; any token works (see [Authentication](authentication.md)).
 
 In the Search view, set the time range to "Last 15 minutes" and you should see events with `service` set to your Dokku app names. If you took Step 1's internal-routing path, Logpond's nginx access log should show zero ingest traffic - everything stays on the shared Docker network.
 
@@ -257,6 +291,8 @@ git push dokku main
 ```
 
 The catalog, sealed Parquet files, and saved queries are forward-compatible between minor versions. The implementation notes call out any migration steps when a release needs them.
+
+Sign-in is opt-in: after an upgrade to a release with it, nothing changes except a banner on every page that says the UI is unauthenticated (hide it with `LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER=true`) and a warning at startup. Every change is recorded in the audit log either way. The Admin Alerts tab moved to the top-level Alerts page; `/admin/alerts` redirects there.
 
 ## 6. Backups
 

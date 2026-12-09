@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/dokku/logpond/internal/archive"
+	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/jobs"
 	"github.com/dokku/logpond/internal/segments"
@@ -44,6 +45,7 @@ type rehydrateResponse struct {
 
 func (s *Server) handleRehydrate(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
+	audit.Annotate(r.Context(), "rehydrate.start", audit.Target{Type: "segment"}, nil)
 	if s.archiveBackend == nil || s.archiveBackend.Capabilities().Name == "none" {
 		writeError(w, http.StatusNotImplemented, "rehydrate_unsupported",
 			"archive backend is set to 'none'", nil)
@@ -290,6 +292,7 @@ func fileExists(path string) bool {
 // back to `archived` and remains queryable via /api/rehydrate.
 func (s *Server) handleDeleteRehydrated(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	audit.Annotate(r.Context(), "rehydrated.delete", audit.Target{Type: "segment", ID: id, Name: id}, nil)
 	seg, err := s.catalog.GetSegment(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

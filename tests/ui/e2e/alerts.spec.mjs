@@ -1,6 +1,6 @@
 // #80: alerts on saved-query result counts. An alert is set in the save
 // dialog's "Alert on this query" section (with "Send test"), and listed,
-// edited and tested in Admin's Alerts section. The webhook receiver is a
+// edited and tested on the Alerts page. The webhook receiver is a
 // small HTTP server in this worker, so test notifications leave no events
 // behind for other specs. The stack is shared, so each test uses its own
 // names, sets thresholds no check will cross, and removes what it created.
@@ -143,10 +143,10 @@ test("lists, edits and tests alerts in Admin", async ({ page, request }) => {
   const { id } = await res.json();
   created.push(id);
 
-  // #124: Alerts is its own Admin tab.
-  await page.goto("/admin");
-  await page.getByRole("navigation", { name: "Admin sections" }).getByRole("link", { name: /^Alerts/ }).click();
-  await expect(page).toHaveURL(/\/admin\/alerts$/);
+  // #157: Alerts is a top-level page, linked from the masthead.
+  await page.goto("/");
+  await page.getByRole("banner").getByRole("link", { name: /^Alerts/ }).click();
+  await expect(page).toHaveURL(/\/alerts$/);
   await expect(alertsPane(page).getByRole("heading", { name: "Alerts" })).toBeVisible();
   await expect(alertsPane(page)).toContainText("Checked every minute");
   const row = alertRow(page, name);

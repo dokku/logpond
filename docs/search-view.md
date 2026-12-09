@@ -2,6 +2,12 @@
 
 The Search view at `/` is where you query stored events. Type a query in the search bar using the [search syntax](search-syntax.md), pick a time range, and browse the results. The sidebar's [facets](facets.md) show value counts and filter in one click. Click a result row to expand it and see every attribute and the raw payload.
 
+## Signing in
+
+With [sign-in](authentication.md) on, the masthead has a round button with your initials at the right. It opens a menu with your name and role, **Account and API tokens** (`/account`), **Change password** and **Sign out** (the last two are hidden when an auth proxy signs you in). The **Admin** link shows only for admins; the **Alerts** link shows for everyone, with the number of triggered alerts.
+
+While sign-in is off, a yellow banner above the masthead on every page says the UI is unauthenticated, with a link to turn sign-in on. Operators who run Logpond behind their own access control can hide it with `auth.hide_unauthenticated_banner`.
+
 <!--
 Each Phase 17 ticket adds its section directly under its own marker below,
 so tickets merged in any order do not touch the same lines. Delete a marker
@@ -82,7 +88,7 @@ The **Saved** menu beside the time range lists every saved query by name, with i
   <img alt="The Saved menu open beside the time range, listing three saved queries with their query text and range" src="images/saved-queries-light.webp">
 </picture>
 
-Both menus work from the keyboard: Escape closes them and returns focus to their button, and in the **Saved** menu the arrow keys move between entries. Saved queries are stored in the catalog and shared by everyone using this Logpond server. You can also manage them with the [saved-query API](api-reference.md#post-apisaved-queries).
+Both menus work from the keyboard: Escape closes them and returns focus to their button, and in the **Saved** menu the arrow keys move between entries. Saved queries are stored in the catalog and shared by everyone using this Logpond server. With sign-in on, the **Saved** menu groups them into **Yours**, **Others** (with "by <name>") and **Before sign-in**, and a bell marks the ones with an alert. Anyone signed in can use and delete any of them. You can also manage them with the [saved-query API](api-reference.md#post-apisaved-queries).
 
 Tick **Alert on this query** in the Save query form to be notified when the query's count goes above or below a threshold. Deleting a saved query also deletes its alert. See [Alerts](alerts.md).
 
@@ -144,6 +150,8 @@ Older than 30d not in local storage.  [ Rehydrate Apr 1-14 (~2.6 GB) ]
 When the archived part is explained by `retention.max_age`, the banner names that age. Otherwise, for example when `retention.max_size` removed the local copy, it names the archived span instead ("Apr 1-14 is not in local storage."). Dates in the banner are UTC. The size is the archived Parquet the rehydrate would download.
 
 Click the button to [rehydrate](rehydration-and-import.md) that span. The banner shows a progress bar and how many segments are done ("4 of 14 segments"). When the job finishes, click **Search again** to run the search with the rehydrated events. If you search again while the job runs, the banner picks up its progress.
+
+Rehydrating is for admins: with sign-in on, a viewer sees "Ask an admin to rehydrate this range." instead of the button.
 
 If the archive backend can't retrieve segments, for example a script backend without a `retrieve` mode or `archive.backend: none`, the banner says so in yellow instead of offering the button. The [rehydration guide](rehydration-and-import.md#when-the-backend-cannot-retrieve) covers what to do then.
 

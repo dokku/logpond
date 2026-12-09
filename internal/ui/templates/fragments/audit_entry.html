@@ -1,0 +1,25 @@
+{{define "fragments/audit_entry.html" -}}
+<section class="card audit-entry" aria-labelledby="audit-entry-title">
+  <div class="audit-entry-head">
+    <h2 id="audit-entry-title" class="mono">{{.Action}}{{if .Failed}} <span class="state-badge audit-failed">failed</span>{{end}}</h2>
+    <a class="icon-btn" href="{{.CloseURL}}" aria-label="Close" x-data x-on:click.prevent="$el.closest('.audit-entry').remove(); history.replaceState(null, '', $el.getAttribute('href'))">{{icon "x"}}</a>
+  </div>
+  <dl class="meta">
+    <dt>When</dt><dd><time datetime="{{.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.At.Format "2006-01-02 15:04:05"}}</time></dd>
+    {{- if gt .Repeat 1}}<dt>Repeated</dt><dd>{{.Repeat}} times{{with .LastAt}}, last at <time datetime="{{.Format "2006-01-02T15:04:05Z07:00"}}">{{.Format "15:04:05"}}</time>{{end}}</dd>{{end}}
+    <dt>Who</dt><dd><span{{if .WhoMuted}} class="muted"{{end}}>{{.Who}}</span>{{with .Role}}, {{.}}{{end}}{{with .Method}}{{if ne . "none"}}, {{.}}{{end}}{{end}}{{with .TokenName}} <span class="muted">(token {{.}})</span>{{end}}</dd>
+    {{- with .Target}}<dt>Target</dt><dd>{{.}}</dd>{{end}}
+    {{- with .IP}}<dt>Source IP</dt><dd class="mono">{{.}}</dd>{{end}}
+    {{- with .Request}}<dt>Request</dt><dd class="mono">{{.}}</dd>{{end}}
+    {{- if .Status}}<dt>Status</dt><dd>{{.Status}}{{with .Code}} <span class="mono muted">{{.}}</span>{{end}}</dd>{{end}}
+  </dl>
+  {{- if .Diff}}
+  <pre class="audit-diff" aria-label="Changes">{{range .Diff}}<span class="audit-diff-line{{if eq .Sign "-"}} audit-diff-del{{else if eq .Sign "+"}} audit-diff-add{{end}}">{{.Sign}} {{.Text}}</span>{{end}}</pre>
+  {{- end}}
+  {{- if .Other}}
+  <pre class="audit-details">{{range .Other}}{{.Text}}
+{{end}}</pre>
+  {{- end}}
+  {{- with .OnlyURL}}<p><a href="{{.}}">Show only {{$.Target}}</a></p>{{end}}
+</section>
+{{- end}}

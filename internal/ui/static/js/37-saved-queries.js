@@ -188,6 +188,8 @@ document.addEventListener("alpine:init", () => {
   Alpine.data("savedQueryPicker", () => ({
     open: false,
     items: [],
+    // Saved query ids with an alert, for the bell (#157).
+    alertIds: {},
     loaded: false,
     loading: false,
     error: "",
@@ -206,11 +208,35 @@ document.addEventListener("alpine:init", () => {
         const body = await res.json();
         this.items = body.saved_queries || [];
         this.loaded = true;
+        this.loadAlertIds();
       } catch (err) {
         this.error = err.message;
       } finally {
         this.loading = false;
       }
+    },
+    // One GET /api/alerts for the bells; a failure just shows none.
+    async loadAlertIds() {
+      try {
+        const res = await fetch("/api/alerts");
+        if (!res.ok) return;
+        const body = await res.json();
+        const ids = {};
+        for (const a of body.alerts || []) ids[a.saved_query_id] = true;
+        this.alertIds = ids;
+      } catch (err) {
+        this.alertIds = {};
+      }
+    },
+    // Yours / Others / Before sign-in with sign-in on (#157).
+    ordered() {
+      return authGroupHeads(this.items).order;
+    },
+    groupHead(item) {
+      return authGroupHeads(this.items).heads[item.id] || "";
+    },
+    creatorNote(item) {
+      return authCreatorNote(item);
     },
     toggle() {
       if (this.open) return this.close();

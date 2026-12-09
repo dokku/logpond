@@ -105,11 +105,15 @@ Objects larger than 64 MB use S3 multi-part upload automatically.
 
 ### Verifying the archive
 
+Archiving, verifying and probing are admin actions when [sign-in](authentication.md) is on, and archive runs are recorded in the audit log.
+
 `POST /api/admin/archive/verify` walks the bucket and reports any mismatches between the catalog and what is actually in S3:
 
 ```bash
-curl -X POST http://localhost:8080/api/admin/archive/verify
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/admin/archive/verify
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 ```json
 {
@@ -200,8 +204,10 @@ Capabilities: archive ✓   verify ✓   retrieve ✗
 To refresh after editing the script:
 
 ```bash
-curl -X POST http://localhost:8080/api/admin/archive/probe
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/admin/archive/probe
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 ### Environment variables passed to the script
 
@@ -296,18 +302,22 @@ That portability is the point. Your archived logs are a flat object-storage tree
 Retention triggers archives automatically, but you can also start one on demand. By segment ID:
 
 ```bash
-curl -X POST http://localhost:8080/api/archive \
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/archive \
   -H 'Content-Type: application/json' \
   -d '{"segment_id": "202605121400"}'
 ```
 
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
+
 Or for everything older than a given duration:
 
 ```bash
-curl -X POST http://localhost:8080/api/archive \
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/archive \
   -H 'Content-Type: application/json' \
   -d '{"older_than": "30d"}'
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 The response gives you a job ID and a status URL to poll:
 

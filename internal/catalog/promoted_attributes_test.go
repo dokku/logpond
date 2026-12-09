@@ -34,7 +34,8 @@ func TestPromotedAttributesMigration_FreshAndUpgraded(t *testing.T) {
 	if hasTable(t, old, "promoted_attributes") {
 		t.Fatal("pre-v6 catalog already has promoted_attributes")
 	}
-	if err := old.InsertSavedQuery(ctx, SavedQuery{ID: "sq-1", Name: "kept", QueryJSON: `{}`}); err != nil {
+	// A raw insert: InsertSavedQuery writes created_by, which v7 adds.
+	if _, err := old.DB().Exec(`INSERT INTO saved_queries (id, name, query_json, created_at) VALUES ('sq-1', 'kept', '{}', CURRENT_TIMESTAMP)`); err != nil {
 		t.Fatal(err)
 	}
 	_ = old.Close()

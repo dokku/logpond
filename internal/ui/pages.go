@@ -9,22 +9,13 @@ import (
 )
 
 func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
-	data := pageData{
-		Title:   "Search",
-		View:    "search",
-		Archive: s.archiveInfo,
-		Page:    searchPage{URL: parseSearchURLState(r.URL.Query())},
-	}
+	data := s.newPageData(r, "Search", "search")
+	data.Page = searchPage{URL: parseSearchURLState(r.URL.Query())}
 	s.renderHTML(w, "search.html", data, http.StatusOK)
 }
 
 func (s *Server) handleTailPage(w http.ResponseWriter, r *http.Request) {
-	data := pageData{
-		Title:   "Live tail",
-		View:    "tail",
-		Archive: s.archiveInfo,
-		Page:    nil,
-	}
+	data := s.newPageData(r, "Live tail", "tail")
 	s.renderHTML(w, "tail.html", data, http.StatusOK)
 }
 
@@ -32,22 +23,30 @@ func (s *Server) handleTailPage(w http.ResponseWriter, r *http.Request) {
 // or a bookmark opens that tab, and the page works without JavaScript.
 const (
 	adminTabOverview = "overview"
-	adminTabAlerts   = "alerts"
 	adminTabSegments = "segments"
 	adminTabFacets   = "facets"
+	adminTabUsers    = "users" // #157, only with sign-in on
+	adminTabAudit    = "audit" // #157
 )
 
-// adminTabs is the tab strip, in display order.
+// adminTabs is the tab strip, in display order. The Alerts tab moved
+// to its own page, /alerts (#157).
 var adminTabs = []struct{ Key, Label, URL string }{
 	{adminTabOverview, "Overview", "/admin"},
-	{adminTabAlerts, "Alerts", "/admin/alerts"},
 	{adminTabSegments, "Segments", "/admin/segments"},
 	{adminTabFacets, "Facets", "/admin/facets"},
+	{adminTabUsers, "Users", "/admin/users"},
+	{adminTabAudit, "Audit log", "/admin/audit"},
 }
 
 // adminTabHandler serves one Admin tab.
 func (s *Server) adminTabHandler(tab string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if tab == adminTabUsers || tab == adminTabAudit {
+			// Keep user lists and audit entries out of the back/forward
+			// cache after sign-out (#157).
+			noStore(w)
+		}
 		body := s.buildAdminPage(r, tab)
 		title := "Admin"
 		for _, t := range adminTabs {
@@ -55,12 +54,8 @@ func (s *Server) adminTabHandler(tab string) http.HandlerFunc {
 				title = t.Label + " · Admin"
 			}
 		}
-		data := pageData{
-			Title:   title,
-			View:    "admin",
-			Archive: s.archiveInfo,
-			Page:    body,
-		}
+		data := s.newPageData(r, title, "admin")
+		data.Page = body
 		s.renderHTML(w, "admin.html", data, http.StatusOK)
 	}
 }
@@ -70,13 +65,11 @@ func (s *Server) adminTabHandler(tab string) http.HandlerFunc {
 // shaping helpers.
 func (s *Server) buildAdminPage(r *http.Request, tab string) adminPage {
 	body := adminPage{Tab: tab}
-	triggered := s.countTriggeredAlerts(r)
 	for _, t := range adminTabs {
-		v := adminTabView{Key: t.Key, Label: t.Label, URL: t.URL, Active: t.Key == tab}
-		if t.Key == adminTabAlerts {
-			v.Count = triggered
+		if t.Key == adminTabUsers && !s.auth.Enabled() && tab != adminTabUsers {
+			continue
 		}
-		body.Tabs = append(body.Tabs, v)
+		body.Tabs = append(body.Tabs, adminTabView{Key: t.Key, Label: t.Label, URL: t.URL, Active: t.Key == tab})
 	}
 	switch tab {
 	case adminTabOverview:
@@ -94,12 +87,16 @@ func (s *Server) buildAdminPage(r *http.Request, tab string) adminPage {
 		body.Facets = s.buildFacetTable()
 		body.SampleSize = s.facetSampleSize
 		body.FacetFields = facetFieldSuggestions()
+	case adminTabUsers:
+		body.Users = s.buildUsersPane(r, r.URL.Query().Get("user"))
+	case adminTabAudit:
+		body.Audit = s.buildAuditPane(r)
 	}
 	return body
 }
 
 // countTriggeredAlerts is the number of enabled alerts whose last check
-// found their rule true, shown on the Alerts tab. It is one small
+// found their rule true, shown on the masthead's Alerts link. It is one small
 // catalog read; a failure shows no count rather than failing the page.
 func (s *Server) countTriggeredAlerts(r *http.Request) int {
 	if s.catalog == nil {
@@ -107,7 +104,7 @@ func (s *Server) countTriggeredAlerts(r *http.Request) int {
 	}
 	list, err := s.catalog.ListAlerts(r.Context(), true)
 	if err != nil {
-		s.logger.Warn("admin: list alerts for the tab count", "err", err)
+		s.logger.Warn("ui: list alerts for the masthead count", "err", err)
 		return 0
 	}
 	n := 0

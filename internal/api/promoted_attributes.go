@@ -42,8 +42,8 @@ const (
 // values. The returned func adds the before and after state after a
 // successful write (nil for the missing side).
 //
-// #157 fills it with audit.Annotate and audit.SetChange (plan 154 §9b
-// item 4); until then it is a no-op.
+// #157 fills it with audit.Annotate and audit.SetChange
+// (promoteAudit in promoted_audit.go); promote154NoAudit is for tests.
 type promote154AuditFunc func(r *http.Request, action, field string, details map[string]any) (done func(before, after map[string]any))
 
 func promote154NoAudit(*http.Request, string, string, map[string]any) func(before, after map[string]any) {

@@ -71,13 +71,13 @@ func TestAdminTabs_EachRouteRendersItsSections(t *testing.T) {
 			`id="retention-pane"`, `hx-post="/ui/admin/retention/run?dry_run=true"`, `hx-post="/ui/admin/retention/run?dry_run=false"`,
 			`id="archive-pane"`, `hx-post="/ui/admin/archive/verify"`,
 		},
-		"/admin/alerts":   {`id="alerts-pane"`, `x-data="alertsAdmin()"`, "Send test to all"},
+		"/admin/audit":    {`id="audit-pane"`, "Export CSV", `hx-get="/ui/admin/audit"`},
 		"/admin/segments": {`id="segments-pane"`, `hx-get="/ui/admin/segments"`, "+ Import segment", `hx-post="/ui/admin/import"`},
 		"/admin/facets":   {`id="facets-pane"`, "+ Add facet", `hx-post="/ui/admin/facets"`, "Segment sample size: 24"},
 	}
 	titles := map[string]string{
 		"/admin":          "<title>Admin · Logpond</title>",
-		"/admin/alerts":   "<title>Alerts · Admin · Logpond</title>",
+		"/admin/audit":    "<title>Audit log · Admin · Logpond</title>",
 		"/admin/segments": "<title>Segments · Admin · Logpond</title>",
 		"/admin/facets":   "<title>Facets · Admin · Logpond</title>",
 	}
@@ -140,10 +140,10 @@ func TestAdminTabs_UnknownTabIs404(t *testing.T) {
 	}
 }
 
-// TestAdminTabs_AlertsTabCountsTriggered checks the Alerts tab shows
-// the number of enabled alerts whose rule is true, and no badge when
-// none is.
-func TestAdminTabs_AlertsTabCountsTriggered(t *testing.T) {
+// TestAdminTabs_AlertsLinkCountsTriggered checks the masthead's Alerts
+// link shows the number of enabled alerts whose rule is true, and no
+// badge when none is (#157 moved it from the Admin Alerts tab).
+func TestAdminTabs_AlertsLinkCountsTriggered(t *testing.T) {
 	t.Parallel()
 	s, cat := newAdminServer(t)
 	r := mountAdmin(t, s)
@@ -155,7 +155,7 @@ func TestAdminTabs_AlertsTabCountsTriggered(t *testing.T) {
 		r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/admin/segments", nil))
 		return rr.Body.String()
 	}
-	if html := get(); strings.Contains(html, `class="admin-tab-count"`) {
+	if html := get(); strings.Contains(html, `class="alerts-count"`) {
 		t.Fatalf("badge shown with no alerts")
 	}
 
@@ -176,9 +176,33 @@ func TestAdminTabs_AlertsTabCountsTriggered(t *testing.T) {
 			}
 		}
 	}
-	want := `>Alerts<span class="admin-tab-count" title="2 triggered">2<span class="admin-tab-count-label"> triggered</span></span>`
+	want := `>Alerts<span class="alerts-count" title="2 triggered">2<span class="alerts-count-label"> triggered</span></span>`
 	if html := get(); !strings.Contains(html, want) {
-		t.Fatalf("Alerts tab badge missing; want %q in\n%s", want, html)
+		t.Fatalf("Alerts link badge missing; want %q in\n%s", want, html)
+	}
+}
+
+// TestAdminTabs_AlertsMovedToAlertsPage checks the old Admin Alerts tab
+// URL redirects to /alerts, which renders the list (#157).
+func TestAdminTabs_AlertsMovedToAlertsPage(t *testing.T) {
+	t.Parallel()
+	s, _ := newAdminServer(t)
+	r := mountAdmin(t, s)
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/admin/alerts", nil))
+	if rr.Code != http.StatusPermanentRedirect || rr.Header().Get("Location") != "/alerts" {
+		t.Fatalf("/admin/alerts = %d %q, want 308 /alerts", rr.Code, rr.Header().Get("Location"))
+	}
+	rr = httptest.NewRecorder()
+	r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/alerts", nil))
+	html := rr.Body.String()
+	for _, want := range []string{`id="alerts-pane"`, `x-data="alertsAdmin(false)"`, "<title>Alerts · Logpond</title>", `<a href="/alerts" class="active">`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("/alerts missing %q", want)
+		}
+	}
+	if strings.Contains(html, `class="admin-tabs"`) {
+		t.Errorf("/alerts renders the Admin tab strip")
 	}
 }
 
@@ -330,5 +354,23 @@ func TestAdminRetentionRun_GuardWhenUnconfigured(t *testing.T) {
 	}
 	if !strings.Contains(rr.Body.String(), "retention evaluator not configured") {
 		t.Errorf("expected guard message; got %s", rr.Body.String())
+	}
+}
+
+// TestAdminTabs_UsersAndAuditAreNotStored keeps the user list and the
+// audit log out of the browser cache after sign-out (#157).
+func TestAdminTabs_UsersAndAuditAreNotStored(t *testing.T) {
+	t.Parallel()
+	s, _ := newAdminServer(t)
+	r := mountAdmin(t, s)
+	for path, want := range map[string]string{"/admin/users": "no-store", "/admin/audit": "no-store", "/admin/facets": ""} {
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s: status %d", path, rr.Code)
+		}
+		if got := rr.Header().Get("Cache-Control"); got != want {
+			t.Errorf("%s: Cache-Control %q, want %q", path, got, want)
+		}
 	}
 }

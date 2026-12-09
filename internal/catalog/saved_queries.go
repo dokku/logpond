@@ -19,12 +19,15 @@ type SavedQuery struct {
 	Name      string
 	QueryJSON string
 	CreatedAt time.Time
+	// CreatedBy is the creating user's id (#157); empty when unknown
+	// (made before v7 or with auth off).
+	CreatedBy string
 }
 
 // ListSavedQueries returns every saved query ordered by name, ignoring
 // case, so a picker lists them alphabetically.
 func (c *Catalog) ListSavedQueries(ctx context.Context) ([]SavedQuery, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT id, name, query_json, created_at FROM saved_queries ORDER BY name COLLATE NOCASE ASC, name ASC`)
+	rows, err := c.db.QueryContext(ctx, `SELECT id, name, query_json, created_at, COALESCE(created_by, '') FROM saved_queries ORDER BY name COLLATE NOCASE ASC, name ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("listing saved queries: %w", err)
 	}
@@ -32,7 +35,7 @@ func (c *Catalog) ListSavedQueries(ctx context.Context) ([]SavedQuery, error) {
 	out := []SavedQuery{}
 	for rows.Next() {
 		var q SavedQuery
-		if err := rows.Scan(&q.ID, &q.Name, &q.QueryJSON, &q.CreatedAt); err != nil {
+		if err := rows.Scan(&q.ID, &q.Name, &q.QueryJSON, &q.CreatedAt, &q.CreatedBy); err != nil {
 			return nil, err
 		}
 		out = append(out, q)
@@ -47,8 +50,8 @@ func (c *Catalog) InsertSavedQuery(ctx context.Context, q SavedQuery) error {
 	if q.CreatedAt.IsZero() {
 		q.CreatedAt = time.Now().UTC()
 	}
-	_, err := c.db.ExecContext(ctx, `INSERT INTO saved_queries(id, name, query_json, created_at) VALUES (?, ?, ?, ?)`,
-		q.ID, q.Name, q.QueryJSON, q.CreatedAt.UTC())
+	_, err := c.db.ExecContext(ctx, `INSERT INTO saved_queries(id, name, query_json, created_at, created_by) VALUES (?, ?, ?, ?, ?)`,
+		q.ID, q.Name, q.QueryJSON, q.CreatedAt.UTC(), nullString(q.CreatedBy))
 	if err != nil {
 		if strings.Contains(err.Error(), "saved_queries.name") {
 			return ErrSavedQueryNameTaken

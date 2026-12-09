@@ -39,7 +39,11 @@ for (const width of [390, 360]) {
           await page.goto("/admin/facets");
           await expect(page.locator("#facet-table .meta-table")).toBeVisible();
           expect(await fits(page)).toBe(true);
-          await page.goto("/admin/alerts");
+          await page.goto("/admin/audit");
+          await expect(page.locator("#audit-pane")).toBeVisible();
+          expect(await fits(page)).toBe(true);
+          // #157: Alerts is a top-level page.
+          await page.goto("/alerts");
           await expect(page.locator("#alerts-pane")).toBeVisible();
           expect(await fits(page)).toBe(true);
         });
@@ -115,4 +119,29 @@ test("desktop keeps the sidebar beside the results with no Facets button", async
   const results = await page.locator("#results").boundingBox();
   expect(sidebar.width).toBeCloseTo(240, 0);
   expect(results.x).toBeGreaterThan(sidebar.x + sidebar.width);
+});
+
+// #157: with sign-in on, the masthead (Alerts link and user menu) and
+// the Account page fit. Signed in through the trusted proxy header, so
+// no password is spent.
+test.describe("390px signed in", () => {
+  const AUTH_URL = (process.env.AUTH_URL || "").replace(/\/$/, "");
+  test.skip(!AUTH_URL, "AUTH_URL is not set");
+  test.use({
+    viewport: { width: 390, height: 844 },
+    baseURL: AUTH_URL,
+    extraHTTPHeaders: { "X-Forwarded-User": `phone-${Date.now().toString(36)}`, "X-Forwarded-Groups": "logpond-admins" },
+  });
+
+  test("the masthead and Account page have no horizontal scroll", async ({ page }) => {
+    await search(page, "");
+    await expect(page.getByRole("banner").getByRole("button", { name: /^Account menu for / })).toBeInViewport();
+    expect(await fits(page)).toBe(true);
+    await page.goto("/account");
+    await expect(page.locator(".tokens-card")).toBeVisible();
+    expect(await fits(page)).toBe(true);
+    await page.goto("/admin/users");
+    await expect(page.locator("#users-pane")).toBeVisible();
+    expect(await fits(page)).toBe(true);
+  });
 });

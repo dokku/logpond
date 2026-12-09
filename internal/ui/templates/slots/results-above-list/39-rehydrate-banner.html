@@ -5,7 +5,8 @@
        renders the offer, running or unsupported state; the client
        adds done and failed. #123: a neutral panel with an info icon;
        the unsupported state (rh39-warn) swaps in the warning icon.
-       The icons are decorative, the text carries the meaning. */ -}}
+       The icons are decorative, the text carries the meaning. #157:
+       only admins get the button; viewers are told to ask one. */ -}}
 {{with .Rehydrate -}}
 <section class="rh39{{if eq .State "unsupported"}} rh39-warn{{end}}" aria-label="Archived time range"
   x-data="rehydrate39" :class="{ 'rh39-warn': state === 'unsupported' }"
@@ -15,9 +16,13 @@
   <span class="rh39-icon rh39-icon-warn">{{icon "triangle-alert"}}</span>
   <div class="rh39-body">
   <div class="rh39-row" x-show="state === 'offer'"{{if ne .State "offer"}} style="display: none"{{end}}>
+    {{- if $.IsAdmin}}
     <span class="rh39-msg">{{.Headline}}</span>
     <button type="button" class="btn" title="{{.Segments}} segments, {{.SpanISO}}"
       x-on:click="start()" :disabled="busy">Rehydrate {{.Span}} ({{.Size}})</button>
+    {{- else}}
+    <span class="rh39-msg">{{.Headline}} Ask an admin to rehydrate this range.</span>
+    {{- end}}
   </div>
   <div class="rh39-col" x-show="state === 'running'"{{if ne .State "running"}} style="display: none"{{end}}>
     <div class="rh39-row">

@@ -50,7 +50,7 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 		s.renderQueryError(w, err)
 		return
 	}
-	view := s.buildResultsViewQ(resp, req, in.Q)
+	view := s.buildResultsViewQ(r, resp, req, in.Q)
 	view.Export = newExportSearch(req, in.Q)
 	view.Rehydrate = s.rehydrateBanner(r.Context(), req.From, req.To)
 	setSearchHistoryHeader(w, r, in)
@@ -81,7 +81,7 @@ func (s *Server) handleLoadMore(w http.ResponseWriter, r *http.Request) {
 		s.renderQueryError(w, err)
 		return
 	}
-	view := s.buildResultsViewQ(resp, req, saved.Q)
+	view := s.buildResultsViewQ(r, resp, req, saved.Q)
 	// Load-more replaces the button-row, so we emit only the rows + a new
 	// load-more button. Use a smaller fragment.
 	s.renderHTML(w, "fragments/load_more.html", view, http.StatusOK)
@@ -90,10 +90,11 @@ func (s *Server) handleLoadMore(w http.ResponseWriter, r *http.Request) {
 // buildResultsView packages the executor output for the result_list
 // fragment, including the base64-encoded request that load-more sends
 // back to continue pagination.
-func (s *Server) buildResultsViewQ(resp query.Response, req query.Request, q string) resultsView {
+func (s *Server) buildResultsViewQ(r *http.Request, resp query.Response, req query.Request, q string) resultsView {
 	view := s.buildResultsView(resp, req)
+	view.IsAdmin = s.isAdmin(r)
 	if s.promotions != nil {
-		markFacetMenus(view.Sidebar, s.promotions.Known, true) // #157: view.IsAdmin
+		markFacetMenus(view.Sidebar, s.promotions.Known, view.IsAdmin)
 	}
 	if view.NextCursor != "" {
 		saved := savedFromRequest(req)

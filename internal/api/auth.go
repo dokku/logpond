@@ -9,10 +9,11 @@ import (
 	"crypto/subtle"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/dokku/logpond/internal/auth"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -99,28 +100,8 @@ func (a *authChecker) check(w http.ResponseWriter, r *http.Request, source strin
 }
 
 // extractBearer pulls the token out of an `Authorization: Bearer <tok>`
-// header. The token may not contain whitespace. Returns "" / false when
-// the header is missing or malformed.
-func extractBearer(header string) (string, bool) {
-	header = strings.TrimSpace(header)
-	if header == "" {
-		return "", false
-	}
-	// Match the scheme case-insensitively but require exactly one space
-	// between the scheme and the credential to avoid trimming ambiguity.
-	const scheme = "bearer "
-	if len(header) <= len(scheme) {
-		return "", false
-	}
-	if !strings.EqualFold(header[:len(scheme)], scheme) {
-		return "", false
-	}
-	tok := strings.TrimSpace(header[len(scheme):])
-	if tok == "" || strings.ContainsAny(tok, " \t\r\n") {
-		return "", false
-	}
-	return tok, true
-}
+// header; see auth.ParseBearer, which the sign-in middleware shares.
+func extractBearer(header string) (string, bool) { return auth.ParseBearer(header) }
 
 // matchesAny returns true when offered constant-time-equals any of the
 // configured tokens. We compare against every entry to avoid leaking the

@@ -61,6 +61,8 @@ LOGPOND_ARCHIVE_SCRIPT_ENV__RESTIC_PASSWORD=...
 
 These become `RESTIC_REPOSITORY` and `RESTIC_PASSWORD` in the script's environment. See [Archival](archival.md#script-backend) for the full script contract.
 
+`LOGPOND_AUTH_PROXY_TRUSTED_PROXIES` is a comma-separated list of addresses and CIDRs: `LOGPOND_AUTH_PROXY_TRUSTED_PROXIES=172.17.0.5,10.0.0.0/8`. Set to an empty value, Logpond trusts no forwarding headers.
+
 `DUCKDB_JE_MALLOC_CONF` is not a Logpond setting but DuckDB's: it holds the options of jemalloc, the memory allocator DuckDB uses on 64-bit Linux, in jemalloc's `MALLOC_CONF` format. When it is unset, Logpond sets it to `dirty_decay_ms:0,muzzy_decay_ms:0` as the process starts, before jemalloc reads it, so memory DuckDB frees goes back to the operating system at once instead of staying in the process's resident memory. In a 2h20m run at 1,000 events a second this kept resident memory at a median of 170 MB, against 350 MB (and peaks near 600 MB) without it. Set it yourself, before Logpond starts, only to tune jemalloc further; your value replaces Logpond's, so include the two decay options if you want to keep them, and an empty value restores DuckDB's own defaults. macOS and Windows builds of DuckDB use the system allocator and ignore it.
 
 ## Full configuration reference
@@ -112,6 +114,18 @@ The **Reloadable** column says whether changing the value at runtime via `POST /
 | `alerts.webhook_timeout`                | `LOGPOND_ALERTS_WEBHOOK_TIMEOUT`           | `10s`                | No         |
 | `alerts.script_timeout`                 | `LOGPOND_ALERTS_SCRIPT_TIMEOUT`            | `30s`                | No         |
 | `alerts.base_url`                       | `LOGPOND_ALERTS_BASE_URL`                  | (unset)              | No         |
+| `auth.enabled`                          | `LOGPOND_AUTH_ENABLED`                     | `false`              | No         |
+| `auth.bootstrap_admin`                  | `LOGPOND_AUTH_BOOTSTRAP_ADMIN`             | (unset)              | No         |
+| `auth.hide_unauthenticated_banner`      | `LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER` | `false`              | No         |
+| `auth.session.idle_timeout`             | `LOGPOND_AUTH_SESSION_IDLE_TIMEOUT`        | `7d`                 | No         |
+| `auth.session.max_lifetime`             | `LOGPOND_AUTH_SESSION_MAX_LIFETIME`        | `30d`                | No         |
+| `auth.session.secure_cookie`            | `LOGPOND_AUTH_SESSION_SECURE_COOKIE`       | `auto`               | No         |
+| `auth.session.secret`                   | `LOGPOND_AUTH_SESSION_SECRET`              | (generated)          | No         |
+| `auth.proxy.user_header`                | `LOGPOND_AUTH_PROXY_USER_HEADER`           | (unset)              | No         |
+| `auth.proxy.groups_header`              | `LOGPOND_AUTH_PROXY_GROUPS_HEADER`         | (unset)              | No         |
+| `auth.proxy.admin_group`                | `LOGPOND_AUTH_PROXY_ADMIN_GROUP`           | (unset)              | No         |
+| `auth.proxy.trusted_proxies`            | `LOGPOND_AUTH_PROXY_TRUSTED_PROXIES`       | loopback and private | No         |
+| `audit.retention`                       | `LOGPOND_AUDIT_RETENTION`                  | `90d`                | Yes        |
 | `theme.default`                         | `LOGPOND_THEME_DEFAULT`                    | `auto`               | Yes        |
 
 A few of these need elaboration:
@@ -158,7 +172,7 @@ Promoted attributes reload. A change applies to segments sealed after the reload
 
 ### Promoting from the UI
 
-You can also promote fields without editing the config: the Promoted fields card on Admin, Facets, and the Promote this field item in a facet's header menu on Search, both described in [Facets](facets.md#the-facet-header-menu). The API is `/api/admin/promoted-attributes` ([API reference](api-reference.md#promoted-attributes)). UI promotions are stored in the catalog, so they survive restarts and reloads, and they take effect like config ones: on segments sealed after the change.
+You can also promote fields without editing the config: the Promoted fields card on Admin, Facets, and the Promote this field item in a facet's header menu on Search, both described in [Facets](facets.md#the-facet-header-menu). The API is `/api/admin/promoted-attributes` ([API reference](api-reference.md#promoted-attributes)). UI promotions are stored in the catalog, so they survive restarts and reloads, and they take effect like config ones: on segments sealed after the change. With [sign-in](authentication.md) on, promoting is for admins, and every change is recorded in the audit log.
 
 Config and UI promotions share the 32-field limit. A field name matches either list ignoring case, since DuckDB treats column names that differ only in case as the same. When the config names a field the UI also promoted, the config entry wins and the UI row is kept but not applied; removing the field from the config applies the UI row again. Config fields can only be changed in the config. If config and UI together have more than 32 fields, the newest UI rows wait, not applied, until slots free up; Logpond logs a warning for each one at startup and on reload.
 
@@ -185,13 +199,29 @@ alerts:
 
 These settings need a restart.
 
+## Authentication
+
+The `auth` block turns on sign-in for the UI and API, and the `audit` block sets how long the audit log keeps entries. Both are described in [Authentication](authentication.md).
+
+```yaml
+auth:
+  enabled: true
+  bootstrap_admin: "admin:a-long-temporary-password"
+audit:
+  retention: 90d
+```
+
+The `auth.*` keys need a restart; a reload that changes one is refused with `field_not_reloadable`. `audit.retention` hot-reloads. `GET /api/admin/config` shows `auth.bootstrap_admin` with its password redacted and `auth.session.secret` redacted.
+
 ## Reloading config without a restart
 
 For any row marked Reloadable, you can change the value and apply it without restarting:
 
 ```bash
-curl -X POST http://localhost:8080/api/admin/reload
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/admin/reload
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 The response lists which fields changed and any warnings:
 
@@ -208,7 +238,9 @@ You can also reload by sending `SIGHUP` to the process, which is what `dokku ps:
 `GET /api/admin/config` returns the merged YAML-plus-env config that Logpond is actually using, with secrets (S3 keys and every `archive.script.env.*` value) redacted:
 
 ```bash
-curl http://localhost:8080/api/admin/config
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" http://localhost:8080/api/admin/config
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 This is the safest thing to copy into a bug report.

@@ -21,6 +21,10 @@ type Metrics struct {
 	IngestEventsDroppedTotal      prometheus.Counter
 	IngestAuthFailuresTotal       *prometheus.CounterVec
 	ArchiveScriptInvocationsTotal *prometheus.CounterVec
+	// #157: sign-in and audit log counters.
+	AuthFailuresTotal *prometheus.CounterVec
+	AuditEventsTotal  *prometheus.CounterVec
+	AuditDroppedTotal prometheus.Counter
 
 	// Gauges.
 	RingBufferFillRatio prometheus.GaugeFunc
@@ -90,6 +94,24 @@ func New(opts Options) *Metrics {
 		Help: "Number of POST /ingest/:source requests rejected with 401 unauthorized (PRD §7.1.5).",
 	}, []string{"source"})
 	reg.MustRegister(m.IngestAuthFailuresTotal)
+
+	m.AuthFailuresTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "logpond_auth_failures_total",
+		Help: "Failed UI and API sign-ins by kind: password, token, proxy, rate_limited (#157).",
+	}, []string{"kind"})
+	reg.MustRegister(m.AuthFailuresTotal)
+
+	m.AuditEventsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "logpond_audit_events_total",
+		Help: "Audit log events recorded, by result: success or failure (#157).",
+	}, []string{"result"})
+	reg.MustRegister(m.AuditEventsTotal)
+
+	m.AuditDroppedTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "logpond_audit_dropped_total",
+		Help: "Failed-request audit events dropped because the audit queue was full (#157).",
+	})
+	reg.MustRegister(m.AuditDroppedTotal)
 
 	m.ArchiveScriptInvocationsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "logpond_archive_script_invocations_total",

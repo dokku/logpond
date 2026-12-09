@@ -4,6 +4,8 @@ Without retention, Logpond keeps every event you ingest forever, and your disk e
 
 You set retention by **age**, by **total local size**, or both. At least one is required for retention to do anything.
 
+Running retention by hand is an admin action when [sign-in](authentication.md) is on. Manual runs are recorded in the audit log under the admin's name, and scheduled runs that archive or delete under `system`.
+
 The admin view's **Overview** tab (`/admin`) shows the active policy and lets you dry-run or run retention on demand, and its **Segments** tab (`/admin/segments`) lists every segment with its state, time range, row count and size:
 
 <picture>
@@ -78,10 +80,12 @@ These protections cannot be turned off. If you find yourself wanting to delete a
 Retention runs on its `evaluation_interval` automatically. You can also kick it off manually, which is the right move when you have just changed the policy and want to see what it would do:
 
 ```bash
-curl -X POST http://localhost:8080/api/admin/retention/run \
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/admin/retention/run \
   -H 'Content-Type: application/json' \
   -d '{"dry_run": true}'
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 `dry_run: true` evaluates the policy and reports the actions it would take without taking them:
 
@@ -116,7 +120,9 @@ All four retention keys are hot-reloadable:
 
 ```bash
 LOGPOND_RETENTION_MAX_AGE=14d dokku config:set logpond LOGPOND_RETENTION_MAX_AGE=14d
-curl -X POST http://localhost:8080/api/admin/reload
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/admin/reload
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 The new policy takes effect on the next evaluation cycle (or sooner if you trigger a manual run).

@@ -1,7 +1,7 @@
 {{define "slots/page-overlays/154-promote.html" -}}
 {{- /* #154: the promote dialog for the facet header menu, and the status
        toast it and "Copy field name" announce in. */ -}}
-{{if eq .View "search"}}
+{{if and (eq .View "search") .Auth.IsAdmin}}
 {{template "fragments/promote_dialog.html"}}
 <p id="pf154-status" class="pf154-toast" role="status"></p>
 {{end}}

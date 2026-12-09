@@ -19,8 +19,15 @@
       <span>Facet set</span>
       <select x-ref="picker" x-on:change="pick($event.target.value)">
         <option value="" :selected="selectedId === ''">All facets (default)</option>
-        <template x-for="s in sets" :key="s.id">
+        <template x-for="s in ungroupedSets()" :key="s.id">
           <option :value="s.id" x-text="s.name" :selected="s.id === selectedId"></option>
+        </template>
+        <template x-for="g in setGroups()" :key="g.key">
+          <optgroup :label="g.label">
+            <template x-for="s in g.items" :key="s.id">
+              <option :value="s.id" x-text="setOptionLabel(s)" :selected="s.id === selectedId"></option>
+            </template>
+          </optgroup>
         </template>
       </select>
     </label>

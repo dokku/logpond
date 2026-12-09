@@ -13,6 +13,9 @@ services:
       SEED: ${SEED:-42}
       SEED_SPAN: ${SEED_SPAN:-24h}
       FEED_RATE: ${FEED_RATE:-6}
+      # Keeps the unauthenticated banner out of every existing spec and
+      # capture; the logpond-auth service below tests sign-in.
+      LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER: "true"
     healthcheck:
       test: ["CMD", "curl", "-fs", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 2s
@@ -32,8 +35,35 @@ services:
       - ./archive:/opt/archive39:ro
     environment:
       SEED: ${SEED:-42}
+      LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER: "true"
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+      start_period: 120s
+
+  # Sign-in on (#157), for tests/ui/e2e/auth.spec.mjs and the sign-in
+  # captures. The playwright container is on the pinned subnet below,
+  # which is trusted for the proxy user header, so the spec can sign in
+  # through the header as well as with a password. The bootstrap
+  # admin's forced change happens once, in global-setup.mjs.
+  logpond-auth:
+    build:
+      context: ../..
+      dockerfile: tests/ui/Dockerfile.logpond
+    environment:
+      SEED: ${SEED:-42}
+      SEED_SPAN: ${SEED_SPAN:-6h}
+      FEED_RATE: ${FEED_RATE:-2}
+      LOGPOND_AUTH_ENABLED: "true"
+      LOGPOND_AUTH_BOOTSTRAP_ADMIN: "admin:bootstrap password 157"
+      LOGPOND_AUTH_PROXY_USER_HEADER: X-Forwarded-User
+      LOGPOND_AUTH_PROXY_GROUPS_HEADER: X-Forwarded-Groups
+      LOGPOND_AUTH_PROXY_ADMIN_GROUP: logpond-admins
+      LOGPOND_AUTH_PROXY_TRUSTED_PROXIES: 10.213.57.0/24
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 2s
       timeout: 2s
       retries: 60
@@ -51,6 +81,7 @@ services:
       BASE_URL: http://logpond:8080
       ARCHIVE_URL: http://logpond-archive:8080
       NO_RETRIEVE_URL: http://logpond-archive:8081
+      AUTH_URL: http://logpond-auth:8080
       PROJECT: ${PROJECT:-e2e}
       CI: ${CI:-}
       OUT_DIR: /out
@@ -65,3 +96,15 @@ services:
         condition: service_healthy
       logpond-archive:
         condition: service_healthy
+      logpond-auth:
+        condition: service_healthy
+
+# A fixed subnet so logpond-auth can trust the playwright container's
+# address for the proxy header. 10.213.57.0/24 is outside Docker's
+# default address pools (172.17-31.0.0/16 and 192.168.0.0/16), so it
+# doesn't collide with networks Docker hands out on the host.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.213.57.0/24

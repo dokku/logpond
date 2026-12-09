@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
 	"github.com/go-chi/chi/v5"
@@ -45,6 +46,7 @@ type savedQueryDTO struct {
 	Name      string          `json:"name"`
 	Query     json.RawMessage `json:"query,omitempty"`
 	CreatedAt string          `json:"created_at"`
+	CreatedBy *creatorDTO     `json:"created_by"`
 	Alert     *alertDTO       `json:"alert,omitempty"`
 }
 
@@ -71,12 +73,18 @@ func (s *Server) handleListSavedQueries(w http.ResponseWriter, r *http.Request) 
 	out := struct {
 		SavedQueries []savedQueryDTO `json:"saved_queries"`
 	}{SavedQueries: make([]savedQueryDTO, 0, len(rows))}
+	ids := make([]string, 0, len(rows))
+	for _, q := range rows {
+		ids = append(ids, q.CreatedBy)
+	}
+	creator := s.creators(r.Context(), ids)
 	for _, q := range rows {
 		out.SavedQueries = append(out.SavedQueries, savedQueryDTO{
 			ID:        q.ID,
 			Name:      q.Name,
 			Query:     json.RawMessage(q.QueryJSON),
 			CreatedAt: q.CreatedAt.UTC().Format(time.RFC3339),
+			CreatedBy: creator(q.CreatedBy),
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -94,6 +102,7 @@ func (s *Server) handleCreateSavedQuery(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	name := strings.TrimSpace(req.Name)
+	audit.Annotate(r.Context(), "saved_query.create", audit.Target{Type: "saved_query", Name: name}, nil)
 	if name == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "name is required", map[string]any{"field": "name"})
 		return
@@ -133,6 +142,7 @@ func (s *Server) handleCreateSavedQuery(w http.ResponseWriter, r *http.Request) 
 		Name:      name,
 		QueryJSON: string(queryJSON),
 		CreatedAt: now.Truncate(time.Second),
+		CreatedBy: actorID(r),
 	}
 	if err := s.catalog.InsertSavedQuery(r.Context(), row); err != nil {
 		if errors.Is(err, catalog.ErrSavedQueryNameTaken) {
@@ -144,19 +154,24 @@ func (s *Server) handleCreateSavedQuery(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
 		return
 	}
+	audit.Annotate(r.Context(), "", audit.Target{Type: "saved_query", ID: row.ID, Name: row.Name}, nil)
+	audit.SetChange(r.Context(), nil, savedQueryChange(row))
 	out := savedQueryDTO{
 		ID:        row.ID,
 		Name:      row.Name,
 		CreatedAt: row.CreatedAt.Format(time.RFC3339),
+		CreatedBy: s.creators(r.Context(), []string{row.CreatedBy})(row.CreatedBy),
 	}
 	if alertRule != nil {
 		alertRule.SavedQueryID = row.ID
+		alertRule.CreatedBy = row.CreatedBy
 		a, err := s.createAlertForNewQuery(r.Context(), *alertRule, now)
 		if err != nil {
 			s.logger.Error("saving alert", "err", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
 			return
 		}
+		a.CreatedBy = out.CreatedBy
 		out.Alert = &a
 	}
 	writeJSON(w, http.StatusCreated, out)
@@ -168,6 +183,8 @@ func (s *Server) handleDeleteSavedQuery(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	id := chi.URLParam(r, "id")
+	before, beforeErr := s.catalog.GetSavedQuery(r.Context(), id)
+	audit.Annotate(r.Context(), "saved_query.delete", audit.Target{Type: "saved_query", ID: id, Name: before.Name}, nil)
 	ok, err := s.catalog.DeleteSavedQuery(r.Context(), id)
 	if err != nil {
 		s.logger.Error("deleting saved query", "err", err)
@@ -178,7 +195,26 @@ func (s *Server) handleDeleteSavedQuery(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("saved query %q not found", id), nil)
 		return
 	}
+	if beforeErr == nil {
+		audit.SetChange(r.Context(), savedQueryChange(before), nil)
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// savedQueryChange is a saved query's audit before/after shape: name,
+// query text and time range.
+func savedQueryChange(q catalog.SavedQuery) map[string]any {
+	var body struct {
+		Q         string          `json:"q"`
+		TimeRange json.RawMessage `json:"time_range"`
+	}
+	_ = json.Unmarshal([]byte(q.QueryJSON), &body)
+	out := map[string]any{"id": q.ID, "name": q.Name, "q": body.Q}
+	var tr any
+	if json.Unmarshal(body.TimeRange, &tr) == nil && tr != nil {
+		out["time_range"] = tr
+	}
+	return out
 }
 
 // normalizeSavedTimeRange validates a saved query's time_range and

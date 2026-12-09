@@ -81,17 +81,6 @@
 .admin-tabs a:hover { color: var(--text-body); text-decoration: none; }
 .admin-tabs a[aria-current] { color: var(--text-body); font-weight: 650; border-color: var(--accent); }
 .admin-tabs a:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-fill), inset 0 0 0 3px var(--accent-soft); }
-/* Triggered alerts on the Alerts tab, in the error badge's colours. */
-.admin-tab-count {
-  margin-left: 6px;
-  padding: 0 6px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--level-error-text);
-  background: var(--level-error-bg);
-}
-.admin-tab-count-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (max-width: 640px) {
   .admin-tabs { padding-inline: var(--size-px-3); }
 }

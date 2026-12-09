@@ -140,6 +140,19 @@ document.addEventListener("alpine:init", () => {
     saving: false,
     error: "",
     status: "",
+    // Yours / Others / Before sign-in as <optgroup>s with sign-in on
+    // (#157); one plain list with it off.
+    setGroups() {
+      const groups = authGroupByCreator(this.sets);
+      return groups.length === 1 && groups[0].key === "all" ? [] : groups;
+    },
+    ungroupedSets() {
+      return authCurrentUserId() ? [] : this.sets;
+    },
+    setOptionLabel(s) {
+      const note = authCreatorNote(s);
+      return note ? s.name + " (" + note + ")" : s.name;
+    },
     init() {
       this.active = facetSetStored();
       document.addEventListener("htmx:oobAfterSwap", (e) => {

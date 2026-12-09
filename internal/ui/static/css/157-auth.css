@@ -1,0 +1,393 @@
+/* #157 Sign-in: the banner, the user menu, the sign-in and password
+   cards, the account page, the Admin Users and Audit log tabs, the
+   masthead's Alerts count and the creator grouping. */
+
+/* Password fields look like the other text inputs. */
+input[type="password"] {
+  font: inherit;
+  font-size: var(--logpond-text-sm);
+  background: var(--bg-field);
+  color: var(--text-body);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-control);
+  padding: 0 var(--size-px-2);
+  height: 32px;
+}
+input[type="password"]:focus-visible { border-color: var(--accent-fill); }
+
+/* Visually hidden text for screen readers. */
+.auth-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* The unauthenticated banner, above the masthead (AuthBanner A). */
+.auth-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--size-px-2);
+  flex-wrap: wrap;
+  padding: var(--size-px-2) var(--size-px-5);
+  font-size: var(--logpond-text-sm);
+  color: var(--level-warn-text);
+  background: var(--level-warn-bg);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.auth-banner a { color: var(--level-warn-text); font-weight: 600; text-decoration: underline; }
+.auth-banner-icon { display: inline-flex; }
+.auth-banner-icon svg { width: 16px; height: 16px; }
+
+/* The masthead's Alerts link count, in the error badge's colours. */
+.alerts-count {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--level-error-text);
+  background: var(--level-error-bg);
+}
+.alerts-count-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* The user menu (UserMenu A): a round initials button. */
+.user-menu { position: relative; display: flex; align-items: center; }
+.user-menu-button {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid var(--masthead-line);
+  background: var(--masthead-on);
+  color: var(--masthead-ink-strong);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.user-menu-button:hover { border-color: var(--masthead-ink); }
+.user-menu-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  padding: var(--size-px-1);
+  background: var(--bg-surface);
+  color: var(--text-body);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-card);
+  box-shadow: var(--shadow-pop);
+}
+.user-menu-who {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--size-px-2);
+  border-bottom: 1px solid var(--border-subtle);
+  margin-bottom: var(--size-px-1);
+  font-size: var(--logpond-text-sm);
+}
+.user-menu-who .muted { font-size: var(--logpond-text-xs); }
+.user-menu-signout { display: contents; }
+.user-menu-list button.more-menu-item { width: 100%; text-align: left; }
+
+/* The masthead with the logo only. */
+.topbar-min { justify-content: space-between; }
+
+/* Sign-in, password and notice cards (Main B, PwChange A). */
+.view-auth { display: flex; justify-content: center; padding: 48px var(--size-px-3); }
+.auth-card {
+  width: 100%;
+  max-width: 400px;
+  padding: var(--size-px-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-px-3);
+}
+.auth-card h1 { margin: 0; font-size: 20px; font-weight: 650; }
+.auth-lede { margin: 0; color: var(--text-muted); }
+.auth-form { display: flex; flex-direction: column; gap: var(--size-px-3); }
+.auth-form label,
+.users-dialog label,
+.token-create label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-px-1);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.auth-form label > input,
+.users-dialog label input,
+.users-dialog label select,
+.token-create label > input {
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.auth-form input { width: 100%; height: 36px; }
+.auth-hint { margin: 0; font-size: var(--logpond-text-xs); }
+.auth-submit { width: 100%; justify-content: center; height: 36px; }
+.auth-actions { display: flex; justify-content: flex-end; gap: var(--size-px-2); }
+.auth-signout { display: flex; justify-content: center; }
+.link-button {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--link);
+  cursor: pointer;
+}
+.link-button:hover { text-decoration: underline; }
+
+/* Messages: a warning (wrong password, a form error) and a success. */
+.auth-message {
+  margin: 0;
+  padding: var(--size-px-2) var(--size-px-3);
+  border-radius: var(--logpond-radius-control);
+  font-size: var(--logpond-text-sm);
+}
+.auth-message[hidden] { display: none; }
+.auth-message-warn { color: var(--level-warn-text); background: var(--level-warn-bg); }
+.auth-message-ok { color: var(--text-ok); background: color-mix(in srgb, var(--status-healthy) 12%, transparent); }
+
+/* The live password checklist. */
+.auth-checklist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: var(--logpond-text-sm); color: var(--text-muted); }
+.auth-checklist li { display: flex; align-items: center; gap: var(--size-px-2); }
+.auth-check {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-strong);
+}
+.auth-checklist li.ok { color: var(--text-ok); }
+.auth-checklist li.ok .auth-check {
+  border-color: var(--status-healthy);
+  background: var(--status-healthy);
+  box-shadow: inset 0 0 0 2px var(--bg-surface);
+}
+
+/* The account page (Tokens A). */
+.view-account { padding: var(--size-px-5); }
+.account { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: var(--size-px-3); }
+.account-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-px-3);
+  padding: var(--size-px-4);
+}
+.account-who h1 { margin: 0; font-size: 18px; font-weight: 650; }
+.account-who p { margin: 2px 0 0; }
+
+.tokens-card { padding: var(--size-px-4); display: flex; flex-direction: column; gap: var(--size-px-3); }
+.tokens-head { display: flex; align-items: center; justify-content: space-between; gap: var(--size-px-2); }
+.tokens-head h2 { margin: 0; font-size: var(--logpond-text-md); font-weight: 600; }
+.tokens-empty { margin: 0; }
+.token-create { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--size-px-2); }
+.token-create label { flex: 1 1 200px; }
+.token-create label.token-ro {
+  flex: none;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  font-size: var(--logpond-text-sm);
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--text-body);
+}
+.token-new {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-px-2);
+  padding: var(--size-px-3);
+  border-radius: var(--logpond-radius-control);
+  color: var(--text-ok);
+  background: color-mix(in srgb, var(--status-healthy) 12%, transparent);
+}
+.token-new p { margin: 0; }
+.token-new-row { display: flex; align-items: center; gap: var(--size-px-2); }
+.token-secret {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 6px var(--size-px-2);
+  border-radius: var(--logpond-radius-control);
+  background: var(--bg-surface);
+  color: var(--text-body);
+  border: 1px solid var(--border-subtle);
+}
+.token-name { font-weight: 550; }
+
+/* Role and status badges. */
+.role-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-panel);
+}
+.role-badge.role-admin { color: var(--level-info-text); background: var(--level-info-bg); }
+.role-badge.role-readonly { color: var(--level-warn-text); background: var(--level-warn-bg); }
+.users-badge-disabled { color: var(--level-error-text); background: var(--level-error-bg); }
+.users-badge-new { color: var(--level-warn-text); background: var(--level-warn-bg); }
+
+/* A red filled button for the final delete. */
+.btn-danger-fill {
+  color: #ffffff;
+  background: var(--status-failing);
+  border-color: var(--status-failing);
+}
+.btn-danger-fill:hover { background: var(--status-failing); filter: brightness(1.06); }
+
+/* The Admin Users tab (Users B). */
+.users-pane { display: flex; flex-direction: column; gap: var(--size-px-3); }
+.users-layout { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: var(--size-px-3); align-items: start; }
+.users-list { padding: var(--size-px-3); display: flex; flex-direction: column; gap: var(--size-px-2); }
+.users-list-head { display: flex; align-items: center; justify-content: space-between; }
+.users-list-head h2 { margin: 0; font-size: var(--logpond-text-md); font-weight: 600; }
+.users-list h3 { margin: var(--size-px-2) 0 0; }
+.users-group { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.users-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--size-px-2);
+  padding: 6px var(--size-px-2);
+  border-radius: var(--logpond-radius-control);
+  color: var(--text-body);
+  font-size: var(--logpond-text-sm);
+}
+.users-row:hover { background: var(--bg-row-hover); text-decoration: none; }
+.users-row.selected { background: var(--accent-soft); }
+.users-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.users-badges { display: inline-flex; gap: 4px; flex: none; }
+.users-detail { padding: var(--size-px-4); display: flex; flex-direction: column; gap: var(--size-px-3); grid-column: 2; }
+.users-detail-empty { justify-content: center; min-height: 160px; }
+.users-tokens { grid-column: 2; }
+.users-detail-head h2 { margin: 0; font-size: 18px; font-weight: 650; }
+.users-detail-head p { margin: 2px 0 0; font-size: var(--logpond-text-sm); }
+.users-role fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.users-role legend { margin-bottom: 4px; padding: 0; }
+.users-role label { display: flex; align-items: center; gap: var(--size-px-2); font-size: var(--logpond-text-sm); }
+.users-role fieldset[disabled] label { opacity: 0.6; }
+.users-role p { margin: 6px 0 0; }
+.users-meta { margin: 0; font-size: var(--logpond-text-sm); }
+.users-actions { margin-top: 0; }
+.users-dialog { width: 440px; }
+.users-kind { display: flex; gap: var(--size-px-3); }
+.users-kind label {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--logpond-text-sm);
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--text-body);
+}
+.users-password { display: flex; flex-direction: column; gap: var(--size-px-1); }
+.users-password p, .users-dialog p { margin: 0; }
+.users-password-row { display: flex; gap: var(--size-px-2); }
+.users-password-row input { flex: 1; min-width: 0; }
+.users-delete-choices { display: grid; grid-template-columns: 1fr 1fr; gap: var(--size-px-2); }
+.users-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--size-px-1);
+  padding: var(--size-px-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-card);
+}
+.users-choice-danger { border-color: var(--status-failing); background: var(--level-error-bg); }
+.users-choice-danger strong { color: var(--level-error-text); }
+
+/* The Admin Audit log tab (AuditLog B). */
+.audit-pane { display: flex; flex-direction: column; gap: var(--size-px-3); }
+.audit-search { display: flex; flex-wrap: wrap; align-items: center; gap: var(--size-px-2); }
+.audit-q { flex: 1 1 280px; display: flex; }
+.audit-q input { flex: 1; min-width: 0; }
+.audit-search .btn svg { width: 14px; height: 14px; }
+.audit-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: var(--size-px-3); align-items: start; }
+.audit-layout.audit-with-entry { grid-template-columns: 200px minmax(0, 1fr) minmax(260px, 340px); }
+.audit-layout:has(.audit-entry) { grid-template-columns: 200px minmax(0, 1fr) minmax(260px, 340px); }
+.audit-sidebar { padding: var(--size-px-3); display: flex; flex-direction: column; gap: var(--size-px-3); }
+.audit-facet { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.audit-facet legend { padding: 0; margin-bottom: 4px; }
+.audit-facet-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+  border-radius: var(--logpond-radius-control);
+  color: var(--text-body);
+  font-size: var(--logpond-text-sm);
+}
+.audit-facet-value:hover { background: var(--bg-row-hover); text-decoration: none; }
+.audit-box {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 3px;
+}
+.audit-facet-value.checked .audit-box { background: var(--accent-fill); border-color: var(--accent-fill); box-shadow: inset 0 0 0 2px var(--bg-surface); }
+.audit-facet-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.audit-facet-count { font-size: var(--logpond-text-xs); }
+.audit-results { padding: var(--size-px-3); min-width: 0; }
+.audit-summary { margin: 0 0 var(--size-px-2); font-size: var(--logpond-text-sm); font-weight: 550; }
+.audit-table-wrap { overflow-x: auto; }
+.audit-table td { white-space: nowrap; }
+.audit-row.selected > td { background: var(--accent-soft); }
+.audit-action { color: var(--link); }
+.audit-failed { color: var(--level-error-text); background: var(--level-error-bg); }
+.audit-older td { text-align: center; }
+.audit-entry-slot:empty { display: none; }
+.audit-entry { padding: var(--size-px-3); display: flex; flex-direction: column; gap: var(--size-px-2); min-width: 0; }
+.audit-entry-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--size-px-2); }
+.audit-entry-head h2 { margin: 0; font-size: var(--logpond-text-md); font-weight: 600; overflow-wrap: anywhere; }
+.audit-entry .meta { font-size: var(--logpond-text-sm); }
+.audit-entry .meta dd { overflow-wrap: anywhere; }
+.audit-entry p { margin: 0; }
+.audit-diff, .audit-details {
+  margin: 0;
+  padding: var(--size-px-2);
+  border-radius: var(--logpond-radius-control);
+  background: var(--bg-panel);
+  font-size: var(--logpond-text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.audit-diff-line { display: block; }
+.audit-diff-del { color: var(--level-error-text); background: var(--level-error-bg); }
+.audit-diff-add { color: var(--text-ok); background: color-mix(in srgb, var(--status-healthy) 12%, transparent); }
+
+/* The /alerts page and its All / Mine switch. */
+.view-alerts { padding: var(--size-px-5); }
+.alerts-page { max-width: 1200px; margin: 0 auto; }
+.alerts-page #alerts-pane h1 { margin: 0; font-size: var(--logpond-text-md); font-weight: 600; }
+.al-mine { display: inline-flex; gap: var(--size-px-2); font-size: var(--logpond-text-sm); }
+.al-mine label { display: inline-flex; align-items: center; gap: 4px; }
+.al-group-row th { text-align: left; padding-top: var(--size-px-3); }
+.al-by { display: block; font-size: var(--logpond-text-xs); }
+
+/* Creator grouping in the Saved picker. */
+.sq-group { display: block; padding: var(--size-px-2) var(--size-px-2) 2px; }
+.sq-item.sq-group-start { flex-wrap: wrap; }
+.sq-item.sq-group-start .sq-group { flex-basis: 100%; }
+.sq-by { display: block; font-size: var(--logpond-text-xs); }
+.sq-bell { display: inline-flex; margin-left: 4px; vertical-align: -2px; color: var(--text-muted); }
+.sq-bell svg { width: 12px; height: 12px; }
+
+@media (max-width: 760px) {
+  .users-layout, .audit-layout, .audit-layout.audit-with-entry, .audit-layout:has(.audit-entry) { grid-template-columns: minmax(0, 1fr); }
+  .users-detail, .users-tokens { grid-column: auto; }
+  .users-delete-choices { grid-template-columns: 1fr; }
+  .auth-banner { padding-inline: var(--size-px-3); }
+}
