@@ -23,7 +23,7 @@ func TestFeatureRoutes_Registered(t *testing.T) {
 		})
 	})
 
-	srv, _ := newTestServer(t, 10)
+	srv, _ := newTestServer(t, 1<<20)
 	for path, want := range map[string]int{
 		"/api/test-feature":       http.StatusOK,
 		"/api/test-feature/panic": http.StatusInternalServerError,

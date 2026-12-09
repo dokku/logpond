@@ -71,7 +71,7 @@ func newPromotedSuggestServer(t *testing.T) *Server {
 	if err := reg.Load(ctx, config.Defaults()); err != nil {
 		t.Fatalf("load registry: %v", err)
 	}
-	buf := ingest.NewBuffer(10)
+	buf := ingest.NewBuffer(1 << 20)
 	return New(Options{
 		Buffer:       buf,
 		Metrics:      metrics.New(metrics.Options{FillRatio: buf.FillRatio}),

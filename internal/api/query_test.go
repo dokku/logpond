@@ -10,7 +10,7 @@ import (
 )
 
 func TestQuery_RejectsMissingTimeRange(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	body := strings.NewReader(`{}`)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/query", body)
@@ -30,7 +30,7 @@ func TestQuery_FormA_WithoutExecutor_Returns503(t *testing.T) {
 	// The Form A path now parses `q` successfully; the test server has
 	// no executor configured, so we expect a 503 from the executor
 	// gate rather than the 501 we used to return before Phase 5.
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	body := bytes.NewBufferString(`{"time_range":{"from":"2026-05-12T13:00:00Z","to":"2026-05-12T14:00:00Z"},"q":"service:api"}`)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/query", body)
@@ -42,7 +42,7 @@ func TestQuery_FormA_WithoutExecutor_Returns503(t *testing.T) {
 }
 
 func TestQuery_FormA_InvalidSyntax_Returns400WithColumn(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	body := bytes.NewBufferString(`{"time_range":{"from":"2026-05-12T13:00:00Z","to":"2026-05-12T14:00:00Z"},"q":"service:"}`)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/query", body)
@@ -62,7 +62,7 @@ func TestQuery_FormA_InvalidSyntax_Returns400WithColumn(t *testing.T) {
 }
 
 func TestQuery_RejectsCombinedFilterAndQ(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	body := bytes.NewBufferString(`{
         "time_range":{"from":"2026-05-12T13:00:00Z","to":"2026-05-12T14:00:00Z"},
         "q":"service:api",
@@ -78,7 +78,7 @@ func TestQuery_RejectsCombinedFilterAndQ(t *testing.T) {
 }
 
 func TestQuery_RejectsBadFilter(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	body := bytes.NewBufferString(`{
         "time_range":{"from":"2026-05-12T13:00:00Z","to":"2026-05-12T14:00:00Z"},
         "filter":{"field":"level","op":"fuzzy","value":"x"}

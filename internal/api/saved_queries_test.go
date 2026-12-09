@@ -23,7 +23,7 @@ func newSavedQueryServer(t *testing.T) *Server {
 		t.Fatalf("open catalog: %v", err)
 	}
 	t.Cleanup(func() { _ = cat.Close() })
-	buf := ingest.NewBuffer(10)
+	buf := ingest.NewBuffer(1 << 20)
 	return New(Options{
 		Buffer:     buf,
 		Metrics:    metrics.New(metrics.Options{FillRatio: buf.FillRatio}),
@@ -237,7 +237,7 @@ func TestSavedQueries_Delete(t *testing.T) {
 }
 
 func TestSavedQueries_NoCatalog(t *testing.T) {
-	buf := ingest.NewBuffer(10)
+	buf := ingest.NewBuffer(1 << 20)
 	srv := New(Options{Buffer: buf, Metrics: metrics.New(metrics.Options{FillRatio: buf.FillRatio}), Extractors: map[string]*ingest.Extractor{}})
 	rr := doSavedQuery(t, srv, http.MethodGet, "/api/saved-queries", "")
 	if rr.Code != http.StatusServiceUnavailable {

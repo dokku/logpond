@@ -25,7 +25,7 @@ func newAlertServer(t *testing.T, withEvaluator bool) *Server {
 		t.Fatalf("open catalog: %v", err)
 	}
 	t.Cleanup(func() { _ = cat.Close() })
-	buf := ingest.NewBuffer(10)
+	buf := ingest.NewBuffer(1 << 20)
 	m := metrics.New(metrics.Options{FillRatio: buf.FillRatio})
 	var eval *alerts.Evaluator
 	if withEvaluator {

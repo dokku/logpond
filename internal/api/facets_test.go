@@ -27,7 +27,7 @@ func newFacetServer(t *testing.T) *Server {
 	if err := reg.Load(context.Background(), config.Defaults()); err != nil {
 		t.Fatalf("load registry: %v", err)
 	}
-	buf := ingest.NewBuffer(10)
+	buf := ingest.NewBuffer(1 << 20)
 	m := metrics.New(metrics.Options{FillRatio: buf.FillRatio})
 	return New(Options{
 		Buffer:     buf,

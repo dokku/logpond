@@ -14,9 +14,9 @@ import (
 	"github.com/dokku/logpond/internal/metrics"
 )
 
-func newTestServer(t *testing.T, capacity int) (*Server, *ingest.Buffer) {
+func newTestServer(t *testing.T, limitBytes int64) (*Server, *ingest.Buffer) {
 	t.Helper()
-	buf := ingest.NewBuffer(capacity)
+	buf := ingest.NewBuffer(limitBytes)
 	m := metrics.New(metrics.Options{FillRatio: buf.FillRatio})
 	src := ingest.SourceSpec{
 		Name: "default",
@@ -39,7 +39,7 @@ func newTestServer(t *testing.T, capacity int) (*Server, *ingest.Buffer) {
 }
 
 func TestHealthz_ReturnsOK(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	srv.Handler().ServeHTTP(rr, req)
@@ -66,7 +66,7 @@ func TestHealthz_ReturnsOK(t *testing.T) {
 }
 
 func TestIngest_HappyPath_202Accepted(t *testing.T) {
-	srv, buf := newTestServer(t, 100)
+	srv, buf := newTestServer(t, 1<<20)
 	body := strings.Join([]string{
 		`{"timestamp":"2026-05-12T14:32:01Z","level":"info","service":"api","message":"a"}`,
 		`{"timestamp":"2026-05-12T14:32:02Z","level":"error","service":"api","message":"b"}`,
@@ -88,7 +88,7 @@ func TestIngest_HappyPath_202Accepted(t *testing.T) {
 }
 
 func TestIngest_PartialBadBatch_AcceptedAndSkipped(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	body := strings.Join([]string{
 		`{"timestamp":"2026-05-12T14:32:01Z","level":"info","message":"good"}`,
 		`not json at all`,
@@ -107,7 +107,7 @@ func TestIngest_PartialBadBatch_AcceptedAndSkipped(t *testing.T) {
 }
 
 func TestIngest_UnknownSource_404(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	rr := postIngest(srv, "missing", "application/x-ndjson", "", `{"level":"info"}`)
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("status: %d", rr.Code)
@@ -116,7 +116,7 @@ func TestIngest_UnknownSource_404(t *testing.T) {
 }
 
 func TestIngest_UnsupportedContentType_415(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	rr := postIngest(srv, "default", "text/plain", "", "hi")
 	if rr.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("status: %d", rr.Code)
@@ -124,7 +124,7 @@ func TestIngest_UnsupportedContentType_415(t *testing.T) {
 }
 
 func TestIngest_UnsupportedEncoding_415(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	rr := postIngest(srv, "default", "application/x-ndjson", "br", "hi")
 	if rr.Code != http.StatusUnsupportedMediaType {
 		t.Fatalf("status: %d", rr.Code)
@@ -132,7 +132,7 @@ func TestIngest_UnsupportedEncoding_415(t *testing.T) {
 }
 
 func TestIngest_GzipBody_Accepted(t *testing.T) {
-	srv, buf := newTestServer(t, 100)
+	srv, buf := newTestServer(t, 1<<20)
 	plain := `{"timestamp":"2026-05-12T14:32:01Z","level":"info","message":"hello"}`
 	var gz bytes.Buffer
 	gw := gzip.NewWriter(&gz)
@@ -152,7 +152,7 @@ func TestIngest_GzipBody_Accepted(t *testing.T) {
 }
 
 func TestIngest_PayloadTooLarge_413(t *testing.T) {
-	srv, _ := newTestServer(t, 1024)
+	srv, _ := newTestServer(t, 1<<20)
 	// Build a body bigger than 32MB after decompression.
 	big := bytes.Repeat([]byte("a"), maxDecompressedBody+10)
 	rr := postIngestRaw(srv, "default", "application/x-ndjson", "", big)
@@ -179,8 +179,59 @@ func TestIngest_BufferFull_429WithRetryAfter(t *testing.T) {
 	mustErrorCode(t, rr, "buffer_full")
 }
 
+// largeEventLine builds an NDJSON line whose message is n bytes.
+func largeEventLine(n int) string {
+	return `{"timestamp":"2026-05-12T14:32:01Z","level":"info","message":"` + strings.Repeat("m", n) + `"}`
+}
+
+func TestIngest_LargeEvents_429ByBytes(t *testing.T) {
+	// A 1MB limit holds a handful of 128KB events (each is counted
+	// about twice: the raw line plus the decoded message), not 1,024.
+	srv, buf := newTestServer(t, 1<<20)
+	line := largeEventLine(128 << 10)
+	accepted := 0
+	for i := 0; i < 64; i++ {
+		rr := postIngest(srv, "default", "application/x-ndjson", "", line)
+		if rr.Code == http.StatusTooManyRequests {
+			if got := rr.Header().Get("Retry-After"); got != "1" {
+				t.Errorf("Retry-After: got %q", got)
+			}
+			mustErrorCode(t, rr, "buffer_full")
+			break
+		}
+		if rr.Code != http.StatusAccepted {
+			t.Fatalf("status: %d body=%s", rr.Code, rr.Body)
+		}
+		accepted++
+	}
+	if accepted == 0 || accepted >= 8 {
+		t.Errorf("accepted %d 128KB events into a 1MB buffer, want 1-7", accepted)
+	}
+	if buf.Bytes() > 1<<20 {
+		t.Errorf("buffer holds %d bytes, over the 1MB limit", buf.Bytes())
+	}
+}
+
+func TestIngest_OversizeBatch_AcceptedIntoEmptyBuffer(t *testing.T) {
+	srv, buf := newTestServer(t, 64<<10)
+	body := largeEventLine(48<<10) + "\n" + largeEventLine(48<<10)
+	rr := postIngest(srv, "default", "application/x-ndjson", "", body)
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("oversize batch into empty buffer: status %d body=%s", rr.Code, rr.Body)
+	}
+	rr = postIngest(srv, "default", "application/x-ndjson", "", body)
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("oversize batch while buffer holds events: status %d", rr.Code)
+	}
+	buf.Drain(10)
+	rr = postIngest(srv, "default", "application/x-ndjson", "", body)
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("oversize batch after drain: status %d", rr.Code)
+	}
+}
+
 func TestIngest_EmptyLinesNotCountedAsSkipped(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	body := "\n\n" + `{"timestamp":"2026-05-12T14:32:01Z","level":"info","message":"x"}` + "\n\n"
 	rr := postIngest(srv, "default", "application/x-ndjson", "", body)
 	if rr.Code != http.StatusAccepted {
@@ -194,7 +245,7 @@ func TestIngest_EmptyLinesNotCountedAsSkipped(t *testing.T) {
 }
 
 func TestIngest_CRLFLineTerminator(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	body := `{"timestamp":"2026-05-12T14:32:01Z","level":"info","message":"a"}` + "\r\n" +
 		`{"timestamp":"2026-05-12T14:32:02Z","level":"info","message":"b"}`
 	rr := postIngest(srv, "default", "application/x-ndjson", "", body)

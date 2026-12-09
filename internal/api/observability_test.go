@@ -11,7 +11,7 @@ import (
 )
 
 func TestHealthz_HealthCheckFailure_Returns503(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	srv.healthCheck = func(ctx context.Context) error {
 		return errors.New("ring buffer stuck")
 	}
@@ -37,7 +37,7 @@ func TestHealthz_HealthCheckFailure_Returns503(t *testing.T) {
 }
 
 func TestMetrics_ServesPrometheusFormat(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	// Seed every vector with at least one labeled observation so the
 	// Prometheus text exposition format emits the metric family.
 	srv.metrics.IngestEventsTotal.WithLabelValues("default").Add(0)
@@ -80,7 +80,7 @@ func TestMetrics_ServesPrometheusFormat(t *testing.T) {
 }
 
 func TestIngest_RecordsRequestDurationByCode(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	post := func(source, body string) {
 		rr := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/ingest/"+source, strings.NewReader(body))
@@ -105,7 +105,7 @@ func TestIngest_RecordsRequestDurationByCode(t *testing.T) {
 }
 
 func TestReload_NotConfigured_Returns503(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/admin/reload", strings.NewReader("{}"))
 	srv.Handler().ServeHTTP(rr, req)
@@ -115,7 +115,7 @@ func TestReload_NotConfigured_Returns503(t *testing.T) {
 }
 
 func TestReload_DelegatesToHandler(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	called := false
 	srv.reloadHandler = func(w http.ResponseWriter, r *http.Request) {
 		called = true

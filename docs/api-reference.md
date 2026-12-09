@@ -43,7 +43,7 @@ Ingest a batch of NDJSON events from a producer (typically Vector).
 { "accepted": 2, "skipped": 0 }
 ```
 
-**Errors:** `401 unauthorized` (when the source has tokens configured and the request lacks a matching `Authorization: Bearer <token>`; response includes `WWW-Authenticate: Bearer`), `404 unknown_source`, `413 payload_too_large`, `415` (bad content type), `429 buffer_full` with `Retry-After: 1`.
+**Errors:** `401 unauthorized` (when the source has tokens configured and the request lacks a matching `Authorization: Bearer <token>`; response includes `WWW-Authenticate: Bearer`), `404 unknown_source`, `413 payload_too_large`, `415` (bad content type), `429 buffer_full` with `Retry-After: 1` when the request's events would take the ingest buffer over `memory_limits.ring_buffer` (see [Configuration](configuration.md)); nothing from the request is kept, so retry the whole request.
 
 ## `POST /api/parse-query`
 

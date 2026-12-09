@@ -29,6 +29,10 @@ the ring buffer at 5-10MB steady, 50MB peak, so even if real events
 average closer to 2KB the buffer still holds tens of thousands of
 events before applying backpressure.
 
+Superseded by #135: the buffer is now bounded by the estimated bytes
+of the events it holds. See
+[notes/135-ring-buffer-bytes.md](notes/135-ring-buffer-bytes.md).
+
 ### NDJSON content types
 
 The PRD §13.2 documents `application/x-ndjson` and `application/json`
