@@ -213,6 +213,12 @@ func TestThemeContrast(t *testing.T) {
 		contrastPair{fg: "--accent-fill", bg: "--bg-page", min: mark},
 		contrastPair{fg: "--accent-fill", bg: "--bg-row-hover", min: mark},
 		contrastPair{fg: "--accent-fill", bg: "--accent-soft", min: mark},
+		// The rehydrate banner (#123): body and muted text and the info
+		// icon on the panel, and the can't-retrieve text and warning icon
+		// on the warn tint, inside the results card.
+		contrastPair{fg: "--text-body", bg: "--bg-panel", min: text},
+		contrastPair{fg: "--text-muted", bg: "--bg-panel", min: text},
+		contrastPair{fg: "--level-warn-text", bg: "--level-warn-bg", base: "--bg-surface", min: text},
 	)
 	// Level badges, on a row and on a hovered row.
 	for _, lv := range []string{"debug", "info", "warn", "error"} {

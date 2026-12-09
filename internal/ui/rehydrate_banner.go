@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
@@ -15,6 +16,15 @@ import (
 // range overlaps archived segments that have no local file, the
 // results-above-list slot says which part of the range is not in local
 // storage and offers to rehydrate it through POST /api/rehydrate.
+
+// The banner's icons (#123): an info circle for the offer, running, done
+// and failed states, a warning triangle when the backend can't retrieve.
+func init() {
+	registerIcons(map[string]template.HTML{
+		"info":           lucide(`<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>`),
+		"triangle-alert": lucide(`<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>`),
+	})
+}
 
 // Banner states the server renders. The client adds "done" and
 // "failed" once it has started a job.
