@@ -47,7 +47,7 @@ test.describe("390px", () => {
     await expect(button).toHaveAttribute("aria-expanded", "false");
     await expect(button).toHaveAttribute("aria-controls", "facets");
     await expect(page.locator("#facets")).toBeHidden();
-    await expect(page.getByRole("button", { name: "Customize", exact: true })).toBeHidden();
+    await expect(page.getByRole("button", { name: "Facet set: All facets, customize" })).toBeHidden();
 
     // Keyboard: focus and Enter open it, Space closes it again.
     await button.focus();
@@ -59,7 +59,7 @@ test.describe("390px", () => {
     await expect(page.locator("#facets")).toBeHidden();
 
     await button.click();
-    const customize = page.getByRole("button", { name: "Customize", exact: true });
+    const customize = page.getByRole("button", { name: "Facet set: All facets, customize" });
     await customize.click();
     const panel = page.getByRole("region", { name: "Customize facets" });
     await expect(panel).toBeVisible();

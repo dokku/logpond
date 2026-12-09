@@ -94,7 +94,7 @@ Sets only change how the sidebar is laid out. They don't change which facets exi
 
 ### Making a set
 
-Click **Customize** at the top of the sidebar. The panel lists every facet, built-in and custom:
+At the top of the sidebar, under **Facets**, a button shows the active set's name (**All facets** when no set is active). Click it to open the **Customize facets** panel, which lists every facet, built-in and custom:
 
 - Tick or untick a facet to show or hide it.
 - Reorder by dragging a row by its handle, or with the up and down arrow buttons (they work from the keyboard: Tab to a button and press Enter or Space).
@@ -104,7 +104,7 @@ Type a name under **Set name** and click **Save set**. The panel closes and the 
 
 ### Switching, renaming and deleting
 
-The **Facet set** picker at the top of the panel switches sets. Picking one applies it to the sidebar right away; pick **All facets (default)** to go back to every facet in its usual order. The sidebar header shows the active set's name.
+The **Facet set** picker at the top of the panel switches sets. Picking one applies it to the sidebar right away; pick **All facets (default)** to go back to every facet in its usual order. The button at the top of the sidebar shows the active set's full name, wrapping onto more lines when it is long.
 
 With a set picked, the panel edits it: change the facets or the name and click **Save set** to update it, or click **Save as new** to keep the original and save a copy under the new name. **Delete set** removes it.
 

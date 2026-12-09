@@ -169,6 +169,7 @@ describe("facetSets component", () => {
     const { c, document, window } = setup(api([renamed]), INCIDENTS);
     c.init();
     expect(c.activeLabel).toBe("Incidents");
+    expect(c.pickerLabel).toBe("Facet set: Incidents, customize");
     c.apply(true);
     expect(shown(document)).toEqual(["level", "service"]);
     await vi.waitFor(() => expect(c.activeLabel).toBe("On call"));
@@ -249,11 +250,13 @@ describe("facetSets component", () => {
     // The deleted facet is dropped from the saved list.
     expect(JSON.parse(patch[1].body).facets.map((f) => f.name)).toEqual(["level", "service"]);
     expect(c.activeLabel).toBe("On call");
+    expect(c.pickerLabel).toBe("Facet set: On call, customize");
 
     await c.openPanel();
     expect(c.editId).toBe("fs-1");
     await c.remove();
     expect(c.active).toBeNull();
+    expect(c.pickerLabel).toBe("Facet set: All facets, customize");
     expect(c.sets).toEqual([]);
     expect(c.editId).toBe("");
     expect(shown(document)).toEqual(NAMES);

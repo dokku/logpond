@@ -6,7 +6,7 @@ import (
 )
 
 // TestSearchPage_RendersFacetSetsPanel checks the #79 fragment: the
-// Customize facets header sits in the sidebar above #facets, outside
+// Facets header with the set picker sits in the sidebar above #facets, outside
 // the search form, and the panel's controls send nothing with a search.
 func TestSearchPage_RendersFacetSetsPanel(t *testing.T) {
 	t.Parallel()
@@ -31,7 +31,9 @@ func TestSearchPage_RendersFacetSetsPanel(t *testing.T) {
 	}
 	fragment := html[panel:facets]
 	for _, want := range []string{
-		` Customize</button>`,
+		`<span class="caption fs79-caption">Facets</span>`,
+		`aria-label="Facet set: All facets, customize"`,
+		`aria-controls="fs79-panel"`,
 		`aria-labelledby="fs79-panel-title"`,
 		`<span>Facet set</span>`,
 		`<span>Set name</span>`,
