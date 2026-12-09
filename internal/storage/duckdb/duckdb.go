@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -45,9 +46,33 @@ type Connection struct {
 	appender *duckdbdriver.Appender
 }
 
+// ActiveRowGroupSize is the row group size of an active segment's
+// database file, in rows (#116). DuckDB's default is 122,880 rows, over
+// 60MB of log events, and every checkpoint that adds rows to the last,
+// partly filled row group reads that whole row group back into memory
+// to compress it again. At 1,000 events a second the row group fills
+// about every two minutes, and the checkpoints near the end of each fill
+// pushed resident memory 100-150MB above steady state for a moment.
+// With 16,384 rows (about 8MB) those spikes stay under 60MB. The cost is
+// a slightly larger active file (about 8% at 1,000 events a second);
+// sealed Parquet files are not affected.
+const ActiveRowGroupSize = 16384
+
+// attachedName is the catalog name a file-backed Connection attaches its
+// database file under.
+const attachedName = "segment"
+
 // Open opens or creates a DuckDB database at path, applies the memory
 // limit (PRD §7.11.1 default 128MB), and ensures the events table
-// exists. Pass an empty memoryLimit to skip the pragma.
+// exists. Pass an empty memoryLimit to skip the pragma. An empty path
+// opens an in-memory database.
+//
+// A database file is attached with ActiveRowGroupSize rows per row group
+// and made every connection's default catalog, so statements need no
+// catalog prefix. The row group size is an ATTACH option, not a
+// setting, which is why the file is attached to an in-memory database
+// instead of opened directly. Spill files go to path + ".tmp", where
+// DuckDB puts them for a database file it opens directly.
 //
 // Every connection pins the session time zone to UTC. DuckDB defaults it
 // to the host's local zone, and that zone is what converts between
@@ -57,9 +82,28 @@ type Connection struct {
 // read wall-clock values as UTC (PRD §7.2), or times shift by the
 // host's offset.
 func Open(ctx context.Context, path string, memoryLimit string) (*Connection, error) {
-	connector, err := duckdbdriver.NewConnector(path, func(execer driver.ExecerContext) error {
+	// The connector runs this for every new connection; the database,
+	// and so the attached file, is shared by all of them.
+	var attachOnce sync.Once
+	var attachErr error
+	connector, err := duckdbdriver.NewConnector("", func(execer driver.ExecerContext) error {
 		if _, err := execer.ExecContext(ctx, "SET TimeZone='UTC'", nil); err != nil {
 			return err
+		}
+		if path != "" {
+			attachOnce.Do(func() {
+				if _, attachErr = execer.ExecContext(ctx, "SET temp_directory="+quoteString(path+".tmp"), nil); attachErr != nil {
+					return
+				}
+				_, attachErr = execer.ExecContext(ctx, fmt.Sprintf("ATTACH %s AS %s (ROW_GROUP_SIZE %d)",
+					quoteString(path), quoteIdent(attachedName), ActiveRowGroupSize), nil)
+			})
+			if attachErr != nil {
+				return attachErr
+			}
+			if _, err := execer.ExecContext(ctx, "USE "+quoteIdent(attachedName), nil); err != nil {
+				return err
+			}
 		}
 		if memoryLimit == "" {
 			return nil
@@ -233,6 +277,91 @@ const exportColumns = `CAST("timestamp" AS TIMESTAMPTZ) AS "timestamp", service,
 // rows) is over 100MB of log events, more than the 128MB memory limit
 // leaves next to everything else.
 const SealRowGroupBytes = "8MB"
+
+// SealMemoryLimit is the memory limit a segment's database is lowered to
+// before it seals (#116), when its own limit is higher. A seal runs next
+// to the new active segment's database, each with its own limit, and at
+// the default 128MB the sealing database used all of it: resident memory
+// peaked near 300MB. The export sorts one sealSliceBytes slice at a time
+// and spills the rest, so it needs far less: at 64MB a full hour of
+// 300-byte events sealed in about the same time as at 128MB (19-21s
+// against 19s) with resident memory under 200MB, and at 32MB it ran out
+// of memory. Events of 8KB each also run out at 64MB; the segment
+// manager then retries under the configured limit.
+const SealMemoryLimit = "64MB"
+
+// IsOutOfMemory reports whether err is DuckDB's out-of-memory error.
+func IsOutOfMemory(err error) bool {
+	var de *duckdbdriver.Error
+	return errors.As(err, &de) && de.Type == duckdbdriver.ErrorTypeOutOfMemory
+}
+
+// SetMemoryLimit sets the database's memory_limit, for example to
+// SealMemoryLimit before sealing. It applies to the whole database.
+func (c *Connection) SetMemoryLimit(ctx context.Context, limit string) error {
+	if _, err := c.conn.ExecContext(ctx, "SET memory_limit="+quoteString(limit)); err != nil {
+		return fmt.Errorf("setting memory_limit %s: %w", limit, err)
+	}
+	return nil
+}
+
+// ReleaseMemory checkpoints the database, drops the blocks its buffer
+// manager caches and caps its memory_limit at limit, for a segment that
+// no longer takes regular writes (#116). The buffer manager keeps blocks
+// it has read or written until it needs the room, so a segment that has
+// filled its window holds up to its whole limit; lowering the limit to
+// next to nothing evicts them (they are on disk after the checkpoint),
+// and the new limit applies from then on. Later reads load blocks again.
+func (c *Connection) ReleaseMemory(ctx context.Context, limit string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn == nil {
+		return errors.New("connection is closed")
+	}
+	if err := c.flushAppender(); err != nil {
+		return err
+	}
+	if _, err := c.conn.ExecContext(ctx, "CHECKPOINT"); err != nil {
+		return fmt.Errorf("checkpointing: %w", err)
+	}
+	if _, err := c.conn.ExecContext(ctx, "SET memory_limit='1MB'"); err != nil {
+		return fmt.Errorf("evicting cached blocks: %w", err)
+	}
+	if _, err := c.conn.ExecContext(ctx, "SET memory_limit="+quoteString(limit)); err != nil {
+		return fmt.Errorf("setting memory_limit %s: %w", limit, err)
+	}
+	return nil
+}
+
+// SetCheckpointThreshold sets the WAL size at which DuckDB checkpoints
+// on its own (checkpoint_threshold, 16MB by default); "" restores the
+// default. The segment manager raises it on the active segments while
+// another segment seals, so their checkpoints wait until the seal's
+// memory is free (#116).
+func (c *Connection) SetCheckpointThreshold(ctx context.Context, threshold string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn == nil {
+		return errors.New("connection is closed")
+	}
+	stmt := "RESET checkpoint_threshold"
+	if threshold != "" {
+		stmt = "SET checkpoint_threshold=" + quoteString(threshold)
+	}
+	if _, err := c.conn.ExecContext(ctx, stmt); err != nil {
+		return fmt.Errorf("setting checkpoint_threshold: %w", err)
+	}
+	return nil
+}
+
+// ResetMemoryLimit restores DuckDB's default memory_limit, for a
+// database opened without one.
+func (c *Connection) ResetMemoryLimit(ctx context.Context) error {
+	if _, err := c.conn.ExecContext(ctx, "RESET memory_limit"); err != nil {
+		return fmt.Errorf("resetting memory_limit: %w", err)
+	}
+	return nil
+}
 
 // sealSliceBytes is about how much event text sealing sorts at once.
 // Small enough that a slice sorts in memory with room to spare inside

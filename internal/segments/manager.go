@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/storage/duckdb"
@@ -77,6 +78,7 @@ type activeSegment struct {
 	timeStart time.Time
 	timeEnd   time.Time
 	conn      *duckdb.Connection
+	shrunk    bool // shrinkClosed has run on it; guarded by Manager.mu
 }
 
 // New constructs a Manager. The data layout (active/sealed/orphans/tmp
@@ -178,7 +180,42 @@ func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 			return fmt.Errorf("writing %d events to segment %s: %w", len(batch), id, err)
 		}
 	}
+	m.shrinkClosed(ctx)
 	return nil
+}
+
+// shrinkClosed releases the memory of segments whose window has closed
+// but which are not sealed yet (#116). Such a segment stays open for the
+// seal grace period and until the next seal pass, a minute or two, next
+// to the new window's segment, and its database still caches up to its
+// whole memory limit of blocks (about 90MB at the end of an hour at
+// 1,000 events a second). Each one is shrunk once: checkpointed, emptied
+// of cached blocks, and capped at the seal limit, so it only takes what
+// late events and the seal need. A failure is logged and leaves the
+// segment as it was.
+func (m *Manager) shrinkClosed(ctx context.Context) {
+	limit := sealMemoryLimit(m.memoryLimit)
+	if limit == "" {
+		return
+	}
+	now := m.now().UTC()
+	var segs []*activeSegment
+	m.mu.Lock()
+	for _, s := range m.active {
+		if !s.shrunk && !s.timeEnd.After(now) {
+			s.shrunk = true
+			segs = append(segs, s)
+		}
+	}
+	m.mu.Unlock()
+	for _, s := range segs {
+		start := time.Now()
+		if err := s.conn.ReleaseMemory(ctx, limit); err != nil {
+			m.logger.Warn("releasing a closed segment's memory", "id", s.id, "err", err)
+			continue
+		}
+		m.logger.Info("released a closed segment's memory", "id", s.id, "memory_limit", limit, "duration", time.Since(start))
+	}
 }
 
 func (m *Manager) resolveTarget(evID, currentID string) (string, bool) {
@@ -395,7 +432,31 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	finalPath := filepath.Join(m.sealedDir, "segment-"+id+".parquet")
 	_ = os.Remove(tmpPath)
 
-	if err := seg.conn.ExportParquet(ctx, tmpPath, m.promoted.Snapshot().Fields()...); err != nil {
+	defer m.holdCheckpoints(ctx)()
+	promoted := m.promoted.Snapshot().Fields()
+	limit := sealMemoryLimit(m.memoryLimit)
+	if limit != "" {
+		if err := seg.conn.SetMemoryLimit(ctx, limit); err != nil {
+			return err
+		}
+	}
+	err = seg.conn.ExportParquet(ctx, tmpPath, promoted...)
+	if err != nil && limit != "" && limit != m.memoryLimit && duckdb.IsOutOfMemory(err) {
+		// Very wide events (several KB each) can need more than the
+		// seal limit; seal them under the segment's own limit instead.
+		m.logger.Warn("sealing segment ran out of memory, retrying at the configured limit",
+			"id", id, "seal_limit", limit, "limit", m.memoryLimit, "err", err)
+		if m.memoryLimit != "" {
+			if err := seg.conn.SetMemoryLimit(ctx, m.memoryLimit); err != nil {
+				return err
+			}
+		} else if err := seg.conn.ResetMemoryLimit(ctx); err != nil {
+			return err
+		}
+		_ = os.Remove(tmpPath)
+		err = seg.conn.ExportParquet(ctx, tmpPath, promoted...)
+	}
+	if err != nil {
 		return err
 	}
 	sum, sz, err := hashAndSize(tmpPath)
@@ -440,6 +501,60 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 		"duration", time.Since(start),
 	)
 	return nil
+}
+
+// sealCheckpointThreshold is the checkpoint_threshold of the open
+// segments while another segment seals: high enough that they do not
+// checkpoint during a seal (about 20s, or 10-20MB of WAL at 1,000 events
+// a second).
+const sealCheckpointThreshold = "256MB"
+
+// holdCheckpoints keeps the open segments from checkpointing while a
+// segment seals and returns the function that lets them again (#116). A
+// checkpoint briefly takes 40-50MB on top of what the segment holds, and
+// one during a seal, which takes up to the seal limit itself, was the
+// highest resident memory left after the other changes (255MB against
+// about 210MB). The WAL grows by the seal's worth of events instead, and
+// the first flush after the seal checkpoints it, when the sealing
+// segment's memory is free. Failures are logged and otherwise ignored.
+func (m *Manager) holdCheckpoints(ctx context.Context) func() {
+	m.mu.Lock()
+	segs := make([]*activeSegment, 0, len(m.active))
+	for _, s := range m.active {
+		segs = append(segs, s)
+	}
+	m.mu.Unlock()
+	for _, s := range segs {
+		if err := s.conn.SetCheckpointThreshold(ctx, sealCheckpointThreshold); err != nil {
+			m.logger.Warn("holding checkpoints during a seal", "id", s.id, "err", err)
+		}
+	}
+	return func() {
+		for _, s := range segs {
+			if err := s.conn.SetCheckpointThreshold(ctx, ""); err != nil {
+				m.logger.Debug("restoring checkpoints after a seal", "id", s.id, "err", err)
+			}
+		}
+	}
+}
+
+// sealMemoryLimit is the memory limit a segment seals under: the
+// configured limit, or duckdb.SealMemoryLimit when that is lower (or no
+// limit is configured). It returns "" to leave the limit alone when the
+// configured value does not parse.
+func sealMemoryLimit(configured string) string {
+	sealBytes, _ := config.ParseSize(duckdb.SealMemoryLimit)
+	if configured == "" {
+		return duckdb.SealMemoryLimit
+	}
+	n, err := config.ParseSize(configured)
+	if err != nil {
+		return ""
+	}
+	if n > sealBytes {
+		return duckdb.SealMemoryLimit
+	}
+	return configured
 }
 
 // RunSealLoop blocks until ctx is cancelled, calling SealOnce on each

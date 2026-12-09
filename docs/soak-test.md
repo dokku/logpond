@@ -1,6 +1,6 @@
 # Soak test
 
-The Logpond release process gates new versions on a 7-day continuous load run at 1,000 events per second on a 2 GB host, with resident memory staying under 256 MB in steady state (p95), apart from short peaks while a segment seals. This page is the operator playbook for running that soak, including the tooling that ships in `cmd/loadgen` and `cmd/querybench`.
+The Logpond release process gates new versions on a 7-day continuous load run at 1,000 events per second on a 2 GB host, with resident memory staying under 256 MB the whole time, segment seals included. This page is the operator playbook for running that soak, including the tooling that ships in `cmd/loadgen` and `cmd/querybench`.
 
 You do not need to run the soak to use Logpond. This page is for releases - cutting a tag, validating a configuration change, or qualifying a new host - and for anyone diagnosing a slow leak.
 
@@ -51,7 +51,7 @@ Scrape Logpond's `/metrics` endpoint on a 15-second interval and watch these aga
 | `logpond_memory_inuse_bytes`                                  | < 256 MB                            |
 | `logpond_segment_seal_duration_seconds{result="ok"}` p95      | < 30 s                              |
 | `logpond_archive_script_invocations_total{mode="archive",exit="0"}` | climbs with each retention pass (script backend) |
-| `process_resident_memory_bytes`                               | p95 < 256 MB; peaks during seals up to about 320 MB |
+| `process_resident_memory_bytes`                               | < 256 MB                            |
 | `rate(process_cpu_seconds_total[5m])`                         | < 0.10 (10 % of one core)           |
 
 Disk on the host:
@@ -78,7 +78,7 @@ To see which part of resident memory DuckDB, Go and the allocator each hold, bui
 go build -tags soaksample -o logpond ./cmd/logpond
 ```
 
-That binary logs a `soak sample` line every 30 seconds (set `LOGPOND_SOAK_SAMPLE`, for example `1s`, to change it) with the process's resident memory and its high-water mark (`rss_kib`, `rss_hwm_kib`, `rss_anon_kib`, `rss_file_kib`), the active segments' `duckdb_memory()` total and its largest tags (`duckdb_active_bytes`, `duckdb_tags`), and Go's heap (`go_heap_inuse`, `go_sys`, `go_heap_released`). The resident memory fields come from `/proc`, so they are 0 outside Linux. Normal builds leave the sampler out.
+That binary logs a `soak sample` line every 30 seconds (set `LOGPOND_SOAK_SAMPLE`, for example `1s`, to change it) with the process's resident memory, its peak since the previous sample, and its anonymous and file-backed parts (`rss_kib`, `rss_hwm_kib`, `rss_anon_kib`, `rss_file_kib`), the active segments' `duckdb_memory()` total and its largest tags (`duckdb_active_bytes`, `duckdb_tags`), and Go's heap (`go_heap_inuse`, `go_sys`, `go_heap_released`). The resident memory fields come from `/proc`, so they are 0 outside Linux. The sampler resets the kernel's high-water mark (`VmHWM`, through `/proc/self/clear_refs`) after each sample, so `rss_hwm_kib` catches spikes shorter than the interval, such as a checkpoint's. Normal builds leave the sampler out.
 
 Once the first segment is open, the same build logs a `soak settings` line with DuckDB's version and its memory, thread, checkpoint, WAL, buffer and allocator settings, so you can confirm what the run is using. For experiments, set `LOGPOND_SOAK_SQL` to a statement and `LOGPOND_SOAK_SQL_EVERY` to an interval, and it runs that statement on every open active segment at that interval (for example `LOGPOND_SOAK_SQL=CHECKPOINT LOGPOND_SOAK_SQL_EVERY=5m`), logging `soak sql failed` if it errors.
 
@@ -88,7 +88,7 @@ Summarise a run from its log:
 python3 scripts/soak-analyze.py logpond.out logpond.err --buckets
 ```
 
-It prints resident memory (median, p95, max, samples over 256 MiB, trend per hour, and per 20 minutes with `--buckets`), `duckdb_memory()`, Go's heap, and every seal with its row count.
+It prints resident memory (median, p95, max, samples over 256 MiB, trend per hour, and per 20 minutes with `--buckets`), the peaks between samples, `duckdb_memory()`, Go's heap, and every seal with its row count, duration and peak.
 
 ## The burst test
 

@@ -65,6 +65,7 @@ func startSoakSampler(ctx context.Context, mgr *segments.Manager, logger *slog.L
 				}
 			}
 			st := procStatus()
+			resetPeakRSS()
 			var ms runtime.MemStats
 			runtime.ReadMemStats(&ms)
 			duck, tags := mgr.MemorySample(ctx)
@@ -82,6 +83,14 @@ const soakSettingsQuery = `SELECT name || '=' || value FROM duckdb_settings()
 WHERE name ILIKE '%alloc%' OR name ILIKE '%checkpoint%' OR name ILIKE '%thread%'
    OR name ILIKE '%memory%' OR name ILIKE '%wal%' OR name ILIKE '%buffer%' OR name ILIKE '%block%'
 ORDER BY name`
+
+// resetPeakRSS resets the kernel's resident-memory high-water mark
+// (VmHWM) so the next sample's rss_hwm_kib is the peak since this one,
+// catching spikes shorter than the sample interval (Linux only; a no-op
+// elsewhere).
+func resetPeakRSS() {
+	_ = os.WriteFile("/proc/self/clear_refs", []byte("5"), 0)
+}
 
 // procStatus reads the numeric fields of /proc/self/status (Linux only;
 // empty elsewhere, so the RSS fields log as 0).

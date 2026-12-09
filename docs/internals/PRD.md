@@ -155,7 +155,7 @@ This is a deliberate exception to §3.2's "auth is the reverse proxy's problem" 
 
 > **⚖ Trade-off.** Reopening sealed segments would defeat their immutability. We accept that late arrivals are queryable by event time but live in a different file than the rest of their time window.
 
-**Sealing.** A goroutine wakes every 60s (configurable) and seals segments whose window closed at least 60s ago. Sealing exports to Parquet (zstd-3), writes atomically (temp → fsync → rename), updates the catalog, deletes the source DuckDB file. Sealing stays inside the segment's DuckDB `memory_limit`: it runs on one thread, sorts the window by timestamp one time slice at a time (spilling to disk), then streams the sorted rows to Parquet in row groups of at most 8MB.
+**Sealing.** A goroutine wakes every 60s (configurable) and seals segments whose window closed at least 60s ago. Sealing exports to Parquet (zstd-3), writes atomically (temp → fsync → rename), updates the catalog, deletes the source DuckDB file. Sealing runs under a 64MB DuckDB `memory_limit` (the configured limit when that is lower; a seal that runs out of memory is retried under the configured limit): it runs on one thread, sorts the window by timestamp one time slice at a time (spilling to disk), then streams the sorted rows to Parquet in row groups of at most 8MB. A segment drops to that limit, after a checkpoint that frees its cached blocks, at the first flush after its window closes. Active segment files use 16,384-row row groups, so a checkpoint never recompresses more than about 8MB of events, and the open segments hold their checkpoints until a seal ends (§8.2).
 
 **Crash recovery.** On startup, the service scans `/data/segments/` and reconciles with the catalog (active DuckDB without entry → register; sealed Parquet without entry → register; catalog entry without file → mark `lost`; both DuckDB and Parquet for same ID → keep Parquet, archive DuckDB to `/data/orphans/`).
 
@@ -905,7 +905,7 @@ Added after v1 by #80, as the one exception to the alerting non-goal (§3.2). A 
 | Query count latency                   | < 100ms p95                                 |
 | Search-bar parse latency              | < 5ms p99                                   |
 | Live tail end-to-end delay            | < 2s from ingest to browser                 |
-| Segment seal duration                 | < 30s p95 for a one-hour segment at target rate (measured 12-17s in #93) |
+| Segment seal duration                 | < 30s p95 for a one-hour segment at target rate (measured 12-17s in #93, 19-20s in #116) |
 | UI first contentful paint             | < 500ms on a local network                  |
 | UI total client asset size (gzipped)  | < 60KB                                      |
 
@@ -921,7 +921,7 @@ Added after v1 by #80, as the one exception to the alerting non-goal (§3.2). A 
 
 `GOMEMLIMIT=240MiB`; DuckDB `memory_limit=128MB`; DuckDB's allocator (jemalloc on Linux) returns freed memory at once (`DUCKDB_JE_MALLOC_CONF=dirty_decay_ms:0,muzzy_decay_ms:0`, set at startup unless the operator sets it).
 
-**Measured (#104).** The 256MB target applies to steady state. A 2h20m soak at 1,000 events/sec on a 1-CPU, 2GB Linux container measured resident memory at a median of 170MB and a p95 of 195MB. Short peaks of about 310MB occur while a segment seals, and occasionally at an active-segment checkpoint late in the hour: during a seal two DuckDB instances run at once, the sealing segment and the new active segment, each with its own 128MB `memory_limit`, so the peak column above does not hold then.
+**Measured (#104, #116).** A 2h55m soak at 1,000 events/sec on a 1-CPU, 2GB Linux container, spanning two full-hour seals, measured resident memory at a median of 169MB, a p95 of 187MB and a peak of 226MB, sampled every second with the peak between samples included. Seals and checkpoints stay inside the budget because a segment whose window has closed, or that is sealing, runs at a 64MB `memory_limit` after a checkpoint that frees its cached blocks, active segment files use 16,384-row row groups so a checkpoint recompresses at most about 8MB of events, and the open segments hold their checkpoints while another segment seals.
 
 **Memory pressure.** Watchdog sheds live-tail clients (oldest first) when RSS exceeds 95% of `GOMEMLIMIT` for >30s.
 
@@ -2582,7 +2582,7 @@ The search-workflow features previously listed here (shareable URLs, view in con
 
 The v1 release is considered successful if:
 
-1. A reference deployment on a 2GB Dokku host can sustain 1,000 events/sec ingest with resident memory under 256MB in steady state (p95; short peaks while a segment seals, §8.2) over a 7-day soak test.
+1. A reference deployment on a 2GB Dokku host can sustain 1,000 events/sec ingest with under 256MB resident memory over a 7-day soak test.
 2. Queries spanning one hour of data on core-column filters return in under 500ms p95, including facet computation.
 3. Search-suggest and live-count endpoints return in under 100ms p95.
 4. The full retention → archive → rehydrate cycle works end-to-end against AWS S3, Cloudflare R2, MinIO, and at least one example archive script (restic).

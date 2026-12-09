@@ -136,9 +136,10 @@ func peakDuckDBMemory(c *duckdb.Connection, stop <-chan struct{}) func() int64 {
 }
 
 // TestExportParquet_SealsPastMemoryLimit seals a segment holding more
-// event data than the 128MB memory limit, written out of order. With
-// DuckDB's default row groups (122,880 rows, here about 120MB) and one
-// writer per core the COPY ran out of memory (#93).
+// event data than the memory limit, written out of order, under
+// SealMemoryLimit as the manager does (#116). With DuckDB's default row
+// groups (122,880 rows, here about 120MB) and one writer per core the
+// COPY ran out of memory even at 128MB (#93).
 func TestExportParquet_SealsPastMemoryLimit(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes ~150MB of events")
@@ -158,6 +159,9 @@ func TestExportParquet_SealsPastMemoryLimit(t *testing.T) {
 	promoted := []promote.Field{
 		{Name: "attributes.http.status_code", Type: promote.TypeNumber},
 		{Name: "attributes.http.endpoint", Type: promote.TypeString},
+	}
+	if err := c.SetMemoryLimit(ctx, duckdb.SealMemoryLimit); err != nil {
+		t.Fatal(err)
 	}
 	if err := c.ExportParquet(ctx, out, promoted...); err != nil {
 		t.Fatalf("export: %v", err)
@@ -190,8 +194,8 @@ func TestExportParquet_SealsPastMemoryLimit(t *testing.T) {
 }
 
 // TestExportParquet_HourWithinMemoryLimit seals one hour at the PRD
-// target rate (-seal-events 3600000, about 500 bytes an event) at the
-// default 128MB limit and logs how long it took and the peak memory
+// target rate (-seal-events 3600000, about 500 bytes an event) under
+// SealMemoryLimit, as the manager does, and logs how long it took and the peak memory
 // DuckDB reported. Skipped unless -seal-events is set.
 func TestExportParquet_HourWithinMemoryLimit(t *testing.T) {
 	if *sealEvents <= 0 {
@@ -209,6 +213,9 @@ func TestExportParquet_HourWithinMemoryLimit(t *testing.T) {
 	fillSegment(t, c, time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC), *sealEvents, 500, 1000)
 	t.Logf("wrote %d events in %s", *sealEvents, time.Since(fillStart).Round(time.Millisecond))
 
+	if err := c.SetMemoryLimit(ctx, duckdb.SealMemoryLimit); err != nil {
+		t.Fatal(err)
+	}
 	stop := make(chan struct{})
 	peak := peakDuckDBMemory(c, stop)
 	out := filepath.Join(dir, "seg.parquet")
