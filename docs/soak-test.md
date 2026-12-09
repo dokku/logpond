@@ -6,7 +6,7 @@ You do not need to run the soak to use Logpond. This page is for releases - cutt
 
 ## Prerequisites
 
-- A 2 GB / 1-vCPU host with at least 50 GB of free disk. The worst case is roughly 6.1 GB per day, so seven days needs 43 GB before retention kicks in.
+- A 2 GB / 1-vCPU host with at least 50 GB of free disk. With the standard 1KB events, the active segment grows to about 3.3 GB by the end of its hour plus up to about 1 GB of temporary files while it seals. Sealed segments took about 120 MB per hour (2.9 GB per day) in the first 1KB soak, so seven days needed about 25 GB before retention kicks in, but that soak repeated the same filler in every event, as `-fixed-filler` does now, so its sealed figures are a lower bound: with loadgen's random filler, or real logs, expect sealed segments to be larger.
 - Logpond deployed and reachable from the load generator. See [Dokku Deployment](dokku-deployment.md) for the standard setup.
 - An archive backend configured (S3 or script). The soak validates the full retention -> archive -> rehydrate cycle, not just ingest. With `archive.backend: none` the run still works but skips the archive path.
 - `retention.max_age` set to 24h or shorter, so the retention cycle exercises archive plus delete during the run rather than only at the end.
@@ -117,6 +117,8 @@ What each flag does:
 - `-rate 1000` is the sustained events-per-second target.
 - `-duration 168h` is seven days.
 - `-report-every 5m` prints a progress line every five minutes with running totals and rolling latency percentiles.
+
+Each event is an NDJSON line of 1KB (1,024 bytes without its newline), the standard soak's event size, so 1,000 events per second is about 1MB/s of ingest. loadgen pads each event's `message` field to reach that size. `-event-bytes` sets another size, for example `-event-bytes 32768` for a large-event soak, and `-message-bytes` gives the message a fixed amount of filler instead, so lines vary in length with the other fields. The filler is random words drawn per event, so sealed segments compress more like real messages than a repeated filler does. `-fixed-filler` repeats one filler in every event instead, as loadgen did before, which compresses far better; use it only to compare with earlier soaks. Soaks before the 1KB standard used `-message-bytes 300 -fixed-filler` in effect, lines of about 480 bytes.
 
 Tail `loadgen.log` from another shell to spot regressions early. Progress lines look roughly like:
 

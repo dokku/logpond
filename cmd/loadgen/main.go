@@ -3,6 +3,14 @@
 // sustained and 5,000 events/sec bursts of up to 10 seconds. Output is a
 // summary of accepted, skipped, 429s, errors, and request-latency percentiles.
 //
+// Each event is an NDJSON line of -event-bytes bytes (1,024 by default, the
+// standard soak's event size), padded through its message field. Pass
+// -message-bytes instead for a fixed-size message and lines that vary in
+// length with the other fields. The filler is fresh random text in every
+// event, so sealed segments compress more like real messages;
+// -fixed-filler repeats one filler in every event, as loadgen did before,
+// to compare with earlier soaks.
+//
 // Example: 7-day soak at 1k events/sec into the default source:
 //
 //	go run ./cmd/loadgen \
@@ -30,6 +38,7 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,7 +55,9 @@ type flags struct {
 	BurstDuration time.Duration
 	BatchSize     int
 	Concurrency   int
+	EventBytes    int
 	MessageBytes  int
+	FixedFiller   bool
 	Services      int
 	Levels        string
 	ReportEvery   time.Duration
@@ -64,7 +75,9 @@ func parseFlags() flags {
 	flag.DurationVar(&f.BurstDuration, "burst-duration", 10*time.Second, "burst phase duration")
 	flag.IntVar(&f.BatchSize, "batch-size", 50, "events per ingest request")
 	flag.IntVar(&f.Concurrency, "concurrency", 8, "concurrent HTTP workers")
-	flag.IntVar(&f.MessageBytes, "message-bytes", 120, "approximate size of the synthetic message field")
+	flag.IntVar(&f.EventBytes, "event-bytes", 1024, "size of each NDJSON event line in bytes, without its newline; the message is padded to reach it")
+	flag.IntVar(&f.MessageBytes, "message-bytes", 0, "fixed size of the synthetic message's filler, used instead of -event-bytes (0 uses -event-bytes)")
+	flag.BoolVar(&f.FixedFiller, "fixed-filler", false, "repeat one random filler in every event's message, as soaks before 1KB events did, instead of fresh random text per event")
 	flag.IntVar(&f.Services, "services", 8, "distinct synthetic service names")
 	flag.StringVar(&f.Levels, "levels", "info,info,info,warn,error,debug", "comma-separated level pool (repeats bias the distribution)")
 	flag.DurationVar(&f.ReportEvery, "report-every", 10*time.Second, "interval for progress lines (0 disables)")
@@ -88,15 +101,15 @@ func main() {
 		seed = uint64(time.Now().UnixNano())
 	}
 
-	gen := newEventGenerator(seed, cfg.MessageBytes, cfg.Services, cfg.Levels)
+	gen := newEventGenerator(seed, cfg.EventBytes, cfg.MessageBytes, cfg.FixedFiller, cfg.Services, cfg.Levels)
 
 	totals := &stats{}
 	if cfg.BurstRate > 0 {
-		fmt.Fprintf(os.Stdout, "phase=burst rate=%.0f duration=%s\n", cfg.BurstRate, cfg.BurstDuration)
+		fmt.Fprintf(os.Stdout, "phase=burst rate=%.0f duration=%s %s\n", cfg.BurstRate, cfg.BurstDuration, gen.sizeLabel())
 		run(ctx, client, cfg, cfg.BurstRate, cfg.BurstDuration, gen, totals, "burst")
 	}
 	if cfg.Rate > 0 && ctx.Err() == nil {
-		fmt.Fprintf(os.Stdout, "phase=sustained rate=%.0f duration=%s\n", cfg.Rate, cfg.Duration)
+		fmt.Fprintf(os.Stdout, "phase=sustained rate=%.0f duration=%s %s\n", cfg.Rate, cfg.Duration, gen.sizeLabel())
 		run(ctx, client, cfg, cfg.Rate, cfg.Duration, gen, totals, "sustained")
 	}
 
@@ -304,16 +317,32 @@ func pct(sorted []time.Duration, p float64) time.Duration {
 }
 
 type eventGenerator struct {
-	mu        sync.Mutex
-	rng       *rand.Rand
-	services  []string
-	levels    []string
-	msgFiller []byte
-	counter   uint64
-	hostname  string
+	mu         sync.Mutex
+	rng        *rand.Rand
+	services   []string
+	levels     []string
+	msgFiller  []byte
+	eventBytes int
+	fixed      bool
+	words      [][]byte
+	counter    uint64
+	hostname   string
+	tail       []byte
 }
 
-func newEventGenerator(seed uint64, msgBytes, nServices int, levels string) *eventGenerator {
+// fillerWords is the size of the vocabulary random fillers draw from, a
+// power of two so a word index is a fixed number of random bits.
+const (
+	fillerWordBits = 12
+	fillerWords    = 1 << fillerWordBits
+)
+
+// newEventGenerator returns a generator whose lines are eventBytes long
+// (without the newline), or, when msgBytes is positive, whose messages
+// carry msgBytes of filler whatever the line's length. With fixed set,
+// every event repeats the same filler; otherwise each event's filler is
+// fresh random words.
+func newEventGenerator(seed uint64, eventBytes, msgBytes int, fixed bool, nServices int, levels string) *eventGenerator {
 	r := rand.New(rand.NewPCG(seed, seed^0x9E3779B97F4A7C15))
 	if nServices < 1 {
 		nServices = 1
@@ -327,13 +356,31 @@ func newEventGenerator(seed uint64, msgBytes, nServices int, levels string) *eve
 		parsedLevels = []string{"info"}
 	}
 
-	if msgBytes < 32 {
-		msgBytes = 32
+	fillerBytes := max(eventBytes, 0)
+	if msgBytes > 0 {
+		eventBytes = 0
+		fillerBytes = max(msgBytes, 32)
 	}
-	filler := make([]byte, msgBytes)
+	filler := make([]byte, fillerBytes)
 	const alphabet = "abcdefghijklmnopqrstuvwxyz "
 	for i := range filler {
 		filler[i] = alphabet[r.IntN(len(alphabet))]
+	}
+
+	// The vocabulary for random fillers: words of 2-10 letters. Picking
+	// from a fixed vocabulary, as log messages reuse their words, makes the
+	// fillers compress more like real text, where random letters would
+	// barely compress at all.
+	var words [][]byte
+	if !fixed {
+		words = make([][]byte, fillerWords)
+		for i := range words {
+			w := make([]byte, 2+r.IntN(9))
+			for j := range w {
+				w[j] = alphabet[r.IntN(len(alphabet)-1)]
+			}
+			words[i] = w
+		}
 	}
 
 	hn, _ := os.Hostname()
@@ -342,18 +389,61 @@ func newEventGenerator(seed uint64, msgBytes, nServices int, levels string) *eve
 	}
 
 	return &eventGenerator{
-		rng:       r,
-		services:  services,
-		levels:    parsedLevels,
-		msgFiller: filler,
-		hostname:  hn,
+		rng:        r,
+		services:   services,
+		levels:     parsedLevels,
+		msgFiller:  filler,
+		eventBytes: eventBytes,
+		fixed:      fixed,
+		words:      words,
+		hostname:   hn,
 	}
 }
 
-// batch returns an NDJSON body containing n synthetic events.
+// sizeLabel describes the event size and filler for the phase lines.
+func (g *eventGenerator) sizeLabel() string {
+	filler := "random"
+	if g.fixed {
+		filler = "fixed"
+	}
+	if g.eventBytes > 0 {
+		return fmt.Sprintf("event_bytes=%d filler=%s", g.eventBytes, filler)
+	}
+	return fmt.Sprintf("message_bytes=%d filler=%s", len(g.msgFiller), filler)
+}
+
+// writeRandomFiller writes exactly n bytes of random words separated by
+// spaces. Called with g.mu held.
+func (g *eventGenerator) writeRandomFiller(buf *bytes.Buffer, n int) {
+	var bits uint64
+	left := 0
+	for n > 0 {
+		if left < fillerWordBits {
+			bits, left = g.rng.Uint64(), 64
+		}
+		w := g.words[bits&(fillerWords-1)]
+		bits >>= fillerWordBits
+		left -= fillerWordBits
+		if len(w) >= n {
+			_, _ = buf.Write(w[:n])
+			return
+		}
+		_, _ = buf.Write(w)
+		_ = buf.WriteByte(' ')
+		n -= len(w) + 1
+	}
+}
+
+// batch returns an NDJSON body containing n synthetic events. With
+// eventBytes set, each line's filler is cut so the line comes out at
+// eventBytes, unless its other fields alone are longer.
 func (g *eventGenerator) batch(n int) []byte {
 	var buf bytes.Buffer
-	buf.Grow(n * (len(g.msgFiller) + 200))
+	per := len(g.msgFiller) + 200
+	if g.eventBytes > 0 {
+		per = g.eventBytes + 1
+	}
+	buf.Grow(n * per)
 
 	g.mu.Lock()
 	now := time.Now().UTC()
@@ -365,6 +455,7 @@ func (g *eventGenerator) batch(n int) []byte {
 		duration := g.rng.Uint32N(5_000)
 		seq := g.counter
 
+		start := buf.Len()
 		_, _ = buf.WriteString(`{"timestamp":"`)
 		_, _ = buf.WriteString(now.Add(time.Duration(i) * time.Microsecond).Format(time.RFC3339Nano))
 		_, _ = buf.WriteString(`","service":"`)
@@ -376,12 +467,24 @@ func (g *eventGenerator) batch(n int) []byte {
 		_, _ = buf.WriteString(`","message":"loadgen seq=`)
 		_, _ = fmt.Fprintf(&buf, "%d", seq)
 		_, _ = buf.WriteString(` filler=`)
-		_, _ = buf.Write(g.msgFiller)
-		_, _ = buf.WriteString(`","user_id":`)
-		_, _ = fmt.Fprintf(&buf, "%d", userID)
-		_, _ = buf.WriteString(`,"duration_ms":`)
-		_, _ = fmt.Fprintf(&buf, "%d", duration)
-		_, _ = buf.WriteString("}\n")
+
+		g.tail = append(g.tail[:0], `","user_id":`...)
+		g.tail = strconv.AppendUint(g.tail, uint64(userID), 10)
+		g.tail = append(g.tail, `,"duration_ms":`...)
+		g.tail = strconv.AppendUint(g.tail, uint64(duration), 10)
+		g.tail = append(g.tail, '}')
+
+		fill := len(g.msgFiller)
+		if g.eventBytes > 0 {
+			fill = min(max(g.eventBytes-(buf.Len()-start)-len(g.tail), 0), fill)
+		}
+		if g.fixed {
+			_, _ = buf.Write(g.msgFiller[:fill])
+		} else {
+			g.writeRandomFiller(&buf, fill)
+		}
+		_, _ = buf.Write(g.tail)
+		_ = buf.WriteByte('\n')
 	}
 	g.mu.Unlock()
 

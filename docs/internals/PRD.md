@@ -906,7 +906,7 @@ Added after v1 by #80, as the one exception to the alerting non-goal (§3.2). A 
 | Query count latency                   | < 100ms p95                                 |
 | Search-bar parse latency              | < 5ms p99                                   |
 | Live tail end-to-end delay            | < 2s from ingest to browser                 |
-| Segment seal duration                 | < 30s p95 for a one-hour segment at target rate (measured 12-17s in #93, 19-20s in #116) |
+| Segment seal duration                 | < 30s p95 for a one-hour segment at target rate (measured 12-17s in #93 and 19-20s in #116 with events of about 480 bytes; 84s in #145 with 1KB events, over target) |
 | UI first contentful paint             | < 500ms on a local network                  |
 | UI total client asset size (gzipped)  | < 60KB                                      |
 
@@ -922,7 +922,9 @@ Added after v1 by #80, as the one exception to the alerting non-goal (§3.2). A 
 
 `GOMEMLIMIT=240MiB`; DuckDB `memory_limit=128MB`; DuckDB's allocator (jemalloc on Linux) returns freed memory at once (`DUCKDB_JE_MALLOC_CONF=dirty_decay_ms:0,muzzy_decay_ms:0`, set at startup unless the operator sets it).
 
-**Measured (#104, #116).** A 2h55m soak at 1,000 events/sec on a 1-CPU, 2GB Linux container, spanning two full-hour seals, measured resident memory at a median of 169MB, a p95 of 187MB and a peak of 226MB, sampled every second with the peak between samples included. Seals and checkpoints stay inside the budget because a segment whose window has closed, or that is sealing, runs at a 64MB `memory_limit` after a checkpoint that frees its cached blocks, active segment files use 16,384-row row groups so a checkpoint recompresses at most about 8MB of events, and the open segments hold their checkpoints while another segment seals.
+**Measured (#104, #116).** A 2h55m soak at 1,000 events/sec on a 1-CPU, 2GB Linux container, spanning two full-hour seals, measured resident memory at a median of 169MB, a p95 of 187MB and a peak of 226MB, sampled every second with the peak between samples included. Seals and checkpoints stay inside the budget because a segment whose window has closed, or that is sealing, runs at a 64MB `memory_limit` after a checkpoint that frees its cached blocks, active segment files use 16,384-row row groups so a checkpoint recompresses at most about 8MB of events, and the open segments hold their checkpoints while another segment seals. Those soaks used events of about 480 bytes.
+
+**Measured with 1KB events (#145).** The standard soak's events are 1KB. The same setup with 1KB events, stopped after the first full-hour seal (1h31m), measured resident memory at a median of 163MB and a p95 of 187MB, but the seals went over budget: a 28-minute window sealed in 21s with a peak of 269MiB, and the full hour (3.6M rows) in 84s with a peak of 304MiB, with 1s samples over 256MiB for most of that seal. Outside the seals, checkpoint peaks late in the hour reached 254MiB, and two peaks of 257 and 261MiB came while the closed hour waited for its seal.
 
 **In-flight ingest requests (#136).** Request bodies being read and extracted are capped together by `memory_limits.ingest_requests` (default 32MB, the size of one maximum body). At the target rate, batches of about 25KB keep this under 1MB, inside the Go runtime + HTTP row. A burst of maximum-size bodies can reach the cap, plus about twice that in events being extracted, which the table's peak does not include.
 
@@ -937,10 +939,12 @@ Other targets:
 | CPU (steady-state)    | < 10% of one core at 1,000 events/sec        |
 | CPU (during seal)     | < 50% of one core                            |
 | Disk write throughput | < 5MB/sec at target ingest rate              |
-| Disk usage, active segment | ~1.8GB per hour (uncompressed DuckDB)   |
-| Disk usage, sealed segment | ~180MB per hour (Parquet + zstd-3)      |
-| Disk usage per day, sealed only | ~4.3GB at target rate              |
-| Disk usage per day, total | ~6.1GB peak before retention             |
+| Disk usage, active segment | ~3.3GB per hour of 1KB events (DuckDB), plus up to ~1GB of spill while it seals |
+| Disk usage, sealed segment | ~120MB per hour of 1KB events (Parquet + zstd-3) |
+| Disk usage per day, sealed only | ~2.9GB at target rate              |
+| Disk usage per day, total | ~7.3GB peak before retention             |
+
+The disk figures were measured in #145's soak with loadgen's 1KB events. That soak repeated the same filler text in every event's message (loadgen's `-fixed-filler` now; the default is random words per event), so the sealed figures are a lower bound: real messages compress less well.
 
 ### 8.3 Durability & data integrity
 
