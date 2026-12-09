@@ -1,0 +1,74 @@
+/* #102 Phone-width layout. Everything that changes the layout is inside
+   the 640px query that 78-density.css already uses for the top bar, so
+   wider screens keep the desktop layout. */
+
+/* The Facets button (slots/facets-sidebar/102-phone-width.html) only
+   shows on narrow screens. */
+.pw102-bar { display: none; }
+
+@media (max-width: 640px) {
+  main.view { padding-inline: var(--size-px-3); }
+
+  /* The match count gets its own line above the Search buttons. */
+  .search-form .submit-row { flex-wrap: wrap; }
+  .search-form .submit-row .count-indicator { flex-basis: 100%; }
+  .search-form .submit-row .btn { white-space: nowrap; }
+
+  /* The sidebar moves above the results and folds behind the Facets
+     button until it is opened. */
+  .search-body { grid-template-columns: minmax(0, 1fr); }
+  .sidebar {
+    border-right: 0;
+    padding-right: 0;
+    padding-bottom: var(--size-px-2);
+    border-bottom: 1px solid var(--border-subtle);
+    min-width: 0;
+  }
+  .sidebar:not(.pw102-open) > :not(.pw102-bar) { display: none; }
+  .pw102-bar { display: flex; }
+  .sidebar.pw102-open .pw102-bar { margin-bottom: var(--size-px-2); }
+  .pw102-toggle { height: 32px; padding: 0 var(--size-px-2); gap: var(--size-px-1); }
+  .pw102-toggle svg { width: 14px; height: 14px; }
+
+  /* Result and live tail rows: the time, level and service stay on the
+     first line, the host drops (it is still in the row's detail) and
+     the message takes its own line, wrapped to at most two. */
+  .results .row-toggle,
+  .tail-events .tail-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--size-px-2);
+    row-gap: 2px;
+  }
+  .row-toggle .caret { flex: 0 0 16px; }
+  .row-toggle .host,
+  .tail-row .host { display: none; }
+  .row-toggle .msg,
+  .tail-row .msg {
+    flex: 1 0 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+  /* Line the message up under the time, past the caret. */
+  .row-toggle .msg { padding-left: calc(16px + var(--size-px-2)); }
+  .row-detail { padding-inline: var(--size-px-2); }
+  .attrs dd { overflow-wrap: anywhere; min-width: 0; }
+
+  /* The summary line wraps so the Export button stays on screen. */
+  .results .result-header { flex-wrap: wrap; }
+
+  /* Admin tables scroll inside their own box instead of widening the
+     page. */
+  #facet-table,
+  #segment-table,
+  #storage-body,
+  .admin-result { overflow-x: auto; }
+  #facet-table td { overflow-wrap: anywhere; }
+  .admin-section-head,
+  .segments-filter { flex-wrap: wrap; }
+}

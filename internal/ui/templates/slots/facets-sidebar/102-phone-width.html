@@ -1,0 +1,15 @@
+{{define "slots/facets-sidebar/102-phone-width.html" -}}
+{{- /* #102: on phone-width screens the facet sidebar sits above the
+       results, folded behind this button. The CSS in
+       static/css/102-phone-width.css hides the button on wider screens
+       and hides the rest of the sidebar until .pw102-open is set. */ -}}
+<div class="pw102-bar" x-data="{ open: false }">
+  <button type="button" class="btn pw102-toggle" aria-controls="facets" aria-expanded="false"
+    :aria-expanded="open.toString()"
+    x-on:click="open = !open; $el.closest('.sidebar').classList.toggle('pw102-open', open)">
+    <span x-show="!open">{{icon "chevron-right"}}</span>
+    <span x-show="open" x-cloak>{{icon "chevron-down"}}</span>
+    Facets
+  </button>
+</div>
+{{- end}}
