@@ -275,10 +275,11 @@ func TestFlusher_DrainsOnInterval(t *testing.T) {
 		mu   sync.Mutex
 		seen [][]Event
 	)
-	fn := func(_ context.Context, batch []Event) {
+	fn := func(_ context.Context, batch []Event) ([]Event, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		seen = append(seen, batch)
+		return nil, nil
 	}
 	f := NewFlusher(b, 20*time.Millisecond, 16, fn, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -316,7 +317,7 @@ func TestFlusher_DrainsOnInterval(t *testing.T) {
 func TestFlusher_HalfFullTriggersImmediateDrain(t *testing.T) {
 	b := NewBuffer(10 * EventSize(Event{}))
 	ch := make(chan []Event, 4)
-	fn := func(_ context.Context, batch []Event) { ch <- batch }
+	fn := func(_ context.Context, batch []Event) ([]Event, error) { ch <- batch; return nil, nil }
 	f := NewFlusher(b, 10*time.Second, 10, fn, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -27,8 +27,8 @@ func TestSealMemoryLimit(t *testing.T) {
 	}
 }
 
-// TestHoldCheckpoints checks that open segments stop checkpointing on
-// their own while a seal runs and go back to DuckDB's default after it.
+// TestHoldCheckpoints checks that open segments stop checkpointing
+// while a seal runs and go back to the default threshold after it.
 func TestHoldCheckpoints(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -47,26 +47,18 @@ func TestHoldCheckpoints(t *testing.T) {
 	if err := m.Flush(ctx, []ingest.Event{ev}); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	threshold := func() string {
-		t.Helper()
-		rows, ok, err := m.QueryActive(ctx, "202605121400", "SELECT current_setting('checkpoint_threshold')")
-		if err != nil || !ok {
-			t.Fatalf("query: ok=%v err=%v", ok, err)
-		}
-		defer rows.Close()
-		var v string
-		if !rows.Next() || rows.Scan(&v) != nil {
-			t.Fatal("no checkpoint_threshold")
-		}
-		return v
+	m.mu.Lock()
+	seg := m.active["202605121400"]
+	m.mu.Unlock()
+	if got := seg.conn.CheckpointThreshold(); got != duckdb.DefaultCheckpointBytes {
+		t.Errorf("checkpoint threshold = %d, want the default %d", got, duckdb.DefaultCheckpointBytes)
 	}
-	def := threshold()
 	resume := m.holdCheckpoints(ctx)
-	if got := threshold(); got != "244.1 MiB" {
-		t.Errorf("checkpoint_threshold during a seal = %q, want %s (244.1 MiB)", got, sealCheckpointThreshold)
+	if got := seg.conn.CheckpointThreshold(); got != 256<<20 {
+		t.Errorf("checkpoint threshold during a seal = %d, want %s", got, sealCheckpointThreshold)
 	}
 	resume()
-	if got := threshold(); got != def {
-		t.Errorf("checkpoint_threshold after a seal = %q, want the default %q", got, def)
+	if got := seg.conn.CheckpointThreshold(); got != duckdb.DefaultCheckpointBytes {
+		t.Errorf("checkpoint threshold after a seal = %d, want the default %d", got, duckdb.DefaultCheckpointBytes)
 	}
 }

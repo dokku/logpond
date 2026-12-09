@@ -65,6 +65,7 @@ func TestFlushAndIngestDurations_ExposedBeforeFirstObservation(t *testing.T) {
 		`logpond_segment_flush_duration_seconds_count{result="ok"} 0`,
 		`logpond_segment_flush_duration_seconds_count{result="error"} 0`,
 		`logpond_ingest_request_duration_seconds_count{code="202"} 0`,
+		"logpond_ingest_events_dropped_total 0",
 		"# TYPE logpond_memory_inuse_bytes gauge",
 	} {
 		if !strings.Contains(body, want) {

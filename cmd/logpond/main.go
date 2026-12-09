@@ -189,15 +189,28 @@ func run() error {
 
 	fanout := ingest.NewFanout()
 	flushObs := metrics.FlushObserver{M: m}
-	flusher := ingest.NewFlusher(buf, time.Second, 0, func(ctx context.Context, batch []ingest.Event) {
+	flusher := ingest.NewFlusher(buf, time.Second, 0, func(ctx context.Context, batch []ingest.Event) ([]ingest.Event, error) {
 		flushStart := time.Now()
 		err := mgr.Flush(ctx, batch)
 		flushObs.ObserveFlush(err == nil, time.Since(flushStart))
-		if err != nil {
-			logger.Error("flushing batch to segment", "count", len(batch), "err", err)
+		if err == nil {
+			fanout.Publish(batch)
+			return nil, nil
 		}
-		fanout.Publish(batch)
+		// Live tail only shows stored events; the flusher retries the
+		// rest (#165).
+		var fe *segments.FlushError
+		if !errors.As(err, &fe) {
+			return batch, err
+		}
+		if len(fe.Stored) > 0 {
+			fanout.Publish(fe.Stored)
+		}
+		return fe.Unstored, err
 	}, logger)
+	flusher.OnDrop(func(events []ingest.Event, _ error) {
+		m.IngestEventsDroppedTotal.Add(float64(len(events)))
+	})
 	liveTail := ws.New(ws.Options{Fanout: fanout, Logger: logger, Promoted: promoted})
 	liveTailRef.set(liveTail)
 
