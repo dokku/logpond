@@ -577,17 +577,24 @@ const sealSliceBytes = 16 << 20
 func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted ...promote.Field) error {
 	conn := c.Conn()
 	fail := func(err error) error { return fmt.Errorf("copying to parquet %s: %w", outPath, err) }
+	// tr times the steps below in soaksample builds (#129) and does
+	// nothing otherwise.
+	tr := newSealTrace(ctx, conn, c.path)
+	defer tr.done()
 	exec := func(stmt string, args ...any) error {
 		_, err := conn.ExecContext(ctx, stmt, args...)
+		tr.statement()
 		return err
 	}
 	if err := exec("SET threads=1"); err != nil {
 		return fail(err)
 	}
+	tr.step("slices")
 	bounds, rows, err := c.sealSlices(ctx)
 	if err != nil {
 		return fail(err)
 	}
+	tr.step("sort")
 	if err := exec("CREATE OR REPLACE TEMP TABLE sealing AS FROM events LIMIT 0"); err != nil {
 		return fail(err)
 	}
@@ -599,6 +606,7 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 			return fail(err)
 		}
 	}
+	tr.step("check")
 	var sorted int64
 	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM sealing").Scan(&sorted); err != nil {
 		return fail(err)
@@ -616,12 +624,14 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 	if err := exec("SET preserve_insertion_order=false"); err != nil {
 		return fail(err)
 	}
+	tr.step("copy")
 	if err := exec(fmt.Sprintf(
 		`COPY (SELECT %s FROM sealing) TO %s (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL 3, ROW_GROUP_SIZE_BYTES '%s')`,
 		cols, quoteString(outPath), SealRowGroupBytes,
 	)); err != nil {
 		return fail(err)
 	}
+	tr.step("drop")
 	if err := exec("DROP TABLE sealing"); err != nil {
 		return fail(err)
 	}
