@@ -88,7 +88,7 @@ jobs:
       - run: terraform init -backend=false -input=false
       - run: terraform validate
       - run: terraform test
-      - run: shellcheck ../../scripts/soak-provision.sh
+      - run: shellcheck ../../scripts/soak-provision.sh ../../scripts/soak-monitor.sh
 
   vendor:
     runs-on: ubuntu-latest

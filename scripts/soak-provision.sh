@@ -15,7 +15,7 @@
 #      changes) to /opt/logpond/src/<commit> and builds it there: the
 #      Logpond image, tagged logpond:<commit> and logpond:soak, on the
 #      Logpond droplets, and loadgen and querybench into /usr/local/bin on
-#      every droplet.
+#      every droplet, plus soakseg on the droplets with a data volume.
 #
 # Options:
 #   -r, --ref <ref>          Git commit, branch or tag to deploy (default HEAD).
@@ -198,10 +198,10 @@ df -h "$mount" | tail -n 1
 EOF
 
 # Runs as root on each droplet after the source is uploaded.
-# Args: commit short version tags role.
+# Args: commit short version tags role volume.
 read -r -d '' BUILD_SCRIPT <<'EOF' || true
 set -euo pipefail
-commit=$1 short=$2 version=$3 tags=$4 role=$5
+commit=$1 short=$2 version=$3 tags=$4 role=$5 volume=${6:-}
 src=/opt/logpond/src/$commit
 cd "$src"
 
@@ -227,6 +227,18 @@ docker run --rm -e CGO_ENABLED=0 \
 # Swap the symlinks so a running loadgen keeps its binary.
 ln -sfn "$bin/loadgen" /usr/local/bin/loadgen
 ln -sfn "$bin/querybench" /usr/local/bin/querybench
+
+# soakseg writes prebuilt segments for seal experiments on the large-event
+# droplets. It links DuckDB, so it needs cgo; the binary runs on the host.
+if [[ -n "$volume" && -d cmd/soakseg ]]; then
+  echo "building soakseg with $goimage"
+  docker run --rm -e CGO_ENABLED=1 \
+    -v "$src:/src:ro" -v "$bin:/out" \
+    -v logpond-go-build:/root/.cache/go-build -v logpond-go-mod:/go/pkg/mod \
+    -w /src "$goimage" \
+    go build -trimpath -o /out/ ./cmd/soakseg
+  ln -sfn "$bin/soakseg" /usr/local/bin/soakseg
+fi
 
 printf 'commit=%s\nversion=%s\ntags=%s\ndeployed=%s\n' \
   "$commit" "$version" "$tags" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >/opt/logpond/deployed
@@ -273,6 +285,7 @@ provision() {
       echo "would upload $REF ($SHORT) to /opt/logpond/src/$COMMIT"
       if [[ "$role" == logpond ]]; then echo "would build logpond:$SHORT and logpond:soak (tags: ${GO_TAGS:-none})"; fi
       echo "would build loadgen and querybench into /usr/local/bin"
+      if [[ -n "$volume" ]]; then echo "would build soakseg into /usr/local/bin"; fi
     fi
     return 0
   fi
@@ -281,7 +294,7 @@ provision() {
   if (( BUILD )); then
     echo "uploading $REF ($SHORT)"
     upload_source "$ip"
-    remote "$ip" "$BUILD_SCRIPT" "$COMMIT" "$SHORT" "$VERSION" "$GO_TAGS" "$role"
+    remote "$ip" "$BUILD_SCRIPT" "$COMMIT" "$SHORT" "$VERSION" "$GO_TAGS" "$role" "$volume"
   fi
 }
 

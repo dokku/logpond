@@ -231,6 +231,52 @@ After 168 hours, capture these for the release record:
 
 If every criterion held, the release ships. If any did not, the failure window's metrics plus a stdout-log slice from five minutes around the failure are the evidence for the regression report.
 
+## Large events
+
+The steps above use 1KB events. Soaks with large events (32KB, 128KB or 256KB lines at 1,000 to 10,000 a second) run on the `logpond-32kb-*` droplets, with Logpond's data on the volume and the load generator on a `logpond-loadgen-*` droplet sending to the 32KB droplet's private address. Measured on these droplets, Logpond on the standard container (`--memory 2g --cpus 1`, default config) does not carry 32KB events at any of these rates, so these runs measure where it fails rather than gate a release.
+
+### Generating large events
+
+`loadgen -event-bytes` sets the line size, so `-event-bytes 32768`, `131072` and `262144` give the three sizes, in requests of 50 lines of 1.6MB, 6.6MB and 13.1MB. The baseline runs used a loadgen from before `-event-bytes`, with `-message-bytes 32576` (lines of 32,756-32,760 bytes) and one filler repeated in every line, as `-fixed-filler` does now; none of their segments sealed, so the filler did not affect the sealed sizes below, which come from `soakseg -filler random`. Above about 2,500 events a second the default 8 workers cannot keep up with Logpond's slower answers; raise `-concurrency` (64 for 5,000 a second, 128 for 10,000) and check that loadgen's `requests` count matches the rate you asked for.
+
+loadgen counts `429`s without saying which limit refused them. To split `buffer_full` (the ring buffer) from `ingest_busy` (in-flight requests), send a request of the same size now and then from another shell and keep the response's `error.code`, or watch `logpond_ring_buffer_fill_ratio` and `logpond_ingest_inflight_bytes` against `memory_limits.ingest_requests`.
+
+### Watching the host
+
+The soak sampler only sees the process. `scripts/soak-monitor.sh` samples the rest on the Logpond droplet every few seconds: the container's CPU and memory from its cgroup, the volume's read and write rates, the network interface's rates, free disk, the size of the active segments, the sealed segments and the seal's spill files, and Logpond's ingest, 429, ring buffer and in-flight metrics. Run it next to the container and summarise it with the log:
+
+```bash
+scripts/soak-monitor.sh -u http://localhost:8080 /mnt/logpond-32kb-a-data sda eth1 >monitor.tsv &
+docker logs -f logpond >logpond.out 2>&1 &
+python3 scripts/soak-analyze.py logpond.out --monitor monitor.tsv
+```
+
+The volume is `sda` and the private network `eth1` on these droplets.
+
+### A prebuilt segment for seal experiments
+
+An hour of 32KB events at 1,000 a second takes an hour to send and is too much for the writer anyway, so seal experiments start from a prebuilt active segment instead. `soakseg`, which the provisioning script installs on the droplets with a volume, writes one: loadgen-shaped events for a window, at a rate and message size, in a file Logpond opens as its own.
+
+```bash
+soakseg -out /mnt/logpond-32kb-a-data/prebuilt -start 2026-01-01T00:00:00Z \
+  -rate 1000 -span 10m -message-bytes 32576 -filler random
+```
+
+It prints the file's path, named after its window (`202601010000.duckdb`). It writes 1,600-1,800 rows a second of 32KB on an `s-4vcpu-8gb` droplet, so 10 minutes of 1,000 a second takes about 6.5 minutes and a full hour about 35. `-filler random` gives each row different random letters, which compress somewhat less than loadgen's random words; `-filler repeat` matches loadgen's `-fixed-filler`. `-method appender` sends every line through the ingest extractor and appender instead, as Logpond does, at about a third of the speed.
+
+To seal it, stop Logpond, copy the file into `segments/active/` under the data directory, keeping a window at least two hours before now in its name, and start Logpond again. Startup recovery registers it and the first seal pass, a minute later, seals it next to whatever else is running; the `sealed segment` line has its duration and `soak-analyze.py` its peak. Keep the prebuilt file for the next run: the seal removes the copy.
+
+### Disk and host sizes
+
+Each event is stored twice in an active segment, as the raw line and as the message, and DuckDB does not compress strings this long, so an active segment takes about 70-80KB per 32KB event and 270KB per 128KB event. A seal copies the whole segment into spill files next to it while it sorts, then writes the Parquet file, so it needs about twice the segment's size free on top of the segment. Measured on these droplets:
+
+| Case | Active segment | Seal spill | Sealed |
+| --- | --- | --- | --- |
+| 32KB, 10 minutes at 1,000 a second | 40.6GB | 81GB | 22.8GB with random filler |
+| 32KB, an hour at 1,000 a second (scaled) | about 245-290GB | about 490GB | about 137GB with random filler |
+
+The 500GiB volume holds one 10-minute 32KB segment and its seal, not an hour. Larger sizes and rates scale with the bytes a second: 32KB at 5,000 a second is five times the hour above, and 128KB at 1,000 a second about four times. The network and the load generator were not the limit at any rate tested: an `s-2vcpu-4gb` load generator offered 10,000 32KB events a second (about 320MB/s) using about half of its two cores, and the private network carried up to 130MB/s into Logpond while it refused most requests.
+
 ## Rolling back a failed soak
 
 If the run fails before 168 hours:

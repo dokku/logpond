@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Summarise a soak run's memory from Logpond's log.
 
-usage: soak-analyze.py <logpond log>... [--skip MINUTES] [--buckets]
+usage: soak-analyze.py <logpond log>... [--skip MINUTES] [--buckets] [--monitor TSV]
 
 Reads the "soak sample" lines that a binary built with -tags soaksample
 logs (see docs/soak-test.md) and the seal lines, and prints resident
@@ -10,6 +10,12 @@ peaks between samples (rss_hwm_kib), the active segments'
 duckdb_memory(), Go's heap and every seal with the peak while it ran.
 Pass the
 log files the run wrote (stdout and stderr, or `docker logs` output).
+
+With --monitor, it also summarises a file scripts/soak-monitor.sh wrote:
+the container's CPU, disk and network rates, how fast the disk filled,
+the largest active, sealed and spill sizes, the ingest rate and 429s,
+and the ring buffer and in-flight gauges. The log files are optional
+then.
 """
 import json
 import statistics
@@ -28,12 +34,77 @@ def stats(vals):
     return f"min={min(vals):.0f} med={statistics.median(vals):.0f} p95={pct(vals, .95):.0f} max={max(vals):.0f}"
 
 
+def monitor(fn, skip):
+    """Summarise a soak-monitor.sh file."""
+    rows = []
+    with open(fn, errors="replace") as f:
+        header = f.readline().rstrip("\n").split("\t")
+        for line in f:
+            vals = line.rstrip("\n").split("\t")
+            # A restarted monitor appends its header again.
+            if len(vals) != len(header) or vals[0] == "time":
+                continue
+            r = dict(zip(header, vals))
+            r["_t"] = datetime.fromisoformat(r["time"].replace("Z", "+00:00"))
+            rows.append(r)
+    if not rows:
+        print(f"{fn}: no monitor lines")
+        return
+    t0 = rows[0]["_t"]
+    after = [r for r in rows if (r["_t"] - t0).total_seconds() >= skip * 60] or rows
+
+    def col(name, rs=after):
+        out = []
+        for r in rs:
+            try:
+                out.append(float(r[name]))
+            except (KeyError, ValueError):
+                pass
+        return out
+
+    def fstats(vals, fmt=".1f"):
+        if not vals:
+            return "n/a"
+        return f"med={statistics.median(vals):{fmt}} p95={pct(vals, .95):{fmt}} max={max(vals):{fmt}}"
+
+    span = rows[-1]["_t"] - t0
+    print(f"monitor {fn}: {len(rows)} lines over {span}, stats after {skip:g}min")
+    print(f"  container cpu cores: {fstats(col('cpu_cores'), '.2f')}")
+    print(f"  container memory MiB (with page cache): {fstats(col('mem_mib'), '.0f')}")
+    print(f"  disk write MB/s: {fstats(col('disk_write_mbs'))}; read MB/s: {fstats(col('disk_read_mbs'))}")
+    print(f"  network rx MB/s: {fstats(col('net_rx_mbs'))}; tx MB/s: {fstats(col('net_tx_mbs'))}")
+    used = [(r["_t"], float(r["fs_used_gib"])) for r in after if r.get("fs_used_gib")]
+    if len(used) > 1 and used[-1][0] > used[0][0]:
+        hours = (used[-1][0] - used[0][0]).total_seconds() / 3600
+        print(f"  disk used GiB: {used[0][1]:.1f} -> {used[-1][1]:.1f} ({(used[-1][1] - used[0][1]) / hours:+.1f}/hour), "
+              f"least free {min(col('fs_free_gib', rows)):.1f}")
+    for name in ("active_mib", "sealed_mib", "tmp_mib"):
+        v = col(name, rows)
+        if v:
+            print(f"  {name.replace('_mib', '')} max {max(v) / 1024:.1f} GiB")
+    ev = [(r["_t"], float(r["events"]), float(r["req_429"])) for r in after if r.get("events") and r.get("req_429")]
+    rates, r429 = [], []
+    for (ta, ea, ra), (tb, eb, rb) in zip(ev, ev[1:]):
+        dt = (tb - ta).total_seconds()
+        if dt > 0:
+            rates.append((eb - ea) / dt)
+            r429.append((rb - ra) / dt)
+    if rates:
+        print(f"  ingest events/s: {fstats(rates, '.0f')}; mean {statistics.mean(rates):.0f}")
+        print(f"  429 requests/s: {fstats(r429)}; total {ev[-1][2] - ev[0][2]:.0f}")
+    print(f"  ring buffer fill: {fstats(col('fill_ratio'), '.2f')}; in-flight MiB: {fstats(col('inflight_mib'))}")
+
+
 def main(argv):
-    skip, buckets, files = 5.0, False, []
+    skip, buckets, files, monitors = 5.0, False, [], []
     i = 0
     while i < len(argv):
         if argv[i] == "--skip":
             skip = float(argv[i + 1])
+            i += 2
+            continue
+        if argv[i] == "--monitor":
+            monitors.append(argv[i + 1])
             i += 2
             continue
         if argv[i] == "--buckets":
@@ -41,9 +112,13 @@ def main(argv):
         else:
             files.append(argv[i])
         i += 1
-    if not files:
+    if not files and not monitors:
         print(__doc__.strip(), file=sys.stderr)
         return 2
+    for fn in monitors:
+        monitor(fn, skip)
+    if not files:
+        return 0
 
     samples, seals = [], []
     for fn in files:
