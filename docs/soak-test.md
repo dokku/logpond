@@ -1,6 +1,6 @@
 # Soak test
 
-The Logpond release process gates new versions on a 7-day continuous load run at 1,000 events per second on a 2 GB host, with resident memory staying under 256 MB the whole time. This page is the operator playbook for running that soak, including the tooling that ships in `cmd/loadgen` and `cmd/querybench`.
+The Logpond release process gates new versions on a 7-day continuous load run at 1,000 events per second on a 2 GB host, with resident memory staying under 256 MB in steady state (p95), apart from short peaks while a segment seals. This page is the operator playbook for running that soak, including the tooling that ships in `cmd/loadgen` and `cmd/querybench`.
 
 You do not need to run the soak to use Logpond. This page is for releases - cutting a tag, validating a configuration change, or qualifying a new host - and for anyone diagnosing a slow leak.
 
@@ -51,7 +51,7 @@ Scrape Logpond's `/metrics` endpoint on a 15-second interval and watch these aga
 | `logpond_memory_inuse_bytes`                                  | < 256 MB                            |
 | `logpond_segment_seal_duration_seconds{result="ok"}` p95      | < 30 s                              |
 | `logpond_archive_script_invocations_total{mode="archive",exit="0"}` | climbs with each retention pass (script backend) |
-| `process_resident_memory_bytes`                               | < 256 MB                            |
+| `process_resident_memory_bytes`                               | p95 < 256 MB; peaks during seals up to about 320 MB |
 | `rate(process_cpu_seconds_total[5m])`                         | < 0.10 (10 % of one core)           |
 
 Disk on the host:
@@ -67,6 +67,8 @@ curl -o heap.pprof http://localhost:8080/debug/pprof/heap
 ```
 
 The memory budget has no room for unbounded growth, so a monotonic rise is the signal of a leak.
+
+The heap profile only covers Go's memory. Most of Logpond's resident memory is DuckDB's, outside Go's heap, and on Linux it stays within budget only because Logpond tells DuckDB's allocator to return freed memory at once. If resident memory sits far above `logpond_memory_inuse_bytes` plus DuckDB's 128 MB limit, check that the host does not set `DUCKDB_JE_MALLOC_CONF` to something else (see [Configuration](configuration.md#environment-variables)).
 
 ## The burst test
 

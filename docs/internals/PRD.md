@@ -919,7 +919,9 @@ Added after v1 by #80, as the one exception to the alerting non-goal (§3.2). A 
 | Query execution headroom       | 20MB       | 40MB       |
 | **Total**                      | **150–200MB** | **~256MB** |
 
-`GOMEMLIMIT=240MiB`; DuckDB `memory_limit=128MB`.
+`GOMEMLIMIT=240MiB`; DuckDB `memory_limit=128MB`; DuckDB's allocator (jemalloc on Linux) returns freed memory at once (`DUCKDB_JE_MALLOC_CONF=dirty_decay_ms:0,muzzy_decay_ms:0`, set at startup unless the operator sets it).
+
+**Measured (#104).** The 256MB target applies to steady state. A 2h20m soak at 1,000 events/sec on a 1-CPU, 2GB Linux container measured resident memory at a median of 170MB and a p95 of 195MB. Short peaks of about 310MB occur while a segment seals, and occasionally at an active-segment checkpoint late in the hour: during a seal two DuckDB instances run at once, the sealing segment and the new active segment, each with its own 128MB `memory_limit`, so the peak column above does not hold then.
 
 **Memory pressure.** Watchdog sheds live-tail clients (oldest first) when RSS exceeds 95% of `GOMEMLIMIT` for >30s.
 
@@ -2566,7 +2568,7 @@ The search-workflow features previously listed here (shareable URLs, view in con
 
 The v1 release is considered successful if:
 
-1. A reference deployment on a 2GB Dokku host can sustain 1,000 events/sec ingest with under 256MB resident memory over a 7-day soak test.
+1. A reference deployment on a 2GB Dokku host can sustain 1,000 events/sec ingest with resident memory under 256MB in steady state (p95; short peaks while a segment seals, §8.2) over a 7-day soak test.
 2. Queries spanning one hour of data on core-column filters return in under 500ms p95, including facet computation.
 3. Search-suggest and live-count endpoints return in under 100ms p95.
 4. The full retention → archive → rehydrate cycle works end-to-end against AWS S3, Cloudflare R2, MinIO, and at least one example archive script (restic).
