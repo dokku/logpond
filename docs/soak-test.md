@@ -169,6 +169,8 @@ That binary logs a `soak sample` line every 30 seconds (set `LOGPOND_SOAK_SAMPLE
 
 Once the first segment is open, the same build logs a `soak settings` line with DuckDB's version and its memory, thread, checkpoint, WAL, buffer and allocator settings, so you can confirm what the run is using. For experiments, set `LOGPOND_SOAK_SQL` to a statement and `LOGPOND_SOAK_SQL_EVERY` to an interval, and it runs that statement on every open active segment at that interval (for example `LOGPOND_SOAK_SQL=CHECKPOINT LOGPOND_SOAK_SQL_EVERY=5m`), logging `soak sql failed` if it errors.
 
+The same build times every seal. A `soak seal steps` line gives the time of each step of the seal (reading the row count, time range and sources, the export, hashing and syncing the Parquet file, the catalog update), and a `soak seal export` line splits the export into sizing the sort slices (`slices`), sorting them into a temporary table (`sort`), counting the sorted rows (`check`) and writing Parquet (`copy`). Set `LOGPOND_SOAK_SEAL_PROFILE=1` to also turn on DuckDB's profiler for the seal: the export line then adds each DuckDB operator's time per step, such as `TABLE_SCAN`, `ORDER_BY` and `INSERT` in `sort` and `TABLE_SCAN`, `PROJECTION` and `COPY_TO_FILE` in `copy`. Profiling slows the seal slightly, so take step times from runs without it.
+
 Summarise a run from its log:
 
 ```bash

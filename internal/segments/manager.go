@@ -460,13 +460,19 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 		return nil
 	}
 	start := time.Now()
+	// tr times the steps below in soaksample builds (#129) and does
+	// nothing otherwise.
+	tr := newSealTrace(m.logger, id)
 	defer func() {
+		tr.step("close")
 		_ = seg.conn.Close()
+		tr.done(err)
 		if m.sealObs != nil {
 			m.sealObs.ObserveSeal(err == nil, time.Since(start))
 		}
 	}()
 
+	tr.step("rows")
 	rows, err := seg.conn.RowCount(ctx)
 	if err != nil {
 		return err
@@ -479,10 +485,12 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 		m.logger.Info("sealed empty segment", "id", id)
 		return nil
 	}
+	tr.step("time_range")
 	timeStart, timeEnd, _, err := seg.conn.TimeRange(ctx)
 	if err != nil {
 		return err
 	}
+	tr.step("sources")
 	sources, err := seg.conn.SourceNames(ctx)
 	if err != nil {
 		return err
@@ -492,6 +500,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	finalPath := filepath.Join(m.sealedDir, "segment-"+id+".parquet")
 	_ = os.Remove(tmpPath)
 
+	tr.step("hold_checkpoints")
 	defer m.holdCheckpoints(ctx)()
 	promoted := m.promoted.Snapshot().Fields()
 	limit := sealMemoryLimit(m.memoryLimit)
@@ -500,6 +509,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 			return err
 		}
 	}
+	tr.step("export")
 	err = seg.conn.ExportParquet(ctx, tmpPath, promoted...)
 	if err != nil && limit != "" && limit != m.memoryLimit && duckdb.IsOutOfMemory(err) {
 		// Very wide events (several KB each) can need more than the
@@ -519,13 +529,16 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	if err != nil {
 		return err
 	}
+	tr.step("hash")
 	sum, sz, err := hashAndSize(tmpPath)
 	if err != nil {
 		return err
 	}
+	tr.step("fsync")
 	if err := fsyncFile(tmpPath); err != nil {
 		return fmt.Errorf("fsync %s: %w", tmpPath, err)
 	}
+	tr.step("rename")
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		return fmt.Errorf("renaming %s -> %s: %w", tmpPath, finalPath, err)
 	}
@@ -533,6 +546,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 		return fmt.Errorf("fsync sealedDir: %w", err)
 	}
 
+	tr.step("catalog")
 	sourcesJSON, err := json.Marshal(sources)
 	if err != nil {
 		return fmt.Errorf("encoding source_names: %w", err)
@@ -550,6 +564,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 		return err
 	}
 
+	tr.step("remove")
 	if err := os.Remove(seg.conn.Path()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		m.logger.Warn("removing sealed duckdb file", "id", id, "err", err)
 	}
