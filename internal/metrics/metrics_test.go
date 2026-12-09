@@ -58,3 +58,44 @@ func TestSealObserver_RecordsByResult(t *testing.T) {
 	// A nil Metrics is a no-op rather than a panic.
 	SealObserver{}.ObserveSeal(true, time.Second)
 }
+
+func TestFlushAndIngestDurations_ExposedBeforeFirstObservation(t *testing.T) {
+	body := scrape(t, New(Options{}))
+	for _, want := range []string{
+		`logpond_segment_flush_duration_seconds_count{result="ok"} 0`,
+		`logpond_segment_flush_duration_seconds_count{result="error"} 0`,
+		`logpond_ingest_request_duration_seconds_count{code="202"} 0`,
+		"# TYPE logpond_memory_inuse_bytes gauge",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics missing %q", want)
+		}
+	}
+	if strings.Contains(body, "logpond_memory_inuse_bytes 0\n") {
+		t.Errorf("logpond_memory_inuse_bytes reads 0")
+	}
+}
+
+func TestFlushObserver_RecordsByResult(t *testing.T) {
+	m := New(Options{})
+	obs := FlushObserver{M: m}
+	obs.ObserveFlush(true, 20*time.Millisecond)
+	obs.ObserveFlush(false, 3*time.Millisecond)
+	m.ObserveIngestRequest(429, 2*time.Millisecond)
+
+	body := scrape(t, m)
+	for _, want := range []string{
+		`logpond_segment_flush_duration_seconds_bucket{result="ok",le="0.025"} 1`,
+		`logpond_segment_flush_duration_seconds_count{result="error"} 1`,
+		`logpond_ingest_request_duration_seconds_count{code="429"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics missing %q\n%s", want, body)
+		}
+	}
+
+	// Nil receivers are no-ops rather than panics.
+	FlushObserver{}.ObserveFlush(true, time.Second)
+	var nilMetrics *Metrics
+	nilMetrics.ObserveIngestRequest(202, time.Second)
+}

@@ -79,6 +79,31 @@ func TestMetrics_ServesPrometheusFormat(t *testing.T) {
 	}
 }
 
+func TestIngest_RecordsRequestDurationByCode(t *testing.T) {
+	srv, _ := newTestServer(t, 100)
+	post := func(source, body string) {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/ingest/"+source, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-ndjson")
+		srv.Handler().ServeHTTP(rr, req)
+	}
+	post("default", `{"timestamp":"2026-05-12T14:32:01Z","level":"info","message":"hi"}`+"\n")
+	post("default", `{"timestamp":"2026-05-12T14:32:02Z","level":"info","message":"hi"}`+"\n")
+	post("missing", "{}\n")
+
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := rr.Body.String()
+	for _, want := range []string{
+		`logpond_ingest_request_duration_seconds_count{code="202"} 2`,
+		`logpond_ingest_request_duration_seconds_count{code="404"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics missing %q", want)
+		}
+	}
+}
+
 func TestReload_NotConfigured_Returns503(t *testing.T) {
 	srv, _ := newTestServer(t, 100)
 	rr := httptest.NewRecorder()

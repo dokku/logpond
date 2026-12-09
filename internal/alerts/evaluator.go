@@ -97,6 +97,18 @@ func New(opts Options) *Evaluator {
 	if opts.Registerer != nil {
 		opts.Registerer.MustRegister(e.checks, e.notifications, e.checkDuration)
 	}
+	// Create every series up front so /metrics lists the counters
+	// before the first check, and rate() sees a zero to start from.
+	for _, result := range []string{catalog.AlertStateOK, catalog.AlertStateTriggered, "error"} {
+		e.checks.WithLabelValues(result)
+	}
+	for _, delivery := range []string{DeliveryWebhook, DeliveryScript} {
+		for _, event := range []string{EventTriggered, EventRecovered, EventTest} {
+			for _, outcome := range []string{"ok", "failed"} {
+				e.notifications.WithLabelValues(delivery, event, outcome)
+			}
+		}
+	}
 	return e
 }
 

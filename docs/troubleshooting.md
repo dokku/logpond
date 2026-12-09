@@ -12,7 +12,7 @@ Logpond's in-memory ingest buffer is full and the segment writer cannot drain it
 
 If 429s are sustained, check:
 
-- `logpond_ingest_buffer_fill_ratio`. Anything above 0.5 sustained means the writer is the bottleneck.
+- `logpond_ring_buffer_fill_ratio`. Anything above 0.5 sustained means the writer is the bottleneck.
 - `logpond_segment_flush_duration_seconds` p95. Rising values point at slow disk.
 - `df -h` on the data directory. DuckDB blocks when the volume is full.
 

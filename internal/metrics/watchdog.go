@@ -109,9 +109,7 @@ func (w *Watchdog) tick(overSince *time.Time, now time.Time) {
 		// when unset). Skip — watchdog cannot make a relative decision.
 		return
 	}
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	used := int64(ms.HeapInuse + ms.StackInuse + ms.MSpanInuse + ms.MCacheInuse)
+	used := GoInuseBytes()
 	ratio := float64(used) / float64(w.memLimit)
 
 	if ratio < w.threshold {
@@ -148,4 +146,15 @@ func (w *Watchdog) tick(overSince *time.Time, now time.Time) {
 			"used_bytes", used, "limit_bytes", w.memLimit, "ratio", ratio,
 			"remaining_clients", w.liveTail.ClientCount())
 	}
+}
+
+// GoInuseBytes reports the Go runtime's in-use memory: heap spans in
+// use, goroutine stacks and the runtime's span and cache structures.
+// It backs logpond_memory_inuse_bytes and is what the watchdog compares
+// against the memory limit. Memory DuckDB allocates outside the Go
+// heap is not included.
+func GoInuseBytes() int64 {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return int64(ms.HeapInuse + ms.StackInuse + ms.MSpanInuse + ms.MCacheInuse)
 }
