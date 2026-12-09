@@ -8,17 +8,19 @@ For the underlying mechanics see the linked topic pages. For metrics names and w
 
 ### `429 Too Many Requests` from `/ingest/<source>`
 
-Logpond's in-memory ingest buffer is full and the segment writer cannot drain it fast enough. The response includes `Retry-After: 1`, and Vector (or any well-behaved client) retries automatically. Brief 429s during a burst are normal and not a cause for alarm.
+Logpond's in-memory ingest buffer is full and the segment writer cannot drain it fast enough (error code `buffer_full`), or the requests already being read hold as much body memory as `memory_limits.ingest_requests` allows (error code `ingest_busy`). The response includes `Retry-After: 1`, and Vector (or any well-behaved client) retries automatically. Brief 429s during a burst are normal and not a cause for alarm.
 
 If 429s are sustained, check:
 
 - `logpond_ring_buffer_fill_ratio`. Anything above 0.5 sustained means the writer is the bottleneck.
+- `logpond_ingest_inflight_bytes`. Close to `memory_limits.ingest_requests` means many large requests arrive at once.
 - `logpond_segment_flush_duration_seconds` p95. Rising values point at slow disk.
 - `df -h` on the data directory. DuckDB blocks when the volume is full.
 
 Tunables that help:
 
 - Raise `memory_limits.ring_buffer` from `50MB` if the host has spare RAM. Bigger buffer absorbs longer bursts. The limit is in bytes, so large events (tens of KB or more) fill it in far fewer events than small ones.
+- Raise `memory_limits.ingest_requests` from `32MB` if the 429s are `ingest_busy` and the host has spare RAM, typically with large events or large batches from many senders at once.
 - Lower `segments.flush_interval` from `1s` if the disk is fast - smaller, more frequent writes can reduce contention. On slow disks, do the opposite.
 
 ### `415 Unsupported Media Type`

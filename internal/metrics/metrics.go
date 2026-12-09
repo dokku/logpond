@@ -23,6 +23,7 @@ type Metrics struct {
 
 	// Gauges.
 	RingBufferFillRatio prometheus.GaugeFunc
+	IngestInflightBytes prometheus.GaugeFunc
 	MemoryInuse         prometheus.GaugeFunc
 	Segments            *prometheus.GaugeVec
 	DiskBytes           *prometheus.GaugeVec
@@ -46,6 +47,9 @@ type Metrics struct {
 type Options struct {
 	// FillRatio reports the current ring-buffer fill in [0, 1].
 	FillRatio func() float64
+	// IngestInflightBytes reports the decoded body bytes reserved by
+	// in-flight ingest requests.
+	IngestInflightBytes func() float64
 	// LiveTailClients reports the number of connected live-tail clients.
 	LiveTailClients func() float64
 }
@@ -93,6 +97,16 @@ func New(opts Options) *Metrics {
 		Help: "Estimated bytes held by the ingest ring buffer over memory_limits.ring_buffer (0..1).",
 	}, fill)
 	reg.MustRegister(m.RingBufferFillRatio)
+
+	inflight := opts.IngestInflightBytes
+	if inflight == nil {
+		inflight = func() float64 { return 0 }
+	}
+	m.IngestInflightBytes = prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "logpond_ingest_inflight_bytes",
+		Help: "Decoded request-body bytes held by in-flight POST /ingest/:source requests, limited by memory_limits.ingest_requests.",
+	}, inflight)
+	reg.MustRegister(m.IngestInflightBytes)
 
 	m.MemoryInuse = prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "logpond_memory_inuse_bytes",

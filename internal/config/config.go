@@ -64,6 +64,9 @@ type PromotedAttribute struct {
 type MemoryLimits struct {
 	DuckDB     string `yaml:"duckdb" reloadable:"false"`
 	RingBuffer string `yaml:"ring_buffer" reloadable:"false"`
+	// IngestRequests bounds the decoded body bytes held by in-flight
+	// ingest requests; see docs/internals/notes/136-ingest-inflight.md.
+	IngestRequests string `yaml:"ingest_requests" reloadable:"false"`
 }
 
 type Query struct {
@@ -166,8 +169,9 @@ func Defaults() *Config {
 		SealingInterval: "60s",
 		LogLevel:        "info",
 		MemoryLimits: MemoryLimits{
-			DuckDB:     "128MB",
-			RingBuffer: "50MB",
+			DuckDB:         "128MB",
+			RingBuffer:     "50MB",
+			IngestRequests: "32MB",
 		},
 		Query: Query{MaxTimeRange: "7d"},
 		Facets: Facets{
@@ -526,6 +530,9 @@ func (c *Config) Validate() error {
 	}
 	if _, err := ParseSize(c.MemoryLimits.RingBuffer); err != nil {
 		errs = append(errs, fmt.Sprintf("memory_limits.ring_buffer: invalid size %q", c.MemoryLimits.RingBuffer))
+	}
+	if _, err := ParseSize(c.MemoryLimits.IngestRequests); err != nil {
+		errs = append(errs, fmt.Sprintf("memory_limits.ingest_requests: invalid size %q", c.MemoryLimits.IngestRequests))
 	}
 
 	if c.Port <= 0 || c.Port > 65535 {

@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -38,7 +39,11 @@ var ErrInvalidJSON = errors.New("not a JSON object")
 // returned error is ErrInvalidJSON.
 func (e *Extractor) Extract(line []byte) (Event, error) {
 	var obj map[string]any
-	dec := json.NewDecoder(strings.NewReader(string(line)))
+	// Decode straight from the line: converting it to a string first
+	// would copy every line once more than the Raw copy below. The
+	// decoder (not json.Unmarshal) keeps UseNumber and the existing
+	// tolerance for anything after the first value.
+	dec := json.NewDecoder(bytes.NewReader(line))
 	dec.UseNumber()
 	if err := dec.Decode(&obj); err != nil {
 		return Event{}, ErrInvalidJSON

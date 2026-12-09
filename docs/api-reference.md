@@ -20,7 +20,7 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   }
   ```
 
-  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `internal_error`.
+  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `internal_error`.
 - **Redirects.** Trailing slashes redirect with `308`. Wrong method returns `405` with `Allow`.
 - **CORS.** `GET` and `OPTIONS` allow any origin. Mutations are same-origin only.
 
@@ -43,7 +43,7 @@ Ingest a batch of NDJSON events from a producer (typically Vector).
 { "accepted": 2, "skipped": 0 }
 ```
 
-**Errors:** `401 unauthorized` (when the source has tokens configured and the request lacks a matching `Authorization: Bearer <token>`; response includes `WWW-Authenticate: Bearer`), `404 unknown_source`, `413 payload_too_large`, `415` (bad content type), `429 buffer_full` with `Retry-After: 1` when the request's events would take the ingest buffer over `memory_limits.ring_buffer` (see [Configuration](configuration.md)); nothing from the request is kept, so retry the whole request.
+**Errors:** `401 unauthorized` (when the source has tokens configured and the request lacks a matching `Authorization: Bearer <token>`; response includes `WWW-Authenticate: Bearer`), `404 unknown_source`, `413 payload_too_large`, `415` (bad content type), `429 buffer_full` with `Retry-After: 1` when the request's events would take the ingest buffer over `memory_limits.ring_buffer`, and `429 ingest_busy` with `Retry-After: 1` when the decoded bodies of the requests already in flight leave no room for this one under `memory_limits.ingest_requests` (see [Configuration](configuration.md)). A body with a `Content-Length` and no encoding is refused before it is read; a gzip or chunked body, whose decoded size is not known up front, can also be refused part way through reading it. Either way nothing from the request is kept, so retry the whole request. A single request larger than `memory_limits.ingest_requests` is served when no other ingest request is in flight.
 
 ## `POST /api/parse-query`
 

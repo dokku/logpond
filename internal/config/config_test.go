@@ -100,6 +100,7 @@ func TestLoad_EnvOverrides_Scalars(t *testing.T) {
 	t.Setenv("LOGPOND_FACETS_BUILTIN_HOST_CAP", "200")
 	t.Setenv("LOGPOND_RETENTION_ARCHIVE_BEFORE_DELETE", "false")
 	t.Setenv("LOGPOND_MEMORY_LIMITS_RING_BUFFER", "10MB")
+	t.Setenv("LOGPOND_MEMORY_LIMITS_INGEST_REQUESTS", "96MB")
 
 	c, err := Load("")
 	if err != nil {
@@ -122,6 +123,9 @@ func TestLoad_EnvOverrides_Scalars(t *testing.T) {
 	}
 	if c.MemoryLimits.RingBuffer != "10MB" {
 		t.Errorf("RingBuffer: %q", c.MemoryLimits.RingBuffer)
+	}
+	if c.MemoryLimits.IngestRequests != "96MB" {
+		t.Errorf("IngestRequests: %q", c.MemoryLimits.IngestRequests)
 	}
 }
 
@@ -329,6 +333,7 @@ func TestValidate_MultipleFieldErrorsReported(t *testing.T) {
 	c.Theme.Default = "ultraviolet"
 	c.MemoryLimits.DuckDB = "lots"
 	c.MemoryLimits.RingBuffer = "lots"
+	c.MemoryLimits.IngestRequests = "plenty"
 	c.Retention.MaxAge = "always"
 	c.Retention.MaxSize = "all"
 	c.Retention.EvaluationInterval = "soon"
@@ -341,7 +346,7 @@ func TestValidate_MultipleFieldErrorsReported(t *testing.T) {
 	}
 	for _, want := range []string{
 		"segment_window", "port", "archive.backend", "theme.default",
-		"memory_limits.duckdb", "memory_limits.ring_buffer",
+		"memory_limits.duckdb", "memory_limits.ring_buffer", "memory_limits.ingest_requests",
 		"retention.max_age", "retention.max_size", "retention.evaluation_interval",
 		"sealing_interval", "query.max_time_range", "duplicate",
 	} {
