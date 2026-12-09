@@ -13,7 +13,7 @@ You do not need to run the soak to use Logpond. This page is for releases - cutt
 
 ### Test droplets on DigitalOcean
 
-`scripts/soak-droplets.sh` creates a set of DigitalOcean droplets for running soaks side by side, so a change can be compared against `main` on identical hosts at the same time. It needs `curl` and `jq`, and a token in `DIGITALOCEAN_TOKEN` with the `droplet:create`, `droplet:read`, `block_storage:create`, `block_storage:read`, `ssh_key:read` and `tag:create` scopes.
+`scripts/soak-droplets.sh` creates a set of DigitalOcean droplets for running soaks side by side, so a change can be compared against `main` on identical hosts at the same time. It needs `curl` and `jq`, and a token in `DIGITALOCEAN_TOKEN` with the `droplet:create`, `droplet:read`, `droplet:update`, `block_storage:create`, `block_storage:read`, `block_storage_action:create`, `ssh_key:read` and `tag:create` scopes. Attaching a volume while creating a droplet needs `droplet:update` and `block_storage_action:create`.
 
 ```bash
 DIGITALOCEAN_TOKEN=... scripts/soak-droplets.sh --key my-key
