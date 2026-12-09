@@ -20,7 +20,7 @@ COMPOSE_EXEC_DOKKU := $(COMPOSE_COMPOSE_MODE) exec -T dokku
 .PHONY: setup build-image push-image build-stack wait-stack install-logpond \
 	unit-tests test clean logs \
 	setup-native bring-up-services install-logpond-native unit-tests-native test-native clean-native \
-	go-build go-test vendor screenshots ui-test ui-unit
+	go-build go-test fmt-check vendor screenshots ui-test ui-unit
 
 # --- UI tests and documentation screenshots (see docs/internals/ui-tests.md) ---
 
@@ -57,6 +57,15 @@ go-build: vendor
 
 go-test:
 	go test ./...
+
+# Fails with the list of files when any Go file is not gofmt-formatted.
+fmt-check:
+	@unformatted="$$(gofmt -l .)"; \
+	if [ -n "$$unformatted" ]; then \
+		echo "These files are not gofmt-formatted (run gofmt -w):" >&2; \
+		echo "$$unformatted" >&2; \
+		exit 1; \
+	fi
 
 # --- Compose mode: dokku runs in a docker compose container ---
 

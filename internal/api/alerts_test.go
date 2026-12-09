@@ -109,12 +109,12 @@ func TestAlertAPI_Validation(t *testing.T) {
 	srv := newAlertServer(t, true)
 	id := createSavedQuery(t, srv, "q", "")
 	for body, field := range map[string]string{
-		`{"comparator":"above","window":"5m","delivery":"webhook","target":"https://h.example.com"}`:                   "threshold",
-		`{"comparator":"equals","threshold":1,"window":"5m","delivery":"webhook","target":"https://h.example.com"}`:    "comparator",
-		`{"comparator":"above","threshold":1,"window":"48h","delivery":"webhook","target":"https://h.example.com"}`:    "window",
-		`{"comparator":"above","threshold":1,"window":"5m","delivery":"pager","target":"https://h.example.com"}`:       "delivery",
-		`{"comparator":"above","threshold":1,"window":"5m","delivery":"webhook","target":"javascript:alert(1)"}`:       "target",
-		`{"comparator":"above","threshold":1,"window":"5m","delivery":"script","target":"/definitely/not/here.sh"}`:    "target",
+		`{"comparator":"above","window":"5m","delivery":"webhook","target":"https://h.example.com"}`:                     "threshold",
+		`{"comparator":"equals","threshold":1,"window":"5m","delivery":"webhook","target":"https://h.example.com"}`:      "comparator",
+		`{"comparator":"above","threshold":1,"window":"48h","delivery":"webhook","target":"https://h.example.com"}`:      "window",
+		`{"comparator":"above","threshold":1,"window":"5m","delivery":"pager","target":"https://h.example.com"}`:         "delivery",
+		`{"comparator":"above","threshold":1,"window":"5m","delivery":"webhook","target":"javascript:alert(1)"}`:         "target",
+		`{"comparator":"above","threshold":1,"window":"5m","delivery":"script","target":"/definitely/not/here.sh"}`:      "target",
 		`{"comparator":"above","threshold":1,"window":"5m","delivery":"webhook","target":"https://h.example.com","x":1}`: "alert",
 	} {
 		rr := doSavedQuery(t, srv, http.MethodPut, "/api/saved-queries/"+id+"/alert", body)
