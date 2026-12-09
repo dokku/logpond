@@ -89,6 +89,35 @@ func CoreMigrations() []Migration {
 			},
 		},
 		facetSetsMigration(), // v3, #79 (facet_sets.go)
+		{
+			// #80: an optional alert per saved query (PRD §7.13). The
+			// row goes away with its saved query (ON DELETE CASCADE;
+			// the catalog opens with foreign_keys on). state and
+			// notified_state carry the evaluator across restarts.
+			Version: 4,
+			Stmts: []string{
+				`CREATE TABLE saved_query_alerts (
+    saved_query_id      TEXT PRIMARY KEY REFERENCES saved_queries(id) ON DELETE CASCADE,
+    enabled             INTEGER NOT NULL DEFAULT 1,
+    comparator          TEXT NOT NULL,
+    threshold           INTEGER NOT NULL,
+    time_window         TEXT NOT NULL,
+    delivery            TEXT NOT NULL,
+    target              TEXT NOT NULL,
+    state               TEXT NOT NULL DEFAULT 'ok',
+    notified_state      TEXT NOT NULL DEFAULT 'ok',
+    triggered_at        TIMESTAMP,
+    last_checked_at     TIMESTAMP,
+    last_count          INTEGER,
+    last_count_exact    INTEGER,
+    last_error          TEXT,
+    last_notified_at    TIMESTAMP,
+    last_delivery_error TEXT,
+    created_at          TIMESTAMP NOT NULL,
+    updated_at          TIMESTAMP NOT NULL
+)`,
+			},
+		},
 	}
 }
 

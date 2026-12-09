@@ -35,7 +35,7 @@ The trade-off callouts make these choices visible so future maintainers and oper
 
 ### 3.2 Non-goals (v1)
 
-- Metrics, traces, or alerting on log content.
+- Metrics, traces, or alerting on log content. The one exception is alerting on a saved query's result count (§7.13), brought into scope after v1 by #80.
 - Multi-tenancy, role-based access control, or any UI / query-side authentication beyond what a reverse proxy provides. The single ingest-path exception is per-source bearer tokens described in §7.1.5; see also §5.
 - Distributed or multi-node deployment.
 - Ingest protocols other than HTTP/NDJSON (gRPC, OTLP, syslog, etc.).
@@ -776,6 +776,11 @@ Source, facet and promoted attribute definitions can be set as single JSON env v
 | `sources` (YAML)                     | `LOGPOND_SOURCES_JSON`                  | one `default` source     | Yes        |
 | `sources[].ingest_tokens`            | (see `LOGPOND_INGEST_TOKEN__*`)         | (none)                   | Yes        |
 | (n/a)                                | `LOGPOND_INGEST_TOKEN__<source>`        | (none)                   | No         |
+| `alerts.check_interval`              | `LOGPOND_ALERTS_CHECK_INTERVAL`         | `1m`                     | No         |
+| `alerts.max_concurrent_checks`       | `LOGPOND_ALERTS_MAX_CONCURRENT_CHECKS`  | `2`                      | No         |
+| `alerts.webhook_timeout`             | `LOGPOND_ALERTS_WEBHOOK_TIMEOUT`        | `10s`                    | No         |
+| `alerts.script_timeout`              | `LOGPOND_ALERTS_SCRIPT_TIMEOUT`         | `30s`                    | No         |
+| `alerts.base_url`                    | `LOGPOND_ALERTS_BASE_URL`               | (unset)                  | No         |
 | `theme.default`                      | `LOGPOND_THEME_DEFAULT`                 | `auto`                   | Yes        |
 
 `facets.segment_sample_size` controls the N most recent sealed segments scanned for facet values and autocomplete.
@@ -837,6 +842,52 @@ This is the costliest of the search workflow features. It needs a new count-by-b
 #### 7.12.6 Export current results (NDJSON / CSV)
 
 The current search (query and time range) can be downloaded as NDJSON or CSV, for sharing evidence or loading the data into another tool. The export streams rows to the response instead of buffering them, and has a hard row cap so memory stays within the 256MB budget (§8.2). Endpoint: §13.27.
+
+### 7.13 Saved-query alerts
+
+Added after v1 by #80, as the one exception to the alerting non-goal (§3.2). A saved query (§13.13) can carry one optional alert: notify when the query's match count over a recent window is above or below a threshold.
+
+**Rule.** `comparator` (`above`: count > threshold, `below`: count < threshold), `threshold` (a whole number, 0-1,000,000,000; at least 1 with `below`), `window` (1m to `query.max_time_range`). The check counts the saved query's `q` (or `filter`, `filters`, `search`) over `[now - window, now]`; the saved query's own `time_range` is not used. Counting uses the §13.5 count path with a guard of `max(10001, threshold + 2)`, enough to decide either comparator; a count that hits the guard is reported as a lower bound.
+
+**Schedule.** Every `alerts.check_interval` (default 1m, at least 10s) the evaluator checks every enabled alert, at most `alerts.max_concurrent_checks` (default 2) at a time, each bounded by the interval. Cycles never overlap: one that runs long delays the next.
+
+**States and notifications.** An alert is `ok` or `triggered`. A check that meets the rule makes it `triggered`, one that does not makes it `ok`. A notification is sent when the state differs from the last state notified: one `triggered` notification on the change, none while it stays triggered, one `recovered` notification when it clears. State, the last state notified, the trigger time and the last check (time, count, error) live in the catalog (§10.2), so a restart neither loses nor repeats a notification. A failed check records its error and leaves the state alone. A failed delivery leaves the last state notified unchanged, so the next check tries again; there is no retry between checks beyond the webhook's own bounded retry. Turning an alert off resets it to `ok` without a notification; changing a rule keeps the state. Deleting a saved query deletes its alert.
+
+**Delivery** is chosen per alert:
+
+- **Webhook.** `POST` of the JSON payload below to an `http`/`https` URL, `Content-Type: application/json`, timeout `alerts.webhook_timeout` (default 10s). 2xx is success. Network errors, timeouts, 429 and 5xx are retried twice, after 1s and 2s; other statuses and redirects fail without retry. Logs show only the URL's scheme and host.
+- **Script.** An absolute, normalized path to an executable file, checked when the alert is saved. Run like the archive script (§7.9.3): `script alert --event <e> --state <s> --saved-query-id <id> --count <n> --comparator <c> --threshold <t> --window <w>`, the same values plus the rest of the payload as `LOGPOND_ALERT_*` variables (and `LOGPOND_MODE=alert`, `LOGPOND_INVOCATION_ID`) in the archive script's scrubbed environment, and the payload JSON on stdin. Exit 0 is success. Timeout `alerts.script_timeout` (default 30s), then SIGTERM and SIGKILL after 5s. Output goes to the service log tagged with the invocation ID. One alert script runs at a time.
+
+**Payload.**
+
+```json
+{
+  "version": 1,
+  "event": "triggered",
+  "state": "triggered",
+  "previous_state": "ok",
+  "saved_query": { "id": "sq-9a01", "name": "Worker errors", "q": "service:worker level:error" },
+  "rule": { "comparator": "above", "threshold": 50, "window": "5m" },
+  "count": 73,
+  "count_exact": true,
+  "window_start": "2026-12-08T14:27:00Z",
+  "window_end": "2026-12-08T14:32:00Z",
+  "checked_at": "2026-12-08T14:32:00Z",
+  "triggered_at": "2026-12-08T14:32:00Z",
+  "link": "https://logs.example.com/?q=service%3Aworker+level%3Aerror&range=custom&from=...&to=...&sort=desc",
+  "message": "Worker errors triggered: count 73 is above 50 in the last 5m"
+}
+```
+
+`event` is `triggered`, `recovered` or `test`. `link` is the shareable search URL (§7.12.1) for the checked window, prefixed with `alerts.base_url` when set.
+
+**Test notifications** (`event: test`) use the alert's last check and run no query; webhooks get one attempt.
+
+**UI.** The save dialog has an optional "Alert on this query" section with the rule, the delivery and Send test (§14.2). Admin lists every alert with its state, last check and delivery, edits them in place, and sends a test to one or all (§14.4).
+
+**Budget.** A check is one count query, so the concurrency cap bounds the extra memory to that of `alerts.max_concurrent_checks` live counts (§8.2). Alert scripts, like archive scripts, are not counted in the 256MB budget.
+
+> **⚖ Trade-off.** Retrying an undelivered notification only at the next check, instead of on a backoff schedule of its own, keeps the evaluator stateless between cycles and bounds retries to one per alert per interval. A receiver that is down gets the current state once it is back, not every change it missed.
 
 ## 8. Non-functional requirements
 
@@ -1002,6 +1053,28 @@ CREATE TABLE facet_sets (
   facets_json TEXT NOT NULL,               -- JSON array of {"name","expanded"}, in sidebar order
   created_at  TIMESTAMP NOT NULL,
   updated_at  TIMESTAMP NOT NULL
+);
+
+-- migration 4 (#80): an optional alert per saved query (§7.13)
+CREATE TABLE saved_query_alerts (
+  saved_query_id      TEXT PRIMARY KEY REFERENCES saved_queries(id) ON DELETE CASCADE,
+  enabled             INTEGER NOT NULL DEFAULT 1,
+  comparator          TEXT NOT NULL,         -- above|below
+  threshold           INTEGER NOT NULL,
+  time_window         TEXT NOT NULL,         -- duration, e.g. 5m
+  delivery            TEXT NOT NULL,         -- webhook|script
+  target              TEXT NOT NULL,         -- URL or script path
+  state               TEXT NOT NULL DEFAULT 'ok',   -- ok|triggered
+  notified_state      TEXT NOT NULL DEFAULT 'ok',   -- last state delivered
+  triggered_at        TIMESTAMP,
+  last_checked_at     TIMESTAMP,
+  last_count          INTEGER,
+  last_count_exact    INTEGER,
+  last_error          TEXT,
+  last_notified_at    TIMESTAMP,
+  last_delivery_error TEXT,
+  created_at          TIMESTAMP NOT NULL,
+  updated_at          TIMESTAMP NOT NULL
 );
 ```
 
@@ -1361,7 +1434,7 @@ The spacing above is the default, **Compact** mode. A **Comfortable** mode adds 
   }
   ```
 
-- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `bad_request`, `payload_too_large`, `too_many_clients`, `unauthorized`, `internal_error`.
+- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `internal_error`.
 - Trailing slashes redirect (308). Wrong method returns 405 with `Allow`.
 - CORS: GET/OPTIONS allow `*`; mutations same-origin only.
 
@@ -1747,6 +1820,8 @@ Above 10,000:
 
 **409** on name collision.
 
+An optional `alert` object (the §13.29.2 body) saves the query's alert in the same request. It is checked before the query is stored; a bad alert returns 400 with `details.field` such as `alert.target` and stores nothing. The 201 body then includes `alert` (the §13.29.1 shape).
+
 ### 13.14 `GET /api/saved-queries`
 
 **Response: 200 OK.**
@@ -1757,7 +1832,7 @@ Above 10,000:
 
 ### 13.15 `DELETE /api/saved-queries/:id`
 
-**Response.** 204 or 404.
+**Response.** 204 or 404. The saved query's alert (§13.29) is deleted with it.
 
 ### 13.16 `GET /api/facets`
 
@@ -1898,7 +1973,7 @@ Above 10,000:
 
 ### 13.25 `GET /metrics`
 
-Prometheus format. Notable v1 metrics include `logpond_ingest_events_total`, `logpond_ingest_skipped_lines_total`, `logpond_query_duration_seconds`, `logpond_facet_compute_duration_seconds`, `logpond_search_suggest_duration_seconds`, `logpond_query_count_duration_seconds`, `logpond_search_bar_parse_duration_seconds`, `logpond_archive_script_invocations_total{mode,exit}`, `logpond_segments{state}`, `logpond_disk_bytes{state}`, `logpond_facets{kind,source}`, `logpond_live_tail_clients`.
+Prometheus format. Notable v1 metrics include `logpond_ingest_events_total`, `logpond_ingest_skipped_lines_total`, `logpond_query_duration_seconds`, `logpond_facet_compute_duration_seconds`, `logpond_search_suggest_duration_seconds`, `logpond_query_count_duration_seconds`, `logpond_search_bar_parse_duration_seconds`, `logpond_archive_script_invocations_total{mode,exit}`, `logpond_segments{state}`, `logpond_disk_bytes{state}`, `logpond_facets{kind,source}`, `logpond_live_tail_clients`, `logpond_segment_seal_duration_seconds{result}`. Saved-query alerts (§7.13) add `logpond_alert_checks_total{result}`, `logpond_alert_notifications_total{delivery,event,outcome}` and `logpond_alert_check_duration_seconds`.
 
 ### 13.26 `POST /api/query/histogram`
 
@@ -2001,6 +2076,62 @@ Saved sidebar layouts (§7.4.4). A set is `{ "id", "name", "facets": [ { "name",
 
 **Response.** 204 or 404.
 
+### 13.29 Saved-query alerts
+
+Added by #80 (§7.13). Same envelope and error style as §13.13-13.15; validation errors are `400 bad_request` with `details.field`.
+
+#### 13.29.1 `GET /api/saved-queries/:id/alert`
+
+**Response: 200 OK.**
+
+```json
+{
+  "saved_query_id": "sq-9a01", "name": "Worker errors", "q": "service:worker level:error",
+  "enabled": true, "comparator": "above", "threshold": 50, "window": "5m",
+  "delivery": "webhook", "target": "https://hooks.example.com/T0/abc",
+  "state": "triggered", "triggered_at": "2026-12-08T14:32:00Z",
+  "last_checked_at": "2026-12-08T14:33:00Z", "last_count": 73, "last_count_exact": true,
+  "last_error": null, "last_notified_at": "2026-12-08T14:32:01Z", "last_delivery_error": null,
+  "created_at": "2026-12-08T14:20:00Z", "updated_at": "2026-12-08T14:20:00Z"
+}
+```
+
+**404** when the saved query has no alert.
+
+#### 13.29.2 `PUT /api/saved-queries/:id/alert`
+
+Create or replace the alert. **Request.**
+
+```json
+{ "enabled": true, "comparator": "above", "threshold": 50, "window": "5m", "delivery": "webhook", "target": "https://hooks.example.com/T0/abc" }
+```
+
+`enabled` defaults to true; `threshold` is required; unknown fields are rejected. Rules as in §7.13. **Response: 200 OK** with the §13.29.1 body. **400** with `details.field` (`comparator`, `threshold`, `window`, `delivery`, `target`), **404** when the saved query does not exist.
+
+#### 13.29.3 `DELETE /api/saved-queries/:id/alert`
+
+**Response.** 204 or 404. The saved query stays.
+
+#### 13.29.4 `GET /api/alerts`
+
+**Response: 200 OK.** Every alert, ordered by saved query name.
+
+```json
+{ "alerts": [ { "saved_query_id": "sq-9a01", "...": "..." } ], "check_interval": "1m" }
+```
+
+#### 13.29.5 `POST /api/alerts/test`
+
+Send test notifications. **Request**, one of: `{"alert": {...}, "name": "...", "q": "..."}` (an unsaved alert, as the save dialog sends; `saved_query_id` may be added to use that query's name and query), `{"saved_query_id": "sq-9a01"}` (a stored alert), or an empty body (every enabled alert, at most 4 deliveries at once).
+
+**Response: 200 OK**, also when deliveries fail.
+
+```json
+{ "results": [ { "saved_query_id": "sq-9a01", "name": "Worker errors", "delivery": "webhook", "ok": false, "error": "webhook returned HTTP 404" } ], "sent": 0, "failed": 1 }
+```
+
+**Other responses.** 400 (bad `alert`), 404 (`saved_query_id` without an alert), 503 (alerts not configured).
+
 ## 14. Web UI sketches
 
 ### 14.1 Top bar (all views)
@@ -2081,6 +2212,7 @@ Behaviors:
 - An event-count histogram strip sits above the results; dragging across it sets the time range (§7.12.5).
 - The current results can be exported as NDJSON or CSV (§7.12.6).
 - The sidebar header shows the active facet set and a Customize button that opens the facet set panel in place of the facets (§7.4.4).
+- The Save query form has an optional "Alert on this query" section: when count is [above|below] [threshold] in the last [window], send to [Webhook|Script] [URL or path], with Send test. The alert is saved with the query in one request (§7.13, §13.13).
 
 ### 14.3 Live tail view (`GET /tail`)
 
@@ -2179,6 +2311,18 @@ Same search-bar autocomplete as Search. Filter changes mid-stream send a replace
 When `retrieve` is unsupported (as shown above), the `[ Get ]` action on archived segments in the segment table is disabled with a tooltip explaining the operator should sideload manually.
 
 Facets pane lists all facets with kind (builtin/config/ui) and source. UI facets show Edit/Del; built-in facets show Edit cap; config facets show — (edit the source config).
+
+**Alerts pane** (#80, §7.13), after Segments:
+
+```
+Alerts                                       Checked every minute   [ Send test to all ]
+───────────────────────────────────────────────────────────────────────────────────────────────────────
+Query              Rule          State       Last check    Send to
+Worker errors      > 50 in 5m    Triggered   14:32 · 73    Webhook · hooks.example.com   [Send test] [Edit]
+Ingest heartbeat   < 1 in 10m    OK          14:32 · 418   Script · alert.sh             [Send test] [Edit]
+```
+
+The query name links to its search over the alert's window. States are OK, Triggered, Error (the last check failed; the error is in the tooltip) and Off (disabled). Edit opens the rule in place, with Enabled, Delete alert, Cancel and Save. Webhooks show only their host. The list refreshes every 30s while no editor is open.
 
 ## 15. Deployment on Dokku
 
@@ -2389,6 +2533,7 @@ Catalog rebuild from scratch is supported: on startup, Logpond scans `/data/segm
 - **5s fsync interval** instead of per-write fsync (§8.3).
 - **No build step / no SPA framework** — accepts more imperative JS for complex components in exchange for deployment simplicity (§11.1).
 - **Pixel-exact spacing** ignores user browser-zoom for layout density (§12.4).
+- **Undelivered alert notifications retry at the next check** instead of on their own schedule (§7.13).
 
 ## 17. Open questions
 
@@ -2411,13 +2556,12 @@ Catalog rebuild from scratch is supported: on startup, Logpond scans `/data/segm
 - Automatic facet discovery.
 - Additional ingest protocols (OTLP, syslog, raw socket).
 - Server-side parsing for sources where running Vector is impractical.
-- Alerting on saved-query result counts.
 - Multi-node clustering.
 - Field-level access control and PII redaction at ingest.
 - Multiple archive backends configured simultaneously.
 - Density toggle (compact / comfortable spacing).
 
-The search-workflow features previously listed here (shareable URLs, view in context, row quick filters, search to live tail handoff, event-count histogram, and export) are v1 scope in §7.12. Saved queries in the UI are part of the search view (§14.2). Configurable attribute promotion, also listed here before, is `promoted_attributes` (§7.2, §7.11.1).
+The search-workflow features previously listed here (shareable URLs, view in context, row quick filters, search to live tail handoff, event-count histogram, and export) are v1 scope in §7.12. Saved queries in the UI are part of the search view (§14.2). Configurable attribute promotion, also listed here before, is `promoted_attributes` (§7.2, §7.11.1). Alerting on saved-query result counts, also listed here before, is §7.13.
 
 ## 19. Success criteria
 

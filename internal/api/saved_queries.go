@@ -35,6 +35,9 @@ type savedQueryRequest struct {
 	Name        string          `json:"name"`
 	FreezeTimes bool            `json:"freeze_times"`
 	Query       json.RawMessage `json:"query"`
+	// Alert optionally sets the saved query's alert (§13.29), so the
+	// save dialog stores both in one request.
+	Alert json.RawMessage `json:"alert,omitempty"`
 }
 
 type savedQueryDTO struct {
@@ -42,6 +45,7 @@ type savedQueryDTO struct {
 	Name      string          `json:"name"`
 	Query     json.RawMessage `json:"query,omitempty"`
 	CreatedAt string          `json:"created_at"`
+	Alert     *alertDTO       `json:"alert,omitempty"`
 }
 
 // savedTimeRange is the time_range of a saved query. Each end is either
@@ -103,6 +107,14 @@ func (s *Server) handleCreateSavedQuery(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", "query must be a JSON object", map[string]any{"field": "query"})
 		return
 	}
+	var alertRule *catalog.AlertRule
+	if a := bytes.TrimSpace(req.Alert); len(a) > 0 && string(a) != "null" {
+		rule, ok := s.parseAlertRule(w, a, "", "alert.")
+		if !ok {
+			return
+		}
+		alertRule = &rule
+	}
 	now := time.Now().UTC()
 	tr, field, err := normalizeSavedTimeRange(q["time_range"], req.FreezeTimes, now)
 	if err != nil {
@@ -132,11 +144,22 @@ func (s *Server) handleCreateSavedQuery(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
 		return
 	}
-	writeJSON(w, http.StatusCreated, savedQueryDTO{
+	out := savedQueryDTO{
 		ID:        row.ID,
 		Name:      row.Name,
 		CreatedAt: row.CreatedAt.Format(time.RFC3339),
-	})
+	}
+	if alertRule != nil {
+		alertRule.SavedQueryID = row.ID
+		a, err := s.createAlertForNewQuery(r.Context(), *alertRule, now)
+		if err != nil {
+			s.logger.Error("saving alert", "err", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+			return
+		}
+		out.Alert = &a
+	}
+	writeJSON(w, http.StatusCreated, out)
 }
 
 func (s *Server) handleDeleteSavedQuery(w http.ResponseWriter, r *http.Request) {

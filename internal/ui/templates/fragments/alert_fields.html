@@ -1,0 +1,34 @@
+{{define "fragments/alert_fields.html" -}}
+{{- /* #80: the rule and delivery fields of an alert, shared by the save
+       dialog's Alert section and the Admin alert editor. Both bind them
+       to a `form` object (see alertsDefaultForm in static/js/80-alerts.js).
+       The inputs have no name, so the search form never sends them. */ -}}
+<div class="al-fields" x-on:keydown.enter.prevent>
+  <div class="al-row">
+    <span>When count is</span>
+    <select x-model="form.comparator" aria-label="Comparator">
+      <option value="above">above</option>
+      <option value="below">below</option>
+    </select>
+    <input type="text" class="al-threshold" inputmode="numeric" autocomplete="off"
+      x-model="form.threshold" aria-label="Threshold">
+    <span>in the last</span>
+    <select x-model="form.window" aria-label="Window">
+      <template x-for="w in windowOptions()" :key="w">
+        <option :value="w" x-text="w" :selected="w === form.window"></option>
+      </template>
+    </select>
+  </div>
+  <div class="al-row">
+    <span>Send to</span>
+    <select x-model="form.delivery" aria-label="Delivery">
+      <option value="webhook">Webhook</option>
+      <option value="script">Script</option>
+    </select>
+    <input type="text" class="al-target" autocomplete="off" spellcheck="false"
+      x-model="form.target"
+      :aria-label="form.delivery === 'script' ? 'Script path' : 'Webhook URL'"
+      :placeholder="form.delivery === 'script' ? '/etc/logpond/alert.sh' : 'https://hooks.example.com/…'">
+  </div>
+</div>
+{{- end}}

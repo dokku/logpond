@@ -1,0 +1,81 @@
+/* #80 Alerts: the save dialog's Alert section and the Admin Alerts list. */
+
+/* Save dialog: the popover widens while it holds the alert fields. */
+.sq-save:has(.al-section.al-on) { width: 440px; }
+.al-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-px-2);
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--size-px-2);
+}
+.search-form .al-section label.al-toggle span { font-weight: 500; font-size: var(--logpond-text-sm); }
+.al-body { display: flex; flex-direction: column; gap: var(--size-px-2); }
+.al-hint { margin: 0; font-size: var(--logpond-text-xs); }
+
+/* The shared rule and delivery fields. */
+.al-fields { display: flex; flex-direction: column; gap: var(--size-px-2); font-size: var(--logpond-text-sm); }
+.al-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--size-px-1) var(--size-px-2); }
+.al-row select { padding-right: var(--size-px-1); }
+.al-row input.al-threshold { width: 72px; }
+.al-row input.al-target { flex: 1 1 180px; min-width: 0; }
+
+.al-test { display: flex; align-items: center; justify-content: flex-end; gap: var(--size-px-2); }
+.al-test-result { flex: 1; min-width: 0; font-size: var(--logpond-text-xs); }
+.al-ok-text { color: var(--status-healthy); }
+.al-bad-text { color: var(--status-failing); }
+
+/* Admin list. */
+.al-head-actions { display: flex; align-items: center; gap: var(--size-px-3); }
+.al-summary { margin: 0 0 var(--size-px-2); font-size: var(--logpond-text-sm); }
+.al-empty { margin: 0; }
+.al-table td { vertical-align: top; }
+.al-name { font-weight: 500; }
+.al-q {
+  display: block;
+  max-width: 360px;
+  font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace;
+  font-size: var(--logpond-text-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.al-rule, .al-last { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.al-row-actions { display: inline-flex; gap: var(--size-px-1); }
+.al-state {
+  display: inline-block;
+  font-size: var(--logpond-text-xs);
+  font-weight: 600;
+  padding: 1px var(--size-px-2);
+  border-radius: var(--logpond-radius-control);
+  border: 1px solid currentColor;
+}
+.al-state-ok { color: var(--status-healthy); }
+.al-state-triggered { color: var(--status-failing); }
+.al-state-error { color: var(--status-degraded); }
+.al-state-off { color: var(--text-muted); }
+
+.al-edit-row > td { background: var(--bg-panel); }
+.al-editor { display: flex; flex-direction: column; gap: var(--size-px-2); padding: var(--size-px-2) 0; max-width: 640px; }
+.al-enabled { display: inline-flex; align-items: center; gap: var(--size-px-1); font-size: var(--logpond-text-sm); }
+.al-editor-actions { display: flex; gap: var(--size-px-2); align-items: center; }
+.al-spacer { flex: 1; }
+
+/* Phone width (#102's 640px query). The table scrolls in its own box
+   like the other Admin tables, and the Save query popover, which is
+   wider than the space left of its button, becomes a sheet across the
+   screen. */
+@media (max-width: 640px) {
+  .al-table-wrap { overflow-x: auto; }
+  .sq-save:has(.al-section) {
+    position: fixed;
+    top: var(--size-px-3);
+    left: var(--size-px-3);
+    right: var(--size-px-3);
+    width: auto;
+    max-height: calc(100vh - 2 * var(--size-px-3));
+    overflow-y: auto;
+  }
+  .sq-save:has(.al-section.al-on) { width: auto; }
+}

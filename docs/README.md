@@ -24,6 +24,7 @@ Complete documentation for Logpond, a single-container log search service for Do
 - [Rehydration and Import](rehydration-and-import.md) - pulling archived segments back into the UI and sideloading Parquet directly.
 - [Reading Segments](reading-segments.md) - searching sealed or archived Parquet files from the command line with `logpond read`, without the service.
 - [Live Tail](live-tail.md) - the WebSocket stream of matching events as they ingest.
+- [Alerts](alerts.md) - alerting on a saved query's result count by webhook or script.
 
 ## Operations
 

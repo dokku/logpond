@@ -20,7 +20,7 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   }
   ```
 
-  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `bad_request`, `payload_too_large`, `too_many_clients`, `unauthorized`, `internal_error`.
+  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `internal_error`.
 - **Redirects.** Trailing slashes redirect with `308`. Wrong method returns `405` with `Allow`.
 - **CORS.** `GET` and `OPTIONS` allow any origin. Mutations are same-origin only.
 
@@ -426,6 +426,8 @@ Save a query by name for re-use.
 
 **Errors:** `409 saved_query_conflict` on name collision.
 
+The body may also hold an `alert` object, the same as the body of [`PUT /api/saved-queries/:id/alert`](#put-apisaved-queriesidalert), to save the query and its alert together. The alert is checked before anything is stored: a bad alert returns `400 bad_request` with `details.field` such as `alert.target`, and no query is saved. The `201` response then has an `alert` field shaped like the alert responses below.
+
 ## `GET /api/saved-queries`
 
 List saved queries.
@@ -440,9 +442,114 @@ List saved queries.
 
 ## `DELETE /api/saved-queries/:id`
 
-Remove a saved query.
+Remove a saved query, and its alert if it has one.
 
 **Response:** `204` or `404`.
+
+## `GET /api/saved-queries/:id/alert`
+
+The saved query's alert (see [Alerts](alerts.md)).
+
+**Response `200 OK`:**
+
+```json
+{
+  "saved_query_id": "sq-9a01",
+  "name": "Worker errors",
+  "q": "service:worker level:error",
+  "enabled": true,
+  "comparator": "above",
+  "threshold": 50,
+  "window": "5m",
+  "delivery": "webhook",
+  "target": "https://hooks.example.com/T0/abc",
+  "state": "triggered",
+  "triggered_at": "2026-12-08T14:32:00Z",
+  "last_checked_at": "2026-12-08T14:33:00Z",
+  "last_count": 73,
+  "last_count_exact": true,
+  "last_error": null,
+  "last_notified_at": "2026-12-08T14:32:01Z",
+  "last_delivery_error": null,
+  "created_at": "2026-12-08T14:20:00Z",
+  "updated_at": "2026-12-08T14:20:00Z"
+}
+```
+
+`state` is `ok` or `triggered`. `last_error` is set when the last check failed; `last_delivery_error` when the last notification could not be delivered (it is retried at the next check).
+
+**Errors:** `404 not_found` when the saved query has no alert.
+
+## `PUT /api/saved-queries/:id/alert`
+
+Create or replace the saved query's alert.
+
+```json
+{
+  "enabled": true,
+  "comparator": "above",
+  "threshold": 50,
+  "window": "5m",
+  "delivery": "webhook",
+  "target": "https://hooks.example.com/T0/abc"
+}
+```
+
+| Field | Rules |
+| --- | --- |
+| `enabled` | Optional, default `true`. Turning an alert off resets its state to `ok` without a notification. |
+| `comparator` | `above` (count > threshold) or `below` (count < threshold). |
+| `threshold` | Required. A whole number from 0 to 1,000,000,000; at least 1 with `below`. |
+| `window` | A duration such as `5m`, `1h` or `1d`, from `1m` to `query.max_time_range`. |
+| `delivery` | `webhook` or `script`. |
+| `target` | For `webhook`, an `http` or `https` URL. For `script`, an absolute, normalized path to an executable file on the Logpond host. |
+
+Replacing a rule keeps the alert's state; the next check judges the new rule against it.
+
+**Response `200 OK`:** the alert, as for `GET`.
+
+**Errors:** `400 bad_request` with `details.field` naming the bad field (unknown fields are rejected too), `404 not_found` when the saved query does not exist.
+
+## `DELETE /api/saved-queries/:id/alert`
+
+Remove the saved query's alert. The saved query stays.
+
+**Response:** `204` or `404`.
+
+## `GET /api/alerts`
+
+Every alert, ordered by saved query name, with the check interval.
+
+```json
+{
+  "alerts": [ { "saved_query_id": "sq-9a01", "name": "Worker errors", "...": "..." } ],
+  "check_interval": "1m"
+}
+```
+
+## `POST /api/alerts/test`
+
+Send test notifications (`"event": "test"`). They use the alert's last check (or a count of 0 before the first one) and run no query. Webhooks get one attempt.
+
+The body picks what to test:
+
+- `{"alert": {...}, "name": "...", "q": "..."}`: an alert that is not saved yet, as the save dialog's **Send test** does. `alert` is checked like the `PUT` body. Add `"saved_query_id"` to use a saved query's name and query instead.
+- `{"saved_query_id": "sq-9a01"}`: that saved query's alert.
+- An empty body or `{}`: every enabled alert, as Admin's **Send test to all** does.
+
+**Response `200 OK`**, also when a delivery fails:
+
+```json
+{
+  "results": [
+    { "saved_query_id": "sq-9a01", "name": "Worker errors", "delivery": "webhook", "ok": false, "error": "webhook returned HTTP 404" }
+  ],
+  "sent": 0,
+  "failed": 1
+}
+```
+
+**Errors:** `400 bad_request` for a bad `alert`, `404 not_found` for a `saved_query_id` without an alert.
 
 ## `GET /api/facets`
 
