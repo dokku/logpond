@@ -343,6 +343,7 @@ func run() error {
 		defer wg.Done()
 		mgr.RunSealLoop(ctx, sealInterval)
 	}()
+	startSoakSampler(ctx, mgr, logger)
 
 	wg.Add(1)
 	go func() {
