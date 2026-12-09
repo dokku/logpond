@@ -1,0 +1,101 @@
+package main
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/dokku/logpond/internal/storage/duckdb"
+)
+
+func TestRunWritesLoadgenShapedSegment(t *testing.T) {
+	for _, tc := range []struct{ method, filler string }{
+		{"appender", "repeat"}, {"appender", "random"}, {"sql", "repeat"}, {"sql", "random"},
+	} {
+		method, filler := tc.method, tc.filler
+		t.Run(method+"-"+filler, func(t *testing.T) {
+			ctx := context.Background()
+			dir := t.TempDir()
+			start := time.Date(2026, 1, 2, 3, 17, 0, 0, time.UTC)
+			path, rows, err := run(ctx, options{
+				Out:          dir,
+				Start:        start,
+				Window:       time.Hour,
+				Span:         2 * time.Second,
+				Rate:         1500,
+				MessageBytes: 4096,
+				Filler:       filler,
+				Method:       method,
+				Services:     4,
+				Source:       "default",
+				Seed:         1,
+				MemoryLimit:  "256MB",
+				Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := filepath.Join(dir, "202601020300.duckdb"); path != want {
+				t.Fatalf("path = %s, want %s", path, want)
+			}
+			if rows != 3000 {
+				t.Fatalf("rows = %d, want 3000", rows)
+			}
+
+			conn, err := duckdb.Open(ctx, path, "256MB")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			var n, distinct int64
+			var minLen, maxLen int64
+			var lo, hi time.Time
+			err = conn.Conn().QueryRowContext(ctx, `SELECT count(*), count(DISTINCT substr(message, strpos(message, 'filler='))),
+				min(strlen(message)), max(strlen(message)), min("timestamp"), max("timestamp") FROM events
+				WHERE source = 'default' AND host = 'soakseg' AND attributes LIKE '%user_id%' AND raw LIKE '{"timestamp":%'`).
+				Scan(&n, &distinct, &minLen, &maxLen, &lo, &hi)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n != 3000 {
+				t.Fatalf("matching rows = %d, want 3000", n)
+			}
+			if minLen < 4096 || maxLen > 4096+40 {
+				t.Fatalf("message lengths %d-%d, want about 4096", minLen, maxLen)
+			}
+			// The appender gives every random row its own filler; sql
+			// picks each row's from 4,096, so a few of 3,000 repeat.
+			switch {
+			case filler == "repeat" && distinct != 1:
+				t.Fatalf("distinct fillers = %d, want 1", distinct)
+			case filler == "random" && method == "appender" && distinct != 3000:
+				t.Fatalf("distinct fillers = %d, want 3000", distinct)
+			case filler == "random" && distinct < 2000:
+				t.Fatalf("distinct fillers = %d, want most of 3000", distinct)
+			}
+			ws := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+			if !lo.Equal(ws) || hi.After(ws.Add(2*time.Second)) {
+				t.Fatalf("timestamps %s-%s, want within 2s of %s", lo, hi, ws)
+			}
+		})
+	}
+}
+
+func TestRunRefusesExistingFile(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	opts := options{
+		Out: dir, Start: time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC), Window: time.Hour,
+		Span: time.Second, Rate: 10, MessageBytes: 64, Filler: "repeat", Method: "sql", Seed: 1,
+		MemoryLimit: "64MB", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	if _, _, err := run(ctx, opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := run(ctx, opts); err == nil {
+		t.Fatal("second run over the same file succeeded")
+	}
+}
