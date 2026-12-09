@@ -42,7 +42,7 @@ resolve_versions() {
   jq -r -n \
     --slurpfile pkg "$PKG" \
     --slurpfile lock "$LOCK" \
-    --argjson names '["htmx.org","htmx-ext-ws","alpinejs","open-props"]' \
+    --argjson names '["htmx.org","htmx-ext-ws","alpinejs","@fontsource/ibm-plex-mono"]' \
     '
       def fail($m): ($m + "\n") | halt_error(1);
       $pkg[0]  as $p
@@ -110,9 +110,17 @@ while read -r name version; do
       fetch "https://cdn.jsdelivr.net/npm/alpinejs@${version}/dist/cdn.min.js" \
         "$DEST/alpine.min.js"
       ;;
-    open-props)
-      fetch "https://unpkg.com/open-props@${version}/open-props.min.css" \
-        "$DEST/open-props.min.css"
+    @fontsource/ibm-plex-mono)
+      # IBM Plex Mono for log rows, timestamps, the query and code (PRD
+      # §12.2): the Latin subset in the three weights the stylesheet
+      # declares, plus the SIL OFL licence, which has to travel with the
+      # fonts. 00-base.css holds the @font-face rules.
+      for weight in 400 500 600; do
+        fetch "https://cdn.jsdelivr.net/npm/@fontsource/ibm-plex-mono@${version}/files/ibm-plex-mono-latin-${weight}-normal.woff2" \
+          "$DEST/ibm-plex-mono-latin-${weight}-normal.woff2"
+      done
+      fetch "https://cdn.jsdelivr.net/npm/@fontsource/ibm-plex-mono@${version}/LICENSE" \
+        "$DEST/ibm-plex-mono-OFL.txt"
       ;;
     *)
       echo "$0: no CDN mapping for $name" >&2

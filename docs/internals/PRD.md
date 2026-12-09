@@ -1103,7 +1103,7 @@ CREATE TABLE saved_query_alerts (
 
 ## 11. Frontend stack
 
-Logpond's web UI is built on a deliberately minimal stack: **server-rendered HTML with HTMX for server interactions, Alpine.js for small bits of client state, and Open Props with a small custom stylesheet for visuals.** No JavaScript build step, no SPA framework, no bundler.
+Logpond's web UI is built on a deliberately minimal stack: **server-rendered HTML with HTMX for server interactions, Alpine.js for small bits of client state, and a small custom stylesheet in the Tide look shared by the other Dokku projects for visuals.** No JavaScript build step, no SPA framework, no bundler.
 
 ### 11.1 Why this stack
 
@@ -1118,13 +1118,12 @@ The total client-side dependency footprint is approximately:
 | HTMX core                               | ~14KB          |
 | HTMX WebSocket extension                | ~2KB           |
 | Alpine.js                               | ~15KB          |
-| Open Props (cherry-picked)              | ~10KB          |
-| Logpond custom CSS                      | ~6–10KB        |
+| Logpond custom CSS (Tide tokens + rules) | ~9KB           |
 | Logpond custom JS                       | ~4–6KB         |
 | Lucide icons (used subset, inlined SVG) | ~3KB           |
 | **Total**                               | **~55KB**      |
 
-This meets the approximately-60KB target (the budget is not contractual).
+This meets the approximately-60KB target (the budget is not contractual). The measured total, and the test that enforces it, are in `docs/internals/ui-layout.md`. The IBM Plex Mono web fonts (§12.2, about 44KB for three weights, already compressed) are not part of this total: the page does not link them, the browser fetches a weight the first time a page uses it, and they are cached for a year.
 
 ### 11.2 What each library does
 
@@ -1153,7 +1152,9 @@ The query endpoints in §13.4 of the API spec serve JSON to programmatic clients
 
 Alpine's reactivity model handles all of these without a separate state-management library. Each component is a small `x-data` block scoped to its parent element.
 
-**Open Props** provides design tokens (CSS custom properties for spacing, colors, type, shadows) consumed by the custom stylesheet. See §12 for full visual style details.
+**The custom stylesheet** defines every design token itself (CSS custom properties for colors, type, spacing, radii and shadows, in `00-base.css`) and the component rules that use them. The tokens and components are ported from Tide, the Bootstrap 5.3 theme of the other Dokku projects (`web/static/theme.css` in `dokku/social-notifications`), without loading Bootstrap. Logpond used Open Props for its tokens until #115 replaced them with Tide's. See §12 for full visual style details.
+
+**IBM Plex Mono** (the Latin subset of `@fontsource/ibm-plex-mono`, Regular, Medium and SemiBold, under the SIL Open Font License) is vendored and served from `/static/vendor/` like the scripts, so the page makes no third-party font request.
 
 ### 11.3 Asset delivery
 
@@ -1177,7 +1178,7 @@ If a future component proves intractable with HTMX + Alpine (the Advanced filter
 
 ### 12.1 Aesthetic target
 
-Logpond's UI is a developer tool, not a consumer app or a marketing site. The target is **information-dense, calm, and quick to scan**. Visual references:
+Logpond's UI is a developer tool, not a consumer app or a marketing site. The target is **information-dense, calm, and quick to scan**. Its look is **Tide**, the theme the other Dokku projects share: warm paper surfaces, a dark navy masthead, soft 6-10px corners, a faint card shadow and a coral accent used sparingly. Visual references for layout and density:
 
 - **Datadog Log Explorer** for the layout and search-pattern conventions.
 - **Linear** for spacing, type hierarchy, and dark-mode palette discipline.
@@ -1188,11 +1189,11 @@ What Logpond explicitly is *not*: card-grid marketing layouts, Material-style he
 
 ### 12.2 Type
 
-**Sans-serif (primary).** The system font stack: `system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`. No web fonts are downloaded — this saves bytes, matches the operator's OS, and renders fast.
+**Sans-serif (primary).** The system font stack: `system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif` (`--font-sans`). No web font is downloaded for it, so it matches the operator's OS and renders fast. Buttons and tabs use weight 550, headings 600, the brand 650.
 
-**Monospace.** The system mono stack: `ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace`. Used for: timestamps, the `raw` field in expanded result rows, attribute values in expanded rows, the search bar input itself (so users see exactly which characters are present), and any code-like UI element.
+**Monospace: IBM Plex Mono.** `"IBM Plex Mono", ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace` (`--font-mono`). Used for: log rows (timestamps and messages, in the result list and the live tail), the `raw` field, attribute keys and values in expanded rows, the search bar input itself (so users see exactly which characters are present), facet counts, histogram labels, and any code-like UI element. Plex Mono is the one web font Logpond loads (this revises the earlier no-web-fonts rule, #115). It is self-hosted (§11.2): the Latin subset in three weights (400, 500, 600), declared with `unicode-range` so other scripts fall back to the system mono, and `font-display: swap` so text never waits for it.
 
-**Sizes.** Most of the UI is at 13–14px, not 16px. Open Props' built-in `--font-size-*` scale doesn't match these density-tuned values directly (it goes `12px → 16px → 17.6px → 20px → ...`), so Logpond defines its own semantic font-size variables in the custom stylesheet:
+**Sizes.** Most of the UI is at 13–14px, not 16px. Logpond defines its own semantic font-size variables in the custom stylesheet:
 
 | Variable                | Value     | Used for                                             |
 | ----------------------- | --------- | ---------------------------------------------------- |
@@ -1201,93 +1202,78 @@ What Logpond explicitly is *not*: card-grid marketing layouts, Material-style he
 | `--logpond-text-base`   | `0.875rem` (14px) | Body text; search bar input                    |
 | `--logpond-text-md`     | `1rem` (16px) | Section headers                                    |
 
-Defining custom font tokens (rather than mapping onto `--font-size-*`) is a deliberate choice: Open Props' scale is tuned for content-focused sites, and forcing the dense developer-tool aesthetic onto it would either misuse the tokens or require offsetting the root font size. Custom semantic tokens keep the meaning clear in CSS.
+**Captions.** Field labels, facet names, legends and table headers are small uppercase captions: 11px, weight 600, `0.05em` letter spacing, in the muted text color.
 
-**Line heights.** `1.4` for body, `1.25` for collapsed rows where vertical density matters. These map roughly to Open Props' `--font-lineheight-2` (1.375) and `--font-lineheight-1` (1.25); the custom stylesheet uses literal values rather than tokens because the small difference matters for row alignment.
+**Line heights.** `1.4` for body, `1.25` for collapsed rows where vertical density matters.
 
 ### 12.3 Color
 
-Logpond consumes Open Props' palettes (`--gray-*`, `--blue-*`, `--red-*`, etc.) directly. The custom stylesheet does not invent new color values; it composes Open Props tokens into semantic role variables.
+Every color is a semantic token in `00-base.css`, written once as `light-dark(<light>, <dark>)`. Feature CSS uses only these tokens, never raw colors. The values are Tide's, except where Logpond needed a darker shade to pass WCAG AA (§12.9).
 
-**Light-mode surfaces:**
+**Surfaces and text:**
 
-| Role                  | Token                       |
-| --------------------- | --------------------------- |
-| Page background       | `--gray-0` (near-white)     |
-| Panel background      | `--gray-1`                  |
-| Subtle border         | `--gray-2`                  |
-| Strong border         | `--gray-4`                  |
-| Body text             | `--gray-10`                 |
-| Muted text            | `--gray-7`                  |
+| Token              | Light     | Dark      | Role |
+| ------------------ | --------- | --------- | ---- |
+| `--bg-page`        | `#f7f5f2` | `#0f1114` | Page background (Tide's warm paper / night) |
+| `--bg-surface`     | `#ffffff` | `#16181d` | Cards, popovers, menus, dialogs |
+| `--bg-panel`       | `#f0ede8` | `#1c1f25` | Expanded row detail, nested panels, hover fill |
+| `--bg-field`       | `#f7f5f2` | `#0f1114` | Inputs and selects |
+| `--bg-row-hover`   | `#faf8f5` | `#1c1f25` | Hovered result, tail, facet and table rows |
+| `--border-subtle`  | `#e7e2da` | `#262a31` | Card and row borders |
+| `--border-strong`  | `#d8d2c7` | `#343943` | Button borders, the search bar |
+| `--text-body`      | `#1e1b17` | `#e9ebee` | Body text |
+| `--text-muted`     | `#6b6459` | `#9aa1ad` | Muted text, captions, table headers |
 
-**Dark-mode surfaces:**
+Tide uses a fainter `#a89f90` for labels and table headers; it fails AA (2.6:1 on white), so Logpond uses the muted `#6b6459` for them instead.
 
-| Role                  | Token                       |
-| --------------------- | --------------------------- |
-| Page background       | `--gray-12` (near-black)    |
-| Panel background      | `--gray-11`                 |
-| Subtle border         | `--gray-9`                  |
-| Strong border         | `--gray-7`                  |
-| Body text             | `--gray-1`                  |
-| Muted text            | `--gray-5`                  |
+**Masthead.** The top bar is Tide's dark masthead in both themes (`--masthead`: `#22303e` light, `#1f2124` dark), with white text at 78% (`--masthead-ink`) and white for the brand, the active tab and pressed controls.
 
-**Theme switching.** Light is the default; dark is applied via either user system preference or explicit override. The CSS is structured as three layers:
+**Theme switching.** Light is the default; dark is applied via either user system preference or explicit override. The root's `color-scheme` picks which side of each `light-dark()` token applies:
 
 ```css
-:root {
-  /* light tokens (default) */
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    /* dark tokens — applied when no manual override */
-  }
-}
-
-[data-theme="dark"] {
-  /* dark tokens — applied for manual override regardless of system */
-}
-
-[data-theme="light"] {
-  /* light tokens — applied for manual override regardless of system */
-}
+:root { color-scheme: light dark; /* follows the system: Auto */ }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 ```
 
-The Auto mode is the *absence* of `data-theme` on `<html>`; the JS toggle adds or removes the attribute. This means CSS-only auto-mode (no JS) works correctly with system preferences, and the JS only handles the manual overrides.
+The Auto mode is the *absence* of `data-theme` on `<html>`; the JS toggle adds or removes the attribute. This means CSS-only auto-mode (no JS) works correctly with system preferences, and the JS only handles the manual overrides. Native controls (scrollbars, selects, date pickers) follow the same scheme.
 
-**Accent color: a single blue.** Used for the primary "Search" button, focus rings, the live tail's ● live indicator, count badges, and the underline on active nav links. One accent throughout — additional hues make the UI feel like a paint-by-numbers.
+**Accent: coral by day, blue by night.** Tide's coral `#ec6350` cools to blue `#6ca4f8` in dark mode. The accent is used sparingly: the primary button, the focus ring, the active tab's underline, checkboxes and radios, the top glow and the histogram bars. Everything else, including the Local | UTC control and selected facets, stays neutral. Coral `#ec6350` itself is too light for text or for a white label on top of it, so light mode uses three shades:
 
-| Mode  | Token       |
-| ----- | ----------- |
-| Light | `--blue-6`  |
-| Dark  | `--blue-4`  |
+| Token           | Light     | Dark      | Used for |
+| --------------- | --------- | --------- | -------- |
+| `--accent`      | `#ec6350` | `#6ca4f8` | Decorative marks only: the active tab underline, the top glow, histogram bars, highlighted outlines |
+| `--accent-fill` | `#c8432f` | `#6ca4f8` | The primary button's fill, checkboxes and radios, and the focus ring's 1px edge |
+| `--accent-on`   | `#ffffff` | `#0f1114` | Text on `--accent-fill` (4.9:1 light, 7.5:1 dark) |
+| `--link`        | `#b23b28` | `#8fbcff` | Link text |
+| `--accent-soft` | `#fceae7` | `#16233a` | The focus ring's halo, hover glow, highlighted rows and banners |
 
-Both tokens are tuned for WCAG AA contrast against their respective surface colors.
+**Log level badges.** Tinted, rounded badges, Tide-style, with text darkened until it passes AA on its tint. The level name is always the badge's text, so color is never the only signal.
 
-**Log level chips.** The one place additional hues are mandatory. Filled chips only for `warn` and `error` — `info` and `debug` are text-only so a screen of info messages doesn't look alarmed.
+| Level | Light text on tint                       | Dark text on tint                          |
+| ----- | ---------------------------------------- | ------------------------------------------ |
+| debug | `#6b6459` on `#f0ede8`                   | `#9aa1ad` on `#1c1f25`                     |
+| info  | `#245a9e` on `rgba(36,90,158,.10)`       | `#8fbcff` on `rgba(108,164,248,.14)`       |
+| warn  | `#7a540f` on `rgba(153,106,19,.14)`      | `#e2b860` on `rgba(214,165,74,.16)`        |
+| error | `#a3332d` on `rgba(196,64,58,.12)`       | `#f0938d` on `rgba(232,117,110,.16)`       |
 
-| Level | Light chip                                    | Dark chip                                     |
-| ----- | --------------------------------------------- | --------------------------------------------- |
-| debug | `--gray-6` text, transparent bg               | `--gray-5` text, transparent bg               |
-| info  | `--blue-7` text, transparent bg               | `--blue-4` text, transparent bg               |
-| warn  | `--orange-6` text, `--orange-0` bg            | `--orange-3` text, transparent bg, `--orange-9` left-border |
-| error | `--red-0` text, `--red-7` bg                  | `--red-2` text, `--red-9` bg                  |
+The result list and the live tail follow the page theme; there is no always-dark log pane.
 
-This is closer to Linear's restraint than Datadog's color-everything approach.
+**Status indicators.** ● green (reachable), ● yellow (degraded), ● red (failing), from Tide's ok, warn and danger tokens. Used for archive backend status, live tail connection state, and similar one-dot indicators, and as the base of the Admin state badges.
 
-**Status indicators.** ● green (reachable), ● yellow (degraded), ● red (failing). Used for archive backend status, live tail connection state, and similar one-dot indicators.
+| State    | Mark (`--status-*`)       | Text (`--text-ok/warn/danger`) |
+| -------- | ------------------------- | ------------------------------ |
+| Healthy  | `#188554` / `#3fb37f`     | `#146c45` / `#3fb37f`          |
+| Degraded | `#996a13` / `#d6a54a`     | `#7a540f` / `#e2b860`          |
+| Failing  | `#c4403a` / `#e8756e`     | `#a3332d` / `#f0938d`          |
 
-| State    | Light                | Dark                 |
-| -------- | -------------------- | -------------------- |
-| Healthy  | `--green-6`          | `--green-4`          |
-| Degraded | `--yellow-6`         | `--yellow-4`         |
-| Failing  | `--red-6`            | `--red-4`            |
+(light / dark). Words in a status color use the `--text-*` shade, which passes AA on every surface; dots, borders and bars use `--status-*`.
 
 **Never color alone.** Every error or warning indicator pairs the color with text, an icon, or a shape.
 
 ### 12.4 Spacing and layout
 
-**Base unit: 4px.** Logpond uses Open Props' `--size-px-*` scale (which is pixel-exact) rather than the rem-based `--size-*` scale, because density-tuned UIs benefit from spacing that doesn't shift when users change their browser font size. The relevant tokens:
+**Base unit: 4px.** Logpond's spacing tokens, `--size-px-*` in `00-base.css` (the names come from Open Props, which Logpond used before #115), are pixel-exact rather than rem-based, because density-tuned UIs benefit from spacing that doesn't shift when users change their browser font size. The tokens:
 
 | Token        | Value | Common uses                                     |
 | ------------ | ----- | ----------------------------------------------- |
@@ -1296,7 +1282,6 @@ This is closer to Linear's restraint than Datadog's color-everything approach.
 | `--size-px-3` | 16px | Between major sections; sidebar/results gap     |
 | `--size-px-4` | 20px | (occasionally) larger panel gaps                |
 | `--size-px-5` | 24px | Page edge padding on wide layouts               |
-| `--size-px-7` | 32px | Above/below large section breaks                |
 
 > **⚖ Trade-off.** Pixel-exact spacing (`--size-px-*`) gives predictable density but ignores user browser-zoom for spacing. Font sizes remain in rem so text *does* scale with user zoom, which is the more important accessibility property. The layout density stays constant; only the text inside it grows.
 
@@ -1320,24 +1305,33 @@ This is closer to Linear's restraint than Datadog's color-everything approach.
 | Search bar                    | 40px (larger interaction target)|
 | Admin segment table row       | 36px (more room for actions)   |
 
-**Layout primitives.** Flexbox for horizontal arrangements; CSS Grid for the Search view's three-column layout (sidebar | results | footer). No grid framework — the layouts are simple enough that a handful of grid declarations cover everything.
+**Layout primitives.** Flexbox for horizontal arrangements; CSS Grid for the Search view's layout (sidebar | results). No grid framework — the layouts are simple enough that a handful of grid declarations cover everything.
+
+**Cards.** The facet sidebar, the result list, the live tail's event list and each Admin section are Tide cards: `--bg-surface`, a 1px `--border-subtle` border, the card radius and the faint card shadow, 14px apart. Rows inside a card run edge to edge.
 
 **Phone width.** At 640px wide and below, every view fits the screen with no horizontal page scroll. The top bar wraps. In the Search view the facet sidebar moves above the results and folds behind a **Facets** disclosure button (`aria-expanded`, `aria-controls="facets"`), shown only at that width; result and live tail rows keep the time, level and service on one line, drop the host (it stays in the row's detail) and put the message on its own line, clamped to two lines. Admin tables that are still too wide scroll inside their own box. Wider screens keep the desktop layout unchanged.
 
 ### 12.5 Borders, shadows, radii
 
-**Borders, not shadows.** Section separation is via 1px borders using the semantic border tokens (`--border-subtle`, `--border-strong`). Shadows are visual noise in a dense UI.
+**Borders first, faint shadows.** Rows and sections inside a card are separated by 1px borders (`--border-subtle`, `--border-strong`). Shadows stay faint:
 
-**Exception: dropdowns.** The autocomplete suggestion list, the theme toggle popover, and modal dialogs use Open Props' `--shadow-2` because they need to visually float above the rest of the page.
+| Token            | Value | Used for |
+| ---------------- | ----- | -------- |
+| `--shadow-card`  | `0 1px 2px rgba(40,30,20,.06), 0 0 0 1px rgba(40,30,20,.03)` (dark: `rgba(0,0,0,.4)` and `rgba(255,255,255,.04)`) | Cards and the masthead |
+| `--shadow-pop`   | `0 12px 32px rgba(0,0,0,.14)` (dark `.5`) | Popovers, menus, the suggestion list, the histogram tooltip |
+| `--shadow-modal` | `0 20px 60px rgba(0,0,0,.28)` | Modal dialogs and the view-in-context drawer |
 
-**Radii.** Open Props' built-in `--radius-*` scale (`--radius-1: 2px`, `--radius-2: 5px`, `--radius-3: 1rem`) doesn't match the small, consistent 4px/8px values that the developer-tool aesthetic calls for. Logpond defines two semantic radius variables in the custom stylesheet:
+**Top glow.** The page background carries Tide's "swell": a radial `--accent-soft` glow from the top edge (`radial-gradient(150% 62% at 50% 0%, var(--accent-soft) 0%, transparent 56%)`, fixed to the viewport).
+
+**Radii.** Tide's soft corners:
 
 | Variable                  | Value | Used for                          |
 | ------------------------- | ----- | --------------------------------- |
-| `--logpond-radius-control`| 4px   | Buttons, inputs, chips, panels    |
-| `--logpond-radius-modal`  | 8px   | Modal dialogs                     |
+| `--logpond-radius-control`| 6px   | Buttons, inputs, badges, menu items |
+| `--logpond-radius-card`   | 8px   | Cards, popovers, menus, panels    |
+| `--logpond-radius-modal`  | 10px  | Modal dialogs                     |
 
-No fully-rounded "pill" shapes anywhere — they feel out of place in a developer-tool aesthetic.
+Filter-tree condition pills (#38) are the one fully rounded shape, since they read as tokens in a query.
 
 ### 12.6 Iconography
 
@@ -1366,27 +1360,34 @@ Icons render at 16px next to 13–14px text. Don't add icons for their own sake;
 
 ### 12.7 Forms
 
-**Inputs.** Thin 1px border (`--border-subtle`), 4px radius (`--logpond-radius-control`), no shadow. Focus ring uses the accent color: `outline: 2px solid var(--accent); outline-offset: 1px;`.
+**Inputs.** `--bg-field` fill, thin 1px border (`--border-subtle`), 6px radius, no shadow. On focus the border turns `--accent-fill` and the focus ring (§12.9) appears. The search bar draws the ring around the whole bar, icon and Clear button included.
 
 **Buttons.** Three types only:
 
-- **Primary** (filled with accent color): the main action on a view ("Search", "Save query", "Archive now"). One per screen, ideally.
-- **Secondary** (transparent fill, 1px border, body text color): all non-primary actions. The default button.
-- **Destructive** (transparent fill, red border, red text): delete, evict.
+- **Primary**: the one filled button per screen or dialog, for its main action ("Search", "Start tail", "Run now", and Save, Apply, Add or Upload in a dialog). `--accent-fill` with `--accent-on` text and Tide's grain finish (a 135° light-to-dark tint and fine noise blended into the fill), with a soft drop shadow. It presses to 96% on click and glows on hover (a 3px `--accent-soft` ring). Every other action is a secondary button.
+- **Secondary** (`--bg-surface` fill, 1px `--border-strong` border, body text): all non-primary actions. The default button. It fills with `--bg-panel` and glows on hover, and nudges down 1px on click.
+- **Destructive** (secondary fill, `--status-failing` border, `--text-danger` text): delete, stop, evict.
 
-**Checkboxes.** Browser-native via `accent-color: var(--accent);`. Don't reinvent.
+**Busy.** While htmx has a request in flight for a button (or the search form for its Search button), a light shimmer sweeps across the button. The label stays readable.
 
-**Dropdowns.** Native `<select>` for simple choices (time-range presets). Custom popover for autocomplete and the theme toggle (where the native control doesn't fit the design).
+**Checkboxes and radios.** Browser-native via `accent-color: var(--accent-fill);`. Don't reinvent.
+
+**Segmented control.** Local | UTC is a segmented control on the masthead: two joined buttons with `aria-pressed`, the pressed side filled with a light white tint (`--masthead-on`), not the accent.
+
+**Dropdowns.** Native `<select>` for simple choices (time-range presets). Custom popovers for autocomplete, menus and small forms (Save query, the Display panel, Customize facets, the filter-tree editor), all on Tide surfaces: `--bg-surface`, `--border-subtle`, the card radius and `--shadow-pop`.
 
 ### 12.8 Motion
 
-Developer tools that animate transitions feel slow. Logpond defaults to **no motion**, with three specific exceptions:
+Developer tools that animate transitions feel slow. Logpond defaults to **no motion**, with these exceptions:
 
 | Animation                          | Duration / Easing      |
 | ---------------------------------- | ---------------------- |
 | Sidebar section expand/collapse    | 150ms ease-out         |
 | Autocomplete dropdown fade-in      | 80ms linear            |
 | Live tail new-row highlight (briefly highlighted then fade) | 1000ms ease-out |
+| Button hover glow and fill         | 160ms ease             |
+| Button press                       | 80ms ease              |
+| Busy shimmer                       | 1s linear, repeating   |
 
 The theme switch is **instant** — no transition. Half-faded color shifts look broken; immediate switching feels deliberate.
 
@@ -1397,8 +1398,8 @@ All motion respects `@media (prefers-reduced-motion: reduce)` — animations bec
 These are not optional, even in v1:
 
 - **Keyboard navigation everywhere.** Tab order matches visual order. Search-bar autocomplete is fully keyboard-navigable (Up/Down/Enter/Tab/Esc/Ctrl-Space).
-- **Focus rings always visible** when navigating by keyboard. Don't suppress them.
-- **WCAG AA contrast** for all text/background combinations. Open Props' default token combinations are designed to meet AA in both modes; verify any custom combinations.
+- **Focus rings always visible** when navigating by keyboard. Don't suppress them. Every focusable control gets Tide's ring, `--focus-ring`: a 3px `--accent-soft` halo with a 1px edge (`box-shadow: 0 0 0 3px var(--accent-soft), 0 0 0 1px var(--accent-fill)`). The edge is `#c8432f` in light mode, which clears 3:1 on the paper background (4.5:1) and on cards (4.9:1), where Tide's `#ec6350` would not (3.0:1 on paper), and `#6ca4f8` in dark mode. Controls inside a clipped or edge-to-edge box (result rows, menu items) draw the same ring inset.
+- **WCAG AA contrast** for all text/background combinations: 4.5:1 for text, 3:1 for checkboxes, status marks and the focus ring edge, in both themes. `internal/ui/contrast_test.go` reads the tokens from `00-base.css` and checks every pair the UI uses, so a token change that breaks AA fails the Go tests.
 - **ARIA labels** on icon-only buttons.
 - **Skip-to-content link** at the top of each page (visible on focus, otherwise hidden).
 - **Semantic HTML.** `<button>` for buttons, `<a>` for links. Never `<div onclick>`.

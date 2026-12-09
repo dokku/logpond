@@ -10,9 +10,9 @@
   touch-action: none;
   user-select: none;
 }
-.hist46-plot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hist46-plot:focus-visible { box-shadow: var(--focus-ring); border-radius: 2px; }
 .hist46-plot svg { display: block; width: 100%; height: 100%; }
-.hist46 rect { fill: var(--accent); opacity: 0.55; }
+.hist46 rect { fill: var(--chart-bar); opacity: 0.8; }
 .hist46 rect.on { opacity: 1; }
 .hist46-sel {
   position: absolute;
@@ -29,9 +29,10 @@
   z-index: 2;
   padding: 3px 8px;
   border-radius: var(--logpond-radius-control);
-  background: var(--text-body);
-  color: var(--bg-page);
-  font: var(--logpond-text-xs) / 1.3 ui-monospace, Menlo, monospace;
+  background: var(--masthead);
+  color: var(--masthead-ink-strong);
+  box-shadow: var(--shadow-pop);
+  font: var(--logpond-text-xs) / 1.3 var(--font-mono);
   white-space: nowrap;
   pointer-events: none;
 }
@@ -41,7 +42,7 @@
   margin-top: 2px;
   min-height: 1.3em;
   color: var(--text-muted);
-  font: var(--logpond-text-xs) / 1.3 ui-monospace, Menlo, monospace;
+  font: var(--logpond-text-xs) / 1.3 var(--font-mono);
 }
 .hist46-sr {
   position: absolute;

@@ -1,45 +1,84 @@
-/* Buttons */
+/* Buttons (§12.7). .btn is the quiet secondary button; .btn-primary is
+   the one filled accent button per screen, with Tide's grain finish,
+   press and glow hover; .btn-danger is for destructive actions. */
 .btn {
+  font: inherit;
   font-size: var(--logpond-text-sm);
+  font-weight: 550;
+  letter-spacing: -0.005em;
   height: 32px;
-  padding: 0 var(--size-px-3);
-  border: 1px solid var(--border-subtle);
+  padding: 0 14px;
+  border: 1px solid var(--border-strong);
   border-radius: var(--logpond-radius-control);
-  background: transparent;
+  background-color: var(--bg-surface);
   color: var(--text-body);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: var(--size-px-1);
+  transition: box-shadow 0.16s ease, transform 0.08s ease, background-color 0.16s ease;
 }
-.btn:hover { background: var(--bg-panel); }
-.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn:hover { background-color: var(--bg-panel); box-shadow: var(--glow); text-decoration: none; }
+.btn:active { transform: translateY(1px); }
+.btn:focus-visible { border-color: var(--accent-fill); box-shadow: var(--focus-ring); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; box-shadow: none; transform: none; }
 
 .btn-primary {
-  background: var(--accent);
+  position: relative;
+  background-color: var(--accent-fill);
+  /* Grain: a 135deg tint and fine noise, blended into the fill. */
+  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.12), rgba(0, 0, 0, 0.12)), url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: auto, 110px 110px;
+  background-blend-mode: overlay, soft-light;
   color: var(--accent-on);
-  border-color: var(--accent);
+  border-color: var(--accent-fill);
+  padding: 0 var(--size-px-3);
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.12), 0 8px 18px -8px rgba(0, 0, 0, 0.4);
 }
-.btn-primary:hover { background: var(--accent); filter: brightness(0.95); }
+.btn-primary:hover { background-color: var(--accent-fill); box-shadow: var(--glow); filter: brightness(1.04); }
+.btn-primary:active { transform: scale(0.96); }
+.btn-primary:focus-visible { border-color: var(--accent-fill); }
 
-.btn-danger {
-  border-color: var(--status-failing);
-  color: var(--status-failing);
+.btn-danger { color: var(--text-danger); border-color: var(--status-failing); }
+.btn-danger:hover { background-color: var(--bg-panel); }
+
+/* Busy: htmx marks the element that sent a request with .htmx-request
+   (the search form while it searches). A light shimmer runs across the
+   button and the label stays readable. */
+@keyframes tide-shimmer { from { background-position: -160px 0; } to { background-position: 220px 0; } }
+.btn.htmx-request,
+.htmx-request .submit-row > .btn-primary[type="submit"] {
+  position: relative;
+}
+.btn.htmx-request::after,
+.htmx-request .submit-row > .btn-primary[type="submit"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(100deg, transparent 20%, rgba(255, 255, 255, 0.38) 50%, transparent 80%);
+  background-size: 160px 100%;
+  animation: tide-shimmer 1s linear infinite;
+  pointer-events: none;
 }
 
-/* Inputs */
-input[type="text"], input[type="datetime-local"], select {
-  background: var(--bg-page);
+/* Inputs and selects. */
+input[type="text"], input[type="number"], input[type="datetime-local"], input[type="file"], select {
+  font: inherit;
+  font-size: var(--logpond-text-sm);
+  background: var(--bg-field);
   color: var(--text-body);
   border: 1px solid var(--border-subtle);
   border-radius: var(--logpond-radius-control);
   padding: 0 var(--size-px-2);
   height: 32px;
-  font-size: var(--logpond-text-sm);
 }
-input[type="text"]:focus, select:focus, input[type="datetime-local"]:focus {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+input[type="file"] { padding: 4px var(--size-px-2); height: auto; }
+input::placeholder { color: var(--text-muted); }
+input[type="text"]:focus-visible, input[type="number"]:focus-visible, input[type="datetime-local"]:focus-visible, input[type="file"]:focus-visible, select:focus-visible {
+  border-color: var(--accent-fill);
 }
 
+/* Checkboxes and radios stay native (§12.7), tinted with the accent fill. */
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent-fill); }
+input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { border-radius: 3px; }

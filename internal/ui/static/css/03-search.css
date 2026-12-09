@@ -1,11 +1,19 @@
 /* Views */
-main.view { padding: var(--size-px-3) var(--size-px-5); }
+main.view { padding: var(--size-px-4) var(--size-px-5); }
 
 /* Search view */
 .search-form { display: flex; flex-direction: column; gap: var(--size-px-2); }
 .search-form .row { display: flex; align-items: center; gap: var(--size-px-2); }
 .search-form .submit-row { padding-top: var(--size-px-1); }
 .search-form label { display: flex; flex-direction: column; gap: var(--size-px-1); font-size: var(--logpond-text-xs); }
+/* The time row's captions ("Time range", "From", "To"). */
+.search-form .time-row label > span:first-child {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
 
 .search-bar {
   position: relative;
@@ -13,19 +21,24 @@ main.view { padding: var(--size-px-3) var(--size-px-5); }
   align-items: center;
   flex: 1;
   height: 40px;
-  background: var(--bg-page);
+  background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--logpond-radius-control);
   padding: 0 var(--size-px-2);
   gap: var(--size-px-2);
 }
-.search-bar input[type="text"] {
+/* The ring goes on the bar, around the icon, input and Clear button. */
+.search-bar:focus-within { border-color: var(--accent-fill); box-shadow: var(--focus-ring); }
+.search-bar input[type="text"],
+.search-bar input[type="text"]:focus-visible {
   flex: 1;
   border: none;
   outline: none;
+  box-shadow: none;
   background: transparent;
   height: 100%;
-  font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace;
+  padding: 0;
+  font-family: var(--font-mono);
   font-size: var(--logpond-text-base);
 }
 .search-bar-icon { color: var(--text-muted); display: inline-flex; }
@@ -36,27 +49,28 @@ main.view { padding: var(--size-px-3) var(--size-px-5); }
   right: 0;
   top: 100%;
   margin-top: 4px;
-  background: var(--bg-panel);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--logpond-radius-control);
-  box-shadow: var(--shadow-2);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-card);
+  box-shadow: var(--shadow-pop);
   z-index: 10;
   max-height: 320px;
   overflow-y: auto;
 }
-.suggestion-list { list-style: none; margin: 0; padding: var(--size-px-1) 0; }
+.suggestion-list { list-style: none; margin: 0; padding: var(--size-px-1); }
 .suggestion {
   display: grid;
   grid-template-columns: 1fr auto auto;
   align-items: center;
   gap: var(--size-px-2);
   padding: var(--size-px-1) var(--size-px-2);
+  border-radius: var(--logpond-radius-control);
   font-size: var(--logpond-text-sm);
   cursor: pointer;
 }
-.suggestion.active { background: var(--bg-page); outline: 1px solid var(--border-subtle); }
-.suggestion-text { font-family: ui-monospace, monospace; }
+.suggestion:hover { background: var(--bg-panel); }
+.suggestion.active { background: var(--bg-panel); box-shadow: inset 2px 0 0 var(--accent); }
+.suggestion-text { font-family: var(--font-mono); }
 .suggestion-kind { font-size: var(--logpond-text-xs); text-transform: lowercase; }
 
 .count-indicator { font-size: var(--logpond-text-sm); display: inline-flex; gap: var(--size-px-1); align-items: baseline; }
-

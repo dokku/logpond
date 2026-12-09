@@ -8,7 +8,7 @@
 }
 .fs79-title {
   font-size: var(--logpond-text-sm);
-  font-weight: 600;
+  font-weight: 650;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -22,8 +22,8 @@
   margin-top: var(--size-px-2);
   padding: var(--size-px-2);
   background: var(--bg-panel);
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-card);
   display: flex;
   flex-direction: column;
   gap: var(--size-px-2);
@@ -32,9 +32,10 @@
 .fs79-head { display: flex; align-items: center; justify-content: space-between; }
 .fs79-head h2 { margin: 0; font-size: var(--logpond-text-sm); font-weight: 600; }
 .fs79-field { display: flex; flex-direction: column; gap: var(--size-px-1); font-size: var(--logpond-text-xs); }
+.fs79-field > span { font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-muted); }
 .fs79-field select, .fs79-field input { width: 100%; }
 .fs79-note { margin: 0; font-size: var(--logpond-text-xs); }
-.fs79-error { margin: 0; color: var(--status-failing); font-size: var(--logpond-text-xs); }
+.fs79-error { margin: 0; color: var(--text-danger); font-size: var(--logpond-text-xs); }
 
 .fs79-rows {
   list-style: none;
@@ -54,7 +55,7 @@
   min-height: var(--density-facet-height);
   border: 1px solid transparent;
   border-radius: var(--logpond-radius-control);
-  background: var(--bg-page);
+  background: var(--bg-surface);
 }
 .fs79-row.is-dragging { opacity: 0.5; border-color: var(--accent); }
 .fs79-grip { display: inline-flex; color: var(--text-muted); cursor: grab; padding: 0 2px; }
@@ -71,7 +72,7 @@
 .fs79-row .icon-btn { padding: 2px; }
 .fs79-row .icon-btn:disabled { opacity: 0.35; cursor: default; }
 .fs79-row .icon-btn:disabled:hover { background: transparent; border-color: transparent; }
-.fs79-expand[aria-pressed="true"] { color: var(--accent); }
+.fs79-expand[aria-pressed="true"] { color: var(--link); }
 
 .fs79-actions { display: flex; justify-content: flex-end; gap: var(--size-px-1); flex-wrap: wrap; }
 .fs79-actions .btn { height: 28px; padding: 0 var(--size-px-2); }

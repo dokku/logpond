@@ -1,13 +1,25 @@
-/* Result list */
-.results { min-width: 0; }
+/* Result list: a card on the page; rows run edge to edge inside it. */
+.results {
+  --results-pad: 14px;
+  min-width: 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-card);
+  box-shadow: var(--shadow-card);
+  padding: var(--size-px-1) var(--results-pad) var(--size-px-2);
+}
 .result-header {
   font-size: var(--logpond-text-xs);
   color: var(--text-muted);
-  padding: var(--size-px-1) 0 var(--size-px-2);
+  padding: var(--size-px-2) 0;
   border-bottom: 1px solid var(--border-subtle);
   margin-bottom: var(--size-px-2);
 }
-.result-rows { list-style: none; padding: 0; margin: 0; }
+.result-rows {
+  list-style: none;
+  padding: 0;
+  margin: 0 calc(-1 * var(--results-pad, 0px));
+}
 .result-row { border-bottom: 1px solid var(--border-subtle); }
 .row-toggle {
   display: grid;
@@ -19,44 +31,58 @@
   background: transparent;
   border: none;
   color: var(--text-body);
+  font: inherit;
   cursor: pointer;
   text-align: left;
-  padding: 0;
+  padding: 0 var(--results-pad, 0px);
   line-height: 1.25;
   font-size: var(--logpond-text-sm);
 }
-.row-toggle:hover { background: var(--bg-panel); }
+.row-toggle:hover { background: var(--bg-row-hover); }
+.row-toggle:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-fill), inset 0 0 0 3px var(--accent-soft); }
 .caret { color: var(--text-muted); display: inline-flex; }
 .ts { color: var(--text-muted); font-size: var(--logpond-text-xs); }
 .svc { font-weight: 500; }
-.msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
 
 .row-detail {
   padding: var(--size-px-2) var(--size-px-3);
   background: var(--bg-panel);
   border-top: 1px solid var(--border-subtle);
 }
-.row-message { margin: 0 0 var(--size-px-2); font-family: ui-monospace, monospace; }
+.row-message { margin: 0 0 var(--size-px-2); font-family: var(--font-mono); font-size: var(--logpond-text-sm); }
 .attrs { display: grid; grid-template-columns: max-content 1fr; column-gap: var(--size-px-3); row-gap: var(--size-px-1); margin: 0; font-size: var(--logpond-text-sm); }
-.attrs dt { color: var(--text-muted); font-family: ui-monospace, monospace; }
-.attrs dd { margin: 0; font-family: ui-monospace, monospace; }
+.attrs dt { color: var(--text-muted); font-family: var(--font-mono); font-size: var(--logpond-text-xs); }
+.attrs dd { margin: 0; font-family: var(--font-mono); font-size: var(--logpond-text-xs); }
 .raw { margin-top: var(--size-px-2); }
-.raw pre { background: var(--bg-page); padding: var(--size-px-2); margin: 0; overflow-x: auto; font-size: var(--logpond-text-xs); }
-
-/* Level chips */
-.level-chip {
-  font-size: var(--logpond-text-xs);
-  text-transform: uppercase;
-  padding: 0 var(--size-px-1);
+.raw summary { cursor: pointer; color: var(--text-muted); font-size: var(--logpond-text-xs); border-radius: var(--logpond-radius-control); }
+.raw pre {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--logpond-radius-control);
-  font-weight: 600;
+  padding: var(--size-px-2);
+  margin: var(--size-px-1) 0 0;
+  overflow-x: auto;
+  font-size: var(--logpond-text-xs);
 }
-.level-debug { color: var(--level-debug); }
-.level-info { color: var(--level-info); }
+
+/* Level badges: tinted, rounded, never colour alone (the level is the
+   label). */
+.level-chip {
+  justify-self: start;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  line-height: 1.4;
+  padding: 1px 7px;
+  border-radius: var(--logpond-radius-control);
+}
+.level-debug { color: var(--level-debug-text); background: var(--level-debug-bg); }
+.level-info { color: var(--level-info-text); background: var(--level-info-bg); }
 .level-warn { color: var(--level-warn-text); background: var(--level-warn-bg); }
 .level-error { color: var(--level-error-text); background: var(--level-error-bg); }
 
-.placeholder { padding: var(--size-px-3); }
-.empty-state { padding: var(--size-px-3); }
-.load-more-wrap { padding: var(--size-px-2) 0; }
-
+.placeholder { padding: var(--size-px-3) 0; margin: 0; }
+.empty-state { padding: var(--size-px-3) 0; margin: 0; }
+.load-more-wrap { padding: var(--size-px-2) 0 0; }

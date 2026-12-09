@@ -13,22 +13,22 @@
   align-items: center;
   gap: 6px;
   padding: var(--size-px-2);
-  background: var(--bg-page);
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
+  background: var(--bg-field);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-card);
   font-size: var(--logpond-text-sm);
 }
 .ft38-stale { border-style: dashed; border-color: var(--status-failing); }
 .ft38-stale > * { opacity: 0.6; }
-.ft38-error { margin: var(--size-px-1) 0 0; color: var(--status-failing); font-size: var(--logpond-text-xs); }
+.ft38-error { margin: var(--size-px-1) 0 0; color: var(--text-danger); font-size: var(--logpond-text-xs); }
 
 .ft38-pill {
   display: inline-flex;
   align-items: center;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--bg-page));
-  background: color-mix(in srgb, var(--accent) 12%, var(--bg-page));
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--bg-surface));
+  background: var(--accent-soft);
   border-radius: 999px;
-  font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: var(--logpond-text-xs);
 }
 .ft38-text { padding-left: 8px; border-style: dashed; }
@@ -42,17 +42,17 @@
 }
 .ft38-leaf { padding: 2px 4px 2px 8px; white-space: pre; }
 .ft38-x { padding: 2px 8px 2px 4px; color: var(--text-muted); }
-.ft38-x:hover { color: var(--status-failing); }
+.ft38-x:hover { color: var(--text-danger); }
 .ft38-op {
   padding: 1px 4px;
-  font-family: system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 600;
   color: var(--text-muted);
   border-radius: var(--logpond-radius-control);
 }
 button.ft38-op:hover { background: var(--bg-panel); color: var(--text-body); }
-.ft38-add { padding: 1px 6px; color: var(--accent); font-family: system-ui, sans-serif; font-weight: 600; }
+.ft38-add { padding: 1px 6px; color: var(--link); font-family: var(--font-sans); font-weight: 600; }
 .ft38-add:hover { background: var(--bg-panel); }
 .ft38-group {
   display: inline-flex;
@@ -63,8 +63,9 @@ button.ft38-op:hover { background: var(--bg-panel); color: var(--text-body); }
   border: 1px dashed var(--border-strong);
   border-radius: 14px;
 }
-.ft38-tree button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.ft38-pill:has(.ft38-leaf:focus-visible) { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
+.ft38-tree button:focus-visible { box-shadow: var(--focus-ring); }
+.ft38-pill:has(.ft38-leaf:focus-visible) { box-shadow: var(--focus-ring); }
+.ft38-leaf:focus-visible { box-shadow: none; }
 
 .ft38-pop {
   position: absolute;
@@ -72,20 +73,20 @@ button.ft38-op:hover { background: var(--bg-panel); color: var(--text-body); }
   width: 400px;
   max-width: 100%;
   padding: var(--size-px-2);
-  background: var(--bg-panel);
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  box-shadow: var(--shadow-2);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-card);
+  box-shadow: var(--shadow-pop);
   font-size: var(--logpond-text-sm);
 }
 .ft38-form { display: flex; flex-direction: column; gap: var(--size-px-2); }
 .ft38-inputs { display: flex; gap: var(--size-px-1); }
-.ft38-inputs input, .ft38-inputs select { min-width: 0; font-family: ui-monospace, monospace; }
+.ft38-inputs input, .ft38-inputs select { min-width: 0; font-family: var(--font-mono); }
 .ft38-field { flex: 2; }
 .ft38-value { flex: 1; }
 .ft38-inputs select { flex: none; width: 104px; }
 .search-form label.ft38-check { flex-direction: row; align-items: center; gap: var(--size-px-1); }
-.ft38-perr { margin: 0; color: var(--status-failing); font-size: var(--logpond-text-xs); }
+.ft38-perr { margin: 0; color: var(--text-danger); font-size: var(--logpond-text-xs); }
 .ft38-actions { display: flex; gap: var(--size-px-1); }
 .ft38-actions .btn { height: 28px; }
 .ft38-menu { display: flex; flex-direction: column; }
@@ -99,6 +100,6 @@ button.ft38-op:hover { background: var(--bg-panel); color: var(--text-body); }
   border-radius: var(--logpond-radius-control);
   cursor: pointer;
 }
-.ft38-menu button:hover { background: var(--bg-page); }
-.ft38-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ft38-menu button:hover { background: var(--bg-panel); }
+.ft38-menu button:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-fill), inset 0 0 0 3px var(--accent-soft); }
 .ft38-pop-menu { width: 200px; }

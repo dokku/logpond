@@ -1,18 +1,27 @@
-/* Search body layout */
+/* Search body layout: the facet sidebar and the results, each a card. */
 .search-body {
   display: grid;
-  grid-template-columns: 240px 1fr;
-  gap: var(--size-px-3);
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
   margin-top: var(--size-px-3);
 }
 
-.sidebar { border-right: 1px solid var(--border-subtle); padding-right: var(--size-px-3); }
+.sidebar {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-card);
+  box-shadow: var(--shadow-card);
+  padding: 12px 14px;
+  min-width: 0;
+}
 .facet { margin-bottom: var(--size-px-3); }
+.facet:last-child { margin-bottom: 0; }
 .facet-header { font-size: var(--logpond-text-sm); }
 .facet-toggle {
   background: transparent;
   border: none;
-  color: var(--text-body);
+  color: var(--text-muted);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -20,19 +29,29 @@
   width: 100%;
   text-align: left;
   padding: var(--size-px-1) 0;
+  border-radius: var(--logpond-radius-control);
 }
-.facet-label { font-weight: 600; }
-.facet-count { margin-left: auto; }
-.facet-values { list-style: none; padding: 0; margin: 0; }
+.facet-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.facet-count { margin-left: auto; font-family: var(--font-mono); font-size: var(--logpond-text-xs); }
+.facet-values { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 2px; }
 .facet-value {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--size-px-1);
   height: 26px;
+  padding: 0 6px;
+  border-radius: var(--logpond-radius-control);
   font-size: var(--logpond-text-sm);
 }
-.facet-value label { display: flex; align-items: center; gap: var(--size-px-1); flex: 1; min-width: 0; }
+.facet-value:hover { background: var(--bg-row-hover); }
+.facet-value label { display: flex; align-items: center; gap: var(--size-px-2); flex: 1; min-width: 0; cursor: pointer; }
+.facet-value input { margin: 0; }
 .value-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.value-count { font-family: var(--font-mono); font-size: var(--logpond-text-xs); }
 .facet-truncated { font-size: var(--logpond-text-xs); margin: var(--size-px-1) 0 0; }
-

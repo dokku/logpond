@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -14,8 +15,8 @@ import (
 )
 
 // staticServer serves embedded assets with ETag + Cache-Control headers.
-// Assets under /static/vendor/ are dependency-pinned (htmx, alpine,
-// open-props) and get a long max-age; Logpond's own CSS/JS get a short
+// Assets under /static/vendor/ are dependency-pinned (htmx, alpine, the
+// IBM Plex Mono fonts) and get a long max-age; Logpond's own CSS/JS get a short
 // max-age so dev edits show up immediately. Both paths use ETag so
 // repeat requests skip the body entirely.
 //
@@ -23,10 +24,6 @@ import (
 // css/ and js/ and served as a single minified bundle each (see
 // assetBundles), so a new feature adds a file without editing a shared
 // list and the page still makes one request per asset type.
-//
-// Open Props is served trimmed to the custom properties Logpond uses
-// (trimOpenProps). The trimmed copy depends on Logpond's own sources,
-// so it is short-cached like them even though it lives under vendor/.
 type staticServer struct {
 	fs      fs.FS
 	logger  *slog.Logger
@@ -50,9 +47,10 @@ var assetBundles = []assetBundle{
 	{Path: "js/app.js", Dir: "js", Ext: ".js"},
 }
 
-// newStaticHandler builds the bundles and the trimmed Open Props from
-// the static files in f. templates holds the page templates, which are
-// scanned for the custom properties they use; it may be nil.
+// newStaticHandler builds the bundles from the static files in f and
+// checks that every custom property they read is defined. templates
+// holds the page templates, which are scanned for the custom properties
+// they use; it may be nil.
 func newStaticHandler(f fs.FS, templates fs.FS, logger *slog.Logger) (http.Handler, error) {
 	if logger == nil {
 		logger = slog.Default()
@@ -71,22 +69,17 @@ func newStaticHandler(f fs.FS, templates fs.FS, logger *slog.Logger) (http.Handl
 		}
 		s.bundles[b.Path] = minified
 	}
-	if err := s.addTrimmedOpenProps(templates, sources); err != nil {
+	if err := checkCustomProps(templates, sources); err != nil {
 		return nil, err
 	}
 	s.computeEtags()
 	return s, nil
 }
 
-// addTrimmedOpenProps serves Open Props trimmed to the custom properties
-// that the bundle sources and templates use. Without a vendored copy (a
-// checkout where scripts/vendor.sh has not run) there is nothing to trim
-// and the path stays a 404, as before.
-func (s *staticServer) addTrimmedOpenProps(templates fs.FS, sources []string) error {
-	full, err := fs.ReadFile(s.fs, openPropsPath)
-	if err != nil {
-		return nil
-	}
+// checkCustomProps fails when a bundle source or template reads a custom
+// property with var(--name) and no fallback that nothing defines, so a
+// typo stops the server at startup instead of rendering unstyled.
+func checkCustomProps(templates fs.FS, sources []string) error {
 	if templates != nil {
 		err := fs.WalkDir(templates, ".", func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
@@ -103,11 +96,9 @@ func (s *staticServer) addTrimmedOpenProps(templates fs.FS, sources []string) er
 			return err
 		}
 	}
-	trimmed, err := trimOpenProps(full, sources)
-	if err != nil {
-		return err
+	if missing := missingCustomProps(sources); len(missing) > 0 {
+		return fmt.Errorf("custom properties read with var() but never defined: %s", strings.Join(missing, ", "))
 	}
-	s.bundles[openPropsPath] = trimmed
 	return nil
 }
 
@@ -207,9 +198,8 @@ func (s *staticServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Vendor assets are pinned by URL - safe to cache aggressively.
-	// First-party assets (css/, js/) and the trimmed Open Props, which
-	// changes with them, are short-cached so edits land fast.
-	if strings.HasPrefix(clean, "vendor/") && clean != openPropsPath {
+	// First-party assets (css/, js/) are short-cached so edits land fast.
+	if strings.HasPrefix(clean, "vendor/") {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=300")
@@ -231,6 +221,10 @@ func contentTypeFor(p string) string {
 		return "text/html; charset=utf-8"
 	case strings.HasSuffix(p, ".json"):
 		return "application/json"
+	case strings.HasSuffix(p, ".woff2"):
+		return "font/woff2"
+	case strings.HasSuffix(p, ".txt"):
+		return "text/plain; charset=utf-8"
 	}
 	return "application/octet-stream"
 }

@@ -2,7 +2,7 @@
 
 /* The entry point sits after the raw toggle in an expanded row. */
 .vic-action { margin-top: var(--size-px-2); }
-.vic-open-btn { height: 26px; font-size: var(--logpond-text-xs); background: var(--bg-page); }
+.vic-open-btn { height: 26px; font-size: var(--logpond-text-xs); }
 
 /* The drawer: over the right half of the results, no backdrop, so the
  * search results stay readable and usable beside it. */
@@ -15,13 +15,12 @@
   width: min(40rem, 50vw);
   display: flex;
   flex-direction: column;
-  background: var(--bg-page);
+  background: var(--bg-surface);
   color: var(--text-body);
-  border-left: 1px solid var(--border-strong);
-  box-shadow: -4px 0 12px rgb(0 0 0 / 0.12);
+  border-left: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-modal);
 }
-.vic-drawer:focus { outline: none; }
-.vic-drawer:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.vic-drawer:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-fill), inset 0 0 0 3px var(--accent-soft); }
 .vic-head {
   display: flex;
   align-items: center;
@@ -56,18 +55,17 @@
   padding: var(--size-px-2) var(--size-px-3);
   margin-bottom: var(--size-px-2);
   font-size: var(--logpond-text-sm);
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg-page));
+  background: var(--accent-soft);
   border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
   border-radius: var(--logpond-radius-modal);
 }
 .vic-banner-text { flex-grow: 1; }
-.vic-banner .btn { background: var(--bg-page); }
 .vic-banner .ts { font-size: inherit; color: inherit; }
 
 /* The chosen event. */
 .vic-original > .result-row {
-  background: color-mix(in srgb, var(--level-warn-text) 16%, transparent);
-  box-shadow: inset 3px 0 0 var(--level-warn-text);
+  background: var(--level-warn-bg);
+  box-shadow: inset 3px 0 0 var(--status-degraded);
 }
 
 .vic-note { padding: var(--size-px-2) 0; margin: 0; font-size: var(--logpond-text-sm); }

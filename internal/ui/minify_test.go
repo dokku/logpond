@@ -78,7 +78,7 @@ func TestMinifyBundle_KeepsTopLevelNames(t *testing.T) {
 
 // TestMinifyBundle_CSSKeepsCustomProperties checks that minifying the
 // real app.css keeps every custom property and var() reference, which
-// the trimmed Open Props and the theme switch rely on.
+// the theme switch and the startup token check rely on.
 func TestMinifyBundle_CSSKeepsCustomProperties(t *testing.T) {
 	t.Parallel()
 	f := os.DirFS("static")

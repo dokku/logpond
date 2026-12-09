@@ -1,34 +1,31 @@
-/* #40 Local | UTC segmented control in the top bar. */
+/* #40 Local | UTC segmented control, on the masthead: the pressed side
+   is a light fill, not the accent (coral stays for the Search button). */
 .tz-toggle {
   display: inline-flex;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--masthead-line);
   border-radius: var(--logpond-radius-control);
   overflow: hidden;
-  background: var(--bg-page);
 }
 .tz-toggle button {
   font: inherit;
   font-size: var(--logpond-text-xs);
+  font-weight: 550;
   line-height: 1.25;
-  padding: 3px var(--size-px-2);
+  padding: 4px 10px;
   border: 0;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--masthead-ink);
   cursor: pointer;
 }
-.tz-toggle button + button { border-left: 1px solid var(--border-strong); }
-.tz-toggle button:hover { color: var(--text-body); }
+.tz-toggle button + button { border-left: 1px solid var(--masthead-line); }
+.tz-toggle button:hover { color: var(--masthead-ink-strong); }
 .tz-toggle button[aria-pressed="true"] {
-  background: var(--accent);
-  color: var(--accent-on);
+  background: var(--masthead-on);
+  color: var(--masthead-ink-strong);
 }
-/* The ring goes on the group: an accent ring on the pressed (accent)
-   button would not show. */
-.tz-toggle button:focus-visible { outline: none; text-decoration: underline; }
-.tz-toggle:has(:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
+/* The ring goes on the group, which clips its buttons. */
+.tz-toggle button:focus-visible { box-shadow: none; text-decoration: underline; }
+.tz-toggle:has(:focus-visible) { box-shadow: var(--focus-ring); }
 
 /* Timestamps carry a zone now ("00:11:47.604 EST"); keep them on one
    line in the row grid. */

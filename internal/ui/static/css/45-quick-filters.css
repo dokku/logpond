@@ -16,7 +16,7 @@
 .attrs dt:has(+ dd:is(:hover, :focus-within)),
 .attrs dt:hover + dd,
 .attrs dd:is(:hover, :focus-within) {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  background: var(--accent-soft);
 }
 
 /* Touch screens have no hover: keep the actions visible. */
@@ -27,7 +27,7 @@
 /* Copy raw JSON sits above the attributes, right-aligned. */
 .row-detail { display: flex; flex-direction: column; }
 .qf-copy { order: -1; align-self: flex-end; margin-bottom: var(--size-px-2); }
-.qf-copy-btn { height: 26px; font-size: var(--logpond-text-xs); background: var(--bg-page); }
+.qf-copy-btn { height: 26px; font-size: var(--logpond-text-xs); }
 .qf-copy-btn svg { width: 12px; height: 12px; }
 
 .qf-sr {

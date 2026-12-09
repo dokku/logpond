@@ -80,7 +80,7 @@ jobs:
       # this, a bad pin would first surface during the release image build.
       - run: bash scripts/vendor.sh
       - run: |
-          for f in htmx.min.js htmx-ws.js alpine.min.js open-props.min.css; do
+          for f in htmx.min.js htmx-ws.js alpine.min.js ibm-plex-mono-latin-400-normal.woff2 ibm-plex-mono-latin-500-normal.woff2 ibm-plex-mono-latin-600-normal.woff2 ibm-plex-mono-OFL.txt; do
             test -s "internal/ui/static/vendor/$f" || { echo "missing $f" >&2; exit 1; }
           done
           cat internal/ui/static/vendor/VERSIONS
