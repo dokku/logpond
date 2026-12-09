@@ -228,8 +228,8 @@ docker run --rm -e CGO_ENABLED=0 \
 ln -sfn "$bin/loadgen" /usr/local/bin/loadgen
 ln -sfn "$bin/querybench" /usr/local/bin/querybench
 
-# soakseg writes prebuilt segments for seal experiments on the large-event
-# droplets. It links DuckDB, so it needs cgo; the binary runs on the host.
+# soakseg writes prebuilt segments for seal experiments on every droplet
+# with a data volume. It links DuckDB, so it needs cgo; the binary runs on the host.
 if [[ -n "$volume" && -d cmd/soakseg ]]; then
   echo "building soakseg with $goimage"
   docker run --rm -e CGO_ENABLED=1 \

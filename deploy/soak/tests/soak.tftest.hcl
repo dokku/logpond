@@ -27,9 +27,9 @@ run "defaults" {
 
   assert {
     condition = toset(keys(digitalocean_droplet.soak)) == toset([
-      "1kb-a", "1kb-b", "32kb-a", "32kb-b", "loadgen-a", "loadgen-b",
+      "1kb-a", "1kb-b", "2kb-a", "2kb-b", "4kb-a", "4kb-b", "32kb-a", "32kb-b", "loadgen-a", "loadgen-b",
     ])
-    error_message = "Expected the six soak droplets."
+    error_message = "Expected the ten soak droplets."
   }
 
   assert {
@@ -43,6 +43,9 @@ run "defaults" {
   assert {
     condition = (
       digitalocean_droplet.soak["1kb-a"].size == "s-2vcpu-4gb" &&
+      digitalocean_droplet.soak["2kb-a"].size == "s-2vcpu-4gb" &&
+      digitalocean_droplet.soak["4kb-b"].size == "s-2vcpu-4gb" &&
+      digitalocean_droplet.soak["32kb-a"].size == "s-4vcpu-8gb" &&
       digitalocean_droplet.soak["32kb-b"].size == "s-4vcpu-8gb" &&
       digitalocean_droplet.soak["loadgen-a"].size == "s-2vcpu-4gb"
     )
@@ -61,18 +64,30 @@ run "defaults" {
 
   assert {
     condition = (
-      toset([for v in digitalocean_volume.data : v.name]) == toset(["logpond-32kb-a-data", "logpond-32kb-b-data"]) &&
-      alltrue([for v in digitalocean_volume.data : v.size == 500])
+      toset(keys(digitalocean_volume.data)) == toset(["2kb-a", "2kb-b", "4kb-a", "4kb-b", "32kb-a", "32kb-b"]) &&
+      alltrue([for k, v in digitalocean_volume.data : v.name == "logpond-${k}-data"])
     )
-    error_message = "Expected a 500 GiB data volume for each 32KB droplet."
+    error_message = "Expected a data volume for each 2KB, 4KB and 32KB droplet, and none on the others."
   }
 
   assert {
     condition = (
-      tostring(digitalocean_volume_attachment.data["32kb-a"].droplet_id) == digitalocean_droplet.soak["32kb-a"].id &&
-      digitalocean_volume_attachment.data["32kb-a"].volume_id == digitalocean_volume.data["32kb-a"].id
+      digitalocean_volume.data["32kb-a"].size == 500 &&
+      digitalocean_volume.data["32kb-b"].size == 500 &&
+      digitalocean_volume.data["2kb-a"].size == 250 &&
+      digitalocean_volume.data["2kb-b"].size == 250 &&
+      digitalocean_volume.data["4kb-a"].size == 250 &&
+      digitalocean_volume.data["4kb-b"].size == 250
     )
-    error_message = "Each volume should be attached to its own 32KB droplet."
+    error_message = "Expected 500 GiB volumes on the 32KB pair and 250 GiB on the 2KB and 4KB pairs."
+  }
+
+  assert {
+    condition = alltrue([
+      for k, a in digitalocean_volume_attachment.data :
+      tostring(a.droplet_id) == digitalocean_droplet.soak[k].id && a.volume_id == digitalocean_volume.data[k].id
+    ])
+    error_message = "Each volume should be attached to its own droplet."
   }
 
   assert {
@@ -89,6 +104,9 @@ run "defaults" {
     condition = (
       output.droplets["logpond-32kb-a"].mount == "/mnt/logpond-32kb-a-data" &&
       output.droplets["logpond-32kb-a"].volume == "logpond-32kb-a-data" &&
+      output.droplets["logpond-4kb-b"].mount == "/mnt/logpond-4kb-b-data" &&
+      output.droplets["logpond-2kb-a"].role == "logpond" &&
+      output.droplets["logpond-1kb-a"].volume == "" &&
       output.droplets["logpond-1kb-a"].mount == "" &&
       output.droplets["logpond-loadgen-b"].role == "loadgen" &&
       output.droplets["logpond-1kb-b"].role == "logpond" &&
@@ -104,28 +122,49 @@ run "options" {
   command = plan
 
   variables {
-    prefix      = "soak2"
-    region      = "sfo3"
-    size_32kb   = "s-8vcpu-16gb"
-    volume_size = 1000
-    ssh_from    = ["198.51.100.0/24"]
-    allow_from  = ["203.0.113.7/32"]
-    port        = 9000
+    prefix = "soak2"
+    region = "sfo3"
+    targets = {
+      "1kb-a"     = { size = "s-2vcpu-4gb", role = "logpond" }
+      "32kb-b"    = { size = "s-8vcpu-16gb", role = "logpond", volume = true, volume_size = 1000 }
+      "8kb-a"     = { size = "s-4vcpu-8gb", role = "logpond", volume = true, volume_size = 100 }
+      "loadgen-a" = { size = "s-2vcpu-4gb", role = "loadgen" }
+    }
+    ssh_from   = ["198.51.100.0/24"]
+    allow_from = ["203.0.113.7/32"]
+    port       = 9000
+  }
+
+  assert {
+    condition     = toset(keys(digitalocean_droplet.soak)) == toset(["1kb-a", "32kb-b", "8kb-a", "loadgen-a"])
+    error_message = "The droplets should follow targets."
   }
 
   assert {
     condition = (
-      digitalocean_droplet.soak["32kb-a"].name == "soak2-32kb-a" &&
-      digitalocean_droplet.soak["32kb-a"].size == "s-8vcpu-16gb" &&
+      digitalocean_droplet.soak["32kb-b"].name == "soak2-32kb-b" &&
+      digitalocean_droplet.soak["32kb-b"].size == "s-8vcpu-16gb" &&
+      digitalocean_droplet.soak["8kb-a"].size == "s-4vcpu-8gb" &&
       digitalocean_droplet.soak["1kb-a"].size == "s-2vcpu-4gb" &&
       digitalocean_droplet.soak["1kb-a"].region == "sfo3"
     )
-    error_message = "Prefix, region and per-pair sizes should apply."
+    error_message = "Prefix, region and per-target sizes should apply."
   }
 
   assert {
-    condition     = digitalocean_volume.data["32kb-b"].name == "soak2-32kb-b-data" && digitalocean_volume.data["32kb-b"].size == 1000
-    error_message = "Volume name and size should follow the variables."
+    condition = (
+      toset(keys(digitalocean_volume.data)) == toset(["32kb-b", "8kb-a"]) &&
+      digitalocean_volume.data["32kb-b"].name == "soak2-32kb-b-data" &&
+      digitalocean_volume.data["32kb-b"].size == 1000 &&
+      digitalocean_volume.data["8kb-a"].name == "soak2-8kb-a-data" &&
+      digitalocean_volume.data["8kb-a"].size == 100
+    )
+    error_message = "Volume names and sizes should follow targets."
+  }
+
+  assert {
+    condition     = toset(keys(digitalocean_volume_attachment.data)) == toset(["32kb-b", "8kb-a"])
+    error_message = "Each volume should get an attachment."
   }
 
   assert {
@@ -168,4 +207,77 @@ run "rejects_empty_ssh_from" {
   }
 
   expect_failures = [var.ssh_from]
+}
+
+run "rejects_bad_role" {
+  command = plan
+
+  variables {
+    targets = {
+      "1kb-a" = { size = "s-2vcpu-4gb", role = "web" }
+    }
+  }
+
+  expect_failures = [var.targets]
+}
+
+run "rejects_bad_target_name" {
+  command = plan
+
+  variables {
+    targets = {
+      "1KB_a" = { size = "s-2vcpu-4gb", role = "logpond" }
+    }
+  }
+
+  expect_failures = [var.targets]
+}
+
+run "rejects_volume_without_size" {
+  command = plan
+
+  variables {
+    targets = {
+      "2kb-a" = { size = "s-2vcpu-4gb", role = "logpond", volume = true }
+    }
+  }
+
+  expect_failures = [var.targets]
+}
+
+run "rejects_volume_size_without_volume" {
+  command = plan
+
+  variables {
+    targets = {
+      "2kb-a" = { size = "s-2vcpu-4gb", role = "logpond", volume_size = 250 }
+    }
+  }
+
+  expect_failures = [var.targets]
+}
+
+run "rejects_fractional_volume_size" {
+  command = plan
+
+  variables {
+    targets = {
+      "2kb-a" = { size = "s-2vcpu-4gb", role = "logpond", volume = true, volume_size = 2.5 }
+    }
+  }
+
+  expect_failures = [var.targets]
+}
+
+run "rejects_replaced_size_variables" {
+  command = plan
+
+  variables {
+    size_1kb     = "s-2vcpu-4gb"
+    size_32kb    = "s-8vcpu-16gb"
+    size_loadgen = "s-2vcpu-4gb"
+    volume_size  = 1000
+  }
+
+  expect_failures = [var.size_1kb, var.size_32kb, var.size_loadgen, var.volume_size]
 }

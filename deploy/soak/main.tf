@@ -1,17 +1,6 @@
 locals {
-  # The six soak droplets, keyed by name suffix. Logpond runs on the
-  # "logpond" role; the load generators drive the 32KB pair.
-  droplets = {
-    "1kb-a"     = { size = var.size_1kb, role = "logpond", volume = false }
-    "1kb-b"     = { size = var.size_1kb, role = "logpond", volume = false }
-    "32kb-a"    = { size = var.size_32kb, role = "logpond", volume = true }
-    "32kb-b"    = { size = var.size_32kb, role = "logpond", volume = true }
-    "loadgen-a" = { size = var.size_loadgen, role = "loadgen", volume = false }
-    "loadgen-b" = { size = var.size_loadgen, role = "loadgen", volume = false }
-  }
-
-  # One data volume per 32KB droplet, keyed like the droplets.
-  volumes = { for key, d in local.droplets : key => "${var.prefix}-${key}-data" if d.volume }
+  # One data volume per target that asks for one, keyed like the droplets.
+  volumes = { for key, t in var.targets : key => "${var.prefix}-${key}-data" if t.volume }
 
   all_addresses = ["0.0.0.0/0", "::/0"]
 }
@@ -25,7 +14,7 @@ resource "digitalocean_tag" "soak" {
 }
 
 resource "digitalocean_droplet" "soak" {
-  for_each = local.droplets
+  for_each = var.targets
 
   name       = "${var.prefix}-${each.key}"
   region     = var.region
@@ -56,7 +45,7 @@ resource "digitalocean_volume" "data" {
 
   name        = each.value
   region      = var.region
-  size        = var.volume_size
+  size        = var.targets[each.key].volume_size
   description = "Logpond soak test data"
   tags        = [digitalocean_tag.soak.name]
 }

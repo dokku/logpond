@@ -8,7 +8,7 @@ output "droplets" {
       public_ipv4  = d.ipv4_address
       private_ipv4 = d.ipv4_address_private
       size         = d.size
-      role         = local.droplets[key].role
+      role         = var.targets[key].role
       volume       = lookup(local.volumes, key, "")
       mount        = contains(keys(local.volumes), key) ? "/mnt/${local.volumes[key]}" : ""
     }

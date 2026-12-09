@@ -6,10 +6,21 @@ ssh_key_name = "my-key"
 # region       = "nyc3"
 # prefix       = "logpond"
 # image        = "ubuntu-26-04-x64"
-# size_1kb     = "s-2vcpu-4gb"
-# size_32kb    = "s-4vcpu-8gb"
-# size_loadgen = "s-2vcpu-4gb"
-# volume_size  = 500
 # ssh_from     = ["0.0.0.0/0", "::/0"]
 # allow_from   = ["203.0.113.7/32"]
 # port         = 8080
+
+# The droplets. Setting targets replaces the whole set, so keep every entry
+# you want to stay: removing or renaming one deletes its droplet and volume.
+# targets = {
+#   "1kb-a"     = { size = "s-2vcpu-4gb", role = "logpond" }
+#   "1kb-b"     = { size = "s-2vcpu-4gb", role = "logpond" }
+#   "2kb-a"     = { size = "s-2vcpu-4gb", role = "logpond", volume = true, volume_size = 250 }
+#   "2kb-b"     = { size = "s-2vcpu-4gb", role = "logpond", volume = true, volume_size = 250 }
+#   "4kb-a"     = { size = "s-2vcpu-4gb", role = "logpond", volume = true, volume_size = 250 }
+#   "4kb-b"     = { size = "s-2vcpu-4gb", role = "logpond", volume = true, volume_size = 250 }
+#   "32kb-a"    = { size = "s-4vcpu-8gb", role = "logpond", volume = true, volume_size = 500 }
+#   "32kb-b"    = { size = "s-4vcpu-8gb", role = "logpond", volume = true, volume_size = 500 }
+#   "loadgen-a" = { size = "s-2vcpu-4gb", role = "loadgen" }
+#   "loadgen-b" = { size = "s-2vcpu-4gb", role = "loadgen" }
+# }
