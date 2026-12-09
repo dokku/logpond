@@ -11,6 +11,26 @@ You do not need to run the soak to use Logpond. This page is for releases - cutt
 - An archive backend configured (S3 or script). The soak validates the full retention -> archive -> rehydrate cycle, not just ingest. With `archive.backend: none` the run still works but skips the archive path.
 - `retention.max_age` set to 24h or shorter, so the retention cycle exercises archive plus delete during the run rather than only at the end.
 
+### Test droplets on DigitalOcean
+
+`scripts/soak-droplets.sh` creates a set of DigitalOcean droplets for running soaks side by side, so a change can be compared against `main` on identical hosts at the same time. It needs `curl` and `jq`, and a token in `DIGITALOCEAN_TOKEN` with the `droplet:create`, `droplet:read`, `block_storage:create`, `block_storage:read`, `ssh_key:read` and `tag:create` scopes.
+
+```bash
+DIGITALOCEAN_TOKEN=... scripts/soak-droplets.sh --key my-key
+```
+
+`--key` is the SSH key to install, given as its name in your DigitalOcean account, its MD5 fingerprint, or a path to a local `.pub` file. The script creates six droplets in `nyc3` running Ubuntu 26.04:
+
+| Droplets | Default size | Purpose |
+|---|---|---|
+| `logpond-1kb-a`, `logpond-1kb-b` | `s-2vcpu-4gb` | Standard soaks, one for `main` and one for the change |
+| `logpond-32kb-a`, `logpond-32kb-b` | `s-4vcpu-8gb`, plus a 500 GiB volume each mounted at `/mnt/logpond-32kb-<a\|b>-data` | Large-event soaks, which need far more disk |
+| `logpond-loadgen-a`, `logpond-loadgen-b` | `s-2vcpu-4gb` | Load generators for the large-event droplets |
+
+`--region`, `--prefix`, `--image` and `--volume-size` change the defaults, and `--size-1kb`, `--size-32kb` and `--size-loadgen` pick other droplet sizes, for example larger large-event droplets and load generators for higher ingest rates. `--dry-run` prints what would be created. Run Logpond in a container capped at the memory and CPU under test (for example `docker run --memory 2g --cpus 1`), so the larger droplets leave headroom to record an overshoot rather than have the host kill the process.
+
+The script skips droplets and volumes that already exist by name, and reports an existing droplet whose size differs from the one requested instead of resizing it. It never deletes anything: everything it creates is tagged with the prefix (`logpond` by default), so remove the droplets and volumes by that tag when you are done.
+
 ## The sustained run
 
 The load generator is a Go program in this repo. Run it from a separate host so it does not compete with Logpond for memory:
