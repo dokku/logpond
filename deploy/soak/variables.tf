@@ -26,32 +26,93 @@ variable "image" {
   default     = "ubuntu-26-04-x64"
 }
 
+variable "targets" {
+  description = "The droplets, keyed by name suffix: each one's size, role (logpond or loadgen), and whether it gets a data volume and its size in GiB. Volumes can only grow."
+  type = map(object({
+    size        = string
+    role        = string
+    volume      = optional(bool, false)
+    volume_size = optional(number)
+  }))
+
+  # Logpond runs on the "logpond" role; the load generators are shared by
+  # the targets. Keys become the droplet and volume names, so renaming one
+  # replaces its droplet and volume.
+  default = {
+    "1kb-a"     = { size = "s-2vcpu-4gb", role = "logpond" }
+    "1kb-b"     = { size = "s-2vcpu-4gb", role = "logpond" }
+    "2kb-a"     = { size = "s-2vcpu-4gb", role = "logpond", volume = true, volume_size = 250 }
+    "2kb-b"     = { size = "s-2vcpu-4gb", role = "logpond", volume = true, volume_size = 250 }
+    "4kb-a"     = { size = "s-2vcpu-4gb", role = "logpond", volume = true, volume_size = 250 }
+    "4kb-b"     = { size = "s-2vcpu-4gb", role = "logpond", volume = true, volume_size = 250 }
+    "32kb-a"    = { size = "s-4vcpu-8gb", role = "logpond", volume = true, volume_size = 500 }
+    "32kb-b"    = { size = "s-4vcpu-8gb", role = "logpond", volume = true, volume_size = 500 }
+    "loadgen-a" = { size = "s-2vcpu-4gb", role = "loadgen" }
+    "loadgen-b" = { size = "s-2vcpu-4gb", role = "loadgen" }
+  }
+
+  validation {
+    condition     = alltrue([for key in keys(var.targets) : can(regex("^[a-z0-9][a-z0-9-]*$", key))])
+    error_message = "Target names must be lowercase letters, digits and hyphens, starting with a letter or digit."
+  }
+
+  validation {
+    condition     = alltrue([for t in values(var.targets) : contains(["logpond", "loadgen"], t.role)])
+    error_message = "Each target's role must be logpond or loadgen."
+  }
+
+  validation {
+    condition = alltrue([
+      for t in values(var.targets) :
+      t.volume_size == null ? !t.volume : (t.volume && t.volume_size >= 1 && floor(t.volume_size) == t.volume_size)
+    ])
+    error_message = "A target with volume = true needs a volume_size in whole GiB, and only those targets take one."
+  }
+}
+
+# Replaced by targets. Kept only to stop a terraform.tfvars that still sets
+# them, which Terraform would otherwise ignore with a warning.
 variable "size_1kb" {
-  description = "Droplet size for the standard 1KB soak pair."
+  description = "Replaced by targets."
   type        = string
-  default     = "s-2vcpu-4gb"
+  default     = null
+
+  validation {
+    condition     = var.size_1kb == null
+    error_message = "size_1kb was replaced by targets: set the size of the 1kb-a and 1kb-b entries instead."
+  }
 }
 
 variable "size_32kb" {
-  description = "Droplet size for the 32KB soak pair."
+  description = "Replaced by targets."
   type        = string
-  default     = "s-4vcpu-8gb"
+  default     = null
+
+  validation {
+    condition     = var.size_32kb == null
+    error_message = "size_32kb was replaced by targets: set the size of the 32kb-a and 32kb-b entries instead."
+  }
 }
 
 variable "size_loadgen" {
-  description = "Droplet size for the load generators."
+  description = "Replaced by targets."
   type        = string
-  default     = "s-2vcpu-4gb"
+  default     = null
+
+  validation {
+    condition     = var.size_loadgen == null
+    error_message = "size_loadgen was replaced by targets: set the size of the loadgen-a and loadgen-b entries instead."
+  }
 }
 
 variable "volume_size" {
-  description = "Size in GiB of the data volume on each 32KB droplet. Volumes can only grow."
+  description = "Replaced by targets."
   type        = number
-  default     = 500
+  default     = null
 
   validation {
-    condition     = var.volume_size >= 1 && floor(var.volume_size) == var.volume_size
-    error_message = "The volume size must be a whole number of GiB."
+    condition     = var.volume_size == null
+    error_message = "volume_size was replaced by targets: set volume_size on each entry with a volume instead."
   }
 }
 

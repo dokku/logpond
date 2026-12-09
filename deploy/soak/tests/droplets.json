@@ -1,0 +1,26 @@
+{
+  "logpond-1kb-a": {
+    "public_ipv4": "203.0.113.10",
+    "private_ipv4": "10.0.0.10",
+    "size": "s-2vcpu-4gb",
+    "role": "logpond",
+    "volume": "",
+    "mount": ""
+  },
+  "logpond-4kb-b": {
+    "public_ipv4": "203.0.113.11",
+    "private_ipv4": "10.0.0.11",
+    "size": "s-2vcpu-4gb",
+    "role": "logpond",
+    "volume": "logpond-4kb-b-data",
+    "mount": "/mnt/logpond-4kb-b-data"
+  },
+  "logpond-loadgen-a": {
+    "public_ipv4": "203.0.113.12",
+    "private_ipv4": "10.0.0.12",
+    "size": "s-2vcpu-4gb",
+    "role": "loadgen",
+    "volume": "",
+    "mount": ""
+  }
+}

@@ -24,13 +24,19 @@ terraform plan
 terraform apply
 ```
 
-`ssh_key_name` is the name of an SSH key already in your DigitalOcean account, installed for `root` on every droplet. Terraform creates six droplets in `nyc3` running Ubuntu 26.04:
+`ssh_key_name` is the name of an SSH key already in your DigitalOcean account, installed for `root` on every droplet. Terraform creates ten droplets in `nyc3` running Ubuntu 26.04, six of them with a data volume mounted at `/mnt/<droplet>-data`:
 
 | Droplets | Default size | Purpose |
 |---|---|---|
 | `logpond-1kb-a`, `logpond-1kb-b` | `s-2vcpu-4gb` | Standard soaks, one for `main` and one for the change |
-| `logpond-32kb-a`, `logpond-32kb-b` | `s-4vcpu-8gb`, plus a 500 GiB volume each mounted at `/mnt/logpond-32kb-<a\|b>-data` | Large-event soaks, which need far more disk |
-| `logpond-loadgen-a`, `logpond-loadgen-b` | `s-2vcpu-4gb` | Load generators for the large-event droplets |
+| `logpond-2kb-a`, `logpond-2kb-b` | `s-2vcpu-4gb`, plus a 250 GiB volume each | 2KB-event soaks, gated on the same budgets as the 1KB soak |
+| `logpond-4kb-a`, `logpond-4kb-b` | `s-2vcpu-4gb`, plus a 250 GiB volume each | 4KB-event soaks, gated on the same budgets as the 1KB soak |
+| `logpond-32kb-a`, `logpond-32kb-b` | `s-4vcpu-8gb`, plus a 500 GiB volume each | Large-event soaks, which need far more disk |
+| `logpond-loadgen-a`, `logpond-loadgen-b` | `s-2vcpu-4gb` | Load generators, shared by the soak targets |
+
+At DigitalOcean's list prices of $24 a month for `s-2vcpu-4gb`, $48 for `s-4vcpu-8gb` and $0.10 per GiB for volumes, the default set costs about $488 a month: $288 for the droplets and $200 for the 2,000 GiB of volumes. The 1KB, 32KB and load generator droplets with the 32KB volumes are $292 of that, and the 2KB and 4KB pairs with their volumes $196. Droplets and volumes are billed by the hour until they are destroyed, powered off or not.
+
+If you created the droplets before the 2KB and 4KB pairs were added, `terraform plan` only adds those four droplets with their volumes and attachments (12 to add, 0 to change, 0 to destroy). Apply it, then provision them with `scripts/soak-provision.sh logpond-2kb-a logpond-2kb-b logpond-4kb-a logpond-4kb-b`.
 
 Set any of these in `terraform.tfvars` (or with `-var`) to change the defaults:
 
@@ -40,19 +46,30 @@ Set any of these in `terraform.tfvars` (or with `-var`) to change the defaults:
 | `region` | `nyc3` | Region for the droplets and volumes |
 | `prefix` | `logpond` | Name prefix for every droplet, volume and the firewall, and the tag they share |
 | `image` | `ubuntu-26-04-x64` | Droplet image |
-| `size_1kb`, `size_32kb`, `size_loadgen` | see above | Droplet size for each pair |
-| `volume_size` | `500` | Size of each 32KB droplet's volume, in GiB |
+| `targets` | the droplets above | Every droplet: its size, role, and whether it has a volume and how big |
 | `ssh_from` | `["0.0.0.0/0", "::/0"]` | Address ranges allowed to SSH in; login is by key only |
 | `allow_from` | `[]` | Address ranges allowed to reach Logpond's port, such as your own address for the UI |
 | `port` | `8080` | Logpond's port, opened to `allow_from` |
 
 Everything is tagged with the prefix. A `logpond-soak` cloud firewall on that tag allows SSH from `ssh_from`, all traffic between the tagged droplets, Logpond's port from `allow_from`, and all outbound traffic; change the lists and apply again to update it. `terraform output droplets` prints each droplet's public and private (VPC) address, size and volume mount: point the load generators at the private addresses, which keeps load traffic inside the VPC.
 
-To run a pair at a higher rate, change its size (for example `size_32kb = "s-8vcpu-16gb"`) and apply. Terraform powers each droplet off, resizes it and powers it back on, keeping its disk, its data and its volume, and setting the size back and applying again returns it to the original size. The droplets never grow their disk (`resize_disk = false`), which is what allows the way back down, so create them at the smallest size you plan to use. To grow the volumes, raise `volume_size`, apply, and rerun the provisioning script below to grow the filesystem; volumes cannot shrink. Changing `image` rebuilds the droplets and reattaches the same volumes, while changing `region` or `prefix` replaces the volumes too, losing their data.
+`targets` is keyed by the name after the prefix. Each entry sets `size`, `role` (`logpond` for a soak target, `loadgen` for a load generator), and optionally `volume = true` with a `volume_size` in GiB. Setting `targets` replaces the whole default set, so copy the default from `deploy/soak/variables.tf` into `terraform.tfvars` and edit it there. To add a soak target, add its entries, for example an 8KB pair:
+
+```hcl
+targets = {
+  # ...the default entries...
+  "8kb-a" = { size = "s-2vcpu-4gb", role = "logpond", volume = true, volume_size = 250 }
+  "8kb-b" = { size = "s-2vcpu-4gb", role = "logpond", volume = true, volume_size = 250 }
+}
+```
+
+Then run `terraform plan`, which should only add the new droplets, volumes and attachments, `terraform apply`, and the provisioning script below for the new droplets. The firewall covers them through the shared tag. Removing an entry, or renaming its key, deletes that droplet and its volume with the data. `targets` replaced the `size_1kb`, `size_32kb`, `size_loadgen` and `volume_size` variables; setting any of them now fails the plan with a pointer to the entry to change instead.
+
+To run a pair at a higher rate, change the size of its entries (for example `"s-8vcpu-16gb"` for `32kb-a` and `32kb-b`) and apply. Terraform powers each droplet off, resizes it and powers it back on, keeping its disk, its data and its volume, and setting the size back and applying again returns it to the original size. The droplets never grow their disk (`resize_disk = false`), which is what allows the way back down, so create them at the smallest size you plan to use. To grow a volume, raise its entry's `volume_size`, apply, and rerun the provisioning script below to grow the filesystem; volumes cannot shrink. Changing `image` rebuilds the droplets and reattaches the same volumes, while changing `region` or `prefix` replaces the volumes too, losing their data.
 
 If you made droplets with the old `scripts/soak-droplets.sh`, Terraform does not know about them: delete them, their volumes and the `logpond-soak` firewall before the first apply, or choose another `prefix`. When starting fresh there is nothing to `terraform import`.
 
-When you are done, `terraform destroy` deletes the droplets, the volumes with their data, the firewall and the tag. The state file (`terraform.tfstate`) and `terraform.tfvars` stay on your machine; both are ignored by git. To check a change to the configuration without a token, run `terraform test` in `deploy/soak`, which plans and applies against a mocked provider.
+When you are done, `terraform destroy` deletes the droplets, the volumes with their data, the firewall and the tag. The state file (`terraform.tfstate`) and `terraform.tfvars` stay on your machine; both are ignored by git. To check a change to the configuration without a token, run `terraform test` in `deploy/soak`, which plans and applies against a mocked provider, and `deploy/soak/tests/provision-dry-run.sh`, which checks what the provisioning script would do on each kind of droplet.
 
 #### Token scopes
 
@@ -81,12 +98,13 @@ scripts/soak-provision.sh --ref main logpond-1kb-a logpond-32kb-a
 scripts/soak-provision.sh --ref my-branch logpond-1kb-b logpond-32kb-b
 ```
 
-On each droplet it installs Docker from Ubuntu's packages, and on the 32KB droplets formats the volume as ext4 if it holds nothing yet (it never formats a volume that has a filesystem), mounts it at `/mnt/<volume>` through `/etc/fstab`, and grows the filesystem after a volume resize. It then uploads the source of `--ref` (any commit, branch or tag; `git archive` sends committed changes only, pushed or not) and builds it on the droplet:
+On each droplet it installs Docker from Ubuntu's packages, and on every droplet with a data volume formats the volume as ext4 if it holds nothing yet (it never formats a volume that has a filesystem), mounts it at `/mnt/<volume>` through `/etc/fstab`, and grows the filesystem after a volume resize. It then uploads the source of `--ref` (any commit, branch or tag; `git archive` sends committed changes only, pushed or not) and builds it on the droplet:
 
-- On the 1KB and 32KB droplets, the Logpond image, tagged `logpond:<commit>` and `logpond:soak`. It includes the soak sampler (`-tags soaksample`, see [Breaking down resident memory](#breaking-down-resident-memory)); pass `--tags ""` for a normal build.
+- On every `logpond` role droplet, the Logpond image, tagged `logpond:<commit>` and `logpond:soak`. It includes the soak sampler (`-tags soaksample`, see [Breaking down resident memory](#breaking-down-resident-memory)); pass `--tags ""` for a normal build.
 - On every droplet, `loadgen` and `querybench` in `/usr/local/bin`.
+- On the droplets with a data volume, `soakseg` in `/usr/local/bin` (see [A prebuilt segment for seal experiments](#a-prebuilt-segment-for-seal-experiments)).
 
-`--skip-build` only installs Docker and mounts the volume, `--dry-run` prints what it would do, and `--help` lists the other options. Run Logpond from the image in a container capped at the memory and CPU under test, so the larger droplets leave headroom to record an overshoot rather than have the host kill the process, with its data on the volume on the 32KB droplets:
+`--skip-build` only installs Docker and mounts the volume, `--dry-run` prints what it would do, and `--help` lists the other options. Run Logpond from the image in a container capped at the memory and CPU under test, so the larger droplets leave headroom to record an overshoot rather than have the host kill the process, with its data on the volume on the droplets that have one:
 
 ```bash
 docker run -d --name logpond --memory 2g --cpus 1 -p 8080:8080 \
