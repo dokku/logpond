@@ -55,3 +55,43 @@
 .segments-filter label { display: inline-flex; align-items: center; gap: var(--size-px-2); font-size: var(--logpond-text-sm); color: var(--text-muted); }
 .segments-pager { display: flex; gap: var(--size-px-2); align-items: center; }
 .segments-pager a { color: var(--link); cursor: pointer; }
+
+/* #124 Admin tabs: underline tabs on a surface strip under the
+   masthead. Each tab is a link to its own page; the current one has
+   aria-current="page" and the accent underline. The strip scrolls
+   sideways on a narrow screen, so it clips and the focus ring is drawn
+   inset. */
+.admin-tabs {
+  display: flex;
+  gap: 18px;
+  padding: 0 var(--size-px-5);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-x: auto;
+}
+.admin-tabs a {
+  flex: none;
+  padding: 10px 2px 8px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-muted);
+  font-size: var(--logpond-text-sm);
+  font-weight: 550;
+  white-space: nowrap;
+}
+.admin-tabs a:hover { color: var(--text-body); text-decoration: none; }
+.admin-tabs a[aria-current] { color: var(--text-body); font-weight: 650; border-color: var(--accent); }
+.admin-tabs a:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-fill), inset 0 0 0 3px var(--accent-soft); }
+/* Triggered alerts on the Alerts tab, in the error badge's colours. */
+.admin-tab-count {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--level-error-text);
+  background: var(--level-error-bg);
+}
+.admin-tab-count-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 640px) {
+  .admin-tabs { padding-inline: var(--size-px-3); }
+}

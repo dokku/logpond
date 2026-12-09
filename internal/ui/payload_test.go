@@ -19,11 +19,13 @@ import (
 // 57,862 bytes, and from 60 KiB when #80's alerts, stacked on #79's facet
 // sets, brought it to 63,484 bytes, and from 63 KiB when #115's Tide
 // restyle brought it to 65,380 bytes (app.css grew by 1,969 bytes and the
-// 436-byte trimmed Open Props went away), so a change that adds more
-// weight has to raise it on purpose (see docs/internals/ui-layout.md).
+// 436-byte trimmed Open Props went away), and from 64 KiB when #124's
+// Admin tabs brought it to 65,611 bytes, so a change that adds more
+// weight has to raise it on purpose (see
+// docs/internals/ui-layout.md).
 // The IBM Plex Mono files are not counted: the head template does not
 // link them, and the browser fetches a weight only when a page uses it.
-const payloadBudget = 64 * 1024
+const payloadBudget = 65 * 1024
 
 // staticRefPattern finds the /static/ assets the head template loads.
 var staticRefPattern = regexp.MustCompile(`(?:href|src)="/static/([^"]+)"`)

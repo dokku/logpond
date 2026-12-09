@@ -28,9 +28,19 @@ for (const width of [390, 360]) {
           await expect(page.getByRole("button", { name: "Start tail" })).toBeVisible();
           expect(await fits(page)).toBe(true);
 
+          // #124: every Admin tab, and the tab strip itself, fits.
           await page.goto("/admin");
-          await expect(page.locator(".meta-table").first()).toBeVisible();
+          await expect(page.locator("#storage-pane")).toBeVisible();
+          await expect(page.getByRole("navigation", { name: "Admin sections" }).getByRole("link", { name: "Facets" })).toBeInViewport();
+          expect(await fits(page)).toBe(true);
+          await page.goto("/admin/segments");
           await expect(page.locator("#segment-table .meta-table")).toBeVisible();
+          expect(await fits(page)).toBe(true);
+          await page.goto("/admin/facets");
+          await expect(page.locator("#facet-table .meta-table")).toBeVisible();
+          expect(await fits(page)).toBe(true);
+          await page.goto("/admin/alerts");
+          await expect(page.locator("#alerts-pane")).toBeVisible();
           expect(await fits(page)).toBe(true);
         });
       });

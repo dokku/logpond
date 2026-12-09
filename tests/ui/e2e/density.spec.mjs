@@ -64,7 +64,7 @@ for (const theme of ["light", "dark"]) {
 }
 
 test("the density applies to the live tail and admin views", async ({ page }) => {
-  await page.goto("/admin");
+  await page.goto("/admin/segments");
   await displayButton(page).click();
   await radio(page, "Comfortable").check();
   const cell = page.locator(".meta-table td").first();

@@ -1,7 +1,7 @@
 // #80 Alerts on saved-query result counts (PRD §7.13, §13.29): the
 // "Alert on this query" section of the save dialog (savedQueryAlert,
 // save-query-dialog slot) and the Alerts list in Admin (alertsAdmin,
-// admin-sections slot).
+// admin-alerts slot, the Alerts tab).
 
 // Windows the form offers. A stored alert with another window (set
 // through the API) keeps it as an extra option.

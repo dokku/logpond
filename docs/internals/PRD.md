@@ -512,7 +512,7 @@ Built-in facets cannot be disabled but their cardinality caps and display labels
 Operators may declare additional facets in two ways:
 
 1. **Static config.** YAML or `LOGPOND_FACETS_JSON` env var defining facets at startup. See §7.11.
-2. **Admin UI.** The Admin view's Facets pane lets operators add/edit/remove custom facets at runtime. Changes are persisted in the catalog and take effect immediately for new queries.
+2. **Admin UI.** The Admin view's Facets tab (`/admin/facets`) lets operators add/edit/remove custom facets at runtime. Changes are persisted in the catalog and take effect immediately for new queries.
 
 A facet definition:
 
@@ -2246,12 +2246,25 @@ Same search-bar autocomplete as Search. Filter changes mid-stream send a replace
 
 ### 14.4 Admin view (`GET /admin`)
 
-**S3 backend variant:**
+The Admin view is split into four underline tabs under the top bar, each its own server-rendered page at its own URL (#124): **Overview** (`/admin`: Storage, Retention policy, Archive backend), **Alerts** (`/admin/alerts`), **Segments** (`/admin/segments`: the segment list and Import segment) and **Facets** (`/admin/facets`). Each tab is a plain link, the current one marked `aria-current="page"`, so the tabs work without JavaScript and a link or bookmark opens that tab. Each page renders only its own tab's sections. The Alerts tab shows how many enabled alerts are triggered, when any are. The strip scrolls sideways when it is wider than the screen.
+
+**Overview tab, S3 backend variant:**
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
 │  [ top bar ]                                                                           │
 ├────────────────────────────────────────────────────────────────────────────────────────┤
+│   Overview    Alerts (1)    Segments    Facets                                         │
+│   ════════                                                                             │
+├────────────────────────────────────────────────────────────────────────────────────────┤
+│                                                                                        │
+│   Storage                                                                              │
+│   ─────────────────────────────────────────────────────────────────────────────────    │
+│     Active segment:      1.4 GB    (current hour: 2026-05-12 14:00–15:00 UTC)          │
+│     Sealed local:        2.6 GB    (24 segments)                                       │
+│     Rehydrated:          1.1 GB    (6 segments, evicts in 4–7 days)                    │
+│     Archived only:       —         (458 segments off-host)                             │
+│     Total local:         5.1 GB    (of 20 GB cap)                                      │
 │                                                                                        │
 │   Retention policy                                                                     │
 │   ─────────────────────────────────────────────────────────────────────────────────    │
@@ -2268,6 +2281,23 @@ Same search-bar autocomplete as Search. Filter changes mid-stream send a replace
 │     Status:      ● reachable (last check 30s ago)                                      │
 │     [ Verify archive ]                                                                 │
 │                                                                                        │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+**Segments tab:**
+
+```
+│   Segments                          [ Filter: All ▼ ]   [ + Import segment ]           │
+│   ─────────────────────────────────────────────────────────────────────────────────    │
+│   ID              State        Time range                Rows     Size    Action       │
+│   202605121400   active        14:00–15:00 (current)     1.39M    1.4G    —            │
+│   202605121300   sealed        13:00–14:00               3.60M    181M    [Archive]    │
+│   ...                                                                                  │
+```
+
+**Facets tab:**
+
+```
 │   Facets                                          [ + Add facet ]                      │
 │   ─────────────────────────────────────────────────────────────────────────────────    │
 │   Name        Field                       Label       Cap     Source     Action        │
@@ -2280,26 +2310,9 @@ Same search-bar autocomplete as Search. Filter changes mid-stream send a replace
 │   region      attributes.region           Region      20      ui         [Edit][Del]   │
 │                                                                                        │
 │   Segment sample size: 24   [ Edit ]                                                   │
-│                                                                                        │
-│   Storage                                                                              │
-│   ─────────────────────────────────────────────────────────────────────────────────    │
-│     Active segment:      1.4 GB    (current hour: 2026-05-12 14:00–15:00 UTC)          │
-│     Sealed local:        2.6 GB    (24 segments)                                       │
-│     Rehydrated:          1.1 GB    (6 segments, evicts in 4–7 days)                    │
-│     Archived only:       —         (458 segments off-host)                             │
-│     Total local:         5.1 GB    (of 20 GB cap)                                      │
-│                                                                                        │
-│   Segments                          [ Filter: All ▼ ]   [ + Import segment ]           │
-│   ─────────────────────────────────────────────────────────────────────────────────    │
-│   ID              State        Time range                Rows     Size    Action       │
-│   202605121400   active        14:00–15:00 (current)     1.39M    1.4G    —            │
-│   202605121300   sealed        13:00–14:00               3.60M    181M    [Archive]    │
-│   ...                                                                                  │
-│                                                                                        │
-└────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Script backend variant** (Archive backend section replaces the S3 version):
+**Script backend variant** (the Overview tab's Archive backend section replaces the S3 version):
 
 ```
 │   Archive backend                                                                      │
@@ -2315,7 +2328,7 @@ When `retrieve` is unsupported (as shown above), the `[ Get ]` action on archive
 
 Facets pane lists all facets with kind (builtin/config/ui) and source. UI facets show Edit/Del; built-in facets show Edit cap; config facets show — (edit the source config).
 
-**Alerts pane** (#80, §7.13), after Segments:
+**Alerts tab** (#80, §7.13; `/admin/alerts`):
 
 ```
 Alerts                                       Checked every minute   [ Send test to all ]

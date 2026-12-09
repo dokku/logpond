@@ -42,15 +42,18 @@ func TestAdminPage_RendersAlertsSection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := tmpl.render("admin.html", pageData{Title: "Admin", View: "admin", Page: adminPage{}})
+	body, err := tmpl.render("admin.html", pageData{Title: "Admin", View: "admin", Page: adminPage{Tab: adminTabAlerts}})
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	html := string(body)
+	// #124: the Alerts tab holds the section, on its own.
 	pane := strings.Index(html, `id="alerts-pane"`)
-	segments := strings.Index(html, `id="segments-pane"`)
-	if pane < 0 || pane < segments {
-		t.Fatalf("alerts section missing or before Segments (alerts=%d segments=%d)", pane, segments)
+	if pane < 0 {
+		t.Fatalf("alerts section missing from the Alerts tab")
+	}
+	if strings.Contains(html, `id="segments-pane"`) {
+		t.Errorf("the Alerts tab also renders Segments")
 	}
 	for _, want := range []string{`x-data="alertsAdmin()"`, "Send test to all", "<th>Last check</th>", "Delete alert"} {
 		if !strings.Contains(html[pane:], want) {

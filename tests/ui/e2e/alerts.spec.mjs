@@ -143,7 +143,10 @@ test("lists, edits and tests alerts in Admin", async ({ page, request }) => {
   const { id } = await res.json();
   created.push(id);
 
+  // #124: Alerts is its own Admin tab.
   await page.goto("/admin");
+  await page.getByRole("navigation", { name: "Admin sections" }).getByRole("link", { name: /^Alerts/ }).click();
+  await expect(page).toHaveURL(/\/admin\/alerts$/);
   await expect(alertsPane(page).getByRole("heading", { name: "Alerts" })).toBeVisible();
   await expect(alertsPane(page)).toContainText("Checked every minute");
   const row = alertRow(page, name);

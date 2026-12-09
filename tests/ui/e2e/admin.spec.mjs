@@ -11,7 +11,7 @@ test("retention dry run reports a result", async ({ page }) => {
 });
 
 test("the segment state filter shows only that state", async ({ page }) => {
-  await page.goto("/admin");
+  await page.goto("/admin/segments");
   await waitForSwap(page, "#segment-table", () =>
     page.locator("#segments-pane select[name='state']").selectOption("sealed"),
   );
@@ -24,7 +24,7 @@ test("adding and deleting a facet", async ({ page }, testInfo) => {
   const name = `pw_method_${Date.now()}_${testInfo.workerIndex}`;
   const label = `PW method ${Date.now()}`;
 
-  await page.goto("/admin");
+  await page.goto("/admin/facets");
   await page.getByRole("button", { name: "+ Add facet" }).click();
   const modal = page.getByRole("dialog", { name: "Add facet" });
   await modal.getByLabel("Name").fill(name);
@@ -40,8 +40,45 @@ test("adding and deleting a facet", async ({ page }, testInfo) => {
   await expect(page.locator("#facets .facet-label", { hasText: label })).toHaveCount(1);
 
   // Delete goes through hx-confirm's window.confirm.
-  await page.goto("/admin");
+  await page.goto("/admin/facets");
   page.once("dialog", (d) => d.accept());
   await waitForSwap(page, "#facet-table", () => row.getByRole("button", { name: "Del" }).click());
   await expect(row).toHaveCount(0);
+});
+
+// #124: each Admin tab is a link to its own page, which shows only that
+// tab's sections and marks the tab as current.
+const TABS = [
+  { name: "Overview", path: "/admin", panes: ["#storage-pane", "#retention-pane", "#archive-pane"] },
+  { name: "Alerts", path: "/admin/alerts", panes: ["#alerts-pane"] },
+  { name: "Segments", path: "/admin/segments", panes: ["#segments-pane"] },
+  { name: "Facets", path: "/admin/facets", panes: ["#facets-pane"] },
+];
+const ALL_PANES = TABS.flatMap((t) => t.panes);
+
+async function walkTabs(page) {
+  await page.goto("/admin");
+  const nav = page.getByRole("navigation", { name: "Admin sections" });
+  for (const tab of [...TABS.slice(1), TABS[0]]) {
+    const link = nav.getByRole("link", { name: new RegExp(`^${tab.name}`) });
+    await link.click();
+    await expect(page).toHaveURL(new RegExp(`${tab.path.replace(/\//g, "\\/")}$`));
+    await expect(link).toHaveAttribute("aria-current", "page");
+    await expect(nav.locator("[aria-current]")).toHaveCount(1);
+    for (const pane of ALL_PANES) {
+      await expect(page.locator(pane)).toHaveCount(tab.panes.includes(pane) ? 1 : 0);
+    }
+  }
+}
+
+test("the Admin tabs each open their own page", async ({ page }) => {
+  await walkTabs(page);
+});
+
+test.describe("without JavaScript", () => {
+  test.use({ javaScriptEnabled: false });
+
+  test("the Admin tabs still work", async ({ page }) => {
+    await walkTabs(page);
+  });
 });

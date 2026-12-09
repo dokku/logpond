@@ -18,7 +18,7 @@ Older than 30d not in local storage.  [ Rehydrate Apr 1-14 (~2.6 GB) ]
 
 Click the button to rehydrate that span. It calls `POST /api/rehydrate` (below) with the archived span, and the banner follows the job with a progress bar. When it finishes, click **Search again** and the events appear. If the backend can't retrieve, the banner says so instead of showing the button. See [Archived time ranges](search-view.md#archived-time-ranges) in the Search view guide.
 
-You can also rehydrate a single segment from the Admin view's segment list.
+You can also rehydrate a single segment from the segment list on the Admin view's **Segments** tab (`/admin/segments`).
 
 ### From the API
 
