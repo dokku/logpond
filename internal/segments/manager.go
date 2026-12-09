@@ -40,6 +40,15 @@ type Options struct {
 	// (PRD §7.2). Each seal reads the list current at that moment, so a
 	// config reload applies from the next seal on. Nil promotes nothing.
 	Promoted *promote.Set
+	// SealObserver, when set, is told how long each seal took and
+	// whether it succeeded. Nil records nothing.
+	SealObserver SealObserver
+}
+
+// SealObserver receives one call per seal attempt. Kept as an
+// interface so this package doesn't import prometheus.
+type SealObserver interface {
+	ObserveSeal(ok bool, duration time.Duration)
 }
 
 // Manager owns the open active segments and the sealing loop.
@@ -56,6 +65,7 @@ type Manager struct {
 	logger      *slog.Logger
 	now         func() time.Time
 	promoted    *promote.Set
+	sealObs     SealObserver
 
 	mu      sync.Mutex
 	active  map[string]*activeSegment // id -> open file
@@ -104,6 +114,7 @@ func New(opts Options) (*Manager, error) {
 		logger:      opts.Logger,
 		now:         opts.Now,
 		promoted:    opts.Promoted,
+		sealObs:     opts.SealObserver,
 		active:      map[string]*activeSegment{},
 	}
 
@@ -338,7 +349,7 @@ func (m *Manager) SealOnce(ctx context.Context) ([]string, error) {
 	return sealed, nil
 }
 
-func (m *Manager) sealOne(ctx context.Context, id string) error {
+func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	m.mu.Lock()
 	seg, ok := m.active[id]
 	if ok {
@@ -348,7 +359,13 @@ func (m *Manager) sealOne(ctx context.Context, id string) error {
 	if !ok {
 		return nil
 	}
-	defer func() { _ = seg.conn.Close() }()
+	start := time.Now()
+	defer func() {
+		_ = seg.conn.Close()
+		if m.sealObs != nil {
+			m.sealObs.ObserveSeal(err == nil, time.Since(start))
+		}
+	}()
 
 	if err := seg.conn.FlushAppender(); err != nil {
 		return fmt.Errorf("flushing appender for %s: %w", id, err)
@@ -420,6 +437,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) error {
 		"rows", rows,
 		"bytes", sz,
 		"path", finalPath,
+		"duration", time.Since(start),
 	)
 	return nil
 }

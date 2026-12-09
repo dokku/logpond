@@ -52,7 +52,7 @@ Prometheus exposition. Scrape on a 15-second interval for a typical small deploy
 | --------------------------------------- | ---------------------------------------------------------------------------- |
 | `logpond_segments{state}`               | Gauge per state (`active`, `sealed`, `archived`, `rehydrated`).              |
 | `logpond_disk_bytes{state}`             | Gauge per state. The sum of these against your disk capacity is your headroom. |
-| `logpond_segment_seal_duration_seconds` | Histogram. p95 budget is 5 s for an hourly segment at target rate.           |
+| `logpond_segment_seal_duration_seconds{result}` | Histogram per outcome (`ok`, `error`). p95 budget is 30 s for an hourly segment at target rate. |
 | `logpond_segment_flush_duration_seconds`| Histogram. Per-flush write latency. Rising p95 means disk is the bottleneck. |
 
 ### Archive
@@ -112,7 +112,7 @@ Suggested alerts:
 - p99 ingest latency above 50 ms for 5 minutes.
 - Buffer fill ratio above 0.7 for 5 minutes.
 - RSS above 240 MB for 10 minutes (the watchdog will already be active).
-- `logpond_segment_seal_duration_seconds` p95 above 5 s.
+- `logpond_segment_seal_duration_seconds` p95 above 30 s, or any `result="error"` observations.
 - Archive failure rate above zero (`rate(logpond_archive_invocations_total{result="fail"}[10m]) > 0`).
 
 For full soak-test instrumentation see [Soak Test](soak-test.md).
