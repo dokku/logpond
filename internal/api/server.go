@@ -163,7 +163,7 @@ func New(opts Options) *Server {
 	if opts.Metrics != nil && opts.Metrics.Registry != nil {
 		r.Method(http.MethodGet, "/metrics", promhttp.HandlerFor(opts.Metrics.Registry, promhttp.HandlerOpts{}))
 	}
-	r.Post("/ingest/{source_name}", s.handleIngest)
+	r.Post("/ingest/{source_name}", s.timeIngest(s.handleIngest))
 	r.Post("/api/query", s.handleQuery)
 	r.Post("/api/query/count", s.handleQueryCount)
 	r.Post("/api/parse-query", s.handleParseQuery)

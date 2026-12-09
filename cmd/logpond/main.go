@@ -181,8 +181,12 @@ func run() error {
 	)
 
 	fanout := ingest.NewFanout()
+	flushObs := metrics.FlushObserver{M: m}
 	flusher := ingest.NewFlusher(buf, time.Second, bufCap, func(ctx context.Context, batch []ingest.Event) {
-		if err := mgr.Flush(ctx, batch); err != nil {
+		flushStart := time.Now()
+		err := mgr.Flush(ctx, batch)
+		flushObs.ObserveFlush(err == nil, time.Since(flushStart))
+		if err != nil {
 			logger.Error("flushing batch to segment", "count", len(batch), "err", err)
 		}
 		fanout.Publish(batch)

@@ -23,6 +23,7 @@ type Metrics struct {
 
 	// Gauges.
 	RingBufferFillRatio prometheus.GaugeFunc
+	MemoryInuse         prometheus.GaugeFunc
 	Segments            *prometheus.GaugeVec
 	DiskBytes           *prometheus.GaugeVec
 	Facets              *prometheus.GaugeVec
@@ -36,6 +37,8 @@ type Metrics struct {
 	SearchBarParseDuration prometheus.Histogram
 	ArchiveScriptDuration  *prometheus.HistogramVec
 	SegmentSealDuration    *prometheus.HistogramVec
+	SegmentFlushDuration   *prometheus.HistogramVec
+	IngestRequestDuration  *prometheus.HistogramVec
 }
 
 // Options configures the metrics registration. The closure fields are
@@ -90,6 +93,12 @@ func New(opts Options) *Metrics {
 		Help: "Current fill ratio of the ingest ring buffer (0..1).",
 	}, fill)
 	reg.MustRegister(m.RingBufferFillRatio)
+
+	m.MemoryInuse = prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "logpond_memory_inuse_bytes",
+		Help: "Go runtime in-use memory (heap, stacks and runtime structures), the value the memory watchdog compares against GOMEMLIMIT (bytes).",
+	}, func() float64 { return float64(GoInuseBytes()) })
+	reg.MustRegister(m.MemoryInuse)
 
 	m.Segments = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "logpond_segments",
@@ -181,6 +190,31 @@ func New(opts Options) *Metrics {
 	for _, result := range []string{SealResultOK, SealResultError} {
 		m.SegmentSealDuration.WithLabelValues(result)
 	}
+
+	// A flush moves up to one ring buffer's worth of events into the
+	// active segment once a second (PRD §8.3), so it should stay well
+	// under a second.
+	m.SegmentFlushDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "logpond_segment_flush_duration_seconds",
+		Help:    "Duration of flushing an ingest batch into the active segment by result (seconds).",
+		Buckets: []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5},
+	}, []string{"result"})
+	reg.MustRegister(m.SegmentFlushDuration)
+	for _, result := range []string{FlushResultOK, FlushResultError} {
+		m.SegmentFlushDuration.WithLabelValues(result)
+	}
+
+	// The ingest p99 budget is 50ms (PRD §8.1); the buckets resolve
+	// around it and reach the slow tail of large gzip bodies.
+	m.IngestRequestDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "logpond_ingest_request_duration_seconds",
+		Help:    "Duration of POST /ingest/:source requests by HTTP status code (seconds).",
+		Buckets: []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5},
+	}, []string{"code"})
+	reg.MustRegister(m.IngestRequestDuration)
+	// Create the success series up front so /metrics shows the
+	// histogram before the first request.
+	m.IngestRequestDuration.WithLabelValues("202")
 
 	return m
 }

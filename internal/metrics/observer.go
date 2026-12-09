@@ -45,3 +45,36 @@ func (o SealObserver) ObserveSeal(ok bool, duration time.Duration) {
 	}
 	o.M.SegmentSealDuration.WithLabelValues(result).Observe(duration.Seconds())
 }
+
+// Result label values for logpond_segment_flush_duration_seconds.
+const (
+	FlushResultOK    = "ok"
+	FlushResultError = "error"
+)
+
+// FlushObserver records how long each ingest batch takes to flush into
+// the active segment.
+type FlushObserver struct {
+	M *Metrics
+}
+
+// ObserveFlush records one flush's duration under its result.
+func (o FlushObserver) ObserveFlush(ok bool, duration time.Duration) {
+	if o.M == nil {
+		return
+	}
+	result := FlushResultOK
+	if !ok {
+		result = FlushResultError
+	}
+	o.M.SegmentFlushDuration.WithLabelValues(result).Observe(duration.Seconds())
+}
+
+// ObserveIngestRequest records one POST /ingest/:source request's
+// duration under its HTTP status code.
+func (m *Metrics) ObserveIngestRequest(code int, duration time.Duration) {
+	if m == nil {
+		return
+	}
+	m.IngestRequestDuration.WithLabelValues(strconv.Itoa(code)).Observe(duration.Seconds())
+}

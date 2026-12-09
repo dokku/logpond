@@ -45,12 +45,12 @@ Scrape Logpond's `/metrics` endpoint on a 15-second interval and watch these aga
 
 | Metric                                                        | Target                              |
 | ------------------------------------------------------------- | ----------------------------------- |
-| `logpond_ingest_request_duration_seconds` p99                 | < 50 ms                             |
+| `logpond_ingest_request_duration_seconds{code="202"}` p99     | < 50 ms                             |
 | `logpond_ingest_events_total` rate                            | smooth around 1,000/s               |
-| `logpond_ingest_buffer_fill_ratio`                            | < 0.5 in steady state               |
+| `logpond_ring_buffer_fill_ratio`                              | < 0.5 in steady state               |
 | `logpond_memory_inuse_bytes`                                  | < 256 MB                            |
 | `logpond_segment_seal_duration_seconds{result="ok"}` p95      | < 30 s                              |
-| `logpond_archive_invocations_total{result="ok"}`              | climbs with each retention pass     |
+| `logpond_archive_script_invocations_total{mode="archive",exit="0"}` | climbs with each retention pass (script backend) |
 | `process_resident_memory_bytes`                               | < 256 MB                            |
 | `rate(process_cpu_seconds_total[5m])`                         | < 0.10 (10 % of one core)           |
 

@@ -29,12 +29,13 @@ Prometheus exposition. Scrape on a 15-second interval for a typical small deploy
 
 ### Ingest
 
-| Metric                                    | What it tells you                                                                  |
-| ----------------------------------------- | ---------------------------------------------------------------------------------- |
-| `logpond_ingest_events_total`             | Counter, total events accepted. Rises with traffic; the rate is your QPS.          |
-| `logpond_ingest_skipped_lines_total`      | Counter, lines that failed to parse. A growing value means a producer is broken.   |
-| `logpond_ingest_request_duration_seconds` | Histogram, per-request latency. Watch p99 - the budget is under 50 ms sustained.   |
-| `logpond_ingest_buffer_fill_ratio`        | Gauge, 0-1. Anything above ~0.5 sustained means the writer is not keeping up.      |
+| Metric                                           | What it tells you                                                                  |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `logpond_ingest_events_total{source}`            | Counter, total events accepted. Rises with traffic; the rate is your QPS.          |
+| `logpond_ingest_skipped_lines_total{source,reason}` | Counter, lines that failed to parse. A growing value means a producer is broken. |
+| `logpond_ingest_auth_failures_total{source}`     | Counter, requests rejected with `401` for a missing or wrong token. A steady rate means a producer has a stale token. |
+| `logpond_ingest_request_duration_seconds{code}`  | Histogram per HTTP status code (`202`, `401`, `429`, ...). Watch the `202` p99 - the budget is under 50 ms sustained. |
+| `logpond_ring_buffer_fill_ratio`                 | Gauge, 0-1. Anything above ~0.5 sustained means the writer is not keeping up.      |
 
 ### Query
 
@@ -53,14 +54,16 @@ Prometheus exposition. Scrape on a 15-second interval for a typical small deploy
 | `logpond_segments{state}`               | Gauge per state (`active`, `sealed`, `archived`, `rehydrated`).              |
 | `logpond_disk_bytes{state}`             | Gauge per state. The sum of these against your disk capacity is your headroom. |
 | `logpond_segment_seal_duration_seconds{result}` | Histogram per outcome (`ok`, `error`). p95 budget is 30 s for an hourly segment at target rate. |
-| `logpond_segment_flush_duration_seconds`| Histogram. Per-flush write latency. Rising p95 means disk is the bottleneck. |
+| `logpond_segment_flush_duration_seconds{result}` | Histogram per outcome (`ok`, `error`). Time to write one ingest batch into the active segment. Rising p95 means disk is the bottleneck. |
 
 ### Archive
 
+These cover the [script backend](archival.md#script-backend). The S3 backend has no metrics of its own; its failures show in the service log.
+
 | Metric                                                       | What it tells you                                            |
 | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| `logpond_archive_invocations_total{result}`                  | Counter per outcome (`ok`, `fail`).                          |
-| `logpond_archive_script_invocations_total{mode,exit}`        | Counter per script mode and exit code. Useful for debugging script failures. |
+| `logpond_archive_script_invocations_total{mode,exit}`        | Counter per script mode (`archive`, `verify`, `retrieve`) and exit code. `exit` is the script's [exit code](archival.md#exit-codes) (`0` success, `64` mode not supported), or `-1` for a timeout and `-2` when the script could not start. |
+| `logpond_archive_script_duration_seconds{mode}`              | Histogram per script mode. Time per invocation, against the script timeout (600 s by default). |
 
 ### Alerts
 
@@ -83,7 +86,7 @@ The standard Go process collector ships with `process_resident_memory_bytes`, `p
 
 | Metric                          | What it tells you                                                       |
 | ------------------------------- | ----------------------------------------------------------------------- |
-| `logpond_memory_inuse_bytes`    | Gauge, Go runtime in-use memory. Compared against `GOMEMLIMIT`.         |
+| `logpond_memory_inuse_bytes`    | Gauge, Go runtime in-use memory (heap, stacks and runtime structures). Compared against `GOMEMLIMIT`. Memory DuckDB allocates outside the Go heap is not included; `process_resident_memory_bytes` covers both. |
 
 ## The memory watchdog
 
@@ -106,10 +109,10 @@ For a small deployment, four metrics carry most of the signal:
 rate(logpond_ingest_events_total[1m])
 
 # p99 ingest latency
-histogram_quantile(0.99, sum(rate(logpond_ingest_request_duration_seconds_bucket[5m])) by (le))
+histogram_quantile(0.99, sum(rate(logpond_ingest_request_duration_seconds_bucket{code="202"}[5m])) by (le))
 
 # Buffer pressure
-logpond_ingest_buffer_fill_ratio
+logpond_ring_buffer_fill_ratio
 
 # RSS
 process_resident_memory_bytes
@@ -121,6 +124,6 @@ Suggested alerts:
 - Buffer fill ratio above 0.7 for 5 minutes.
 - RSS above 240 MB for 10 minutes (the watchdog will already be active).
 - `logpond_segment_seal_duration_seconds` p95 above 30 s, or any `result="error"` observations.
-- Archive failure rate above zero (`rate(logpond_archive_invocations_total{result="fail"}[10m]) > 0`).
+- Archive script failure rate above zero (`sum(rate(logpond_archive_script_invocations_total{exit!~"0|64"}[10m])) > 0`).
 
 For full soak-test instrumentation see [Soak Test](soak-test.md).
