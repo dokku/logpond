@@ -13,9 +13,19 @@ A saved query can carry an alert: Logpond counts the query's matches over a rece
 
 The alert counts the saved query's search text over its own window, ending at the time of each check. The saved query's time range is only used when you open it from the **Saved** picker.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/alert-dialog-dark.webp">
+  <img alt="The Save query dialog with Alert on this query ticked, showing the comparator, threshold, window and webhook URL fields and the Send test button" src="images/alert-dialog-light.webp">
+</picture>
+
 ## The Alerts list in Admin
 
 The Admin page's **Alerts** tab (`/admin/alerts`) lists every alert: the saved query (a link to its search over the alert's window), the rule, the state, the last check time and count, and where it sends. **Edit** opens the rule in place, where you can change it, turn it off or delete it; deleting an alert keeps the saved query. **Send test** sends a test for one alert, and **Send test to all** sends one to every enabled alert. When any enabled alert is triggered, the tab shows how many, so you can see it from any Admin tab.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/alerts-admin-dark.webp">
+  <img alt="The Alerts tab of the Admin view listing two alerts with their rule, state, last check and webhook target" src="images/alerts-admin-light.webp">
+</picture>
 
 States:
 

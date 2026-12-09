@@ -14,11 +14,21 @@ only when its section is written.
 
 Timestamps show in your browser's local time with the zone abbreviation, for example `10:55:33.882 EDT`. The **Local | UTC** switch in the top bar, beside the theme button, changes every timestamp on the page to UTC and back: search results, expanded rows and the live tail. Hover a timestamp to see its full date and time in the other zone. Your choice is saved in the browser, like the theme, and applies to rows that arrive later, such as **Load more** results and new live tail events.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/timezone-dark.webp">
+  <img alt="Search results with timestamps in America/New_York local time, such as 00:40:06.854 EST, and the Local and UTC switch in the top bar" src="images/timezone-light.webp">
+</picture>
+
 <!-- #78 display density -->
 
 ## Display density
 
 The **Display** button in the top bar, between the **Local | UTC** switch and the theme button, opens a small panel with the density choices. **Compact** is the default and keeps the spacing Logpond has always used. **Comfortable** adds space to result rows, live tail rows, facet values, the attributes of an expanded row and the tables in the Admin view. The change applies at once, without a reload, on every page. Your choice is saved in this browser, like the theme, so other browsers and other people keep their own.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/density-dark.webp">
+  <img alt="The Display panel open in the top bar with Comfortable chosen, over the search results with extra row spacing" src="images/density-light.webp">
+</picture>
 
 The panel works from the keyboard: the button opens it with the current choice focused, the arrow keys switch between **Compact** and **Comfortable**, and Escape closes it and puts focus back on the button. Clicking outside the panel or tabbing out of it also closes it.
 
@@ -46,6 +56,11 @@ Because the range is stored as written, a link with a preset such as `range=1h` 
 
 To copy the link, open **More** next to the Search button and choose **Copy link to this search**. "Link copied" confirms it. The link is the address of the last search you ran, so run the search before copying if you have edited the query since.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/search-share-dark.webp">
+  <img alt="The More menu open next to the Search button, listing Copy link to this search and Tail this query" src="images/search-share-light.webp">
+</picture>
+
 ## Tail this query
 
 To watch new events that match a search as they arrive, open **More** and choose **Tail this query**. The [live tail](live-tail.md) opens with the query in its filter and starts streaming right away. It uses the query that is in the search bar.
@@ -62,6 +77,11 @@ A preset time range such as **Last 24 hours** is saved as a relative range, so t
 
 The **Saved** menu beside the time range lists every saved query by name, with its query and range underneath. Click one to load its query and time range into the search form and run it. A relative range that matches a preset selects that preset; any other range loads as a custom From and To in UTC. Click the trash icon beside an entry to delete it.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/saved-queries-dark.webp">
+  <img alt="The Saved menu open beside the time range, listing three saved queries with their query text and range" src="images/saved-queries-light.webp">
+</picture>
+
 Both menus work from the keyboard: Escape closes them and returns focus to their button, and in the **Saved** menu the arrow keys move between entries. Saved queries are stored in the catalog and shared by everyone using this Logpond server. You can also manage them with the [saved-query API](api-reference.md#post-apisaved-queries).
 
 Tick **Alert on this query** in the Save query form to be notified when the query's count goes above or below a threshold. Deleting a saved query also deletes its alert. See [Alerts](alerts.md).
@@ -71,6 +91,11 @@ Tick **Alert on this query** in the Save query form to be notified when the quer
 ## Advanced filter editor
 
 Click **Advanced** under the search bar to see the query as a filter tree you can edit with the mouse or keyboard. Each condition is a pill such as `service = api`, and a group in parentheses is a dashed bracket around its pills. The words between items show how they combine: `AND`, `OR`, and `AND NOT` before an excluded item. Free text shows as a dashed pill in quotes; its `×` removes it, and you edit it in the search bar. Click **Advanced** again to hide the editor.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/filter-tree-dark.webp">
+  <img alt="The Advanced filter editor under the search bar showing a query as condition pills, an OR group in a dashed bracket and an AND NOT pill" src="images/filter-tree-light.webp">
+</picture>
 
 The editor and the search bar stay in step. Typing in the search bar redraws the tree a moment after you stop. While the search bar holds a query that does not parse, the editor keeps the last valid tree, dimmed, and shows the parse error under it. Every change in the editor rewrites the search bar and runs the search.
 
@@ -88,6 +113,11 @@ The editor and the search bar stay in step. Typing in the search bar redraws the
 
 A thin bar strip above the results shows how many events match your search over the selected time range, so you can see at a glance when something started. Each bar is one time bucket. The bucket size depends on the range, aiming for about 30 to 60 bars: 15 seconds for the last 15 minutes, 1 minute for the last hour, 30 minutes for the last 24 hours, and so on. Labels under the strip show the start, middle and end of the range.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/histogram-dark.webp">
+  <img alt="The event-count histogram above the results with a tooltip showing a bucket's time range and event count" src="images/histogram-light.webp">
+</picture>
+
 Hover a bar to see its time range and count, for example `18:30 - 19:00 · 412 events`. Times follow the **Local | UTC** switch in the top bar.
 
 To zoom in, drag across the strip. While you drag, the selection is highlighted and the tooltip shows its range and event count. Let go to set the time range to the buckets you covered and re-run the search. Clicking a single bar zooms to that bar. The time range changes to **Custom** with the new From and To in UTC, and the page address updates, so the browser's back button returns to the wider range.
@@ -101,6 +131,11 @@ The strip loads in its own request after the results appear, so it never delays 
 ## Archived time ranges
 
 Logpond only searches segments that are on local disk. When part of your time range has been [archived](archival.md) and its local copy deleted, a banner above the results says which part is missing, so fewer results don't go unexplained:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/rehydrate-banner-dark.webp">
+  <img alt="A banner above the search results saying older time is not in local storage, with a button to rehydrate the archived span and its size" src="images/rehydrate-banner-light.webp">
+</picture>
 
 ```
 Older than 30d not in local storage.  [ Rehydrate Apr 1-14 (~2.6 GB) ]
@@ -116,6 +151,11 @@ If the archive backend can't retrieve segments, for example a script backend wit
 ## Quick filter actions
 
 An expanded result row lets you narrow the search from the event in front of you. Hover over an attribute, or move keyboard focus onto it, and two buttons appear at the end of its row:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/quick-filters-dark.webp">
+  <img alt="An expanded error row with the Filter to value and Exclude buttons showing beside a hovered attribute" src="images/quick-filters-light.webp">
+</picture>
 
 - "Filter to value" adds `field:value` to the search bar and re-runs the search.
 - "Exclude" adds `-field:value` to the search bar and re-runs the search.
@@ -134,6 +174,11 @@ The "Copy raw JSON" button at the top of the expanded row copies the event's raw
 
 When an event catches your eye, the next question is usually what happened around it. Expand a result row and click **View in context**. A drawer opens over the right side of the results with the 10 events before and the 10 events after that one from the same service and host, oldest first, with the event you picked highlighted. The active search does not apply to this list, so you see every event from that service and host, not only the ones that match. Events more than 15 minutes either side are not included.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/view-in-context-dark.webp">
+  <img alt="The View in context drawer over the right side of the results, showing events before and after the picked event with the picked event highlighted" src="images/view-in-context-light.webp">
+</picture>
+
 The drawer's rows work like search results: click one to expand it. **Show more around** adds 10 more events on each side, up to 100. Press Escape or the close button to close the drawer and go back to the row you opened it from.
 
 **Open in results** moves the list into the results area, with a banner such as "Context: 10 before and after 03:31:13.886 UTC from worker on dokku-02". **Back to results** brings your search results back as you left them, without running the search again.
@@ -144,6 +189,11 @@ If the event has no service or no host, the list holds the events that also have
 ## Export results
 
 To download the results you are looking at, open **Export** at the right end of the results summary line and choose a format:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/export-dark.webp">
+  <img alt="The Export menu open on the results summary line, offering NDJSON and CSV with the 10,000 row cap noted" src="images/export-light.webp">
+</picture>
 
 - **NDJSON** - one event per line, with the same fields as the [API](api-reference.md#get-apiqueryexport): `timestamp`, `service`, `level`, `message`, `host`, `source`, `attributes` and `raw`.
 - **CSV** - the core fields `timestamp`, `level`, `service`, `host`, `source` and `message`, then one `attributes.<path>` column for each attribute in the export. Nested attributes are flattened to dotted paths such as `attributes.http.status_code`.

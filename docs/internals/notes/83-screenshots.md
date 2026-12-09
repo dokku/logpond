@@ -1,0 +1,9 @@
+# #83 Regenerate the screenshots after Phase 17
+
+**Existing shot script reused.** The images are WebP, not PNG, and come from `make screenshots` (`tests/ui/screenshots/capture.spec.mjs`), which already optimises each capture with `cwebp` at quality 90. The ticket said PNG; the repo's WebP pipeline was kept, and the images are about 200KB each, the same as before.
+
+**New shots added to the same script.** One per feature the docs describe but did not show: `timezone`, `density`, `search-share`, `saved-queries`, `alert-dialog`, `alerts-admin`, `filter-tree`, `histogram`, `rehydrate-banner`, `quick-filters`, `view-in-context` and `export`, each in light and dark. The script gained two optional shot fields: `timezone` (a New York browser for the time zone shot) and `keepPointer` (for the hover shots). `admin` is the Overview tab, and `admin-segments`, `admin-facets` and `alerts-admin` capture the other Admin tabs, which the retention, facets and alerts pages describe. The shared `searchWithFacets` helper now also waits for the histogram strip, which loads in its own request, so the existing shots show the strip.
+
+**Seeded extras.** The saved-queries and alerts shots create their saved queries and alerts through the API in `prepare`, and tolerate a 409 on a rerun. The alert target is `https://hooks.example.com/logpond`; nothing is sent to it because the shots never click Send test and the stack's alert checks only fire after a minute. The "Last check" column therefore reads "Never".
+
+**Only where the text already talks about the view.** The new images are embedded in `docs/search-view.md`, `docs/alerts.md`, `docs/retention.md` and `docs/facets.md` right after the paragraph that introduces the view, with no new prose. Facet sets already had its shot. The existing `facets.md` alt text for the search shot no longer claimed the status code facet, which is below the fold, so it now names only the endpoint facet.

@@ -8,7 +8,12 @@ The admin view's **Overview** tab (`/admin`) shows the active policy and lets yo
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/admin-dark.webp">
-  <img alt="The Logpond admin view showing a retention policy of max age 7d and max size 5GB above the segment list" src="images/admin-light.webp">
+  <img alt="The Admin Overview tab with the storage summary, a retention policy of max age 7d and max size 5GB with Dry run and Run now buttons, and the archive backend" src="images/admin-light.webp">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/admin-segments-dark.webp">
+  <img alt="The Admin Segments tab listing the active segment and sealed segments with their state, time range, row count and size, and an Archive button on each" src="images/admin-segments-light.webp">
 </picture>
 
 ## The two policy axes
