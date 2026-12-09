@@ -1247,6 +1247,8 @@ This is closer to Linear's restraint than Datadog's color-everything approach.
 
 **Layout primitives.** Flexbox for horizontal arrangements; CSS Grid for the Search view's three-column layout (sidebar | results | footer). No grid framework — the layouts are simple enough that a handful of grid declarations cover everything.
 
+**Phone width.** At 640px wide and below, every view fits the screen with no horizontal page scroll. The top bar wraps. In the Search view the facet sidebar moves above the results and folds behind a **Facets** disclosure button (`aria-expanded`, `aria-controls="facets"`), shown only at that width; result and live tail rows keep the time, level and service on one line, drop the host (it stays in the row's detail) and put the message on its own line, clamped to two lines. Admin tables that are still too wide scroll inside their own box. Wider screens keep the desktop layout unchanged.
+
 ### 12.5 Borders, shadows, radii
 
 **Borders, not shadows.** Section separation is via 1px borders using the semantic border tokens (`--border-subtle`, `--border-strong`). Shadows are visual noise in a dense UI.
