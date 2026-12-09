@@ -155,7 +155,7 @@ This is a deliberate exception to §3.2's "auth is the reverse proxy's problem" 
 
 > **⚖ Trade-off.** Reopening sealed segments would defeat their immutability. We accept that late arrivals are queryable by event time but live in a different file than the rest of their time window.
 
-**Sealing.** A goroutine wakes every 60s (configurable) and seals segments whose window closed at least 60s ago. Sealing exports to Parquet (zstd-3), writes atomically (temp → fsync → rename), updates the catalog, deletes the source DuckDB file.
+**Sealing.** A goroutine wakes every 60s (configurable) and seals segments whose window closed at least 60s ago. Sealing exports to Parquet (zstd-3), writes atomically (temp → fsync → rename), updates the catalog, deletes the source DuckDB file. Sealing stays inside the segment's DuckDB `memory_limit`: it runs on one thread, sorts the window by timestamp one time slice at a time (spilling to disk), then streams the sorted rows to Parquet in row groups of at most 8MB.
 
 **Crash recovery.** On startup, the service scans `/data/segments/` and reconciles with the catalog (active DuckDB without entry → register; sealed Parquet without entry → register; catalog entry without file → mark `lost`; both DuckDB and Parquet for same ID → keep Parquet, archive DuckDB to `/data/orphans/`).
 
