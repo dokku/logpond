@@ -18,7 +18,7 @@ If 429s are sustained, check:
 
 Tunables that help:
 
-- Raise `memory_limits.ring_buffer` from `50MB` if the host has spare RAM. Bigger buffer absorbs longer bursts.
+- Raise `memory_limits.ring_buffer` from `50MB` if the host has spare RAM. Bigger buffer absorbs longer bursts. The limit is in bytes, so large events (tens of KB or more) fill it in far fewer events than small ones.
 - Lower `segments.flush_interval` from `1s` if the disk is fast - smaller, more frequent writes can reduce contention. On slow disks, do the opposite.
 
 ### `415 Unsupported Media Type`

@@ -119,7 +119,7 @@ func TestHistogram_ErrorEnvelope(t *testing.T) {
 }
 
 func TestHistogram_WithoutExecutor_Returns503(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	rr := histogramPost(srv, "/api/query/histogram", `{`+histogramRange+`}`)
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", rr.Code)

@@ -31,7 +31,7 @@ func newDeleteServer(t *testing.T) (*Server, *catalog.Catalog, *query.Executor, 
 		t.Fatalf("jobs: %v", err)
 	}
 	exec := query.NewExecutor(cat, nil, nil)
-	buf := ingest.NewBuffer(100)
+	buf := ingest.NewBuffer(1 << 20)
 	m := metrics.New(metrics.Options{FillRatio: buf.FillRatio})
 	srv := New(Options{
 		Buffer:         buf,

@@ -68,7 +68,7 @@ func newExportFixture(t testing.TB) (*Server, *segments.Manager, func(time.Time)
 		t.Fatalf("new manager: %v", err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
-	buf := ingest.NewBuffer(10)
+	buf := ingest.NewBuffer(1 << 20)
 	srv := New(Options{
 		Buffer:       buf,
 		Metrics:      metrics.New(metrics.Options{FillRatio: buf.FillRatio}),
@@ -304,7 +304,7 @@ func TestExport_ErrorEnvelope(t *testing.T) {
 	}
 
 	t.Run("no executor", func(t *testing.T) {
-		bare, _ := newTestServer(t, 10)
+		bare, _ := newTestServer(t, 1<<20)
 		rr := exportGet(t, bare, url.Values{})
 		if rr.Code != http.StatusServiceUnavailable {
 			t.Errorf("status = %d, want 503", rr.Code)

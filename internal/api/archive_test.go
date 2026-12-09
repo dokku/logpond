@@ -89,7 +89,7 @@ func newArchiveServer(t *testing.T) (*Server, *catalog.Catalog, *fakeBackend) {
 		t.Fatalf("jobs: %v", err)
 	}
 	be := &fakeBackend{}
-	buf := ingest.NewBuffer(100)
+	buf := ingest.NewBuffer(1 << 20)
 	m := metrics.New(metrics.Options{FillRatio: buf.FillRatio})
 
 	srv := New(Options{

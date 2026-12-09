@@ -28,7 +28,7 @@ var metricSuffixRE = regexp.MustCompile(`_(total|seconds|bytes|ratio)(_bucket|_s
 // logpond_* metric family names it lists with their types.
 func exposedLogpondMetrics(t *testing.T) map[string]string {
 	t.Helper()
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	m := srv.metrics
 	alerts.New(alerts.Options{Registerer: m.Registry})
 	// Vectors without a series are left out of the exposition; create

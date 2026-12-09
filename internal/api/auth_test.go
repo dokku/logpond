@@ -15,9 +15,9 @@ import (
 	dto "github.com/prometheus/client_model/go"
 )
 
-func newTestServerWithTokens(t *testing.T, capacity int, tokens map[string][]string) (*Server, *ingest.Buffer, *metrics.Metrics) {
+func newTestServerWithTokens(t *testing.T, limitBytes int64, tokens map[string][]string) (*Server, *ingest.Buffer, *metrics.Metrics) {
 	t.Helper()
-	buf := ingest.NewBuffer(capacity)
+	buf := ingest.NewBuffer(limitBytes)
 	m := metrics.New(metrics.Options{FillRatio: buf.FillRatio})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	src := ingest.SourceSpec{
@@ -56,7 +56,7 @@ func authedPost(srv *Server, source, authHeader string) *httptest.ResponseRecord
 }
 
 func TestIngestAuth_NoTokens_Accepts(t *testing.T) {
-	srv, _, _ := newTestServerWithTokens(t, 100, nil)
+	srv, _, _ := newTestServerWithTokens(t, 1<<20, nil)
 	rr := authedPost(srv, "default", "")
 	if rr.Code != http.StatusAccepted {
 		t.Fatalf("status: %d body=%s", rr.Code, rr.Body)
@@ -64,7 +64,7 @@ func TestIngestAuth_NoTokens_Accepts(t *testing.T) {
 }
 
 func TestIngestAuth_MissingHeader_401(t *testing.T) {
-	srv, _, m := newTestServerWithTokens(t, 100, map[string][]string{"default": {"lpk_live_correct"}})
+	srv, _, m := newTestServerWithTokens(t, 1<<20, map[string][]string{"default": {"lpk_live_correct"}})
 	rr := authedPost(srv, "default", "")
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("status: %d body=%s", rr.Code, rr.Body)
@@ -79,7 +79,7 @@ func TestIngestAuth_MissingHeader_401(t *testing.T) {
 }
 
 func TestIngestAuth_WrongToken_401(t *testing.T) {
-	srv, _, m := newTestServerWithTokens(t, 100, map[string][]string{"default": {"lpk_live_correct"}})
+	srv, _, m := newTestServerWithTokens(t, 1<<20, map[string][]string{"default": {"lpk_live_correct"}})
 	rr := authedPost(srv, "default", "Bearer lpk_live_wrong")
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("status: %d body=%s", rr.Code, rr.Body)
@@ -91,7 +91,7 @@ func TestIngestAuth_WrongToken_401(t *testing.T) {
 }
 
 func TestIngestAuth_MatchingToken_202(t *testing.T) {
-	srv, _, _ := newTestServerWithTokens(t, 100, map[string][]string{"default": {"lpk_live_correct"}})
+	srv, _, _ := newTestServerWithTokens(t, 1<<20, map[string][]string{"default": {"lpk_live_correct"}})
 	rr := authedPost(srv, "default", "Bearer lpk_live_correct")
 	if rr.Code != http.StatusAccepted {
 		t.Fatalf("status: %d body=%s", rr.Code, rr.Body)
@@ -99,7 +99,7 @@ func TestIngestAuth_MatchingToken_202(t *testing.T) {
 }
 
 func TestIngestAuth_BearerSchemeCaseInsensitive(t *testing.T) {
-	srv, _, _ := newTestServerWithTokens(t, 100, map[string][]string{"default": {"lpk_live_correct"}})
+	srv, _, _ := newTestServerWithTokens(t, 1<<20, map[string][]string{"default": {"lpk_live_correct"}})
 	for _, scheme := range []string{"Bearer", "bearer", "BEARER", "BeArEr"} {
 		t.Run(scheme, func(t *testing.T) {
 			rr := authedPost(srv, "default", scheme+" lpk_live_correct")
@@ -111,7 +111,7 @@ func TestIngestAuth_BearerSchemeCaseInsensitive(t *testing.T) {
 }
 
 func TestIngestAuth_TwoTokens_BothAccepted(t *testing.T) {
-	srv, _, _ := newTestServerWithTokens(t, 100, map[string][]string{"default": {"lpk_live_old", "lpk_live_new"}})
+	srv, _, _ := newTestServerWithTokens(t, 1<<20, map[string][]string{"default": {"lpk_live_old", "lpk_live_new"}})
 	for _, tok := range []string{"lpk_live_old", "lpk_live_new"} {
 		t.Run(tok, func(t *testing.T) {
 			rr := authedPost(srv, "default", "Bearer "+tok)
@@ -123,7 +123,7 @@ func TestIngestAuth_TwoTokens_BothAccepted(t *testing.T) {
 }
 
 func TestIngestAuth_MalformedBearer_401(t *testing.T) {
-	srv, _, _ := newTestServerWithTokens(t, 100, map[string][]string{"default": {"lpk_live_correct"}})
+	srv, _, _ := newTestServerWithTokens(t, 1<<20, map[string][]string{"default": {"lpk_live_correct"}})
 	for _, hdr := range []string{
 		"NotBearer lpk_live_correct",
 		"Bearer",         // no token
@@ -144,7 +144,7 @@ func TestIngestAuth_AuthChecksBeforeBodyRead(t *testing.T) {
 	// A source with tokens configured should not consume a body that
 	// would otherwise exceed the size cap. The handler must short-circuit
 	// on 401 before getting that far.
-	srv, _, _ := newTestServerWithTokens(t, 100, map[string][]string{"default": {"lpk_live_correct"}})
+	srv, _, _ := newTestServerWithTokens(t, 1<<20, map[string][]string{"default": {"lpk_live_correct"}})
 	big := bytes.Repeat([]byte("x"), maxDecompressedBody+10)
 	rr := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/ingest/default",
@@ -158,7 +158,7 @@ func TestIngestAuth_AuthChecksBeforeBodyRead(t *testing.T) {
 }
 
 func TestIngestAuth_WarningLogRateLimited(t *testing.T) {
-	srv, _, _ := newTestServerWithTokens(t, 100, map[string][]string{"default": {"lpk_live_correct"}})
+	srv, _, _ := newTestServerWithTokens(t, 1<<20, map[string][]string{"default": {"lpk_live_correct"}})
 	// Force every request to fail and confirm only one warning lands per
 	// source within a one-minute window by inspecting the underlying
 	// rate-limiter state directly.
@@ -191,7 +191,7 @@ func TestIngestAuth_Fingerprint_FirstSixChars(t *testing.T) {
 }
 
 func TestSetIngestTokens_HotSwap(t *testing.T) {
-	srv, _, _ := newTestServerWithTokens(t, 100, nil)
+	srv, _, _ := newTestServerWithTokens(t, 1<<20, nil)
 	// Initially no tokens: requests succeed.
 	rr := authedPost(srv, "default", "")
 	if rr.Code != http.StatusAccepted {

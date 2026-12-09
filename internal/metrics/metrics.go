@@ -90,7 +90,7 @@ func New(opts Options) *Metrics {
 	}
 	m.RingBufferFillRatio = prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "logpond_ring_buffer_fill_ratio",
-		Help: "Current fill ratio of the ingest ring buffer (0..1).",
+		Help: "Estimated bytes held by the ingest ring buffer over memory_limits.ring_buffer (0..1).",
 	}, fill)
 	reg.MustRegister(m.RingBufferFillRatio)
 

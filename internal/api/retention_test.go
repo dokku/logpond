@@ -41,7 +41,7 @@ func newRetentionTestServer(t *testing.T) (*Server, *catalog.Catalog) {
 		t.Fatalf("retention.New: %v", err)
 	}
 
-	buf := ingest.NewBuffer(8)
+	buf := ingest.NewBuffer(1 << 20)
 	m := metrics.New(metrics.Options{FillRatio: buf.FillRatio})
 	srv := New(Options{
 		Logger:    logger,
@@ -115,7 +115,7 @@ func TestRetentionRun_EmptyBodyDefaultsToExecute(t *testing.T) {
 }
 
 func TestRetentionRun_ServiceUnavailableWhenDisabled(t *testing.T) {
-	buf := ingest.NewBuffer(8)
+	buf := ingest.NewBuffer(1 << 20)
 	m := metrics.New(metrics.Options{FillRatio: buf.FillRatio})
 	srv := New(Options{Buffer: buf, Metrics: m})
 	rr := httptest.NewRecorder()

@@ -18,7 +18,7 @@ func postParseQuery(t *testing.T, srv *Server, body string) *httptest.ResponseRe
 }
 
 func TestParseQuery_HappyPath_ReturnsFilterTree(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	rr := postParseQuery(t, srv, `{"q":"service:api level:error"}`)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body)
@@ -41,7 +41,7 @@ func TestParseQuery_HappyPath_ReturnsFilterTree(t *testing.T) {
 }
 
 func TestParseQuery_EmptyQ_ReturnsNullFilter(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	rr := postParseQuery(t, srv, `{"q":""}`)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
@@ -60,7 +60,7 @@ func TestParseQuery_EmptyQ_ReturnsNullFilter(t *testing.T) {
 }
 
 func TestParseQuery_FreeTextOnly_PopulatesSearch(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	rr := postParseQuery(t, srv, `{"q":"\"connection refused\""}`)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rr.Code, rr.Body)
@@ -76,7 +76,7 @@ func TestParseQuery_FreeTextOnly_PopulatesSearch(t *testing.T) {
 }
 
 func TestParseQuery_MalformedInput_400WithColumn(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	rr := postParseQuery(t, srv, `{"q":"service:"}`)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rr.Code)
@@ -102,7 +102,7 @@ func TestParseQuery_MalformedInput_400WithColumn(t *testing.T) {
 }
 
 func TestParseQuery_BadJSON_Returns400(t *testing.T) {
-	srv, _ := newTestServer(t, 100)
+	srv, _ := newTestServer(t, 1<<20)
 	rr := postParseQuery(t, srv, `not json`)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400", rr.Code)

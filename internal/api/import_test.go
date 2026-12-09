@@ -33,7 +33,7 @@ func newImportServer(t *testing.T) (*Server, *catalog.Catalog, string) {
 	if err != nil {
 		t.Fatalf("jobs: %v", err)
 	}
-	buf := ingest.NewBuffer(100)
+	buf := ingest.NewBuffer(1 << 20)
 	m := metrics.New(metrics.Options{FillRatio: buf.FillRatio})
 	srv := New(Options{
 		Buffer:         buf,

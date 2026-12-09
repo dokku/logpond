@@ -119,12 +119,12 @@ func run() error {
 	}
 	logger.Info("catalog ready", "path", catalogPath, "migrations", applied)
 
-	bufCap, err := ringBufferEventCap(cfg.MemoryLimits.RingBuffer)
+	bufLimit, err := ringBufferLimit(cfg.MemoryLimits.RingBuffer)
 	if err != nil {
-		return fmt.Errorf("computing ring buffer capacity: %w", err)
+		return fmt.Errorf("computing ring buffer limit: %w", err)
 	}
-	buf := ingest.NewBuffer(bufCap)
-	logger.Info("ring buffer ready", "capacity_events", bufCap, "memory_limit", cfg.MemoryLimits.RingBuffer)
+	buf := ingest.NewBuffer(bufLimit)
+	logger.Info("ring buffer ready", "limit_bytes", bufLimit, "memory_limit", cfg.MemoryLimits.RingBuffer)
 
 	startTime := time.Now().UTC()
 	liveTailRef := &liveTailRef{}
@@ -182,7 +182,7 @@ func run() error {
 
 	fanout := ingest.NewFanout()
 	flushObs := metrics.FlushObserver{M: m}
-	flusher := ingest.NewFlusher(buf, time.Second, bufCap, func(ctx context.Context, batch []ingest.Event) {
+	flusher := ingest.NewFlusher(buf, time.Second, 0, func(ctx context.Context, batch []ingest.Event) {
 		flushStart := time.Now()
 		err := mgr.Flush(ctx, batch)
 		flushObs.ObserveFlush(err == nil, time.Since(flushStart))
@@ -849,10 +849,11 @@ func runGenToken(args []string) error {
 	return nil
 }
 
-// ringBufferEventCap converts the configured ring-buffer memory limit
-// to an event count using a 1KB-per-event heuristic. See
-// docs/internals/IMPLEMENTATION-NOTES.md for the rationale.
-func ringBufferEventCap(memoryLimit string) (int, error) {
+// ringBufferLimit parses the configured ring-buffer memory limit into
+// bytes. The buffer is bounded by the estimated bytes of the events it
+// holds (ingest.EventSize), not by an event count; see
+// docs/internals/notes/135-ring-buffer-bytes.md.
+func ringBufferLimit(memoryLimit string) (int64, error) {
 	bytes, err := config.ParseSize(memoryLimit)
 	if err != nil {
 		return 0, fmt.Errorf("parsing %q: %w", memoryLimit, err)
@@ -860,16 +861,5 @@ func ringBufferEventCap(memoryLimit string) (int, error) {
 	if bytes <= 0 {
 		bytes = 50 << 20 // 50MB default
 	}
-	const bytesPerEvent = 1024
-	n := bytes / bytesPerEvent
-	if n < 1 {
-		n = 1
-	}
-	// Guard against absurdly large configurations that would happily
-	// allocate a multi-million-element slice up front.
-	const hardCap = 1_000_000
-	if n > hardCap {
-		n = hardCap
-	}
-	return int(n), nil
+	return bytes, nil
 }
