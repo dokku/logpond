@@ -47,7 +47,7 @@ If they do exist but a specific filter excludes them, run `POST /api/parse-query
 
 ### Query latency spikes after a seal
 
-Sealing an hourly segment takes up to 5 seconds at target ingest rate. During that window the executor skips the sealing segment and queries fall back to the already-sealed Parquet files. Spikes longer than 5 seconds point at disk pressure.
+Sealing an hourly segment at target ingest rate (1,000 events/s) takes about 12-17 seconds, and the budget is 30 seconds. During that window the executor skips the sealing segment and queries fall back to the already-sealed Parquet files. Spikes longer than 30 seconds point at disk pressure.
 
 Check `logpond_segment_seal_duration_seconds` p95 and disk IOPS. A slow disk affects both the seal and concurrent queries.
 

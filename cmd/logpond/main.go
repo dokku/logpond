@@ -150,13 +150,14 @@ func run() error {
 	// a config reload stores the new list (PRD §7.11.2).
 	promoted := promote.NewSet(cfg.Promoted())
 	mgr, err := segments.New(segments.Options{
-		DataDir:     cfg.DataDir,
-		Window:      window,
-		SealGrace:   sealInterval,
-		MemoryLimit: cfg.MemoryLimits.DuckDB,
-		Catalog:     cat,
-		Logger:      logger,
-		Promoted:    promoted,
+		DataDir:      cfg.DataDir,
+		Window:       window,
+		SealGrace:    sealInterval,
+		MemoryLimit:  cfg.MemoryLimits.DuckDB,
+		Catalog:      cat,
+		Logger:       logger,
+		Promoted:     promoted,
+		SealObserver: metrics.SealObserver{M: m},
 	})
 	if err != nil {
 		return fmt.Errorf("starting segment manager: %w", err)

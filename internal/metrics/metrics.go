@@ -35,6 +35,7 @@ type Metrics struct {
 	QueryCountDuration     prometheus.Histogram
 	SearchBarParseDuration prometheus.Histogram
 	ArchiveScriptDuration  *prometheus.HistogramVec
+	SegmentSealDuration    *prometheus.HistogramVec
 }
 
 // Options configures the metrics registration. The closure fields are
@@ -166,6 +167,20 @@ func New(opts Options) *Metrics {
 		Buckets: scriptBuckets,
 	}, []string{"mode"})
 	reg.MustRegister(m.ArchiveScriptDuration)
+
+	// Seals of a full hour at 1,000 events/s took 12-17s in the #93
+	// measurements; the buckets reach past the 30s budget (PRD §8.1).
+	m.SegmentSealDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "logpond_segment_seal_duration_seconds",
+		Help:    "Duration of sealing an active segment into Parquet by result (seconds).",
+		Buckets: []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15, 20, 30, 45, 60},
+	}, []string{"result"})
+	reg.MustRegister(m.SegmentSealDuration)
+	// Create both series up front so /metrics shows the histogram
+	// before the first seal.
+	for _, result := range []string{SealResultOK, SealResultError} {
+		m.SegmentSealDuration.WithLabelValues(result)
+	}
 
 	return m
 }

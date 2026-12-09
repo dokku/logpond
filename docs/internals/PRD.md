@@ -854,7 +854,7 @@ The current search (query and time range) can be downloaded as NDJSON or CSV, fo
 | Query count latency                   | < 100ms p95                                 |
 | Search-bar parse latency              | < 5ms p99                                   |
 | Live tail end-to-end delay            | < 2s from ingest to browser                 |
-| Segment seal duration                 | < 5s for a one-hour segment at target rate  |
+| Segment seal duration                 | < 30s p95 for a one-hour segment at target rate (measured 12-17s in #93) |
 | UI first contentful paint             | < 500ms on a local network                  |
 | UI total client asset size (gzipped)  | < 60KB                                      |
 

@@ -70,6 +70,7 @@ func TestMetrics_ServesPrometheusFormat(t *testing.T) {
 		"logpond_query_count_duration_seconds",
 		"logpond_search_bar_parse_duration_seconds",
 		"logpond_archive_script_duration_seconds",
+		"logpond_segment_seal_duration_seconds",
 	}
 	for _, w := range want {
 		if !strings.Contains(body, w) {
