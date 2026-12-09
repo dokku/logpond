@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -55,8 +56,8 @@ func TestAlertsMigration_UpgradesExistingCatalog(t *testing.T) {
 	}
 	defer c2.Close()
 	applied, _ := c2.AppliedMigrations(ctx)
-	if applied[len(applied)-1] != 4 {
-		t.Fatalf("applied = %v, want 4 last", applied)
+	if !reflect.DeepEqual(applied, coreVersions()) {
+		t.Fatalf("applied = %v, want %v", applied, coreVersions())
 	}
 	if err := c2.UpsertAlert(ctx, testRule("sq-old"), time.Now()); err != nil {
 		t.Fatalf("upsert on upgraded catalog: %v", err)

@@ -214,6 +214,27 @@ const SHOTS = {
       await panel.getByRole("textbox", { name: "Set name" }).blur();
     },
   },
+  // #154 promoted fields: the facet header menu, then the Admin card with
+  // its dialog suggesting a type.
+  "facet-menu": {
+    async prepare(page) {
+      await searchWithFacets(page, "service:api");
+      await page.getByRole("button", { name: "Endpoint facet options" }).click();
+      await page.getByRole("menuitem", { name: "Promote this field" }).waitFor();
+    },
+  },
+  "promoted-fields": {
+    viewport: { width: 1440, height: 900 },
+    async prepare(page) {
+      await page.goto("/admin/facets");
+      const card = page.locator("#promoted-pane");
+      await card.locator("tr[data-promoted-field]").first().waitFor();
+      await card.getByRole("button", { name: "+ Promote field" }).click();
+      const dialog = card.getByRole("dialog");
+      await dialog.getByRole("textbox").fill("attributes.duration_ms");
+      await dialog.locator(".pf154-badge-ok:visible").waitFor();
+    },
+  },
 };
 
 async function searchWithFacets(page, query) {

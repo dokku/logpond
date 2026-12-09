@@ -76,6 +76,19 @@ func TestValidate_PromotedAttributes(t *testing.T) {
 	}
 }
 
+// #154: a case-only difference is the same field.
+func TestValidate_PromotedAttributesCaseOnlyDuplicate(t *testing.T) {
+	c := Defaults()
+	c.PromotedAttributes = []PromotedAttribute{
+		{Field: "attributes.region", Type: "string"},
+		{Field: "attributes.Region", Type: "number"},
+	}
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "promoted_attributes[1].field: duplicate of promoted_attributes[0]") {
+		t.Fatalf("Validate = %v, want a case-only duplicate error", err)
+	}
+}
+
 func TestReloadable_PromotedAttributesReload(t *testing.T) {
 	a := Defaults()
 	b := Defaults()

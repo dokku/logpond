@@ -118,6 +118,7 @@ func CoreMigrations() []Migration {
 )`,
 			},
 		},
+		promotedAttributesMigration(), // v6, #154 (promoted_attributes.go)
 	}
 }
 

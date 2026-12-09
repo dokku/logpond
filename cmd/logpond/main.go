@@ -154,9 +154,16 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("parsing sealing_interval: %w", err)
 	}
-	// promoted is shared by sealing, queries, suggestions and live tail;
-	// a config reload stores the new list (PRD §7.11.2).
-	promoted := promote.NewSet(cfg.Promoted())
+	// promoted is shared by sealing, queries, suggestions and live tail.
+	// promotions merges the config list with UI/API promotions from the
+	// catalog (#154, config wins) and stores the result in promoted; it
+	// loads before Recover so recovery seals include UI promotions, and
+	// a config reload re-merges (PRD §7.11.2).
+	promoted := promote.NewSet(nil)
+	promotions := promote.NewRegistry(cat, promoted, logger)
+	if err := promotions.Load(ctx, cfg.Promoted()); err != nil {
+		return fmt.Errorf("loading promoted attributes: %w", err)
+	}
 	mgr, err := segments.New(segments.Options{
 		DataDir:      cfg.DataDir,
 		Window:       window,
@@ -255,7 +262,7 @@ func run() error {
 	}
 
 	reloader := newReloader(configPath, cfg, facetRegistry, logger)
-	reloader.promoted = promoted
+	reloader.promotions = promotions
 
 	healthCheck := func(ctx context.Context) error {
 		if cat == nil {
@@ -279,6 +286,7 @@ func run() error {
 		Executor:        executor,
 		Facets:          facetRegistry,
 		Promoted:        promoted,
+		Promotions:      promotions,
 		Retention:       retentionEval,
 		Catalog:         cat,
 		ArchiveBackend:  archiveBackend,
@@ -303,6 +311,7 @@ func run() error {
 		Executor:        executor,
 		Facets:          facetRegistry,
 		Promoted:        promoted,
+		Promotions:      promotions,
 		Jobs:            jobManager,
 		Catalog:         cat,
 		Retention:       retentionEval,
@@ -696,7 +705,8 @@ type reloader struct {
 	facets    *facets.Registry
 	logger    *slog.Logger
 	tokenSink func(map[string][]string)
-	promoted  *promote.Set
+	// promotions re-merges UI promotions with the new config list.
+	promotions *promote.Registry
 }
 
 func newReloader(path string, current *config.Config, fr *facets.Registry, logger *slog.Logger) *reloader {
@@ -776,8 +786,8 @@ func (r *reloader) Reload(ctx context.Context) ([]string, error) {
 	if r.tokenSink != nil {
 		r.tokenSink(buildTokenMap(next))
 	}
-	if r.promoted != nil {
-		r.promoted.Store(next.Promoted())
+	if r.promotions != nil {
+		r.promotions.Apply(next.Promoted())
 	}
 	r.logger.Info("config reload applied", "changed_fields", changed)
 	r.current = next

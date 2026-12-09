@@ -20,7 +20,7 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   }
   ```
 
-  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `internal_error`.
+  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `internal_error`.
 - **Redirects.** Trailing slashes redirect with `308`. Wrong method returns `405` with `Allow`.
 - **CORS.** `GET` and `OPTIONS` allow any origin. Mutations are same-origin only.
 
@@ -732,6 +732,73 @@ Return the effective merged config with all secrets redacted.
   }
 }
 ```
+
+## Promoted attributes
+
+Fields promoted from the UI, next to the ones in `promoted_attributes` in the config. See [Promoting attributes](configuration.md#promoting-attributes). Changes apply to segments sealed afterwards.
+
+### `GET /api/admin/promoted-attributes`
+
+List every promoted field, config and UI, oldest first. `used` counts the fields applied, out of `limit`.
+
+```json
+{
+  "limit": 32,
+  "used": 2,
+  "promoted_attributes": [
+    { "field": "attributes.http.status_code", "type": "number", "source": "config", "status": "applied" },
+    { "field": "attributes.region", "type": "string", "source": "ui", "status": "applied", "created_at": "...", "updated_at": "..." },
+    { "field": "attributes.Http.Status_Code", "type": "string", "source": "ui", "status": "config_wins", "config_type": "number", "created_at": "...", "updated_at": "..." }
+  ]
+}
+```
+
+`status` is `applied`, `config_wins` (the config promotes the same field, ignoring case, so this UI row isn't applied; `config_type` is the config's type) or `over_limit` (no slot is free; the row applies when one frees up).
+
+### `POST /api/admin/promoted-attributes`
+
+Promote a field.
+
+```json
+{ "field": "attributes.region", "type": "string" }
+```
+
+`field` is an `attributes.` path and `type` is `string`, `number` or `bool`. **Response `201 Created`:** the entry, in the list's shape. **Errors:** `400 bad_request` with `details.field` naming the bad input, `409 promoted_attribute_conflict` when the field is already promoted, ignoring case (`details.source` is `config` or `ui` and `details.existing` the field as stored), `409 promoted_attribute_limit` when all 32 slots are in use (`details.limit`).
+
+### `PATCH /api/admin/promoted-attributes/:field`
+
+Change a UI-promoted field's type. The field matches ignoring case.
+
+```json
+{ "type": "number" }
+```
+
+**Response `200 OK`:** the updated entry. **Errors:** `400 bad_request`, `404 not_found`, `409 promoted_attribute_conflict` when the field is only in the config.
+
+### `DELETE /api/admin/promoted-attributes/:field`
+
+Stop promoting a UI-promoted field. **Response:** `204`, `404 not_found`, or `409 promoted_attribute_conflict` when the field is only in the config.
+
+### `GET /api/admin/promoted-attributes/suggest-type?field=<field>`
+
+Sample up to 2,000 recent values of a field and suggest a type. `wouldnt_fit` counts the sampled values that wouldn't convert to each type. `partial` is `true` when the sample stopped early or skipped segments, such as sealed segments of very large events; one sample runs at a time, and a request that can't start within five seconds gets an empty partial sample.
+
+```json
+{
+  "field": "attributes.duration_ms",
+  "sampled": 2000,
+  "segments": 3,
+  "partial": false,
+  "suggested": "number",
+  "types": [
+    { "type": "string", "wouldnt_fit": 0 },
+    { "type": "number", "wouldnt_fit": 0 },
+    { "type": "bool", "wouldnt_fit": 2000 }
+  ]
+}
+```
+
+**Errors:** `400 bad_request` for a missing or invalid `field`.
 
 ## `GET /api/jobs/:id`
 

@@ -1,0 +1,53 @@
+/* Promoted attributes from the UI (#154): the facet header menu, the
+   Promoted fields card and the promote dialog. */
+.facet-header { display: flex; align-items: center; gap: 2px; }
+.facet-header .facet-toggle { flex: 1; min-width: 0; }
+.pf154-menu { position: relative; display: inline-flex; }
+.pf154-menu-button { color: var(--text-muted); padding: 2px; }
+.pf154-menu-list { min-width: 200px; }
+
+.pf154-count { font-weight: 400; font-size: var(--logpond-text-sm); margin-left: var(--size-px-1); }
+.pf154-note { margin: 0 0 var(--size-px-2); font-size: var(--logpond-text-sm); }
+.pf154-limit { margin: 0 0 var(--size-px-2); font-size: var(--logpond-text-sm); color: var(--level-warn-text); }
+.pf154-badge {
+  display: inline-block;
+  margin-left: var(--size-px-1);
+  padding: 0 6px;
+  border-radius: var(--logpond-radius-control);
+  font-size: var(--logpond-text-xs);
+  white-space: nowrap;
+}
+.pf154-table .pf154-badge { display: block; width: fit-content; margin: 2px 0 0; }
+.pf154-badge-warn { color: var(--level-warn-text); background: var(--level-warn-bg); }
+.pf154-badge-ok { color: var(--text-ok); background: color-mix(in srgb, var(--status-healthy) 14%, transparent); }
+
+.pf154-dialog { width: 460px; }
+.pf154-field { font-family: var(--font-mono); }
+.pf154-types { border: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--size-px-1); }
+.pf154-types legend { padding: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-muted); }
+.pf154-status-line { margin: 0; min-height: 1.4em; font-size: var(--logpond-text-sm); display: flex; align-items: center; gap: var(--size-px-2); }
+.modal label.pf154-type {
+  flex-direction: row; align-items: center; flex-wrap: wrap; gap: var(--size-px-2);
+  font-size: var(--logpond-text-sm); font-weight: 400; letter-spacing: normal; text-transform: none; color: var(--text-body);
+}
+.pf154-type-name { font-family: var(--font-mono); min-width: 4em; }
+.pf154-fit { margin-left: auto; font-size: var(--logpond-text-xs); }
+.pf154-spacer { flex: 1; }
+.pf154-dialog .modal-actions { align-items: center; }
+
+.pf154-toast:empty { display: none; }
+.pf154-toast {
+  position: fixed; left: 50%; bottom: var(--size-px-4); transform: translateX(-50%); z-index: 60;
+  margin: 0; padding: var(--size-px-2) var(--size-px-3);
+  background: var(--bg-surface); color: var(--text-body);
+  border: 1px solid var(--border-subtle); border-radius: var(--logpond-radius-card); box-shadow: var(--shadow-pop);
+  font-size: var(--logpond-text-sm);
+}
+.pf154-highlight > td { background: var(--accent-soft); }
+
+/* At phone width the table scrolls inside its own box, as the other
+   Admin tables do (#102). */
+@media (max-width: 640px) {
+  .pf154-table-wrap { overflow-x: auto; }
+  .pf154-table td { overflow-wrap: anywhere; }
+}

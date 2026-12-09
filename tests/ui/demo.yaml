@@ -26,6 +26,12 @@ facets:
       cardinality_cap: 20
       value_type: number
 
+# A config promotion, so the Admin Promoted fields card (#154) has a
+# config row and the Status code facet reads its column on sealed segments.
+promoted_attributes:
+  - field: attributes.http.status_code
+    type: number
+
 retention:
   max_age: 7d
   max_size: 5GB

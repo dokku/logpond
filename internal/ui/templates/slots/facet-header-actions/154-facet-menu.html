@@ -1,0 +1,24 @@
+{{define "slots/facet-header-actions/154-facet-menu.html" -}}
+{{- /* #154: the facet header menu (design A). The list starts with an
+       inline display:none: in the swapped-in sidebar (whose sections
+       facet sets, #79, reorder) x-show's first hide was not applied, so
+       every menu showed open. Promote and Edit are for admins; markFacetMenus (promote.go) sets the flags. */ -}}
+<div class="pf154-menu" x-data="promote154FacetMenu()" data-promote-field="{{.PromoteField}}" data-copy-field="{{.Field}}"
+  x-on:keydown="onKeydown($event)" x-on:click.outside="close(false)" x-on:focusout="onFocusOut($event)"
+  x-on:promote154-saved.window="onSaved($event.detail)">
+  <button type="button" class="icon-btn pf154-menu-button" x-ref="button" x-on:click="toggle()"
+    aria-label="{{.Label}} facet options" aria-haspopup="menu" aria-controls="pf154-menu-{{.Name}}"
+    aria-expanded="false" :aria-expanded="open ? 'true' : 'false'">{{icon "ellipsis"}}</button>
+  <div id="pf154-menu-{{.Name}}" class="more-menu-list pf154-menu-list" role="menu" aria-label="{{.Label}} facet options"
+    x-ref="menu" x-show="open" x-cloak style="display: none">
+    {{- if .Promotable}}
+    <button type="button" role="menuitem" tabindex="-1" class="more-menu-item" x-show="!promoted"
+      x-on:click="promote($root.dataset.promoteField)">{{icon "pin"}} Promote this field</button>
+    {{- end}}
+    <button type="button" role="menuitem" tabindex="-1" class="more-menu-item" x-on:click="copy($root.dataset.copyField)">{{icon "copy"}} Copy field name</button>
+    {{- if .EditInAdmin}}
+    <a role="menuitem" tabindex="-1" class="more-menu-item" href="/admin/facets?facet={{.Name}}">{{icon "pencil"}} Edit facet in Admin</a>
+    {{- end}}
+  </div>
+</div>
+{{- end}}
