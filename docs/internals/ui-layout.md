@@ -13,7 +13,7 @@ Go files have no number: name them after the feature, for example `internal/ui/s
 
 ## JavaScript
 
-Source files live in `internal/ui/static/js/`. The server concatenates every `*.js` file there, in file name order, into one asset at `/static/js/app.js` and minifies it (`assetBundles` and `buildBundle` in `internal/ui/static.go`; see [minifying](#minifying-open-props-and-the-payload-budget)). The head template loads only that bundle, before Alpine, so the page still makes one request and every `alpine:init` listener is attached before Alpine starts. Adding a file needs no other edit.
+Source files live in `internal/ui/static/js/`. The server concatenates every `*.js` file there, in file name order, into one asset at `/static/js/app.js` and minifies it (`assetBundles` and `buildBundle` in `internal/ui/static.go`; see [minifying](#minifying-fonts-and-the-payload-budget)). The head template loads only that bundle, before Alpine, so the page still makes one request and every `alpine:init` listener is attached before Alpine starts. Adding a file needs no other edit.
 
 Core files:
 
@@ -41,9 +41,9 @@ Source files live in `internal/ui/static/css/` and are concatenated and minified
 
 | File | Contents |
 | --- | --- |
-| `00-base.css` | role tokens, light and dark themes, reset, utilities |
-| `01-topbar.css` | top bar, status pills and dots, icon buttons |
-| `02-controls.css` | buttons and inputs |
+| `00-base.css` | Plex Mono `@font-face`, every design token (light and dark), reset, focus ring, utilities (`.muted`, `.caption`, `.card`) |
+| `01-topbar.css` | masthead top bar, status pills and dots, icon buttons |
+| `02-controls.css` | buttons (primary, secondary, danger, busy shimmer), inputs, checkboxes |
 | `03-search.css` | view padding, search form, search bar, suggestions, count indicator |
 | `04-facets.css` | search body layout and facet sidebar |
 | `05-results.css` | result list, rows, level chips, empty and placeholder states |
@@ -52,19 +52,42 @@ Source files live in `internal/ui/static/css/` and are concatenated and minified
 | `08-modals.css` | modals |
 | `09-errors.css` | inline errors, reduced motion |
 
-Use the role tokens from `00-base.css` (`--bg-panel`, `--text-muted`, `--accent` and so on) so a feature follows the light and dark themes.
+### Tokens and components for new features
 
-## Minifying, Open Props and the payload budget
+The UI uses the Tide look (PRD §12). Every design token lives in `00-base.css`; each colour is `light-dark(<light>, <dark>)`, so a feature that uses tokens follows the Auto, Light and Dark themes with no theme rules of its own. Never write a raw colour, an Open Props token (Open Props is gone) or a font stack in a feature file. `missingCustomProps` stops the server at startup when a source reads `var(--name)` that nothing defines.
+
+| Need | Use |
+| --- | --- |
+| Page, card, popover, dialog background | `--bg-page`, `--bg-surface` (cards, popovers, menus, dialogs), `--bg-panel` (nested panels, expanded rows), `--bg-field` (inputs) |
+| Row hover | `--bg-row-hover` |
+| Borders | `--border-subtle` (cards, rows, popovers), `--border-strong` (buttons, the search bar) |
+| Text | `--text-body`, `--text-muted` (also captions and table headers), `--link` for link-coloured text |
+| Accent | `--accent-fill` for fills and checkboxes (with `--accent-on` text), `--accent` only for decorative marks (underlines, chart bars, outlines), `--accent-soft` for highlighted backgrounds |
+| Status | `--text-ok`, `--text-warn`, `--text-danger` for words; `--status-healthy`, `--status-degraded`, `--status-failing` for dots, borders and bars |
+| Badges | `.level-chip` with `--level-error-text` on `--level-error-bg` (and the same pair for `debug`, `info` and `warn`); Admin's `.state-badge` and `.al-state` follow the same shape |
+| Type | `--font-sans`, `--font-mono` (log text, timestamps, queries, code), `--logpond-text-xs/sm/base/md` |
+| Spacing, radii | `--size-px-1` to `--size-px-5` (4, 8, 16, 20, 24px); `--logpond-radius-control` (6px), `--logpond-radius-card` (8px), `--logpond-radius-modal` (10px) |
+| Shadows | `--shadow-card` (cards), `--shadow-pop` (popovers, menus), `--shadow-modal` (dialogs, drawers), `--scrim` behind a modal |
+| Focus | nothing: `:focus-visible` already draws `--focus-ring` on every control. Inside a box that clips (`overflow: hidden`) or a full-width row, draw it inset: `box-shadow: inset 0 0 0 1px var(--accent-fill), inset 0 0 0 3px var(--accent-soft)`. Never remove a focus style without drawing another. |
+| Masthead controls | `--masthead`, `--masthead-ink`, `--masthead-ink-strong`, `--masthead-line`, `--masthead-on` (a control in the `topbar-controls` slot sits on the dark bar in both themes) |
+| Chart marks | `--chart-bar` |
+
+Classes to reuse instead of restyling: `.btn` (secondary), `.btn btn-primary` (one per screen or dialog, its main action), `.btn btn-danger`, `.icon-btn`, `.card`, `.caption` (small uppercase label), `.muted`, `.level-chip`, `.modal-overlay` and `.modal`. A popover or menu is a `--bg-surface` box with a `--border-subtle` border, `--logpond-radius-card` and `--shadow-pop` (see `.more-menu-list` or `.display-menu-panel`).
+
+When a feature adds a new text/background pair, add it to `TestThemeContrast` in `internal/ui/contrast_test.go`, which checks WCAG AA (4.5:1 text, 3:1 marks) for both themes.
+
+## Minifying, fonts and the payload budget
 
 The server builds every served asset once, at startup, in `newStaticHandler` (`internal/ui/static.go`):
 
 - `app.js` and `app.css` are the concatenated sources described above, then minified (`minifyBundle` in `internal/ui/minify.go`, using `github.com/tdewolff/minify/v2`). The JS minifier drops comments and whitespace and shortens names local to a function or block, but never renames a top-level declaration, so the helpers that files and templates share keep their names (`TestMinifyBundle_KeepsTopLevelNames` checks this against the real sources). The sources in the repo stay readable, and the Vitest unit tests load them, not the minified bundle. A syntax error in a source file stops the server at startup.
-- `/static/vendor/open-props.min.css` is the vendored Open Props trimmed to the custom properties Logpond uses (`trimOpenProps` in `internal/ui/openprops.go`). A property is kept when its name appears anywhere in the CSS or JS sources or the templates, together with the properties its value refers to, so a token set from a `style` attribute or from JS is kept too. Keyframes are kept only when something names them. If a source reads `var(--name)` without a fallback and neither Open Props nor any source defines `--name`, the server refuses to start and names the property. A feature needs no edit to use another Open Props token: it is picked up on the next start. Since the trimmed copy changes with Logpond's sources, it gets the short first-party `max-age` instead of the year-long one the other vendored files get.
+- Every custom property is defined in Logpond's own CSS (there is no Open Props since #115). If a CSS or JS source or a template reads `var(--name)` without a fallback and no source defines `--name`, the server refuses to start and names the property (`missingCustomProps` in `internal/ui/customprops.go`).
+- IBM Plex Mono is vendored by `scripts/vendor.sh` from the `@fontsource/ibm-plex-mono` package pinned in `internal/ui/package.json`: the Latin subset in Regular, Medium and SemiBold (`vendor/ibm-plex-mono-latin-{400,500,600}-normal.woff2`, 45,140 bytes together, already compressed) and its licence (`vendor/ibm-plex-mono-OFL.txt`), which the SIL OFL requires to ship with the fonts. `00-base.css` declares them with `font-display: swap`. They are served like the other vendored files, with the year-long `max-age`.
 - `/static/vendor/htmx-ws.js` is the minified upstream build (`dist/ws.min.js`), fetched by `scripts/vendor.sh`.
 
 Every asset keeps its served path and gets an ETag of its served bytes, so conditional requests still get a 304.
 
-`TestStaticPayload_UnderBudget` (`internal/ui/payload_test.go`) loads every `/static/` asset the head template links, gzips each at the default level and fails when the total is over `payloadBudget` (PRD §3.1 asks for about 60KB). The test logs each asset's size, so `go test ./internal/ui -run TestStaticPayload -v` prints the current numbers. The vendored files are gitignored, so on a checkout without them the test skips; with `CI` set it fails instead, and the `ci` workflow runs `scripts/vendor.sh` before `go test`. When a change has to go over the budget, raise `payloadBudget` in the same pull request and say why.
+`TestStaticPayload_UnderBudget` (`internal/ui/payload_test.go`) loads every `/static/` asset the head template links, gzips each at the default level and fails when the total is over `payloadBudget` (PRD §3.1 asks for about 60KB). The test logs each asset's size, so `go test ./internal/ui -run TestStaticPayload -v` prints the current numbers. The vendored files are gitignored, so on a checkout without them the test skips; with `CI` set it fails instead, and the `ci` workflow runs `scripts/vendor.sh` before `go test`. When a change has to go over the budget, raise `payloadBudget` in the same pull request and say why. The fonts are not in the total: the head template does not link them, and the browser fetches a weight only when a page first uses it.
 
 ## Template slots
 

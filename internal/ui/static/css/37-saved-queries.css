@@ -9,10 +9,10 @@
   position: absolute;
   top: calc(100% + 4px);
   z-index: 20;
-  background: var(--bg-panel);
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  box-shadow: var(--shadow-2);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-card);
+  box-shadow: var(--shadow-pop);
   font-size: var(--logpond-text-sm);
   text-align: left;
 }
@@ -33,6 +33,7 @@
   font-size: var(--logpond-text-xs);
 }
 .sq-save .sq-field input { width: 100%; }
+.sq-save .sq-field > span { font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-muted); }
 .search-form .sq-save label.sq-check {
   flex-direction: row;
   align-items: center;
@@ -43,7 +44,7 @@
 .sq-actions { display: flex; justify-content: flex-end; gap: var(--size-px-2); }
 .sq-error {
   margin: 0;
-  color: var(--status-failing);
+  color: var(--text-danger);
   font-size: var(--logpond-text-xs);
 }
 
@@ -63,7 +64,7 @@
   gap: var(--size-px-1);
   border-radius: var(--logpond-radius-control);
 }
-.sq-item:hover, .sq-item:focus-within { background: var(--bg-page); }
+.sq-item:hover, .sq-item:focus-within { background: var(--bg-panel); }
 .sq-load {
   flex: 1;
   min-width: 0;
@@ -83,7 +84,7 @@
 .sq-name { font-weight: 500; }
 .sq-query {
   max-width: 100%;
-  font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: var(--logpond-text-xs);
   color: var(--text-muted);
   white-space: nowrap;
@@ -101,8 +102,7 @@
   color: var(--text-muted);
   cursor: pointer;
 }
-.sq-delete:hover { color: var(--status-failing); }
+.sq-delete:hover { color: var(--text-danger); }
 .sq-load:focus-visible, .sq-delete:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  box-shadow: inset 0 0 0 1px var(--accent-fill), inset 0 0 0 3px var(--accent-soft);
 }

@@ -22,8 +22,8 @@
 
 .al-test { display: flex; align-items: center; justify-content: flex-end; gap: var(--size-px-2); }
 .al-test-result { flex: 1; min-width: 0; font-size: var(--logpond-text-xs); }
-.al-ok-text { color: var(--status-healthy); }
-.al-bad-text { color: var(--status-failing); }
+.al-ok-text { color: var(--text-ok); }
+.al-bad-text { color: var(--text-danger); }
 
 /* Admin list. */
 .al-head-actions { display: flex; align-items: center; gap: var(--size-px-3); }
@@ -34,7 +34,7 @@
 .al-q {
   display: block;
   max-width: 360px;
-  font-family: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: var(--logpond-text-xs);
   color: var(--text-muted);
   white-space: nowrap;
@@ -45,16 +45,16 @@
 .al-row-actions { display: inline-flex; gap: var(--size-px-1); }
 .al-state {
   display: inline-block;
-  font-size: var(--logpond-text-xs);
+  font-size: 11px;
   font-weight: 600;
-  padding: 1px var(--size-px-2);
+  letter-spacing: 0.02em;
+  padding: 1px 7px;
   border-radius: var(--logpond-radius-control);
-  border: 1px solid currentColor;
 }
-.al-state-ok { color: var(--status-healthy); }
-.al-state-triggered { color: var(--status-failing); }
-.al-state-error { color: var(--status-degraded); }
-.al-state-off { color: var(--text-muted); }
+.al-state-ok { color: var(--text-ok); background: color-mix(in srgb, var(--status-healthy) 14%, transparent); }
+.al-state-triggered { color: var(--level-error-text); background: var(--level-error-bg); }
+.al-state-error { color: var(--level-warn-text); background: var(--level-warn-bg); }
+.al-state-off { color: var(--level-debug-text); background: var(--level-debug-bg); }
 
 .al-edit-row > td { background: var(--bg-panel); }
 .al-editor { display: flex; flex-direction: column; gap: var(--size-px-2); padding: var(--size-px-2) 0; max-width: 640px; }

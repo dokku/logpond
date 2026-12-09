@@ -34,16 +34,17 @@
   font: inherit;
   font-size: var(--logpond-text-xs);
   line-height: 1.25;
-  padding: 3px var(--size-px-1) 3px var(--size-px-2);
-  border: 1px solid var(--border-strong);
+  padding: 4px 6px 4px 10px;
+  font-weight: 550;
+  border: 1px solid var(--masthead-line);
   border-radius: var(--logpond-radius-control);
-  background: var(--bg-page);
-  color: var(--text-body);
+  background: transparent;
+  color: var(--masthead-ink-strong);
   cursor: pointer;
 }
-.display-menu-button svg { width: 14px; height: 14px; color: var(--text-muted); }
-.display-menu-button:hover, .display-menu-button[aria-expanded="true"] { background: var(--bg-panel); }
-.display-menu-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.display-menu-button svg { width: 14px; height: 14px; color: var(--masthead-ink); }
+.display-menu-button:hover, .display-menu-button[aria-expanded="true"] { background: var(--masthead-on); }
+.display-menu-button:focus-visible { box-shadow: var(--focus-ring); }
 
 .display-menu-panel {
   position: absolute;
@@ -53,10 +54,11 @@
   width: 200px;
   max-width: calc(100vw - 2 * var(--size-px-3));
   padding: var(--size-px-2) var(--size-px-3);
-  background: var(--bg-page);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--logpond-radius-modal);
-  box-shadow: var(--shadow-2);
+  background: var(--bg-surface);
+  color: var(--text-body);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-card);
+  box-shadow: var(--shadow-pop);
   font-size: var(--logpond-text-sm);
 }
 .display-menu-panel fieldset {
@@ -70,10 +72,11 @@
 .display-menu-panel legend {
   padding: 0;
   margin-bottom: var(--size-px-1);
-  font-size: var(--logpond-text-xs);
+  font-size: 11px;
+  font-weight: 600;
   color: var(--text-muted);
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
 }
 .display-menu-panel label {
   display: flex;
@@ -82,7 +85,7 @@
   min-height: 28px;
   cursor: pointer;
 }
-.display-menu-panel input { accent-color: var(--accent); margin: 0; }
+.display-menu-panel input { margin: 0; }
 /* At phone width the top bar wraps instead of running off the screen,
    and the panel hangs from the bar's right edge, wherever the button
    ended up. */

@@ -11,7 +11,7 @@
   data-job="{{.JobID}}" data-done="{{.Completed}}" data-total="{{.Total}}">
   <div class="rh39-row" x-show="state === 'offer'"{{if ne .State "offer"}} style="display: none"{{end}}>
     <span class="rh39-msg">{{.Headline}}</span>
-    <button type="button" class="btn btn-primary" title="{{.Segments}} segments, {{.SpanISO}}"
+    <button type="button" class="btn" title="{{.Segments}} segments, {{.SpanISO}}"
       x-on:click="start()" :disabled="busy">Rehydrate {{.Span}} ({{.Size}})</button>
   </div>
   <div class="rh39-col" x-show="state === 'running'"{{if ne .State "running"}} style="display: none"{{end}}>
@@ -25,7 +25,7 @@
   </div>
   <div class="rh39-row" x-show="state === 'done'" style="display: none">
     <span class="rh39-msg" role="status">Rehydrated {{.Span}}. Search again to include its events.</span>
-    <button type="button" class="btn btn-primary" x-on:click="rerun()">Search again</button>
+    <button type="button" class="btn" x-on:click="rerun()">Search again</button>
   </div>
   <div class="rh39-row" x-show="state === 'failed'" style="display: none">
     <span class="rh39-msg" role="alert" x-text="'Rehydrate failed: ' + error"></span>

@@ -6,7 +6,9 @@
        htmx snapshot, which would lose Alpine state and typed input. */ -}}
   <meta name="htmx-config" content='{"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
   <title>{{.Title}} · Logpond</title>
-  <link rel="stylesheet" href="/static/vendor/open-props.min.css">
+  {{/* app.css declares the IBM Plex Mono faces (vendor/*.woff2); the
+       browser fetches a weight only when a page uses it, so the fonts are
+       not linked here and stay out of the payload budget. */ -}}
   <link rel="stylesheet" href="/static/css/app.css">
   <script src="/static/vendor/htmx.min.js" defer></script>
   <script src="/static/vendor/htmx-ws.js" defer></script>

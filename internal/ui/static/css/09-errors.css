@@ -1,8 +1,10 @@
 /* Errors */
 .inline-error {
+  border: 1px solid var(--border-subtle);
   border-left: 3px solid var(--status-failing);
+  border-radius: var(--logpond-radius-control);
   padding: var(--size-px-2) var(--size-px-3);
-  background: var(--bg-panel);
+  background: var(--bg-surface);
   margin: var(--size-px-2) 0;
   font-size: var(--logpond-text-sm);
 }
