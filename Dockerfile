@@ -12,8 +12,10 @@ COPY . .
 RUN bash scripts/vendor.sh
 
 ARG VERSION=0.0.0-dev
+# Extra Go build tags, for example soaksample for soak-test builds.
+ARG GO_TAGS=""
 ENV CGO_ENABLED=1
-RUN go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/logpond ./cmd/logpond
+RUN go build -trimpath -tags "${GO_TAGS}" -ldflags="-s -w -X main.version=${VERSION}" -o /out/logpond ./cmd/logpond
 
 FROM debian:bookworm-slim
 

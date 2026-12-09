@@ -72,6 +72,24 @@ jobs:
           test "$all" -eq 250
           test "$matched" -eq 50
 
+  soak-tooling:
+    # The soak droplets' Terraform and provisioning script. The tests mock
+    # the DigitalOcean provider, so no token is needed and nothing is made.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: deploy/soak
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+      - run: terraform test
+      - run: shellcheck ../../scripts/soak-provision.sh
+
   vendor:
     runs-on: ubuntu-latest
     steps:

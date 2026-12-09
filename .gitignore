@@ -22,3 +22,15 @@ internal/ui/node_modules/
 # and failure screenshots a run writes.
 tests/ui/node_modules/
 tests/ui/test-results/
+
+# Terraform for the soak droplets: the provider cache, state (which holds
+# addresses and ids for your account) and your variables stay local. The
+# lock file and terraform.tfvars.example are tracked.
+deploy/soak/.terraform/
+deploy/soak/*.tfstate
+deploy/soak/*.tfstate.*
+deploy/soak/*.tfvars
+deploy/soak/*.tfvars.json
+deploy/soak/*.tfplan
+deploy/soak/crash.log
+deploy/soak/crash.*.log
