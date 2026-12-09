@@ -30,10 +30,14 @@
 # Everything is tagged <prefix>. The script never deletes or resizes anything;
 # an existing droplet whose size differs from the requested one is reported.
 #
-# Token scopes: droplet:create, droplet:read, block_storage:create,
-# block_storage:read, ssh_key:read, tag:create.
+# Token scopes: droplet:create, droplet:read, droplet:update,
+# block_storage:create, block_storage:read, block_storage_action:create,
+# ssh_key:read, tag:create. Attaching a volume while creating a droplet needs
+# droplet:update and block_storage_action:create.
 
 set -euo pipefail
+# Make failures inside $(...) stop the script too.
+shopt -s inherit_errexit 2>/dev/null || true
 
 API=https://api.digitalocean.com/v2
 KEY_ARG=""
@@ -142,6 +146,7 @@ ensure_volume() {
     id=$(api POST /volumes "$(jq -n --arg n "$name" --arg r "$REGION" --argjson s "$VOLUME_GIB" --arg t "$PREFIX" \
       '{name:$n, region:$r, size_gigabytes:$s, filesystem_type:"ext4", tags:[$t], description:"Logpond soak test data"}')" |
       jq -r '.volume.id')
+    [[ -n "$id" && "$id" != null ]] || die "creating volume $name failed"
     echo "created volume $name ($id)" >&2
   fi
   echo "$id"
@@ -189,6 +194,7 @@ ensure_droplet() {
      + (if $v != "" then {volumes:[$v]} else {} end)
      + (if $u != "" then {user_data:$u} else {} end)')
   id=$(api POST /droplets "$body" | jq -r '.droplet.id')
+  [[ -n "$id" && "$id" != null ]] || die "creating droplet $name failed"
   echo "created droplet $name ($id)" >&2
   echo "$id"
 }
