@@ -1,8 +1,16 @@
-/* #39 Rehydrate banner above the search results. */
-.rh39 { margin: 8px 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: var(--logpond-radius-card); background: var(--accent-soft); font-size: var(--logpond-text-sm); }
-.rh39-warn { border-color: color-mix(in srgb, var(--status-degraded) 60%, transparent); background: var(--level-warn-bg); }
-.rh39-row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+/* #39 Rehydrate banner above the search results. #123: a neutral panel
+   with an info icon, so it doesn't read as an error; only the progress
+   bar keeps the accent. The can't-retrieve state (.rh39-warn) is the
+   warning tint with a warning icon. */
+.rh39 { display: flex; gap: 10px; align-items: flex-start; margin: 8px 0; padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: var(--logpond-radius-card); background: var(--bg-panel); color: var(--text-body); font-size: var(--logpond-text-sm); }
+.rh39-warn { border-color: color-mix(in srgb, var(--status-degraded) 60%, transparent); background: var(--level-warn-bg); color: var(--level-warn-text); }
+.rh39-icon { flex: none; display: flex; align-items: center; min-height: 32px; color: var(--text-muted); }
+.rh39-warn .rh39-icon { color: var(--level-warn-text); }
+.rh39-icon-warn, .rh39-warn .rh39-icon-info { display: none; }
+.rh39-warn .rh39-icon-warn { display: flex; }
+.rh39-body { flex: 1 1 auto; min-width: 0; }
+.rh39-row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; min-height: 32px; }
 .rh39-col { display: flex; flex-direction: column; gap: 6px; }
-.rh39-msg { flex: 1 1 auto; }
-.rh39-bar { height: 6px; border-radius: 3px; background: var(--bg-panel); overflow: hidden; }
+.rh39-msg { flex: 1 1 auto; line-height: 20px; padding: 6px 0; }
+.rh39-bar { height: 6px; border-radius: 3px; background: var(--border-subtle); overflow: hidden; }
 .rh39-bar > span { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width 0.3s; }

@@ -3,12 +3,17 @@
        static/js/39-rehydrate-banner.js; it starts the job through
        POST /api/rehydrate and polls GET /api/jobs/:id. The server
        renders the offer, running or unsupported state; the client
-       adds done and failed. */ -}}
+       adds done and failed. #123: a neutral panel with an info icon;
+       the unsupported state (rh39-warn) swaps in the warning icon.
+       The icons are decorative, the text carries the meaning. */ -}}
 {{with .Rehydrate -}}
 <section class="rh39{{if eq .State "unsupported"}} rh39-warn{{end}}" aria-label="Archived time range"
   x-data="rehydrate39" :class="{ 'rh39-warn': state === 'unsupported' }"
   data-state="{{.State}}" data-from="{{.From}}" data-to="{{.To}}"
   data-job="{{.JobID}}" data-done="{{.Completed}}" data-total="{{.Total}}">
+  <span class="rh39-icon rh39-icon-info">{{icon "info"}}</span>
+  <span class="rh39-icon rh39-icon-warn">{{icon "triangle-alert"}}</span>
+  <div class="rh39-body">
   <div class="rh39-row" x-show="state === 'offer'"{{if ne .State "offer"}} style="display: none"{{end}}>
     <span class="rh39-msg">{{.Headline}}</span>
     <button type="button" class="btn" title="{{.Segments}} segments, {{.SpanISO}}"
@@ -33,6 +38,7 @@
   </div>
   <div class="rh39-row" x-show="state === 'unsupported'"{{if ne .State "unsupported"}} style="display: none"{{end}}>
     <span class="rh39-msg">{{.Headline}} This archive backend can't retrieve segments.</span>
+  </div>
   </div>
 </section>
 {{- end}}
