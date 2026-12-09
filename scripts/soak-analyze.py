@@ -5,8 +5,10 @@ usage: soak-analyze.py <logpond log>... [--skip MINUTES] [--buckets]
 
 Reads the "soak sample" lines that a binary built with -tags soaksample
 logs (see docs/soak-test.md) and the seal lines, and prints resident
-memory (median, p95, max, samples over 256MiB, trend per hour), the
-active segments' duckdb_memory(), Go's heap and every seal. Pass the
+memory (median, p95, max, samples over 256MiB, trend per hour), its
+peaks between samples (rss_hwm_kib), the active segments'
+duckdb_memory(), Go's heap and every seal with the peak while it ran.
+Pass the
 log files the run wrote (stdout and stderr, or `docker logs` output).
 """
 import json
@@ -75,8 +77,13 @@ def main(argv):
         over = sum(1 for v in allv if v > 256)
         print(f"rss MiB, {len(allv)} samples over {samples[-1]['_t'] - t0}: {stats(allv)}; over 256: {over} ({100 * over / len(allv):.0f}%)")
         print(f"rss MiB after {skip:g}min: {stats(after)}")
-        hwm = max(j.get("rss_hwm_kib", 0) for j in samples) / 1024
-        print(f"rss high-water mark: {hwm:.0f} MiB")
+        # The sampler resets VmHWM after each sample, so rss_hwm_kib is the
+        # peak since the previous sample.
+        peaks = [(mins(j), j.get("rss_hwm_kib", 0) / 1024) for j in samples if j.get("rss_hwm_kib")]
+        pv = [v for m, v in peaks if m >= skip]
+        if pv:
+            pover = sum(1 for v in pv if v > 256)
+            print(f"rss peak between samples MiB after {skip:g}min: {stats(pv)}; over 256: {pover} ({100 * pover / len(pv):.0f}%)")
         pts = [(m / 60, v) for m, v in rss if m > 10]
         if len(pts) > 2:
             mx = statistics.mean(x for x, _ in pts)
@@ -98,7 +105,14 @@ def main(argv):
     print(f"duckdb_memory() MiB, active segments: {stats(duck)}")
     print(f"go heap in use MiB: {stats([j['go_heap_inuse'] / 2**20 for j in samples])}; go sys max {max(j['go_sys'] for j in samples) / 2**20:.0f} MiB")
     for j in seals:
-        print(j["time"], j["msg"], {k: v for k, v in j.items() if k not in ("time", "level", "msg")})
+        extra = ""
+        if j["msg"] == "sealed segment" and isinstance(j.get("duration"), (int, float)):
+            end = datetime.fromisoformat(j["time"].replace("Z", "+00:00"))
+            start = end.timestamp() - j["duration"] / 1e9
+            during = [s.get("rss_hwm_kib", 0) / 1024 for s in samples if start <= s["_t"].timestamp() <= end.timestamp() + 2]
+            if during:
+                extra = f" peak={max(during):.0f}MiB seconds={j['duration'] / 1e9:.1f}"
+        print(j["time"], j["msg"], {k: v for k, v in j.items() if k not in ("time", "level", "msg")}, extra)
     return 0
 
 
