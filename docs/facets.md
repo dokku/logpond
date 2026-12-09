@@ -58,7 +58,7 @@ A facet on an attribute field reads every sampled event's attributes JSON. If th
 
 ### In the admin UI (or via API)
 
-For ad-hoc facets - the case of "I just realized I want to see request_id values" - the admin view has a "+ Add facet" button that POSTs to `/api/facets`. The same endpoint is available directly:
+For ad-hoc facets - the case of "I just realized I want to see request_id values" - the admin view's **Facets** tab (`/admin/facets`) has a "+ Add facet" button that POSTs to `/api/facets`. The same endpoint is available directly:
 
 ```bash
 curl -X POST http://localhost:8080/api/facets \
@@ -68,7 +68,7 @@ curl -X POST http://localhost:8080/api/facets \
 
 UI-managed facets are stored in the SQLite catalog and survive restarts. Edit with `PATCH /api/facets/<name>`; delete with `DELETE /api/facets/<name>`.
 
-The admin view lists every facet, built-in and custom, alongside the retention policy, storage usage and segment table:
+The Facets tab lists every facet, built-in and custom; the retention policy, storage usage and segment table are on the other Admin tabs:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/admin-dark.webp">

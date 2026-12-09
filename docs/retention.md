@@ -4,7 +4,7 @@ Without retention, Logpond keeps every event you ingest forever, and your disk e
 
 You set retention by **age**, by **total local size**, or both. At least one is required for retention to do anything.
 
-The admin view shows the active policy, lets you dry-run or run retention on demand, and lists every segment with its state, time range, row count and size:
+The admin view's **Overview** tab (`/admin`) shows the active policy and lets you dry-run or run retention on demand, and its **Segments** tab (`/admin/segments`) lists every segment with its state, time range, row count and size:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/admin-dark.webp">
@@ -92,7 +92,7 @@ curl -X POST http://localhost:8080/api/admin/retention/run \
 
 The same call with `dry_run: false` (the default) takes the actions. You see the same response shape; the actions are executed instead of just planned.
 
-The Admin view's Retention pane has a "Run now" button (real) and a "Dry run" button (predictive) that hit the same endpoint.
+The Retention policy section on the Admin view's Overview tab has a "Run now" button (real) and a "Dry run" button (predictive) that hit the same endpoint.
 
 ## Tuning to a small disk
 

@@ -107,7 +107,12 @@ A slot is a named place in a host template that renders every fragment in `inter
 | `page-overlays` | `search.html`, `tail.html`, `admin.html` | after `</main>`, before `</body>` | `pageData` (check `.View` to target one page) |
 | `search-more-menu` | `slots/search-toolbar/43-search-share.html` | inside the "More" menu next to Search, after its own items | `pageData` |
 | `save-query-dialog` | `slots/search-toolbar/37-saved-queries.html` | inside the Save query popover, after Freeze times, before Cancel and Save | `pageData` |
-| `admin-sections` | `admin.html` | at the end of the admin page, after the Segments section | `pageData` |
+| `admin-overview` | `admin.html` | at the end of the Admin Overview tab (`/admin`), after Archive backend | `pageData` (`.Page` is `adminPage`) |
+| `admin-alerts` | `admin.html` | the body of the Admin Alerts tab (`/admin/alerts`); #80's Alerts list is its only fragment | `pageData` |
+| `admin-segments` | `admin.html` | at the end of the Admin Segments tab (`/admin/segments`), after the Segments section | `pageData` |
+| `admin-facets` | `admin.html` | at the end of the Admin Facets tab (`/admin/facets`), after the Facets section | `pageData` |
+
+The Admin page is split into tabs (#124), each its own URL and its own server-rendered page, so each tab has its own slot and a fragment renders only on its tab. `adminPage` fills only the active tab's data (`.Page.Tab` names it), so a fragment that needs, say, the segment list belongs in `admin-segments`. The tabs themselves are the `adminTabs` list in `internal/ui/pages.go`; adding a tab is a core change (a route, an entry there, a branch in `admin.html` and a slot).
 
 A `save-query-dialog` fragment sits inside `savedQuerySave`'s scope, so it can read `open` and `name`. Just before posting, `savedQuerySave` dispatches a `saved-query-before-save` event on its root (`.sq-anchor`) with `detail.body`, the request body, and `detail.error`; a listener adds fields to the body, or sets `detail.error` to show that message and stop the save. Give its inputs no `name`, so the search form does not send them.
 

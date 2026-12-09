@@ -15,7 +15,7 @@ The alert counts the saved query's search text over its own window, ending at th
 
 ## The Alerts list in Admin
 
-The Admin page has an **Alerts** section listing every alert: the saved query (a link to its search over the alert's window), the rule, the state, the last check time and count, and where it sends. **Edit** opens the rule in place, where you can change it, turn it off or delete it; deleting an alert keeps the saved query. **Send test** sends a test for one alert, and **Send test to all** sends one to every enabled alert.
+The Admin page's **Alerts** tab (`/admin/alerts`) lists every alert: the saved query (a link to its search over the alert's window), the rule, the state, the last check time and count, and where it sends. **Edit** opens the rule in place, where you can change it, turn it off or delete it; deleting an alert keeps the saved query. **Send test** sends a test for one alert, and **Send test to all** sends one to every enabled alert. When any enabled alert is triggered, the tab shows how many, so you can see it from any Admin tab.
 
 States:
 

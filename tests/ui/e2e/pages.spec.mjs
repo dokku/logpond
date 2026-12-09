@@ -10,12 +10,16 @@ const OWN_KEY = {
   searchBar: "applySuggestion",
   tailView: "start",
   adminView: "facetModal",
+  alertsAdmin: "testAll",
 };
 
 for (const [path, expected] of [
   ["/", ["themeController", "searchView", "searchBar"]],
   ["/tail", ["themeController", "tailView", "searchBar"]],
   ["/admin", ["themeController", "adminView"]],
+  ["/admin/alerts", ["themeController", "adminView", "alertsAdmin"]],
+  ["/admin/segments", ["themeController", "adminView"]],
+  ["/admin/facets", ["themeController", "adminView"]],
 ]) {
   test(`${path} registers its Alpine components`, async ({ page }) => {
     await page.goto(path);

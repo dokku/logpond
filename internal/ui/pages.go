@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/dokku/logpond/internal/catalog"
 )
 
 func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
@@ -26,36 +28,95 @@ func (s *Server) handleTailPage(w http.ResponseWriter, r *http.Request) {
 	s.renderHTML(w, "tail.html", data, http.StatusOK)
 }
 
-func (s *Server) handleAdminPage(w http.ResponseWriter, r *http.Request) {
-	body := s.buildAdminPage(r)
-	data := pageData{
-		Title:   "Admin",
-		View:    "admin",
-		Archive: s.archiveInfo,
-		Page:    body,
-	}
-	s.renderHTML(w, "admin.html", data, http.StatusOK)
+// The Admin tabs (#124). Each is its own page at its own URL, so a link
+// or a bookmark opens that tab, and the page works without JavaScript.
+const (
+	adminTabOverview = "overview"
+	adminTabAlerts   = "alerts"
+	adminTabSegments = "segments"
+	adminTabFacets   = "facets"
+)
+
+// adminTabs is the tab strip, in display order.
+var adminTabs = []struct{ Key, Label, URL string }{
+	{adminTabOverview, "Overview", "/admin"},
+	{adminTabAlerts, "Alerts", "/admin/alerts"},
+	{adminTabSegments, "Segments", "/admin/segments"},
+	{adminTabFacets, "Facets", "/admin/facets"},
 }
 
-// buildAdminPage gathers every pane's data in one pass so the initial
-// page load is a single SQL/registry sweep. Each fragment endpoint
-// re-renders only its slice but shares the same shaping helpers.
-func (s *Server) buildAdminPage(r *http.Request) adminPage {
-	body := adminPage{
-		Retention: retentionView{
+// adminTabHandler serves one Admin tab.
+func (s *Server) adminTabHandler(tab string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body := s.buildAdminPage(r, tab)
+		title := "Admin"
+		for _, t := range adminTabs {
+			if t.Key == tab && tab != adminTabOverview {
+				title = t.Label + " · Admin"
+			}
+		}
+		data := pageData{
+			Title:   title,
+			View:    "admin",
+			Archive: s.archiveInfo,
+			Page:    body,
+		}
+		s.renderHTML(w, "admin.html", data, http.StatusOK)
+	}
+}
+
+// buildAdminPage gathers the data of one tab's panes in one pass. Each
+// fragment endpoint re-renders only its slice but shares the same
+// shaping helpers.
+func (s *Server) buildAdminPage(r *http.Request, tab string) adminPage {
+	body := adminPage{Tab: tab}
+	triggered := s.countTriggeredAlerts(r)
+	for _, t := range adminTabs {
+		v := adminTabView{Key: t.Key, Label: t.Label, URL: t.URL, Active: t.Key == tab}
+		if t.Key == adminTabAlerts {
+			v.Count = triggered
+		}
+		body.Tabs = append(body.Tabs, v)
+	}
+	switch tab {
+	case adminTabOverview:
+		body.Retention = retentionView{
 			MaxAge:              s.retentionInfo.MaxAge,
 			MaxSize:             s.retentionInfo.MaxSize,
 			ArchiveBeforeDelete: s.retentionInfo.ArchiveBeforeDelete,
 			LastResult:          s.snapshotAdmin().lastRetention,
-		},
-		Archive:     s.buildArchiveView(),
-		Facets:      s.buildFacetTable(),
-		Storage:     s.computeStorage(r),
-		Segments:    s.buildSegmentsTable(r, "", 0, defaultSegmentsLimit),
-		SampleSize:  s.facetSampleSize,
-		FacetFields: facetFieldSuggestions(),
+		}
+		body.Archive = s.buildArchiveView()
+		body.Storage = s.computeStorage(r)
+	case adminTabSegments:
+		body.Segments = s.buildSegmentsTable(r, "", 0, defaultSegmentsLimit)
+	case adminTabFacets:
+		body.Facets = s.buildFacetTable()
+		body.SampleSize = s.facetSampleSize
+		body.FacetFields = facetFieldSuggestions()
 	}
 	return body
+}
+
+// countTriggeredAlerts is the number of enabled alerts whose last check
+// found their rule true, shown on the Alerts tab. It is one small
+// catalog read; a failure shows no count rather than failing the page.
+func (s *Server) countTriggeredAlerts(r *http.Request) int {
+	if s.catalog == nil {
+		return 0
+	}
+	list, err := s.catalog.ListAlerts(r.Context(), true)
+	if err != nil {
+		s.logger.Warn("admin: list alerts for the tab count", "err", err)
+		return 0
+	}
+	n := 0
+	for _, a := range list {
+		if a.State == catalog.AlertStateTriggered {
+			n++
+		}
+	}
+	return n
 }
 
 // defaultSegmentsLimit caps the admin segment table at a value that

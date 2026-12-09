@@ -163,7 +163,10 @@ type Router interface {
 func (s *Server) Register(r Router) {
 	r.Get("/", s.handleSearchPage)
 	r.Get("/tail", s.handleTailPage)
-	r.Get("/admin", s.handleAdminPage)
+	r.Get("/admin", s.adminTabHandler(adminTabOverview))
+	r.Get("/admin/alerts", s.adminTabHandler(adminTabAlerts))
+	r.Get("/admin/segments", s.adminTabHandler(adminTabSegments))
+	r.Get("/admin/facets", s.adminTabHandler(adminTabFacets))
 
 	r.Post("/ui/query", s.handleQuery)
 	r.Post("/ui/query/count", s.handleCount)
