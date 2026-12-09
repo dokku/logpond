@@ -1,0 +1,8 @@
+# #151 test: manage the soak hosts with Terraform
+
+- **Volumes start unformatted.** `scripts/soak-droplets.sh` created the volumes with an ext4 filesystem. The Terraform volumes leave `initial_filesystem_type` unset and `scripts/soak-provision.sh` formats them, only when `blkid -p` finds nothing on the device. DigitalOcean's API description says a pre-formatted volume is mounted automatically when attached to an Ubuntu droplet, at a path of its own choosing, which would leave the same filesystem mounted twice next to the documented `/mnt/<volume>`.
+- **Logpond is built on each droplet.** The issue asks for deploying "a given Logpond build". Logpond needs cgo (DuckDB), so a binary cross-built on a laptop is not practical; the script uploads `git archive <ref>` and builds the image on the droplet with the repository's Dockerfile, which works for unpushed commits and any droplet architecture.
+- **The Dockerfile takes a `GO_TAGS` build argument** (empty by default, so other builds are unchanged), so the soak image can include the `soaksample` sampler without a second Dockerfile.
+- **The script does not start Logpond.** Its configuration, memory cap and data directory differ per soak, so `docs/soak-test.md` shows the `docker run` line instead.
+- **`ssh_keys` changes are ignored on the droplets.** A key only reaches a droplet when it is created, and a changed key id would otherwise replace every droplet and its data.
+- **`terraform plan` was not run against an account.** `terraform validate` and a `terraform test` suite with a mocked provider cover the configuration instead; the token scopes come from the provider's API calls and DigitalOcean's OpenAPI description, not from a live run.
