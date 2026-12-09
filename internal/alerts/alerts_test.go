@@ -462,7 +462,9 @@ func TestNormalizeRule(t *testing.T) {
 		{func(r *catalog.AlertRule) { r.Delivery, r.Target = "script", "relative.sh" }, "target"},
 		{func(r *catalog.AlertRule) { r.Delivery, r.Target = "script", "/no/such/script" }, "target"},
 		{func(r *catalog.AlertRule) { r.Delivery, r.Target = "script", notExe }, "target"},
-		{func(r *catalog.AlertRule) { r.Delivery, r.Target = "script", filepath.Dir(exe) + "/../" + filepath.Base(filepath.Dir(exe)) + "/alert.sh" }, "target"},
+		{func(r *catalog.AlertRule) {
+			r.Delivery, r.Target = "script", filepath.Dir(exe)+"/../"+filepath.Base(filepath.Dir(exe))+"/alert.sh"
+		}, "target"},
 	}
 	for i, tc := range cases {
 		r := ok
