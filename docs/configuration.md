@@ -61,6 +61,8 @@ LOGPOND_ARCHIVE_SCRIPT_ENV__RESTIC_PASSWORD=...
 
 These become `RESTIC_REPOSITORY` and `RESTIC_PASSWORD` in the script's environment. See [Archival](archival.md#script-backend) for the full script contract.
 
+`DUCKDB_JE_MALLOC_CONF` is not a Logpond setting but DuckDB's: it holds the options of jemalloc, the memory allocator DuckDB uses on 64-bit Linux, in jemalloc's `MALLOC_CONF` format. When it is unset, Logpond sets it to `dirty_decay_ms:0,muzzy_decay_ms:0` as the process starts, before jemalloc reads it, so memory DuckDB frees goes back to the operating system at once instead of staying in the process's resident memory. In a 2h20m run at 1,000 events a second this kept resident memory at a median of 170 MB, against 350 MB (and peaks near 600 MB) without it. Set it yourself, before Logpond starts, only to tune jemalloc further; your value replaces Logpond's, so include the two decay options if you want to keep them, and an empty value restores DuckDB's own defaults. macOS and Windows builds of DuckDB use the system allocator and ignore it.
+
 ## Full configuration reference
 
 The **Reloadable** column says whether changing the value at runtime via `POST /api/admin/reload` (or `SIGHUP`) takes effect immediately. Non-reloadable values require restarting the process.
