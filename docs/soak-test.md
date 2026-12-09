@@ -70,6 +70,26 @@ The memory budget has no room for unbounded growth, so a monotonic rise is the s
 
 The heap profile only covers Go's memory. Most of Logpond's resident memory is DuckDB's, outside Go's heap, and on Linux it stays within budget only because Logpond tells DuckDB's allocator to return freed memory at once. If resident memory sits far above `logpond_memory_inuse_bytes` plus DuckDB's 128 MB limit, check that the host does not set `DUCKDB_JE_MALLOC_CONF` to something else (see [Configuration](configuration.md#environment-variables)).
 
+### Breaking down resident memory
+
+To see which part of resident memory DuckDB, Go and the allocator each hold, build Logpond with the soak sampler:
+
+```bash
+go build -tags soaksample -o logpond ./cmd/logpond
+```
+
+That binary logs a `soak sample` line every 30 seconds (set `LOGPOND_SOAK_SAMPLE`, for example `1s`, to change it) with the process's resident memory and its high-water mark (`rss_kib`, `rss_hwm_kib`, `rss_anon_kib`, `rss_file_kib`), the active segments' `duckdb_memory()` total and its largest tags (`duckdb_active_bytes`, `duckdb_tags`), and Go's heap (`go_heap_inuse`, `go_sys`, `go_heap_released`). The resident memory fields come from `/proc`, so they are 0 outside Linux. Normal builds leave the sampler out.
+
+Once the first segment is open, the same build logs a `soak settings` line with DuckDB's version and its memory, thread, checkpoint, WAL, buffer and allocator settings, so you can confirm what the run is using. For experiments, set `LOGPOND_SOAK_SQL` to a statement and `LOGPOND_SOAK_SQL_EVERY` to an interval, and it runs that statement on every open active segment at that interval (for example `LOGPOND_SOAK_SQL=CHECKPOINT LOGPOND_SOAK_SQL_EVERY=5m`), logging `soak sql failed` if it errors.
+
+Summarise a run from its log:
+
+```bash
+python3 scripts/soak-analyze.py logpond.out logpond.err --buckets
+```
+
+It prints resident memory (median, p95, max, samples over 256 MiB, trend per hour, and per 20 minutes with `--buckets`), `duckdb_memory()`, Go's heap, and every seal with its row count.
+
 ## The burst test
 
 The burst phase confirms backpressure works. It is a one-shot, not part of the 7-day run:
