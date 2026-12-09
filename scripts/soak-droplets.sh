@@ -18,6 +18,12 @@
 #       --size-loadgen <slug>
 #                            Droplet size for the load generators
 #                            (default s-2vcpu-4gb).
+#       --ssh-from <cidr>    Address range allowed to SSH in. Repeatable
+#                            (default 0.0.0.0/0 and ::/0; key-only login).
+#       --allow-from <cidr>  Address range allowed to reach Logpond's port
+#                            directly, for example your IP to open the UI.
+#                            Repeatable (default none).
+#       --port <port>        Logpond's port for --allow-from (default 8080).
 #   -n, --dry-run            Resolve the key and print what would be created.
 #   -h, --help               Show this help.
 #
@@ -27,13 +33,20 @@
 #                                           <prefix>-32kb-<a|b>-data volume
 #                                           (ext4, mounted at /mnt/<volume>)
 #   <prefix>-loadgen-a, <prefix>-loadgen-b  load generators for the 32KB nodes
+#   <prefix>-soak firewall on the <prefix> tag: SSH from --ssh-from, all
+#                 traffic between <prefix> droplets, Logpond's port from
+#                 --allow-from, and all outbound traffic. Rerunning the script
+#                 updates its rules to match the options.
 # Everything is tagged <prefix>. The script never deletes or resizes anything;
 # an existing droplet whose size differs from the requested one is reported.
+# It prints each droplet's public and private (VPC) address; send load
+# between droplets over the private addresses.
 #
 # Token scopes: droplet:create, droplet:read, droplet:update,
 # block_storage:create, block_storage:read, block_storage_action:create,
-# ssh_key:read, tag:create. Attaching a volume while creating a droplet needs
-# droplet:update and block_storage_action:create.
+# firewall:create, firewall:read, firewall:update, ssh_key:read, tag:create.
+# Attaching a volume while creating a droplet needs droplet:update and
+# block_storage_action:create.
 
 set -euo pipefail
 # Make failures inside $(...) stop the script too.
@@ -48,6 +61,9 @@ VOLUME_GIB=500
 SIZE_1KB=s-2vcpu-4gb
 SIZE_32KB=s-4vcpu-8gb
 SIZE_LOADGEN=s-2vcpu-4gb
+SSH_FROM=()
+ALLOW_FROM=()
+PORT=8080
 DRY_RUN=0
 
 usage() {
@@ -69,6 +85,9 @@ while [[ $# -gt 0 ]]; do
     --size-1kb) need_value "$@"; SIZE_1KB=$2; shift 2 ;;
     --size-32kb) need_value "$@"; SIZE_32KB=$2; shift 2 ;;
     --size-loadgen) need_value "$@"; SIZE_LOADGEN=$2; shift 2 ;;
+    --ssh-from) need_value "$@"; SSH_FROM+=("$2"); shift 2 ;;
+    --allow-from) need_value "$@"; ALLOW_FROM+=("$2"); shift 2 ;;
+    --port) need_value "$@"; PORT=$2; shift 2 ;;
     -n|--dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage 0 ;;
     *) echo "error: unknown option $1" >&2; usage 1 ;;
@@ -81,6 +100,11 @@ done
 [[ "$VOLUME_GIB" =~ ^[0-9]+$ ]] || die "volume size must be a whole number of GiB"
 for size in "$SIZE_1KB" "$SIZE_32KB" "$SIZE_LOADGEN"; do
   [[ "$size" =~ ^[a-z0-9-]+$ ]] || die "invalid droplet size '$size'"
+done
+[[ "$PORT" =~ ^[0-9]+$ ]] || die "port must be a number"
+if [[ ${#SSH_FROM[@]} -eq 0 ]]; then SSH_FROM=(0.0.0.0/0 ::/0); fi
+for cidr in "${SSH_FROM[@]}" ${ALLOW_FROM[@]+"${ALLOW_FROM[@]}"}; do
+  [[ "$cidr" =~ ^[0-9a-fA-F.:]+(/[0-9]+)?$ ]] || die "invalid address range '$cidr'"
 done
 command -v jq >/dev/null || die "jq is required"
 
@@ -199,6 +223,51 @@ ensure_droplet() {
   echo "$id"
 }
 
+# json_array prints its arguments as a JSON array of strings.
+json_array() {
+  if [[ $# -eq 0 ]]; then echo '[]'; return; fi
+  printf '%s\n' "$@" | jq -R . | jq -s .
+}
+
+# ensure_firewall creates the <prefix>-soak firewall on the <prefix> tag, or
+# updates an existing one's rules to match the options.
+ensure_firewall() {
+  local name="$PREFIX-soak" body id
+  body=$(jq -n --arg n "$name" --arg t "$PREFIX" --arg port "$PORT" \
+    --argjson ssh "$(json_array "${SSH_FROM[@]}")" \
+    --argjson allow "$(json_array ${ALLOW_FROM[@]+"${ALLOW_FROM[@]}"})" '
+    {
+      name: $n,
+      tags: [$t],
+      inbound_rules: (
+        [{protocol: "tcp", ports: "22", sources: {addresses: $ssh}},
+         {protocol: "tcp", ports: "all", sources: {tags: [$t]}},
+         {protocol: "udp", ports: "all", sources: {tags: [$t]}},
+         {protocol: "icmp", sources: {tags: [$t]}}]
+        + (if ($allow | length) > 0
+           then [{protocol: "tcp", ports: $port, sources: {addresses: $allow}}]
+           else [] end)),
+      outbound_rules: [
+        {protocol: "tcp", ports: "all", destinations: {addresses: ["0.0.0.0/0", "::/0"]}},
+        {protocol: "udp", ports: "all", destinations: {addresses: ["0.0.0.0/0", "::/0"]}},
+        {protocol: "icmp", destinations: {addresses: ["0.0.0.0/0", "::/0"]}}]
+    }')
+  id=$(api GET "/firewalls?per_page=200" | jq -r --arg n "$name" '.firewalls[] | select(.name == $n) | .id' | head -1)
+  if (( DRY_RUN )); then
+    local verb=create; if [[ -n "$id" ]]; then verb=update; fi
+    echo "would $verb firewall $name: SSH from ${SSH_FROM[*]}, port $PORT from ${ALLOW_FROM[*]:-nowhere}, all traffic between $PREFIX droplets" >&2
+    return
+  fi
+  if [[ -n "$id" ]]; then
+    api PUT "/firewalls/$id" "$body" >/dev/null
+    echo "updated firewall $name ($id)" >&2
+  else
+    id=$(api POST /firewalls "$body" | jq -r '.firewall.id')
+    [[ -n "$id" && "$id" != null ]] || die "creating firewall $name failed"
+    echo "created firewall $name ($id)" >&2
+  fi
+}
+
 KEY_FP=$(resolve_key "$KEY_ARG")
 echo "using SSH key $KEY_FP in $REGION with prefix $PREFIX" >&2
 
@@ -218,15 +287,21 @@ while read -r name size volume; do
   if [[ -n "$id" ]]; then IDS+=("$id"); fi
 done <<<"$NODES"
 
+ensure_firewall
+
 if (( DRY_RUN )); then exit 0; fi
 
 echo "waiting for droplets to become active..." >&2
+printf 'name\tpublic\tprivate\tsize\n'
 for id in "${IDS[@]}"; do
   active=0
   for _ in $(seq 1 60); do
     d=$(api GET "/droplets/$id")
     if [[ $(jq -r '.droplet.status' <<<"$d") == active ]]; then
-      jq -r '.droplet | [.name, (.networks.v4[] | select(.type == "public") | .ip_address), .size_slug] | @tsv' <<<"$d"
+      jq -r '.droplet | [.name,
+        ([.networks.v4[] | select(.type == "public") | .ip_address][0] // ""),
+        ([.networks.v4[] | select(.type == "private") | .ip_address][0] // ""),
+        .size_slug] | @tsv' <<<"$d"
       active=1
       break
     fi
