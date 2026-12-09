@@ -16,6 +16,7 @@ If 429s are sustained, check:
 - `logpond_ingest_inflight_bytes`. Close to `memory_limits.ingest_requests` means many large requests arrive at once.
 - `logpond_segment_flush_duration_seconds` p95. Rising values point at slow disk.
 - `df -h` on the data directory. DuckDB blocks when the volume is full.
+- `logpond_segment_flush_duration_seconds_count{result="error"}` and the log line `storing events failed; holding them for a retry`. When a write to the active segment fails, Logpond keeps the events, refuses new ones with `buffer_full` and retries with a growing wait, up to 30 seconds. Very large events (around 100KB or more) can make DuckDB run out of memory at the default `memory_limits.duckdb`; the log then also shows `checkpointing segment failed; its rows stay in the WAL`.
 
 Tunables that help:
 

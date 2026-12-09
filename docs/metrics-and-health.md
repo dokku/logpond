@@ -33,6 +33,7 @@ Prometheus exposition. Scrape on a 15-second interval for a typical small deploy
 | ------------------------------------------------ | ---------------------------------------------------------------------------------- |
 | `logpond_ingest_events_total{source}`            | Counter, total events accepted. Rises with traffic; the rate is your QPS.          |
 | `logpond_ingest_skipped_lines_total{source,reason}` | Counter, lines that failed to parse. A growing value means a producer is broken. |
+| `logpond_ingest_events_dropped_total`            | Counter, events answered `202` that could not be stored and were dropped. When a write to the active segment fails, Logpond keeps the events and retries them, answering `429 buffer_full` while it waits. It gives up only at shutdown, after three more tries, and logs `dropping accepted events that could not be stored`. Anything above 0 means data was lost. |
 | `logpond_ingest_auth_failures_total{source}`     | Counter, requests rejected with `401` for a missing or wrong token. A steady rate means a producer has a stale token. |
 | `logpond_ingest_request_duration_seconds{code}`  | Histogram per HTTP status code (`202`, `401`, `429`, ...). Watch the `202` p99 - the budget is under 50 ms sustained. |
 | `logpond_ring_buffer_fill_ratio`                 | Gauge, 0-1. Estimated bytes held by the ingest buffer against `memory_limits.ring_buffer`. Anything above ~0.5 sustained means the writer is not keeping up. |

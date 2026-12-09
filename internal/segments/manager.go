@@ -148,9 +148,29 @@ func WindowStart(t time.Time, w time.Duration) time.Time {
 // CurrentSegmentID returns the segment id for the manager's "now".
 func (m *Manager) CurrentSegmentID() string { return m.SegmentID(m.now()) }
 
+// FlushError is the error Flush returns when some of its events were not
+// stored. Each segment's share of a batch is written in one transaction,
+// so an event is either in Stored or in Unstored, and retrying Unstored
+// (the events as they were passed in) stores no event twice (#165).
+type FlushError struct {
+	Stored   []ingest.Event
+	Unstored []ingest.Event
+	Err      error
+}
+
+func (e *FlushError) Error() string {
+	return fmt.Sprintf("%d of %d events not stored: %v", len(e.Unstored), len(e.Stored)+len(e.Unstored), e.Err)
+}
+
+func (e *FlushError) Unwrap() error { return e.Err }
+
 // Flush routes events into their target segments. PRD §7.2: events
 // outside any currently-open active window land in the current segment
 // with the `logpond_late` / `logpond_intended_segment` attributes set.
+// On error it returns a *FlushError naming the events that were and were
+// not stored. After a segment's write it checkpoints the segment once
+// its WAL is due; a failed checkpoint is logged and loses nothing, since
+// the rows stay in the WAL.
 func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 	if len(events) == 0 {
 		return nil
@@ -158,29 +178,75 @@ func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 
 	currentID := m.CurrentSegmentID()
 	if _, err := m.openOrCreate(ctx, currentID); err != nil {
-		return err
+		return &FlushError{Unstored: events, Err: err}
 	}
 
-	groups := map[string][]ingest.Event{}
+	type group struct {
+		rows []ingest.Event // annotated for storage
+		orig []ingest.Event // as passed in
+	}
+	groups := map[string]*group{}
+	var ids []string
 	for _, ev := range events {
 		evID := m.SegmentID(ev.Timestamp)
 		targetID, late := m.resolveTarget(evID, currentID)
+		g := groups[targetID]
+		if g == nil {
+			g = &group{}
+			groups[targetID] = g
+			ids = append(ids, targetID)
+		}
+		g.orig = append(g.orig, ev)
 		if late {
 			ev = annotateLate(ev, evID)
 		}
-		groups[targetID] = append(groups[targetID], ev)
+		g.rows = append(g.rows, ev)
 	}
+	sort.Strings(ids)
 
-	for id, batch := range groups {
-		seg, err := m.openOrCreate(ctx, id)
-		if err != nil {
-			return err
+	var fe *FlushError
+	for _, id := range ids {
+		g := groups[id]
+		if fe != nil {
+			fe.Unstored = append(fe.Unstored, g.orig...)
+			continue
 		}
-		if err := seg.conn.InsertBatch(ctx, batch); err != nil {
-			return fmt.Errorf("writing %d events to segment %s: %w", len(batch), id, err)
+		err := m.insert(ctx, id, g.rows)
+		if err == nil {
+			continue
+		}
+		fe = &FlushError{Unstored: g.orig, Err: err}
+		for _, prev := range ids {
+			if prev == id {
+				break
+			}
+			fe.Stored = append(fe.Stored, groups[prev].orig...)
 		}
 	}
 	m.shrinkClosed(ctx)
+	if fe != nil {
+		return fe
+	}
+	return nil
+}
+
+// insert writes one segment's share of a flush and checkpoints the
+// segment if its WAL is due.
+func (m *Manager) insert(ctx context.Context, id string, rows []ingest.Event) error {
+	seg, err := m.openOrCreate(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := seg.conn.InsertBatch(ctx, rows); err != nil {
+		return fmt.Errorf("writing %d events to segment %s: %w", len(rows), id, err)
+	}
+	start := time.Now()
+	if ran, err := seg.conn.CheckpointIfDue(ctx); err != nil {
+		m.logger.Warn("checkpointing segment failed; its rows stay in the WAL",
+			"id", id, "duration", time.Since(start), "reopened", duckdb.IsInvalidated(err), "err", err)
+	} else if ran {
+		m.logger.Debug("checkpointed segment", "id", id, "duration", time.Since(start))
+	}
 	return nil
 }
 
@@ -345,9 +411,6 @@ func (m *Manager) QueryActive(ctx context.Context, id, sqlText string, args ...a
 	if !ok {
 		return nil, false, nil
 	}
-	if err := seg.conn.FlushAppender(); err != nil {
-		return nil, true, fmt.Errorf("flushing appender before query: %w", err)
-	}
 	rows, err := seg.conn.DB().QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		return nil, true, fmt.Errorf("querying active segment %s: %w", id, err)
@@ -404,9 +467,6 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 		}
 	}()
 
-	if err := seg.conn.FlushAppender(); err != nil {
-		return fmt.Errorf("flushing appender for %s: %w", id, err)
-	}
 	rows, err := seg.conn.RowCount(ctx)
 	if err != nil {
 		return err
@@ -503,8 +563,9 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	return nil
 }
 
-// sealCheckpointThreshold is the checkpoint_threshold of the open
-// segments while another segment seals: high enough that they do not
+// sealCheckpointThreshold is the WAL size at which the open segments
+// checkpoint (duckdb.Connection.CheckpointIfDue) while another segment
+// seals: high enough that they do not
 // checkpoint during a seal (about 20s, or 10-20MB of WAL at 1,000 events
 // a second).
 const sealCheckpointThreshold = "256MB"

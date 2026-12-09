@@ -1,0 +1,31 @@
+# #165 fix: don't lose accepted events when a flush fails
+
+**Root cause.** DuckDB (1.4.1, the version `duckdb-go-bindings` v0.1.21 ships) checkpoints a database on its own when a transaction commits and the WAL is over `checkpoint_threshold` (16MB). When that checkpoint fails, for example out of memory, the commit returns the error, and every row the table held before is gone, both in memory and in the file; the WAL is gone too. The appender then reported the failed flush, so the flusher dropped the batch it was writing. But the go-duckdb appender keeps rows whose flush failed and flushes them again with the next batch, so those rows came back. The next flushes reported success into an emptied table. A local test reproduces it: 128KB events (message and raw line each 128KB) in batches of 20 under a 64MB limit. After 23 batches the table held 230 rows, a commit failed with `Failed to create checkpoint ... failed to pin block`, the table read 0 rows, and the next successful flush left 20 (the 10 from the failed batch plus 10 new), also after a reopen. That matches #138's soak: 12,550 accepted, 1,050 stored, the same after a restart.
+
+**Why the checkpoints fail.** A checkpoint rewrites the last, partly filled row group, and its scan holds up to a 2,048-row vector of each string column at once. With 128KB strings that is far more than 128MB. Under a 64MB limit, explicit checkpoints failed once the row group held about 1,520 rows of 32KB, 220 of 128KB or 130 of 256KB; 8KB to 20KB rows never failed. Neither `ROW_GROUP_SIZE 2048` (the smallest DuckDB allows), `threads=1` nor `force_compression='uncompressed'` moved the point. Without checkpoints, the commits themselves fail at about the same size, because the committed rows stay pinned in memory until a checkpoint writes them out. So at the default `memory_limits.duckdb` of 128MB, one segment holds about 700 events of 128KB, and no change to how Logpond writes can get past that. Raising that capacity is #139, #140 and #143.
+
+**What changed.**
+
+- Every segment database is opened with `checkpoint_threshold` at 1TB, so DuckDB never checkpoints inside a commit. Logpond checkpoints after each write once the WAL is past 16MB (`Connection.CheckpointIfDue`, logged as `checkpointing segment failed; its rows stay in the WAL` when it fails). An explicit `CHECKPOINT` that fails is a fatal error that invalidates the database, but every committed row is still in the WAL. The connection then reopens the file, which replays the WAL. Tested: after a failed explicit checkpoint, a reopen at the same 64MB limit had every committed row. The seal's checkpoint hold (#116) now sets this Go-side threshold instead of DuckDB's.
+- `InsertBatch` writes each batch in its own transaction through an appender made for that batch, and closes the appender before it commits. A batch is either committed whole or rolled back whole, and a failed batch's rows can no longer ride along with the next one. `FlushAppender` is gone, since nothing is left pending between batches.
+- `Manager.Flush` returns a `FlushError` that lists the stored and unstored events when a segment's write fails (one flush can span several segments), so a retry writes nothing twice. Live tail only publishes stored events.
+- The flusher holds the events it could not store and retries them, waiting 250ms at first and doubling up to 30s, before it drains anything else. While events are held their bytes count against `memory_limits.ring_buffer` again, so ingest answers `429 buffer_full` instead of accepting more. Memory stays at most the buffer's limit plus one drained batch, as during any flush. Events are given up only at shutdown, after three tries. They are logged (`dropping accepted events that could not be stored`) and counted in the new `logpond_ingest_events_dropped_total`. Keeping held events across a restart is #166.
+- Attributes that do not encode as JSON used to fail their whole batch, which with retries would have stalled ingest for good. They are now stored as `{"logpond_attributes_error": "..."}` next to the intact raw line.
+
+**Soak results.** Droplets `logpond-32kb-a` and `-b` with their load generators, `--memory 2g --cpus 1`, `GOMEMLIMIT=240MiB`, the default config with retention raised to 400GB, loadgen at 1,000 events/s. Stored is the histogram total after a graceful restart. Main is 24b4a0c; the fix is this branch.
+
+| Run | Build | Accepted | Stored | Counted drops | RSS median / max |
+| --- | --- | --- | --- | --- | --- |
+| 128KB, 5 min | main | 12,100 | 450 | - | 432 / 529MiB |
+| 128KB, 5 min | fix | 1,000 | 700 | 300 | 405 / 503MiB |
+| 128KB, 8 min, 5m windows, 7 min wait | fix | 1,750 | 1,750 | 0 | 359 / 543MiB |
+| 256KB, 3 min | main | 3,950 | 350 | - | 393 / 551MiB |
+| 256KB, 6 min, 5m windows, 7 min wait | fix | 700 | 700 | 0 | 351 / 608MiB |
+| 32KB, 3 min | main | 29,850 | 29,850 | - | 456 / 593MiB |
+| 32KB, 3 min | fix | 33,150 | 33,150 | 0 | 409 / 541MiB |
+| 1KB, 3 min | main | 179,950 | 179,950 | - | 181 / 218MiB |
+| 1KB, 3 min | fix | 179,950 | 179,950 | 0 | 167 / 264MiB |
+
+With the fix, a segment of 128KB events takes about 700 events, and Logpond then answers 429 for the rest of its window. The held events are stored once the window closes and the segment leaves the active set (its seal fails, #140), as the 5-minute-window runs show: the held batch of 150 was stored after each rollover, and every accepted event was in the segments. The plain 5-minute 128KB run stopped Logpond while 300 events were still held. They were dropped and counted, not lost silently. Before the fix, the same runs lost 96% and 91% of accepted events without a sign beyond the flush errors. At 32KB and 1KB the fix stores everything, as main does, at about the same rate (32KB: 184 against 166 accepted a second; 1KB: 1,000 a second for both). One 32KB checkpoint was interrupted by the shutdown after 51s, which is harmless: its rows stay in the WAL.
+
+**Not changed.** Capacity for large events (#139, #140, #143). A newer DuckDB may checkpoint differently, but the bindings were not upgraded here. The first run of the fix crashed: the soak sampler read the database handle while a reopen had it set to nil. Reopening now holds the handle lock for the whole reopen and never leaves the handle nil, and the regression test queries throughout the reopens.

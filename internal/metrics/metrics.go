@@ -18,6 +18,7 @@ type Metrics struct {
 	// Counters.
 	IngestEventsTotal             *prometheus.CounterVec
 	IngestSkippedLinesTotal       *prometheus.CounterVec
+	IngestEventsDroppedTotal      prometheus.Counter
 	IngestAuthFailuresTotal       *prometheus.CounterVec
 	ArchiveScriptInvocationsTotal *prometheus.CounterVec
 
@@ -69,6 +70,14 @@ func New(opts Options) *Metrics {
 		Help: "Number of events accepted via POST /ingest/:source.",
 	}, []string{"source"})
 	reg.MustRegister(m.IngestEventsTotal)
+
+	// Accepted events that were never stored (#165): the flusher retries
+	// a failed batch and only gives up at shutdown.
+	m.IngestEventsDroppedTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "logpond_ingest_events_dropped_total",
+		Help: "Number of accepted events that could not be stored and were dropped.",
+	})
+	reg.MustRegister(m.IngestEventsDroppedTotal)
 
 	m.IngestSkippedLinesTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "logpond_ingest_skipped_lines_total",

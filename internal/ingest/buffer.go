@@ -197,6 +197,35 @@ func (b *Buffer) Drain(maxN int) []Event {
 	return out
 }
 
+// Hold charges bytes against the limit without adding events, for
+// events the flusher drained but could not store and holds for a retry
+// (#165). The charge can take the buffer past its limit, by at most what
+// it held before the drain, so Append refuses new batches with
+// ErrBufferFull until Unhold returns the bytes.
+func (b *Buffer) Hold(bytes int64) {
+	if bytes <= 0 {
+		return
+	}
+	b.mu.Lock()
+	b.used += bytes
+	b.fill.Store(b.used)
+	b.mu.Unlock()
+}
+
+// Unhold returns bytes charged by Hold.
+func (b *Buffer) Unhold(bytes int64) {
+	if bytes <= 0 {
+		return
+	}
+	b.mu.Lock()
+	b.used -= bytes
+	if b.used < 0 {
+		b.used = 0
+	}
+	b.fill.Store(b.used)
+	b.mu.Unlock()
+}
+
 func (b *Buffer) signal() {
 	select {
 	case b.notify <- struct{}{}:
@@ -204,17 +233,50 @@ func (b *Buffer) signal() {
 	}
 }
 
-// FlushFunc is called by the flush goroutine with each drained batch.
-// Phase 3 will replace the no-op flush with a DuckDB writer.
-type FlushFunc func(ctx context.Context, batch []Event)
+// FlushFunc stores one drained batch. It returns the events it did not
+// store, nil when it stored them all, and the error that stopped it. It
+// must not have stored any event it returns: the flusher hands them back
+// to it on the next attempt.
+type FlushFunc func(ctx context.Context, batch []Event) (unstored []Event, err error)
+
+// DropFunc is told about events the flusher gave up storing.
+type DropFunc func(events []Event, err error)
+
+const (
+	// defaultMinRetry and defaultMaxRetry bound the wait between attempts
+	// to store a batch that failed; the wait doubles after each failure.
+	defaultMinRetry = 250 * time.Millisecond
+	defaultMaxRetry = 30 * time.Second
+	// shutdownAttempts is how many times a batch is tried at shutdown
+	// before its events are dropped, shutdownWait at most apart.
+	shutdownAttempts = 3
+	shutdownWait     = time.Second
+)
 
 // Flusher periodically drains the buffer into a FlushFunc.
+//
+// Events the FlushFunc could not store are held and retried, with a wait
+// that doubles from minRetry up to maxRetry, before anything else is
+// drained (#165). Their bytes are charged back to the buffer while they
+// are held, so ingest sees the buffer fill and answers 429 instead of
+// accepting more than it can keep. Events are given up on only at
+// shutdown, after shutdownAttempts tries; those are logged and passed to
+// the DropFunc.
 type Flusher struct {
 	buf      *Buffer
 	interval time.Duration
 	batch    int
 	flush    FlushFunc
 	logger   *slog.Logger
+	onDrop   DropFunc
+
+	minRetry, maxRetry time.Duration
+
+	held      []Event
+	heldBytes int64
+	heldErr   error
+	backoff   time.Duration
+	nextRetry time.Time
 }
 
 // NewFlusher returns a Flusher that drains buf every interval (or
@@ -232,29 +294,68 @@ func NewFlusher(buf *Buffer, interval time.Duration, batch int, fn FlushFunc, lo
 		batch = math.MaxInt
 	}
 	if fn == nil {
-		fn = func(ctx context.Context, events []Event) {
+		fn = func(ctx context.Context, events []Event) ([]Event, error) {
 			logger.Info("would flush events", "count", len(events))
+			return nil, nil
 		}
 	}
-	return &Flusher{buf: buf, interval: interval, batch: batch, flush: fn, logger: logger}
+	return &Flusher{
+		buf: buf, interval: interval, batch: batch, flush: fn, logger: logger,
+		minRetry: defaultMinRetry, maxRetry: defaultMaxRetry,
+	}
 }
 
+// OnDrop sets the function told about events given up at shutdown.
+func (f *Flusher) OnDrop(fn DropFunc) { f.onDrop = fn }
+
+// SetRetry sets the shortest and longest wait between attempts to store
+// held events (250ms and 30s by default).
+func (f *Flusher) SetRetry(minWait, maxWait time.Duration) {
+	f.minRetry, f.maxRetry = minWait, maxWait
+}
+
+// Held returns how many events wait for a retry. Only safe to call from
+// the goroutine running the flusher, or once Run has returned.
+func (f *Flusher) Held() int { return len(f.held) }
+
 // Run blocks until ctx is cancelled, draining the buffer on each tick
-// or half-full signal. Any remaining events at shutdown are flushed
-// one last time.
+// or half-full signal and retrying held events when their wait is up.
+// At shutdown the held and buffered events are stored one last time.
 func (f *Flusher) Run(ctx context.Context) {
 	t := time.NewTicker(f.interval)
 	defer t.Stop()
 	for {
+		var retry <-chan time.Time
+		var timer *time.Timer
+		if len(f.held) > 0 {
+			timer = time.NewTimer(time.Until(f.nextRetry))
+			retry = timer.C
+		}
 		select {
 		case <-ctx.Done():
-			f.drainAll(context.Background())
+			stopTimer(timer)
+			f.shutdown()
 			return
+		case <-retry:
+			if f.store(ctx, f.held) {
+				f.drainOnce(ctx)
+			}
 		case <-t.C:
-			f.drainOnce(ctx)
+			if len(f.held) == 0 {
+				f.drainOnce(ctx)
+			}
 		case <-f.buf.notify:
-			f.drainOnce(ctx)
+			if len(f.held) == 0 {
+				f.drainOnce(ctx)
+			}
 		}
+		stopTimer(timer)
+	}
+}
+
+func stopTimer(t *time.Timer) {
+	if t != nil {
+		t.Stop()
 	}
 }
 
@@ -263,15 +364,81 @@ func (f *Flusher) drainOnce(ctx context.Context) {
 	if len(batch) == 0 {
 		return
 	}
-	f.flush(ctx, batch)
+	f.store(ctx, batch)
 }
 
-func (f *Flusher) drainAll(ctx context.Context) {
+// store hands batch to the FlushFunc and reports whether every event was
+// stored. Events that were not are held for a retry in place of whatever
+// was held before; batch is either the held events or a fresh drain,
+// which only happens when nothing is held.
+func (f *Flusher) store(ctx context.Context, batch []Event) bool {
+	retrying := len(f.held) > 0
+	unstored, err := f.flush(ctx, batch)
+	if len(unstored) == 0 {
+		if retrying {
+			f.logger.Info("stored held events after retrying", "count", len(batch))
+			f.release()
+		}
+		return true
+	}
+	if err == nil {
+		err = errors.New("events were not stored")
+	}
+	var bytes int64
+	for i := range unstored {
+		bytes += EventSize(unstored[i])
+	}
+	f.buf.Hold(bytes)
+	f.buf.Unhold(f.heldBytes)
+	f.held, f.heldBytes, f.heldErr = unstored, bytes, err
+	if f.backoff == 0 {
+		f.backoff = f.minRetry
+	} else {
+		f.backoff = min(2*f.backoff, f.maxRetry)
+	}
+	f.nextRetry = time.Now().Add(f.backoff)
+	f.logger.Warn("storing events failed; holding them for a retry",
+		"count", len(unstored), "retry_in", f.backoff, "err", err)
+	return false
+}
+
+// release forgets the held events and returns their bytes to the buffer.
+func (f *Flusher) release() {
+	f.buf.Unhold(f.heldBytes)
+	f.held, f.heldBytes, f.heldErr, f.backoff = nil, 0, nil, 0
+}
+
+// shutdown stores what is held and what is buffered, giving each batch
+// shutdownAttempts tries before dropping what is left of it.
+func (f *Flusher) shutdown() {
+	ctx := context.Background()
+	f.finishHeld(ctx, 1)
 	for {
 		batch := f.buf.Drain(f.batch)
 		if len(batch) == 0 {
 			return
 		}
-		f.flush(ctx, batch)
+		if !f.store(ctx, batch) {
+			f.finishHeld(ctx, 1)
+		}
 	}
+}
+
+// finishHeld retries the held events until they have had
+// shutdownAttempts tries, counting tries already made, and drops what is
+// still held after that.
+func (f *Flusher) finishHeld(ctx context.Context, tried int) {
+	for ; len(f.held) > 0 && tried < shutdownAttempts; tried++ {
+		time.Sleep(min(f.minRetry, shutdownWait))
+		f.store(ctx, f.held)
+	}
+	if len(f.held) == 0 {
+		return
+	}
+	f.logger.Error("dropping accepted events that could not be stored",
+		"count", len(f.held), "err", f.heldErr)
+	if f.onDrop != nil {
+		f.onDrop(f.held, f.heldErr)
+	}
+	f.release()
 }

@@ -11,10 +11,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/promote"
 	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
@@ -35,16 +37,36 @@ const SchemaSQL = `CREATE TABLE IF NOT EXISTS events (
 )`
 
 // Connection owns a single DuckDB database file and a cached sql.Conn
-// the appender is bound to. The cached connection is held for the life
-// of the Connection so the appender keeps a stable driver.Conn.
+// that writes go through. A write that leaves the database invalidated
+// (DuckDB's fatal errors, such as a failed checkpoint) reopens the file,
+// which replays its WAL, so the Connection stays usable (#165).
 type Connection struct {
 	path string
+
+	hmu  sync.RWMutex // guards db and conn, which a reopen replaces
 	db   *sql.DB
 	conn *sql.Conn
 
-	mu       sync.Mutex
-	appender *duckdbdriver.Appender
+	mu              sync.Mutex // serializes writes, checkpoints and reopens
+	closed          bool
+	broken          bool   // the last reopen failed; db and conn are closed
+	memoryLimit     string // the memory_limit in effect, reapplied on reopen
+	checkpointBytes int64  // WAL size at which CheckpointIfDue checkpoints
 }
+
+// DefaultCheckpointBytes is the WAL size at which CheckpointIfDue
+// checkpoints a database file: DuckDB's own checkpoint_threshold default.
+const DefaultCheckpointBytes = 16 << 20
+
+// disabledCheckpointThreshold is the checkpoint_threshold every database
+// file is opened with, so DuckDB never checkpoints on its own when a
+// transaction commits (#165). A checkpoint that fails inside a commit
+// (DuckDB 1.4.1, for example out of memory on 128KB events) drops every
+// row the table held, in memory and in the file, and the commit's error
+// is the only sign. An explicit CHECKPOINT that fails invalidates the
+// database instead and leaves the rows in the WAL, so Logpond checkpoints
+// itself (CheckpointIfDue) and reopens the file when one fails.
+const disabledCheckpointThreshold = "1TB"
 
 // ActiveRowGroupSize is the row group size of an active segment's
 // database file, in rows (#116). DuckDB's default is 122,880 rows, over
@@ -81,18 +103,34 @@ const attachedName = "segment"
 // sealed TIMESTAMPTZ columns against bound time.Time values. Both must
 // read wall-clock values as UTC (PRD §7.2), or times shift by the
 // host's offset.
+//
+// A database file never checkpoints on its own (see
+// disabledCheckpointThreshold); the writer calls CheckpointIfDue.
 func Open(ctx context.Context, path string, memoryLimit string) (*Connection, error) {
+	db, conn, err := openDB(ctx, path, memoryLimit)
+	if err != nil {
+		return nil, err
+	}
+	return &Connection{path: path, db: db, conn: conn, memoryLimit: memoryLimit, checkpointBytes: DefaultCheckpointBytes}, nil
+}
+
+func openDB(ctx context.Context, path string, memoryLimit string) (*sql.DB, *sql.Conn, error) {
 	// The connector runs this for every new connection; the database,
-	// and so the attached file, is shared by all of them.
+	// and so the attached file, is shared by all of them. Connections are
+	// also opened long after Open returns, so they do not use its ctx.
 	var attachOnce sync.Once
 	var attachErr error
 	connector, err := duckdbdriver.NewConnector("", func(execer driver.ExecerContext) error {
+		ctx := context.Background()
 		if _, err := execer.ExecContext(ctx, "SET TimeZone='UTC'", nil); err != nil {
 			return err
 		}
 		if path != "" {
 			attachOnce.Do(func() {
 				if _, attachErr = execer.ExecContext(ctx, "SET temp_directory="+quoteString(path+".tmp"), nil); attachErr != nil {
+					return
+				}
+				if _, attachErr = execer.ExecContext(ctx, "SET checkpoint_threshold="+quoteString(disabledCheckpointThreshold), nil); attachErr != nil {
 					return
 				}
 				_, attachErr = execer.ExecContext(ctx, fmt.Sprintf("ATTACH %s AS %s (ROW_GROUP_SIZE %d)",
@@ -112,28 +150,28 @@ func Open(ctx context.Context, path string, memoryLimit string) (*Connection, er
 		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("opening duckdb %s: %w", path, err)
+		return nil, nil, fmt.Errorf("opening duckdb %s: %w", path, err)
 	}
 	db := sql.OpenDB(connector)
-	// The appender holds one sql.Conn for the lifetime of the segment;
-	// allow a small pool so reader queries (counts, sealing exports)
-	// can run alongside it without deadlocking on the appender's conn.
+	// Writes hold one sql.Conn for the lifetime of the segment; allow a
+	// small pool so reader queries (counts, sealing exports) can run
+	// alongside it without deadlocking on the writer's conn.
 	db.SetMaxOpenConns(4)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("pinging duckdb %s: %w", path, err)
+		return nil, nil, fmt.Errorf("pinging duckdb %s: %w", path, err)
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("acquiring duckdb conn: %w", err)
+		return nil, nil, fmt.Errorf("acquiring duckdb conn: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, SchemaSQL); err != nil {
 		_ = conn.Close()
 		_ = db.Close()
-		return nil, fmt.Errorf("creating events table: %w", err)
+		return nil, nil, fmt.Errorf("creating events table: %w", err)
 	}
-	return &Connection{path: path, db: db, conn: conn}, nil
+	return db, conn, nil
 }
 
 // Path returns the database file path.
@@ -141,55 +179,183 @@ func (c *Connection) Path() string { return c.path }
 
 // DB exposes the underlying *sql.DB for ad-hoc queries (sealing reads
 // row counts, tests issue SELECTs). Do not close it directly — use
-// Connection.Close.
-func (c *Connection) DB() *sql.DB { return c.db }
+// Connection.Close. A reopen replaces it, so fetch it for each use.
+func (c *Connection) DB() *sql.DB {
+	c.hmu.RLock()
+	defer c.hmu.RUnlock()
+	return c.db
+}
 
-// Conn returns the cached *sql.Conn used by the appender. Useful for
+// Conn returns the cached *sql.Conn that writes go through. Useful for
 // running statements (e.g. COPY) against the same connection that owns
-// the database file.
-func (c *Connection) Conn() *sql.Conn { return c.conn }
+// the database file. A reopen replaces it, so fetch it for each use.
+func (c *Connection) Conn() *sql.Conn {
+	c.hmu.RLock()
+	defer c.hmu.RUnlock()
+	return c.conn
+}
 
-// InsertBatch appends events using DuckDB's row-at-a-time appender API
-// and flushes at the end. The appender batches under the hood.
+// InsertBatch appends events in one transaction, through a DuckDB
+// appender made for the batch. It is all or nothing: on success every
+// event is committed (in the WAL, so it survives a crash), and on error
+// none is, so the caller can retry the whole batch without duplicating
+// rows (#165). An error that invalidated the database reopens it first,
+// so a retry can succeed.
 func (c *Connection) InsertBatch(ctx context.Context, events []ingest.Event) error {
 	if len(events) == 0 {
 		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
-	if c.appender == nil {
-		if err := c.openAppender(ctx); err != nil {
-			return err
-		}
+	if err := c.ensureOpenLocked(ctx); err != nil {
+		return err
 	}
+	if err := c.insertLocked(ctx, events); err != nil {
+		return c.recoverLocked(ctx, err)
+	}
+	return nil
+}
 
+func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event) error {
+	if _, err := c.conn.ExecContext(ctx, "BEGIN TRANSACTION"); err != nil {
+		return fmt.Errorf("beginning transaction: %w", err)
+	}
+	// A failed statement can end the transaction on its own, so the
+	// rollback's error says nothing more than the first one.
+	rollback := func(err error) error {
+		_, _ = c.conn.ExecContext(context.Background(), "ROLLBACK")
+		return err
+	}
+	appender, err := c.newAppender()
+	if err != nil {
+		return rollback(err)
+	}
 	for i := range events {
 		ev := &events[i]
-		attrs, err := encodeAttributes(ev.Attributes)
-		if err != nil {
-			return fmt.Errorf("encoding attributes for event %d: %w", i, err)
-		}
-		if err := c.appender.AppendRow(
+		if err := appender.AppendRow(
 			ev.Timestamp.UTC(),
 			nullableString(ev.Service),
 			nullableString(ev.Level),
 			nullableString(ev.Message),
 			nullableString(ev.Host),
 			ev.Source,
-			attrs,
+			encodeAttributes(ev.Attributes),
 			ev.Raw,
 		); err != nil {
-			return fmt.Errorf("appending row %d: %w", i, err)
+			// Close flushes what was appended into the open transaction,
+			// which the rollback then discards.
+			_ = appender.Close()
+			return rollback(fmt.Errorf("appending row %d: %w", i, err))
 		}
 	}
-	if err := c.appender.Flush(); err != nil {
-		return fmt.Errorf("flushing appender: %w", err)
+	// A DuckDB appender keeps rows whose flush failed and flushes them
+	// again later, so it never outlives its transaction: Close flushes
+	// and destroys it, and the rows are either committed below or
+	// rolled back with it.
+	if err := appender.Close(); err != nil {
+		return rollback(fmt.Errorf("flushing appender: %w", err))
+	}
+	if _, err := c.conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return rollback(fmt.Errorf("committing: %w", err))
 	}
 	return nil
 }
 
-func (c *Connection) openAppender(ctx context.Context) error {
+// CheckpointIfDue checkpoints the database once its WAL has grown past
+// the checkpoint threshold (DefaultCheckpointBytes, or what
+// SetCheckpointThreshold set), and reports whether it tried. A
+// checkpoint that fails invalidates the database; its committed rows are
+// still in the WAL, and the database is reopened, which replays it.
+func (c *Connection) CheckpointIfDue(ctx context.Context) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.path == "" || c.walBytes() < c.checkpointBytes {
+		return false, nil
+	}
+	if err := c.ensureOpenLocked(ctx); err != nil {
+		return true, err
+	}
+	return true, c.checkpointLocked(ctx)
+}
+
+func (c *Connection) checkpointLocked(ctx context.Context) error {
+	if _, err := c.conn.ExecContext(ctx, "CHECKPOINT"); err != nil {
+		return c.recoverLocked(ctx, fmt.Errorf("checkpointing: %w", err))
+	}
+	return nil
+}
+
+// walBytes is the size of the database's WAL file, 0 when it has none.
+func (c *Connection) walBytes() int64 {
+	st, err := os.Stat(c.path + ".wal")
+	if err != nil {
+		return 0
+	}
+	return st.Size()
+}
+
+// IsInvalidated reports whether err left the database unusable until it
+// is reopened: DuckDB's fatal errors, after which every statement fails
+// with "database has been invalidated".
+func IsInvalidated(err error) bool {
+	if err == nil {
+		return false
+	}
+	var de *duckdbdriver.Error
+	if errors.As(err, &de) && de.Type == duckdbdriver.ErrorTypeFatal {
+		return true
+	}
+	return strings.Contains(err.Error(), "database has been invalidated")
+}
+
+// recoverLocked reopens the database when err invalidated it and
+// returns err, joined with the reopen's error if that failed too.
+func (c *Connection) recoverLocked(ctx context.Context, err error) error {
+	if c.path == "" || !IsInvalidated(err) {
+		return err
+	}
+	if rerr := c.reopenLocked(ctx); rerr != nil {
+		return errors.Join(err, rerr)
+	}
+	return err
+}
+
+// ensureOpenLocked reopens a database whose last reopen failed.
+func (c *Connection) ensureOpenLocked(ctx context.Context) error {
+	if c.closed {
+		return errors.New("connection is closed")
+	}
+	if !c.broken {
+		return nil
+	}
+	return c.reopenLocked(ctx)
+}
+
+// reopenLocked closes the database and opens its file again under the
+// memory limit in effect. Opening replays the WAL, so every committed
+// row is back. Queries running on the old handle fail, and DB and Conn
+// wait for the reopen rather than return a handle that is going away.
+// If the file does not open, the closed handles stay in place, so
+// callers get errors rather than nil, and the next write tries again.
+func (c *Connection) reopenLocked(ctx context.Context) error {
+	c.hmu.Lock()
+	defer c.hmu.Unlock()
+	if c.conn != nil {
+		_ = c.conn.Close()
+	}
+	if c.db != nil {
+		_ = c.db.Close()
+	}
+	db, conn, err := openDB(ctx, c.path, c.memoryLimit)
+	if err != nil {
+		c.broken = true
+		return fmt.Errorf("reopening %s: %w", c.path, err)
+	}
+	c.db, c.conn, c.broken = db, conn, false
+	return nil
+}
+
+func (c *Connection) newAppender() (*duckdbdriver.Appender, error) {
 	var appender *duckdbdriver.Appender
 	err := c.conn.Raw(func(driverConn any) error {
 		dc, ok := driverConn.(driver.Conn)
@@ -204,19 +370,15 @@ func (c *Connection) openAppender(ctx context.Context) error {
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("opening appender: %w", err)
+		return nil, fmt.Errorf("opening appender: %w", err)
 	}
-	c.appender = appender
-	return nil
+	return appender, nil
 }
 
 // RowCount returns the number of rows currently in the events table.
 func (c *Connection) RowCount(ctx context.Context) (int64, error) {
-	if err := c.flushAppender(); err != nil {
-		return 0, err
-	}
 	var n int64
-	row := c.conn.QueryRowContext(ctx, "SELECT count(*) FROM events")
+	row := c.Conn().QueryRowContext(ctx, "SELECT count(*) FROM events")
 	if err := row.Scan(&n); err != nil {
 		return 0, fmt.Errorf("counting events: %w", err)
 	}
@@ -226,11 +388,8 @@ func (c *Connection) RowCount(ctx context.Context) (int64, error) {
 // TimeRange returns the min/max event timestamps in the segment, or
 // (zero, zero, false) when the table is empty.
 func (c *Connection) TimeRange(ctx context.Context) (time.Time, time.Time, bool, error) {
-	if err := c.flushAppender(); err != nil {
-		return time.Time{}, time.Time{}, false, err
-	}
 	var lo, hi sql.NullTime
-	row := c.conn.QueryRowContext(ctx, "SELECT min(timestamp), max(timestamp) FROM events")
+	row := c.Conn().QueryRowContext(ctx, "SELECT min(timestamp), max(timestamp) FROM events")
 	if err := row.Scan(&lo, &hi); err != nil {
 		return time.Time{}, time.Time{}, false, fmt.Errorf("scanning time range: %w", err)
 	}
@@ -243,10 +402,7 @@ func (c *Connection) TimeRange(ctx context.Context) (time.Time, time.Time, bool,
 // SourceNames returns the distinct source values present in the events
 // table (PRD §10.2 segments.source_names).
 func (c *Connection) SourceNames(ctx context.Context) ([]string, error) {
-	if err := c.flushAppender(); err != nil {
-		return nil, err
-	}
-	rows, err := c.conn.QueryContext(ctx, "SELECT DISTINCT source FROM events ORDER BY source")
+	rows, err := c.Conn().QueryContext(ctx, "SELECT DISTINCT source FROM events ORDER BY source")
 	if err != nil {
 		return nil, fmt.Errorf("listing source names: %w", err)
 	}
@@ -299,9 +455,15 @@ func IsOutOfMemory(err error) bool {
 // SetMemoryLimit sets the database's memory_limit, for example to
 // SealMemoryLimit before sealing. It applies to the whole database.
 func (c *Connection) SetMemoryLimit(ctx context.Context, limit string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.ensureOpenLocked(ctx); err != nil {
+		return err
+	}
 	if _, err := c.conn.ExecContext(ctx, "SET memory_limit="+quoteString(limit)); err != nil {
 		return fmt.Errorf("setting memory_limit %s: %w", limit, err)
 	}
+	c.memoryLimit = limit
 	return nil
 }
 
@@ -315,14 +477,11 @@ func (c *Connection) SetMemoryLimit(ctx context.Context, limit string) error {
 func (c *Connection) ReleaseMemory(ctx context.Context, limit string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.conn == nil {
-		return errors.New("connection is closed")
-	}
-	if err := c.flushAppender(); err != nil {
+	if err := c.ensureOpenLocked(ctx); err != nil {
 		return err
 	}
-	if _, err := c.conn.ExecContext(ctx, "CHECKPOINT"); err != nil {
-		return fmt.Errorf("checkpointing: %w", err)
+	if err := c.checkpointLocked(ctx); err != nil {
+		return err
 	}
 	if _, err := c.conn.ExecContext(ctx, "SET memory_limit='1MB'"); err != nil {
 		return fmt.Errorf("evicting cached blocks: %w", err)
@@ -330,36 +489,52 @@ func (c *Connection) ReleaseMemory(ctx context.Context, limit string) error {
 	if _, err := c.conn.ExecContext(ctx, "SET memory_limit="+quoteString(limit)); err != nil {
 		return fmt.Errorf("setting memory_limit %s: %w", limit, err)
 	}
+	c.memoryLimit = limit
 	return nil
 }
 
-// SetCheckpointThreshold sets the WAL size at which DuckDB checkpoints
-// on its own (checkpoint_threshold, 16MB by default); "" restores the
-// default. The segment manager raises it on the active segments while
-// another segment seals, so their checkpoints wait until the seal's
-// memory is free (#116).
-func (c *Connection) SetCheckpointThreshold(ctx context.Context, threshold string) error {
+// SetCheckpointThreshold sets the WAL size at which CheckpointIfDue
+// checkpoints, as a size such as "256MB"; "" restores
+// DefaultCheckpointBytes. The segment manager raises it on the active
+// segments while another segment seals, so their checkpoints wait until
+// the seal's memory is free (#116).
+func (c *Connection) SetCheckpointThreshold(_ context.Context, threshold string) error {
+	n := int64(DefaultCheckpointBytes)
+	if threshold != "" {
+		var err error
+		if n, err = config.ParseSize(threshold); err != nil {
+			return fmt.Errorf("parsing checkpoint threshold %q: %w", threshold, err)
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.conn == nil {
+	if c.closed {
 		return errors.New("connection is closed")
 	}
-	stmt := "RESET checkpoint_threshold"
-	if threshold != "" {
-		stmt = "SET checkpoint_threshold=" + quoteString(threshold)
-	}
-	if _, err := c.conn.ExecContext(ctx, stmt); err != nil {
-		return fmt.Errorf("setting checkpoint_threshold: %w", err)
-	}
+	c.checkpointBytes = n
 	return nil
+}
+
+// CheckpointThreshold returns the WAL size, in bytes, at which
+// CheckpointIfDue checkpoints.
+func (c *Connection) CheckpointThreshold() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.checkpointBytes
 }
 
 // ResetMemoryLimit restores DuckDB's default memory_limit, for a
 // database opened without one.
 func (c *Connection) ResetMemoryLimit(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.ensureOpenLocked(ctx); err != nil {
+		return err
+	}
 	if _, err := c.conn.ExecContext(ctx, "RESET memory_limit"); err != nil {
 		return fmt.Errorf("resetting memory_limit: %w", err)
 	}
+	c.memoryLimit = ""
 	return nil
 }
 
@@ -400,12 +575,10 @@ const sealSliceBytes = 16 << 20
 // database takes no other work; the connection should be closed
 // afterwards.
 func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted ...promote.Field) error {
-	if err := c.flushAppender(); err != nil {
-		return err
-	}
+	conn := c.Conn()
 	fail := func(err error) error { return fmt.Errorf("copying to parquet %s: %w", outPath, err) }
 	exec := func(stmt string, args ...any) error {
-		_, err := c.conn.ExecContext(ctx, stmt, args...)
+		_, err := conn.ExecContext(ctx, stmt, args...)
 		return err
 	}
 	if err := exec("SET threads=1"); err != nil {
@@ -427,7 +600,7 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 		}
 	}
 	var sorted int64
-	if err := c.conn.QueryRowContext(ctx, "SELECT count(*) FROM sealing").Scan(&sorted); err != nil {
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM sealing").Scan(&sorted); err != nil {
 		return fail(err)
 	}
 	if sorted != rows {
@@ -464,7 +637,7 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 func (c *Connection) sealSlices(ctx context.Context) ([]time.Time, int64, error) {
 	var rows int64
 	var size sql.NullInt64
-	err := c.conn.QueryRowContext(ctx,
+	err := c.Conn().QueryRowContext(ctx,
 		`SELECT count(*), sum(coalesce(strlen(raw), 0) + coalesce(strlen(attributes), 0) + coalesce(strlen(message), 0)) FROM events`,
 	).Scan(&rows, &size)
 	if err != nil {
@@ -479,7 +652,7 @@ func (c *Connection) sealSlices(ctx context.Context) ([]time.Time, int64, error)
 		qs[i] = fmt.Sprintf("%g", float64(i+1)/float64(n))
 	}
 	var list duckdbdriver.Composite[[]time.Time]
-	err = c.conn.QueryRowContext(ctx,
+	err = c.Conn().QueryRowContext(ctx,
 		`SELECT approx_quantile("timestamp", [`+strings.Join(qs, ", ")+`]) FROM events`,
 	).Scan(&list)
 	if err != nil {
@@ -509,32 +682,16 @@ func sliceFilter(bounds []time.Time, i int) (string, []any) {
 	return ` WHERE "timestamp" >= ? AND "timestamp" < ?`, []any{bounds[i-1], bounds[i]}
 }
 
-// FlushAppender pushes any pending appender rows to disk. Useful before
-// sealing and in tests that read from the same connection.
-func (c *Connection) FlushAppender() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.flushAppender()
-}
-
-func (c *Connection) flushAppender() error {
-	if c.appender == nil {
-		return nil
-	}
-	return c.appender.Flush()
-}
-
-// Close releases the appender, cached connection, and database handle.
+// Close releases the cached connection and database handle. DuckDB
+// checkpoints the file as it closes; when that fails, the rows stay in
+// the WAL and the next Open replays them.
 func (c *Connection) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.closed = true
+	c.hmu.Lock()
+	defer c.hmu.Unlock()
 	var firstErr error
-	if c.appender != nil {
-		if err := c.appender.Close(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("closing appender: %w", err)
-		}
-		c.appender = nil
-	}
 	if c.conn != nil {
 		if err := c.conn.Close(); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("closing duckdb conn: %w", err)
@@ -550,15 +707,19 @@ func (c *Connection) Close() error {
 	return firstErr
 }
 
-func encodeAttributes(attrs map[string]any) (string, error) {
+// encodeAttributes is the attributes column's JSON. Attributes that do
+// not encode (a NaN parsed from a logfmt value, say) are replaced by an
+// object naming the error, so the event is still stored, with its raw
+// line intact, instead of failing its whole batch on every retry.
+func encodeAttributes(attrs map[string]any) string {
 	if len(attrs) == 0 {
-		return "{}", nil
+		return "{}"
 	}
 	b, err := json.Marshal(attrs)
 	if err != nil {
-		return "", err
+		b, _ = json.Marshal(map[string]string{"logpond_attributes_error": err.Error()})
 	}
-	return string(b), nil
+	return string(b)
 }
 
 func nullableString(s string) any {
