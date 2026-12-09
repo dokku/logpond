@@ -5,6 +5,7 @@
 package api
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -43,6 +44,7 @@ type Server struct {
 	router          chi.Router
 	logger          *slog.Logger
 	buffer          *ingest.Buffer
+	inflight        *ingest.InflightLimiter
 	metrics         *Metrics
 	extractors      map[string]*ingest.Extractor
 	executor        *query.Executor
@@ -108,6 +110,9 @@ type Options struct {
 	// Alerts sends saved-query alert test notifications (§13.29). Nil
 	// leaves the alert endpoints storing rules but unable to send.
 	Alerts *alerts.Evaluator
+	// Inflight bounds the decoded body bytes held by in-flight ingest
+	// requests (memory_limits.ingest_requests). Nil places no limit.
+	Inflight *ingest.InflightLimiter
 }
 
 // New builds a Server with all currently-implemented routes registered.
@@ -136,6 +141,7 @@ func New(opts Options) *Server {
 		router:          r,
 		logger:          opts.Logger,
 		buffer:          opts.Buffer,
+		inflight:        opts.Inflight,
 		metrics:         opts.Metrics,
 		extractors:      opts.Extractors,
 		executor:        opts.Executor,
@@ -271,8 +277,19 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := s.readBody(r)
+	// The reservation covers the decoded body while it is read and the
+	// request's events until they are in the ring buffer (or refused).
+	res := s.inflight.Reserve()
+	defer res.Release()
+
+	body, err := s.readBody(r, res)
 	if err != nil {
+		if errors.Is(err, errInflightFull) {
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusTooManyRequests, "ingest_busy",
+				"in-flight ingest requests are at their memory limit; retry after backoff", nil)
+			return
+		}
 		if errors.Is(err, errPayloadTooLarge) {
 			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large",
 				fmt.Sprintf("decoded body exceeds %d bytes", maxDecompressedBody), nil)
@@ -316,7 +333,9 @@ func (s *Server) parseAndExtract(source string, ex *ingest.Extractor, body []byt
 	events := make([]ingest.Event, 0)
 	accepted, skipped := 0, 0
 
-	for _, line := range splitLines(body) {
+	for rest := body; len(rest) > 0; {
+		var line []byte
+		line, rest = nextLine(rest)
 		if len(line) == 0 {
 			// PRD §7.1: empty lines are silently skipped and don't count.
 			continue
@@ -336,31 +355,98 @@ func (s *Server) parseAndExtract(source string, ex *ingest.Extractor, body []byt
 var (
 	errPayloadTooLarge     = errors.New("payload too large")
 	errUnsupportedEncoding = errors.New("unsupported encoding")
+	errInflightFull        = errors.New("in-flight ingest memory limit reached")
 )
 
-func (s *Server) readBody(r *http.Request) ([]byte, error) {
+// minBodyBuffer is the first buffer size for a body whose decoded size
+// is not known up front (gzip, or no Content-Length).
+const minBodyBuffer = 64 << 10 // 64KB
+
+// readBody reads the decoded request body, holding res against the
+// in-flight limit for every byte of buffer it allocates. A body with a
+// Content-Length and no encoding reserves exactly that many bytes before
+// reading anything. A gzip or chunked body, whose decoded size is not
+// known up front, reserves a first buffer and then each larger buffer
+// before allocating it; if a reservation does not fit, reading stops
+// and errInflightFull is returned. See
+// docs/internals/notes/136-ingest-inflight.md.
+func (s *Server) readBody(r *http.Request, res *ingest.Reservation) ([]byte, error) {
 	defer r.Body.Close()
 
+	enc := strings.TrimSpace(r.Header.Get("Content-Encoding"))
+	switch enc {
+	case "", "identity", "gzip":
+	default:
+		return nil, errUnsupportedEncoding
+	}
+
+	if enc != "gzip" && r.ContentLength >= 0 {
+		if r.ContentLength > maxDecompressedBody {
+			return nil, errPayloadTooLarge
+		}
+		if !res.Grow(r.ContentLength) {
+			return nil, errInflightFull
+		}
+		buf := make([]byte, r.ContentLength)
+		if _, err := io.ReadFull(r.Body, buf); err != nil {
+			return nil, fmt.Errorf("reading body: %w", err)
+		}
+		return buf, nil
+	}
+
+	first := int64(minBodyBuffer)
+	if enc == "gzip" && r.ContentLength > 0 {
+		// Logs typically compress 5-10x; start at 4x the compressed size
+		// so most bodies need at most one or two larger buffers.
+		first = max(first, min(r.ContentLength*4, maxDecompressedBody+1))
+	}
+	if !res.Grow(first) {
+		return nil, errInflightFull
+	}
+
 	var src io.Reader = r.Body
-	switch enc := strings.TrimSpace(r.Header.Get("Content-Encoding")); enc {
-	case "", "identity":
-		// no-op
-	case "gzip":
+	if enc == "gzip" {
 		gz, err := gzip.NewReader(r.Body)
 		if err != nil {
 			return nil, fmt.Errorf("decoding gzip: %w", err)
 		}
 		defer gz.Close()
 		src = gz
-	default:
-		return nil, errUnsupportedEncoding
 	}
+	return readReserved(src, res, first)
+}
 
+// readReserved reads src into a buffer of first bytes (already reserved
+// in res), doubling it as needed up to one byte over the body cap. Each
+// larger buffer is reserved before it is allocated, and the old one is
+// released only after it has been copied, so the reservation always
+// covers the memory the read holds.
+func readReserved(src io.Reader, res *ingest.Reservation, first int64) ([]byte, error) {
 	// +1 lets us distinguish "exactly at the cap" from "over the cap".
-	limited := io.LimitReader(src, maxDecompressedBody+1)
-	buf, err := io.ReadAll(limited)
-	if err != nil {
-		return nil, fmt.Errorf("reading body: %w", err)
+	const ceiling = maxDecompressedBody + 1
+	buf := make([]byte, 0, first)
+	for {
+		if len(buf) == cap(buf) {
+			if int64(cap(buf)) >= ceiling {
+				return nil, errPayloadTooLarge
+			}
+			next := min(int64(cap(buf))*2, ceiling)
+			if !res.Grow(next) {
+				return nil, errInflightFull
+			}
+			grown := make([]byte, len(buf), next)
+			copy(grown, buf)
+			res.Shrink(int64(cap(buf)))
+			buf = grown
+		}
+		n, err := src.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("reading body: %w", err)
+		}
 	}
 	if int64(len(buf)) > maxDecompressedBody {
 		return nil, errPayloadTooLarge
@@ -368,27 +454,22 @@ func (s *Server) readBody(r *http.Request) ([]byte, error) {
 	return buf, nil
 }
 
-// splitLines splits an NDJSON body on `\n`, also handling `\r\n`
-// terminators. Trailing empty segments are returned as zero-length
-// slices so the caller can apply its skip-empty-line policy uniformly.
-func splitLines(body []byte) [][]byte {
-	out := make([][]byte, 0, 8)
-	start := 0
-	for i := 0; i < len(body); i++ {
-		if body[i] != '\n' {
-			continue
-		}
-		end := i
-		if end > start && body[end-1] == '\r' {
-			end--
-		}
-		out = append(out, body[start:end])
-		start = i + 1
+// nextLine returns the first NDJSON line of body and the rest after its
+// terminator. Lines end at `\n`; a `\r` right before it is dropped. An
+// empty line comes back as a zero-length slice so the caller can apply
+// its skip-empty-line policy. Iterating this way keeps no slice of line
+// headers, which for a body of very short lines would be several times
+// the body's size.
+func nextLine(body []byte) (line, rest []byte) {
+	i := bytes.IndexByte(body, '\n')
+	if i < 0 {
+		return body, nil
 	}
-	if start < len(body) {
-		out = append(out, body[start:])
+	line = body[:i]
+	if len(line) > 0 && line[len(line)-1] == '\r' {
+		line = line[:len(line)-1]
 	}
-	return out
+	return line, body[i+1:]
 }
 
 func acceptableContentType(ct string) bool {

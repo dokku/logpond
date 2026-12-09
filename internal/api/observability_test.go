@@ -59,6 +59,7 @@ func TestMetrics_ServesPrometheusFormat(t *testing.T) {
 		"logpond_ingest_events_total",
 		"logpond_ingest_skipped_lines_total",
 		"logpond_ring_buffer_fill_ratio",
+		"logpond_ingest_inflight_bytes",
 		"logpond_archive_script_invocations_total",
 		"logpond_segments",
 		"logpond_disk_bytes",

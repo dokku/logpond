@@ -25,3 +25,26 @@ func TestRingBufferLimit(t *testing.T) {
 		t.Error("invalid size: expected an error")
 	}
 }
+
+func TestIngestRequestsLimit(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int64
+	}{
+		{"32MB", 32 << 20},
+		{"256MB", 256 << 20},
+		{"0", 32 << 20},
+	}
+	for _, c := range cases {
+		got, err := ingestRequestsLimit(c.in)
+		if err != nil {
+			t.Fatalf("%q: %v", c.in, err)
+		}
+		if got != c.want {
+			t.Errorf("%q: got %d, want %d", c.in, got, c.want)
+		}
+	}
+	if _, err := ingestRequestsLimit("lots"); err == nil {
+		t.Error("invalid size: expected an error")
+	}
+}

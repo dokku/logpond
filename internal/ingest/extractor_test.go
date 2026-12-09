@@ -255,6 +255,37 @@ func TestExtract_RawPreservesOriginalLine(t *testing.T) {
 	}
 }
 
+func TestExtract_RawDoesNotAliasInput(t *testing.T) {
+	// Raw must not alias the input line, so an event does not keep the
+	// request body it came from alive.
+	e := newTestExtractor(time.Now())
+	line := []byte(`{"timestamp":"2026-05-12T00:00:00Z","message":"hi"}`)
+	want := string(line)
+	ev, err := e.Extract(line)
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	for i := range line {
+		line[i] = 'x'
+	}
+	if ev.Raw != want || ev.Message != "hi" {
+		t.Errorf("event changed with its input: raw %q message %q", ev.Raw, ev.Message)
+	}
+}
+
+func TestExtract_IgnoresDataAfterFirstValue(t *testing.T) {
+	// Decoding reads the first JSON value only; anything after it on the
+	// line is ignored, as it always has been.
+	e := newTestExtractor(time.Now())
+	ev, err := e.Extract([]byte(`{"timestamp":"2026-05-12T00:00:00Z","message":"hi"} trailing`))
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if ev.Message != "hi" {
+		t.Errorf("message: got %q", ev.Message)
+	}
+}
+
 func toString(v any) string {
 	type stringer interface{ String() string }
 	if s, ok := v.(string); ok {

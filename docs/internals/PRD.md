@@ -85,7 +85,7 @@ They are familiar with Datadog's log explorer UI (or willing to learn a similar 
 
 > **⚖ Trade-off.** A strict service would 400 the whole batch on the first bad line. We prefer to accept the good lines and skip the bad ones so that one malformed event doesn't lose a whole Vector batch on retry. The cost: silently skipped lines are invisible unless the operator looks at the metric. Mitigated by emitting a service-log warning (rate-limited) and the `logpond_ingest_skipped_lines_total` metric.
 
-**Body size limits.** Decompressed body capped at 32MB. Larger requests return 413 Payload Too Large.
+**Body size limits.** Decompressed body capped at 32MB. Larger requests return 413 Payload Too Large. The decoded bodies held by in-flight requests together are capped by `memory_limits.ingest_requests` (default 32MB); a request that does not fit returns 429 `ingest_busy` with `Retry-After: 1`, and a request larger than the cap is served when no other ingest request is in flight (#136).
 
 **Field extraction.** Each configured source specifies an ordered list of candidate JSON paths per core field (`timestamp`, `level`, `message`, `service`, `host`). Resolution rules:
 
@@ -747,6 +747,7 @@ Source, facet and promoted attribute definitions can be set as single JSON env v
 | `log_level`                          | `LOGPOND_LOG_LEVEL`                     | `info`                   | Yes        |
 | `memory_limits.duckdb`               | `LOGPOND_MEMORY_LIMITS_DUCKDB`          | `128MB`                  | No         |
 | `memory_limits.ring_buffer`          | `LOGPOND_MEMORY_LIMITS_RING_BUFFER`     | `50MB`                   | No         |
+| `memory_limits.ingest_requests`      | `LOGPOND_MEMORY_LIMITS_INGEST_REQUESTS` | `32MB`                   | No         |
 | `query.max_time_range`               | `LOGPOND_QUERY_MAX_TIME_RANGE`          | `7d`                     | Yes        |
 | `facets.segment_sample_size`         | `LOGPOND_FACETS_SEGMENT_SAMPLE_SIZE`    | `24`                     | Yes        |
 | `facets.default_cardinality_cap`     | `LOGPOND_FACETS_DEFAULT_CARDINALITY_CAP`| `50`                     | Yes        |
@@ -922,6 +923,8 @@ Added after v1 by #80, as the one exception to the alerting non-goal (§3.2). A 
 `GOMEMLIMIT=240MiB`; DuckDB `memory_limit=128MB`; DuckDB's allocator (jemalloc on Linux) returns freed memory at once (`DUCKDB_JE_MALLOC_CONF=dirty_decay_ms:0,muzzy_decay_ms:0`, set at startup unless the operator sets it).
 
 **Measured (#104, #116).** A 2h55m soak at 1,000 events/sec on a 1-CPU, 2GB Linux container, spanning two full-hour seals, measured resident memory at a median of 169MB, a p95 of 187MB and a peak of 226MB, sampled every second with the peak between samples included. Seals and checkpoints stay inside the budget because a segment whose window has closed, or that is sealing, runs at a 64MB `memory_limit` after a checkpoint that frees its cached blocks, active segment files use 16,384-row row groups so a checkpoint recompresses at most about 8MB of events, and the open segments hold their checkpoints while another segment seals.
+
+**In-flight ingest requests (#136).** Request bodies being read and extracted are capped together by `memory_limits.ingest_requests` (default 32MB, the size of one maximum body). At the target rate, batches of about 25KB keep this under 1MB, inside the Go runtime + HTTP row. A burst of maximum-size bodies can reach the cap, plus about twice that in events being extracted, which the table's peak does not include.
 
 **Memory pressure.** Watchdog sheds live-tail clients (oldest first) when RSS exceeds 95% of `GOMEMLIMIT` for >30s.
 
@@ -1437,7 +1440,7 @@ The spacing above is the default, **Compact** mode. A **Comfortable** mode adds 
   }
   ```
 
-- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `internal_error`.
+- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `internal_error`.
 - Trailing slashes redirect (308). Wrong method returns 405 with `Allow`.
 - CORS: GET/OPTIONS allow `*`; mutations same-origin only.
 
@@ -1462,7 +1465,7 @@ The Go server also exposes HTML-fragment-returning sibling endpoints under `/ui/
 { "accepted": 2, "skipped": 0 }
 ```
 
-**Other responses.** 401 (`unauthorized`, with `WWW-Authenticate: Bearer`, when the source has tokens configured and the request lacks a matching one — §7.1.5), 404 (`unknown_source`), 413 (`payload_too_large`), 415, 429 (`buffer_full` with `Retry-After: 1`).
+**Other responses.** 401 (`unauthorized`, with `WWW-Authenticate: Bearer`, when the source has tokens configured and the request lacks a matching one — §7.1.5), 404 (`unknown_source`), 413 (`payload_too_large`), 415, 429 (`buffer_full` or `ingest_busy`, with `Retry-After: 1`).
 
 ### 13.3 `POST /api/parse-query`
 

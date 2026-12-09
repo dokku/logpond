@@ -126,11 +126,18 @@ func run() error {
 	buf := ingest.NewBuffer(bufLimit)
 	logger.Info("ring buffer ready", "limit_bytes", bufLimit, "memory_limit", cfg.MemoryLimits.RingBuffer)
 
+	inflightLimit, err := ingestRequestsLimit(cfg.MemoryLimits.IngestRequests)
+	if err != nil {
+		return fmt.Errorf("computing ingest request limit: %w", err)
+	}
+	inflight := ingest.NewInflightLimiter(inflightLimit)
+
 	startTime := time.Now().UTC()
 	liveTailRef := &liveTailRef{}
 	m := metrics.New(metrics.Options{
-		FillRatio:       buf.FillRatio,
-		LiveTailClients: func() float64 { return float64(liveTailRef.clientCount()) },
+		FillRatio:           buf.FillRatio,
+		IngestInflightBytes: func() float64 { return float64(inflight.Bytes()) },
+		LiveTailClients:     func() float64 { return float64(liveTailRef.clientCount()) },
 	})
 
 	extractors := make(map[string]*ingest.Extractor, len(cfg.Sources))
@@ -253,6 +260,7 @@ func run() error {
 	srv := api.New(api.Options{
 		Logger:          logger,
 		Buffer:          buf,
+		Inflight:        inflight,
 		Metrics:         m,
 		Extractors:      extractors,
 		Executor:        executor,
@@ -860,6 +868,20 @@ func ringBufferLimit(memoryLimit string) (int64, error) {
 	}
 	if bytes <= 0 {
 		bytes = 50 << 20 // 50MB default
+	}
+	return bytes, nil
+}
+
+// ingestRequestsLimit parses memory_limits.ingest_requests, the cap on
+// decoded body bytes held by in-flight ingest requests; see
+// docs/internals/notes/136-ingest-inflight.md.
+func ingestRequestsLimit(memoryLimit string) (int64, error) {
+	bytes, err := config.ParseSize(memoryLimit)
+	if err != nil {
+		return 0, fmt.Errorf("parsing %q: %w", memoryLimit, err)
+	}
+	if bytes <= 0 {
+		bytes = 32 << 20 // 32MB default
 	}
 	return bytes, nil
 }
