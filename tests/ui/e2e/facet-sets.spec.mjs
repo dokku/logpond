@@ -1,5 +1,5 @@
-// #79: saved facet sets. "Customize" above the facet sidebar opens a
-// panel to tick facets on or off, reorder them (drag, or the move
+// #79: saved facet sets. The picker button with the active set's name
+// under the Facets caption (#122) opens a to tick facets on or off, reorder them (drag, or the move
 // buttons), mark which start expanded and save the layout as a named
 // set. Sets live in the catalog; the active one is remembered per
 // browser. The stack is shared by every spec and worker, so each test
@@ -27,7 +27,8 @@ async function apiCreateSet(request, name, facets) {
   return set;
 }
 
-const customize = (page) => page.getByRole("button", { name: "Customize", exact: true });
+// The header's set picker; its name is "Facet set: <name>, customize".
+const customize = (page) => page.getByRole("button", { name: /^Facet set: .*, customize$/ });
 const panel = (page) => page.getByRole("region", { name: "Customize facets" });
 const picker = (page) => panel(page).getByRole("combobox", { name: "Facet set" });
 const nameInput = (page) => panel(page).getByRole("textbox", { name: "Set name" });
@@ -72,6 +73,9 @@ for (const theme of ["light", "dark"]) {
       const name = uniqueName("Incidents");
       await search(page, "");
       await expect(activeLabel(page)).toHaveText("All facets");
+      await expect(customize(page)).toHaveAccessibleName("Facet set: All facets, customize");
+      await expect(customize(page)).toHaveAttribute("aria-controls", "fs79-panel");
+      await expect(customize(page)).toHaveAttribute("aria-expanded", "false");
       expect((await sidebarOrder(page)).slice(0, 4)).toEqual(["service", "level", "host", "source"]);
 
       await openPanel(page);
@@ -95,7 +99,9 @@ for (const theme of ["light", "dark"]) {
 
       await expect(panel(page)).toBeHidden();
       await expect(customize(page)).toBeFocused();
+      await expect(customize(page)).toHaveAttribute("aria-expanded", "false");
       await expect(activeLabel(page)).toHaveText(name);
+      await expect(customize(page)).toHaveAccessibleName(`Facet set: ${name}, customize`);
       expect(await sidebarOrder(page)).toEqual(["level", "service", "endpoint", "status_code"]);
       await expect(page.locator("#facets [data-facet=host]")).toBeHidden();
       await expect(page.locator("#facets [data-facet=service] .facet-values")).toBeHidden();
@@ -202,4 +208,28 @@ test("skips a custom facet deleted after the set was saved", async ({ page, requ
   await expect(panel(page).locator(`[data-facet-row="${facet}"]`)).toHaveCount(0);
   await page.keyboard.press("Escape");
   expect(await sidebarOrder(page)).toEqual(["level"]);
+});
+
+// #122: a long set name is shown in full, wrapping inside the sidebar
+// rather than cut short, and the picker opens the panel.
+test("shows a long set name in full", async ({ page, request }) => {
+  const name = uniqueName("Payments on-call triage for the checkout and billing services");
+  await apiCreateSet(request, name, [{ name: "service", expanded: true }]);
+  await search(page, "");
+  await openPanel(page);
+  await picker(page).selectOption({ label: name });
+  await page.keyboard.press("Escape");
+  await expect(customize(page)).toBeFocused();
+  await expect(activeLabel(page)).toHaveText(name);
+  const fit = await customize(page).evaluate((el) => {
+    const label = el.querySelector(".fs79-active");
+    const sidebar = el.closest(".sidebar").getBoundingClientRect();
+    const box = el.getBoundingClientRect();
+    return {
+      clipped: label.scrollWidth > label.clientWidth,
+      inside: box.left >= sidebar.left && box.right <= sidebar.right,
+      wraps: box.height > 40,
+    };
+  });
+  expect(fit).toEqual({ clipped: false, inside: true, wraps: true });
 });

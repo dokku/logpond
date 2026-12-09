@@ -1,15 +1,15 @@
 {{define "slots/facets-sidebar/79-facet-sets.html" -}}
-{{- /* #79: the sidebar header with the active facet set and the
-       Customize facets panel. facetSets lives in
+{{- /* #79: the sidebar header and the Customize facets panel. The
+       header is the Facets caption over a picker button with the active
+       set's full name (#122), which opens the panel. facetSets lives in
        static/js/79-facet-sets.js. The slot is outside the search form,
        so the panel's inputs are never sent with a search. */ -}}
 <div class="fs79" x-data="facetSets()" x-on:keydown.escape="onEscape($event)">
-  <div class="fs79-bar">
-    <span class="fs79-title">Facets <span class="fs79-active muted" x-text="activeLabel">All facets</span></span>
-    <button type="button" class="btn fs79-customize" x-ref="button"
-      aria-controls="fs79-panel" :aria-expanded="open.toString()" aria-expanded="false"
-      x-on:click="open ? close() : openPanel()">{{icon "sliders-horizontal"}} Customize</button>
-  </div>
+  <span class="caption fs79-caption">Facets</span>
+  <button type="button" class="btn fs79-picker" x-ref="button"
+    aria-controls="fs79-panel" :aria-expanded="open.toString()" aria-expanded="false"
+    :aria-label="pickerLabel" aria-label="Facet set: All facets, customize"
+    x-on:click="open ? close() : openPanel()"><span class="fs79-active" x-text="activeLabel">All facets</span>{{icon "chevron-down"}}</button>
   <section id="fs79-panel" class="fs79-panel" aria-labelledby="fs79-panel-title" x-show="open" x-cloak>
     <header class="fs79-head">
       <h2 id="fs79-panel-title">Customize facets</h2>

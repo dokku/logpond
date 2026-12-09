@@ -26,7 +26,7 @@ The panel works from the keyboard: the button opens it with the current choice f
 
 ## Phone-width screens
 
-On a screen 640px wide or narrower, such as a phone, the Search view fits the screen without scrolling sideways. The facet sidebar moves above the results and folds behind a **Facets** button: press it to show the facets and the **Customize** button, and press it again to hide them. Each result row shows the time, level and service on its first line and the message, wrapped to at most two lines, below. The host is left out of the row but is still in the row's detail, which opens with a tap as usual. Live tail rows wrap the same way. In the Admin view, a table that is too wide for the screen scrolls sideways inside its own box instead of widening the page. Wider screens keep the usual layout.
+On a screen 640px wide or narrower, such as a phone, the Search view fits the screen without scrolling sideways. The facet sidebar moves above the results and folds behind a **Facets** button: press it to show the facets and the facet set button, and press it again to hide them. Each result row shows the time, level and service on its first line and the message, wrapped to at most two lines, below. The host is left out of the row but is still in the row's detail, which opens with a tap as usual. Live tail rows wrap the same way. In the Admin view, a table that is too wide for the screen scrolls sideways inside its own box instead of widening the page. Wider screens keep the usual layout.
 
 <!-- #43 shareable links and live tail handoff -->
 ## Shareable links

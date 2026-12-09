@@ -61,7 +61,7 @@ const SHOTS = {
   "facet-sets": {
     async prepare(page) {
       await searchWithFacets(page, "level:(error OR warn)");
-      await page.getByRole("button", { name: "Customize", exact: true }).click();
+      await page.getByRole("button", { name: "Facet set: All facets, customize" }).click();
       const panel = page.getByRole("region", { name: "Customize facets" });
       await panel.locator(".fs79-row").first().waitFor();
       await panel.getByRole("checkbox", { name: "Host", exact: true }).uncheck();

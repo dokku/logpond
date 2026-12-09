@@ -1,5 +1,5 @@
-// #79 Saved facet sets: a "Customize" button above the facet sidebar
-// opens a panel to tick facets on or off, reorder them, mark which start
+// #79 Saved facet sets: the active set's picker button above the facet
+// sidebar (#122) opens a panel to tick facets on or off, reorder them, mark which start
 // expanded, and save the layout as a named set. Sets are stored in the
 // catalog (/api/facet-sets, PRD §13.28), so every browser sees them; the
 // set a browser has active is remembered in its localStorage.
@@ -152,6 +152,10 @@ document.addEventListener("alpine:init", () => {
     },
     get activeLabel() {
       return this.active ? this.active.name : "All facets";
+    },
+    // The picker button's accessible name: the set it shows and what it does.
+    get pickerLabel() {
+      return `Facet set: ${this.activeLabel}, customize`;
     },
     get canSave() {
       return !this.saving && this.name.trim() !== "" && this.rows.some((r) => r.shown);

@@ -556,7 +556,7 @@ Facet values are computed alongside query results in the same DuckDB query, usin
 
 A facet set is a named sidebar layout: an ordered list of facets to show, each marked expanded or collapsed. Facets the set does not list are hidden. Sets are stored in the catalog (`facet_sets`, §10.2) like UI-managed facets and saved queries, so every browser sees the same sets, and they are managed through §13.28.
 
-- **Customize panel.** A Customize button at the top of the sidebar opens a panel in place of the facets: a checkbox per facet (built-in and custom) to show or hide it, a drag handle plus move up and move down buttons to reorder, a toggle for whether it starts expanded, a set name, and Save set and Cancel. A picker at the top switches sets, and with a set picked the panel also offers Save as new and Delete set. Escape closes the panel.
+- **Customize panel.** The sidebar header is the Facets caption over a full-width button with the active set's full name ("All facets" with no set), which wraps rather than being cut short. The button opens a panel in place of the facets: a checkbox per facet (built-in and custom) to show or hide it, a drag handle plus move up and move down buttons to reorder, a toggle for whether it starts expanded, a set name, and Save set and Cancel. A picker at the top switches sets, and with a set picked the panel also offers Save as new and Delete set. Escape closes the panel.
 - **Applying.** The sidebar is laid out in the browser after each search: the set's facets in its order, the rest hidden. Hidden facets are still computed with the query; a set only changes the layout.
 - **Active set.** The active set is remembered per browser in local storage, not in the search URL (§7.12.1): it is a viewing preference that should survive new searches and tabs, and a shared search link opens with the reader's own layout.
 - **Deleted facets.** A set stores facet names. When a listed facet no longer exists (a deleted custom facet), applying the set skips it; the panel names the missing facets and the next save drops them. The API rejects unknown names on create and update.
@@ -2165,7 +2165,7 @@ Theme toggle on the right cycles through Auto/Light/Dark; click for an explicit 
 │                                                                                        │
 │  ┌─────────────────────┐ ┌─────────────────────────────────────────────────────────┐   │
 │  │ FACETS              │ │ 314 matches in 312ms · 2 segments scanned · 143k rows   │   │
-│  │                     │ │                                                         │   │
+│  │ [ All facets     ▼ ] │ │                                                         │   │
 │  │ ▼ Service       100 │ │ ▸ 14:58:14.221  ERROR  api    app-1  db connection ref… │   │
 │  │   ☑ api      12,420 │ │ ▸ 14:57:09.118  ERROR  api    app-2  db connection ref… │   │
 │  │   ☐ worker    3,801 │ │ ▼ 14:55:33.882  WARN   api    app-1  slow query: select │   │
@@ -2214,7 +2214,7 @@ Behaviors:
 - A "Tail this query" action opens the live tail view with the current query (§7.12.4).
 - An event-count histogram strip sits above the results; dragging across it sets the time range (§7.12.5).
 - The current results can be exported as NDJSON or CSV (§7.12.6).
-- The sidebar header shows the active facet set and a Customize button that opens the facet set panel in place of the facets (§7.4.4).
+- The sidebar header shows the Facets caption over a button with the active facet set's full name, which opens the facet set panel in place of the facets (§7.4.4).
 - The Save query form has an optional "Alert on this query" section: when count is [above|below] [threshold] in the last [window], send to [Webhook|Script] [URL or path], with Send test. The alert is saved with the query in one request (§7.13, §13.13).
 
 ### 14.3 Live tail view (`GET /tail`)
