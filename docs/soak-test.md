@@ -13,7 +13,7 @@ You do not need to run the soak to use Logpond. This page is for releases - cutt
 
 ### Test droplets on DigitalOcean
 
-`scripts/soak-droplets.sh` creates a set of DigitalOcean droplets for running soaks side by side, so a change can be compared against `main` on identical hosts at the same time. It needs `curl` and `jq`, and a token in `DIGITALOCEAN_TOKEN` with the `droplet:create`, `droplet:read`, `droplet:update`, `block_storage:create`, `block_storage:read`, `block_storage_action:create`, `ssh_key:read` and `tag:create` scopes. Attaching a volume while creating a droplet needs `droplet:update` and `block_storage_action:create`.
+`scripts/soak-droplets.sh` creates a set of DigitalOcean droplets for running soaks side by side, so a change can be compared against `main` on identical hosts at the same time. It needs `curl` and `jq`, and a token in `DIGITALOCEAN_TOKEN` with the `droplet:create`, `droplet:read`, `droplet:update`, `block_storage:create`, `block_storage:read`, `block_storage_action:create`, `firewall:create`, `firewall:read`, `firewall:update`, `ssh_key:read` and `tag:create` scopes. Attaching a volume while creating a droplet needs `droplet:update` and `block_storage_action:create`.
 
 ```bash
 DIGITALOCEAN_TOKEN=... scripts/soak-droplets.sh --key my-key
@@ -29,7 +29,9 @@ DIGITALOCEAN_TOKEN=... scripts/soak-droplets.sh --key my-key
 
 `--region`, `--prefix`, `--image` and `--volume-size` change the defaults, and `--size-1kb`, `--size-32kb` and `--size-loadgen` pick other droplet sizes, for example larger large-event droplets and load generators for higher ingest rates. `--dry-run` prints what would be created. Run Logpond in a container capped at the memory and CPU under test (for example `docker run --memory 2g --cpus 1`), so the larger droplets leave headroom to record an overshoot rather than have the host kill the process.
 
-The script skips droplets and volumes that already exist by name, and reports an existing droplet whose size differs from the one requested instead of resizing it. It never deletes anything: everything it creates is tagged with the prefix (`logpond` by default), so remove the droplets and volumes by that tag when you are done.
+The script also creates a `logpond-soak` cloud firewall on the `logpond` tag. It allows SSH from `--ssh-from` (repeatable; anywhere by default, since login is by key only), all traffic between the tagged droplets, Logpond's port (`--port`, default 8080) from any `--allow-from` range such as your own address for the UI, and all outbound traffic. Rerunning the script updates the firewall to match the options. When it finishes, it prints each droplet's public and private (VPC) address: point the load generators at the private addresses, which keeps load traffic inside the VPC.
+
+The script skips droplets and volumes that already exist by name, and reports an existing droplet whose size differs from the one requested instead of resizing it. It never deletes anything: everything it creates is tagged with the prefix (`logpond` by default), so remove the droplets, volumes and the firewall by that tag and name when you are done.
 
 ## The sustained run
 
