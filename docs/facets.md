@@ -6,7 +6,7 @@ Logpond ships with four built-in facets and lets you declare any number of custo
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/search-dark.webp">
-  <img alt="The facet sidebar showing value counts for the built-in service, level, host and source facets and the custom endpoint and status code facets" src="images/search-light.webp">
+  <img alt="The facet sidebar showing value counts for the built-in service, level, host and source facets and the custom endpoint facet" src="images/search-light.webp">
 </picture>
 
 ## Built-in facets
@@ -71,8 +71,8 @@ UI-managed facets are stored in the SQLite catalog and survive restarts. Edit wi
 The Facets tab lists every facet, built-in and custom; the retention policy, storage usage and segment table are on the other Admin tabs:
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/admin-dark.webp">
-  <img alt="The Logpond admin view with the retention policy, archive backend, facet table, storage summary and segment list" src="images/admin-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="images/admin-facets-dark.webp">
+  <img alt="The Admin Facets tab listing the built-in service, level, host and source facets and the custom endpoint and status code facets, with their field, label, cap and source, and an Add facet button" src="images/admin-facets-light.webp">
 </picture>
 
 ### When config and UI facets collide
@@ -89,7 +89,7 @@ Sets only change how the sidebar is laid out. They don't change which facets exi
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/facet-sets-dark.webp">
-  <img alt="The Customize facets panel in place of the facet sidebar, with Level moved above Service, Host and Source unticked, Service set to start collapsed and the set named Incidents" src="images/facet-sets-light.webp">
+  <img alt="The Customize facets panel open under the facet set picker in the sidebar, with Level moved above Service, Host and Source unticked, Service set to start collapsed and the set named Incidents" src="images/facet-sets-light.webp">
 </picture>
 
 ### Making a set

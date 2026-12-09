@@ -16,7 +16,9 @@ const WEBP_QUALITY = "90";
 
 // Each shot drives one page into the state worth showing. `viewport`
 // overrides the default 1440x900 size; `fullPage` captures the whole
-// scroll height instead of just the viewport.
+// scroll height instead of just the viewport, `timezone` sets the browser's
+// time zone (default UTC), and `keepPointer` leaves the mouse where
+// prepare() put it, for shots that show a hover.
 const SHOTS = {
   search: {
     async prepare(page) {
@@ -37,26 +39,166 @@ const SHOTS = {
       await page.waitForTimeout(1200);
     },
   },
+  // The Admin tabs: Overview (Storage, Retention, Archive), Segments, Facets.
   admin: {
-    // Tall enough for every section plus the top of the segment list; a
-    // full-page capture of 24 segments is unwieldy in the docs.
-    viewport: { width: 1440, height: 1600 },
+    viewport: { width: 1440, height: 680 },
     async prepare(page) {
       await page.goto("/admin");
+      await page.getByRole("heading", { name: "Retention policy" }).waitFor();
+    },
+  },
+  "admin-segments": {
+    // Tall enough for the top of the segment list; a full-page capture of
+    // 24 segments is unwieldy in the docs.
+    viewport: { width: 1440, height: 1100 },
+    async prepare(page) {
+      await page.goto("/admin/segments");
       await page.locator("#segment-table tbody tr td", { hasText: "sealed" }).first().waitFor();
     },
   },
-  // Phase 17: each ticket adds its shots directly under its own line, so
-  // tickets merged in any order never edit the same lines.
+  "admin-facets": {
+    viewport: { width: 1440, height: 800 },
+    async prepare(page) {
+      await page.goto("/admin/facets");
+      await page.locator("#facet-table tbody tr").first().waitFor();
+    },
+  },
+  // Phase 17 and later: one shot per user-facing feature, ordered by ticket.
   // #37 saved queries
+  "saved-queries": {
+    async prepare(page) {
+      for (const [name, q, from] of [
+        ["API errors", "service:api level:error", "now-24h"],
+        ["Payment gateway timeouts", "service:billing @msg:timeout", "now-6h"],
+        ["Slow checkout requests", "@http.endpoint:/checkout @http.status_code:>=500", "now-1h"],
+      ]) {
+        // A rerun on the same stack answers 409; the entry is already there.
+        await page.request.post("/api/saved-queries", { data: { name, query: { q, time_range: { from, to: "now" } } } });
+      }
+      await searchWithFacets(page, "service:api level:error");
+      await page.getByRole("button", { name: "Saved", exact: true }).click();
+      await page.getByRole("region", { name: "Saved queries" }).locator(".sq-item").first().waitFor();
+    },
+  },
+  // #80 alerts: the save dialog's alert section, then the Admin list.
+  "alert-dialog": {
+    async prepare(page) {
+      await searchWithFacets(page, "service:worker level:error");
+      await page.getByRole("button", { name: "Save query", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Save query" });
+      await dialog.getByRole("textbox", { name: "Name" }).fill("Worker errors");
+      await dialog.getByRole("checkbox", { name: "Alert on this query" }).check();
+      await dialog.getByRole("combobox", { name: "Comparator" }).selectOption("above");
+      await dialog.getByRole("textbox", { name: "Threshold" }).fill("50");
+      await dialog.getByRole("combobox", { name: "Window" }).selectOption("5m");
+      await dialog.getByRole("combobox", { name: "Delivery" }).selectOption("webhook");
+      await dialog.getByRole("textbox", { name: "Webhook URL" }).fill("https://hooks.example.com/logpond");
+    },
+  },
+  "alerts-admin": {
+    viewport: { width: 1440, height: 400 },
+    async prepare(page) {
+      // A rerun on the same stack answers 409; the alert is already there.
+      for (const [name, q, threshold, window] of [
+        ["Worker errors", "service:worker level:error", 50, "5m"],
+        ["Checkout 5xx", "service:api @http.status_code:>=500", 200, "15m"],
+      ]) {
+        await page.request.post("/api/saved-queries", {
+          data: {
+            name,
+            query: { q, time_range: { from: "now-1h", to: "now" } },
+            alert: { comparator: "above", threshold, window, delivery: "webhook", target: "https://hooks.example.com/logpond" },
+          },
+        });
+      }
+      await page.goto("/admin/alerts");
+      await page.locator("#alerts-pane tr.al-item").first().waitFor();
+    },
+  },
   // #38 filter-tree editor
-  // #39 rehydrate banner
-  // #40 local/UTC toggle
-  // #43 shareable URLs
+  "filter-tree": {
+    async prepare(page) {
+      await searchWithFacets(page, "service:api (level:error OR @http.status_code:>=500) -host:dokku-03");
+      await page.getByRole("button", { name: "Advanced" }).click();
+      await page.locator(".ft38-tree").waitFor();
+    },
+  },
+  // #39 rehydrate banner, on the archive stack
+  "rehydrate-banner": {
+    async prepare(page) {
+      const base = process.env.ARCHIVE_URL;
+      if (!base) throw new Error("ARCHIVE_URL is not set; run through make screenshots");
+      await page.goto(`${base}/?range=7d`);
+      await page.locator("#results .rh39").waitFor();
+      await page.locator("#results .hist46-plot").waitFor();
+      await page.locator("#results .result-row").first().waitFor();
+    },
+  },
+  // #40 local/UTC toggle: a New York browser reading local time.
+  timezone: {
+    timezone: "America/New_York",
+    async prepare(page) {
+      await searchWithFacets(page, "service:api");
+      await expect(page.locator("#results time[data-ts]").first()).toHaveText(/ E[SD]T$/);
+    },
+  },
+  // #43 shareable URLs: the More menu
+  "search-share": {
+    async prepare(page) {
+      await searchWithFacets(page, "service:api level:error");
+      await page.getByRole("button", { name: "More", exact: true }).click();
+      await page.getByRole("menuitem", { name: /Copy link/ }).waitFor();
+    },
+  },
   // #44 view in context
-  // #45 quick filter actions
-  // #46 histogram
-  // #47 export
+  "view-in-context": {
+    async prepare(page) {
+      await searchWithFacets(page, "level:error");
+      const row = await openRow(page, 0);
+      await row.getByRole("button", { name: "View in context" }).click();
+      await page.locator("#vic-drawer .vic-original .result-row").waitFor();
+    },
+  },
+  // #45 quick filter actions: hover an attribute of an expanded row
+  "quick-filters": {
+    keepPointer: true,
+    async prepare(page) {
+      await searchWithFacets(page, "level:error");
+      const row = await openRow(page, 0);
+      const dd = row.locator(".attrs dt", { hasText: /^dokku\.app$/ }).locator("xpath=following-sibling::dd[1]");
+      await dd.hover();
+      await expect(dd.getByRole("button", { name: /^Filter to / })).toBeVisible();
+    },
+  },
+  // #46 histogram: hover a bar
+  histogram: {
+    keepPointer: true,
+    async prepare(page) {
+      await searchWithFacets(page, "level:error");
+      const plot = page.locator("#results .hist46-plot");
+      await plot.waitFor();
+      const box = await plot.boundingBox();
+      await page.mouse.move(box.x + box.width * 0.62, box.y + box.height / 2);
+      await expect(page.locator("#results .hist46-tip")).toBeVisible();
+    },
+  },
+  // #47 export: the menu open
+  export: {
+    async prepare(page) {
+      await searchWithFacets(page, "level:error");
+      await page.getByRole("button", { name: "Export", exact: true }).click();
+      await page.getByRole("menu", { name: "Export results" }).waitFor();
+    },
+  },
+  // #78 density: the Display panel, Comfortable chosen
+  density: {
+    async prepare(page) {
+      await searchWithFacets(page, "service:api");
+      await page.getByRole("button", { name: "Display" }).click();
+      await page.getByRole("radio", { name: "Comfortable" }).check();
+      await expect(page.locator("html")).toHaveClass(/\bdensity-comfortable\b/);
+    },
+  },
   // #79 saved facet sets
   "facet-sets": {
     async prepare(page) {
@@ -78,6 +220,8 @@ async function searchWithFacets(page, query) {
   await search(page, query);
   await page.locator("#results .result-rows .result-row").first().waitFor();
   await page.locator("#facets .facet").first().waitFor();
+  // The histogram loads in its own request after the results.
+  await page.locator("#results .hist46-plot").waitFor();
 }
 
 function list(env, fallback) {
@@ -104,10 +248,11 @@ for (const theme of themes) {
       const shot = SHOTS[name];
       test.describe(() => {
         if (shot.viewport) test.use({ viewport: shot.viewport });
+        if (shot.timezone) test.use({ timezoneId: shot.timezone });
         test(name, async ({ page }) => {
           await shot.prepare(page);
           // Park the pointer away from hover styles.
-          await page.mouse.move(0, 0);
+          if (!shot.keepPointer) await page.mouse.move(0, 0);
           const png = join(OUT_DIR, `${name}-${theme}.png`);
           const webp = join(OUT_DIR, `${name}-${theme}.webp`);
           await page.screenshot({ path: png, fullPage: Boolean(shot.fullPage), animations: "disabled" });
