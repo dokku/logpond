@@ -467,6 +467,14 @@ func (c *Connection) SetMemoryLimit(ctx context.Context, limit string) error {
 	return nil
 }
 
+// MemoryLimit returns the memory_limit last set through Open,
+// SetMemoryLimit or ReleaseMemory, "" for DuckDB's default.
+func (c *Connection) MemoryLimit() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.memoryLimit
+}
+
 // ReleaseMemory checkpoints the database, drops the blocks its buffer
 // manager caches and caps its memory_limit at limit, for a segment that
 // no longer takes regular writes (#116). The buffer manager keeps blocks

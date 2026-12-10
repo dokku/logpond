@@ -6,7 +6,7 @@ You do not need to run the soak to use Logpond. This page is for releases - cutt
 
 ## Prerequisites
 
-- A 2 GB / 1-vCPU host with at least 50 GB of free disk. With the standard 1KB events, the active segment grows to about 3.3 GB by the end of its hour plus up to about 1 GB of temporary files while it seals. Sealed segments took about 120 MB per hour (2.9 GB per day) in the first 1KB soak, so seven days needed about 25 GB before retention kicks in, but that soak repeated the same filler in every event, as `-fixed-filler` does now, so its sealed figures are a lower bound: with loadgen's random filler, or real logs, expect sealed segments to be larger.
+- A 2 GB / 1-vCPU host with at least 50 GB of free disk. With the standard 1KB events, the active segment grows to about 3.3 GB by the end of its hour plus up to about 1 GB of temporary files while it seals. Sealed segments took about 120 MB per hour (2.9 GB per day) in the first 1KB soak, so seven days needed about 25 GB before retention kicks in, but that soak repeated the same filler in every event, as `-fixed-filler` does now, so its sealed figures are a lower bound: with loadgen's random filler, or real logs, expect sealed segments to be larger. A full hour written with loadgen's default random filler measured 5.4 GB active and 2.3 GB sealed, which needs far more disk than 50 GB over seven days.
 - Logpond deployed and reachable from the load generator. See [Dokku Deployment](dokku-deployment.md) for the standard setup.
 - An archive backend configured (S3 or script). The soak validates the full retention -> archive -> rehydrate cycle, not just ingest. With `archive.backend: none` the run still works but skips the archive path.
 - `retention.max_age` set to 24h or shorter, so the retention cycle exercises archive plus delete during the run rather than only at the end.
@@ -187,6 +187,8 @@ That binary logs a `soak sample` line every 30 seconds (set `LOGPOND_SOAK_SAMPLE
 
 Once the first segment is open, the same build logs a `soak settings` line with DuckDB's version and its memory, thread, checkpoint, WAL, buffer and allocator settings, so you can confirm what the run is using. For experiments, set `LOGPOND_SOAK_SQL` to a statement and `LOGPOND_SOAK_SQL_EVERY` to an interval, and it runs that statement on every open active segment at that interval (for example `LOGPOND_SOAK_SQL=CHECKPOINT LOGPOND_SOAK_SQL_EVERY=5m`), logging `soak sql failed` if it errors.
 
+While a segment seals, the open segments checkpoint once their WAL passes 32MB instead of 16MB and run under the 64MB seal memory limit instead of their own (see [Seals and the memory budget](#seals-and-the-memory-budget)). To compare other settings, set `LOGPOND_SOAK_HOLD_THRESHOLD` to the WAL size they checkpoint at during a seal (`256MB` is the hold before #161, `16MB` no hold) and `LOGPOND_SOAK_HOLD_MEMORY` to the memory limit they run under (a size, or `off` to leave their limit alone). The build logs the values in use in a `soak checkpoint hold` line at startup.
+
 The same build times every seal. A `soak seal steps` line gives the time of each step of the seal (reading the row count, time range and sources, the export, hashing and syncing the Parquet file, the catalog update), and a `soak seal export` line splits the export into sizing the sort slices (`slices`), sorting them into a temporary table (`sort`), counting the sorted rows (`check`) and writing Parquet (`copy`). Set `LOGPOND_SOAK_SEAL_PROFILE=1` to also turn on DuckDB's profiler for the seal: the export line then adds each DuckDB operator's time per step, such as `TABLE_SCAN`, `ORDER_BY` and `INSERT` in `sort` and `TABLE_SCAN`, `PROJECTION` and `COPY_TO_FILE` in `copy`. Profiling slows the seal slightly, so take step times from runs without it.
 
 Summarise a run from its log:
@@ -196,6 +198,18 @@ python3 scripts/soak-analyze.py logpond.out logpond.err --buckets
 ```
 
 It prints resident memory (median, p95, max, samples over 256 MiB, trend per hour, and per 20 minutes with `--buckets`), the peaks between samples, `duckdb_memory()`, Go's heap, and every seal with its row count, duration and peak.
+
+### Seals and the memory budget
+
+A seal is where resident memory peaks: the sealing segment runs under a 64MB DuckDB limit next to the open segment that keeps taking events. While a segment seals, the open segments checkpoint once their WAL passes 32MB rather than 16MB and run under the same 64MB limit, then go back to their own when the seal ends. On the `s-2vcpu-4gb` soak droplets, sealing a prebuilt full hour beside 1,000 events/s measured:
+
+| Events | Seal time | Peak during the seal |
+| ------ | --------- | -------------------- |
+| About 480 bytes (`-message-bytes 300 -fixed-filler`) | 77-82s | 211-223MiB |
+| About 1KB (`-message-bytes 830 -fixed-filler`) | 178-197s | 246-273MiB |
+| 1KB with random filler (`-event-bytes 1024`) | 405-425s | 286-303MiB |
+
+So a 1KB soak still goes over 256MiB during full-hour seals; most of the excess is the sealing database using about twice its 64MB limit. Before #161 the open segments held their checkpoints for the whole seal, and the same seals peaked at 240-242MiB, 302-340MiB and 368MiB.
 
 ## The burst test
 
