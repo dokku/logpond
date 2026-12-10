@@ -315,19 +315,19 @@ The 500GiB volume holds one 10-minute 32KB segment and its seal, not an hour. La
 
 The 2KB soak runs on the `logpond-2kb-*` droplets with the standard container, its data on the volume, and `loadgen -rate 1000 -event-bytes 2048` on a `logpond-loadgen-*` droplet sending to the 2KB droplet's private address. It is held to the same throughput budget as the 1KB soak, 1,000 events a second accepted with no `429`s, but has its own memory budget: resident memory outside seals at a median under 448MiB and a p95 under 512MiB, and under 720MiB at any moment, seals included (see the PRD, §8.2). Keep loadgen running until the second full-hour seal has finished, so that both seals run beside ingest.
 
-Measured on main before the bounded checkpoint hold during seals (#161), in two runs side by side over two full-hour seals each beside 1,000 events a second:
+Measured in two runs side by side over two full-hour seals each beside 1,000 events a second, on main after the bounded checkpoint hold during seals (#161) and before it:
 
-| | 2KB (#170) | 1KB (#145) |
-| --- | --- | --- |
-| Accepted events/s | 1,000 between seals; 188 and 309 requests (0.06-0.09%) refused with `buffer_full` during seals | 999, no `429`s |
-| Ingest p99, loadgen | 24-47ms | 15.6ms |
-| Resident memory, median / p95 / peak | 365-375 / 440-445 / 565-578MiB | 162 / 186 / 304MiB |
-| Full-hour seal | 756-1,005s beside ingest, 624-757s alone | 84s |
-| Active segment at the end of its hour | about 11GB | 3.25GB |
-| Seal spill, most | about 21.5GB | about 1GB |
-| Sealed per hour | about 4.9GB with random filler | 120MB with fixed filler |
+| | 2KB, after #161 (#204) | 2KB, before #161 (#170) | 1KB (#145) |
+| --- | --- | --- | --- |
+| Accepted events/s | 1,000 between seals; 1,835 and 299 requests (0.13-0.78%) refused with `buffer_full`, in every seal | 1,000 between seals; 188 and 309 requests (0.06-0.09%) refused with `buffer_full` during seals | 999, no `429`s |
+| Ingest p99, loadgen | 27-43ms | 24-47ms | 15.6ms |
+| Resident memory, median / p95 / peak | 344-365 / 428-455 / 529-546MiB | 365-375 / 440-445 / 565-578MiB | 162 / 186 / 304MiB |
+| Full-hour seal | 931-1,127s beside ingest | 756-1,005s beside ingest, 624-757s alone | 84s |
+| Active segment at the end of its hour | about 11GB | about 11GB | 3.25GB |
+| Seal spill, most | about 20GB | about 21.5GB | about 1GB |
+| Sealed per hour | about 4.9GB with random filler | about 4.9GB with random filler | 120MB with fixed filler |
 
-Every accepted event was stored. The refusals came in bursts in the first minutes of a full-hour seal, when the seal takes the core, the writer stalls and the ring buffer fills; a 2KB soak records them rather than passing. The memory figures are within the 2KB budget, and the seal time within the 30 minutes the PRD's scaling model (§8.6) allows at this size, though not §8.1's 30 seconds.
+Every accepted event was stored. The refusals come in bursts during a seal: the writer checkpoints the open segment between flushes, and during a seal some of those checkpoints take 12-19s, longer than the 12 seconds of 2KB events the 50MiB ring buffer holds, so it fills (#204). A 2KB soak records them rather than passing. The memory figures are within the 2KB budget, and the seal time within the 30 minutes the PRD's scaling model (§8.6) allows at this size, though not §8.1's 30 seconds.
 
 **Disk and retention for a 7-day run.** With random filler, sealed 2KB events take about 1,360 bytes each, about 110GiB a day at 1,000 a second, so the 250GiB volume (about 233GiB usable) holds under two days. Outside of sealed segments, the data directory needed up to about 37GiB: the closed hour, its spill, the next hour's active segment and the Parquet file being written. Set `retention.max_size: 175GB`, which leaves that, an hour of sealed segments between retention passes and about 15GiB of margin. It keeps about 38 hours of sealed segments. With `retention.max_age: 24h`, as the prerequisites ask, age triggers first and the volume peaks at about 147GiB, so `max_size` is only the safety net.
 
