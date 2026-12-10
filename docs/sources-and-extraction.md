@@ -77,15 +77,30 @@ If every candidate fails, Logpond falls back to **ingest time** - the wall-clock
 
 Strings are matched case-insensitively against this table:
 
-| Input                                                              | Normalized |
-| ------------------------------------------------------------------ | ---------- |
-| `trace`, `debug`, `dbg`, `0`, `1`                                  | `debug`    |
-| `info`, `information`, `notice`, `2`, `3`                          | `info`     |
-| `warn`, `warning`, `4`                                             | `warn`     |
-| `error`, `err`, `critical`, `crit`, `fatal`, `emerg`, `alert`, `panic`, `5`, `6`, `7` | `error` |
-| anything else                                                      | `info` (with `attributes.logpond_level_unrecognized` set to the original) |
+| Input                                                                  | Normalized |
+| ---------------------------------------------------------------------- | ---------- |
+| `trace`, `debug`, `dbg`                                                | `debug`    |
+| `info`, `information`, `notice`                                        | `info`     |
+| `warn`, `warning`                                                      | `warn`     |
+| `error`, `err`, `critical`, `crit`, `fatal`, `emerg`, `alert`, `panic` | `error`    |
+| anything else                                                          | `info` (with `attributes.logpond_level_unrecognized` set to the original) |
 
-Numeric candidates are interpreted as syslog severities (0-7) mapping into the same four buckets.
+Numbers are read as syslog severities, where `0` is the most severe. An integer, sent either as a JSON number (`"level": 6`) or as a string (`"level": "6"`), maps like this:
+
+| Severity | Syslog name   | Normalized |
+| -------- | ------------- | ---------- |
+| `0`      | emergency     | `error`    |
+| `1`      | alert         | `error`    |
+| `2`      | critical      | `error`    |
+| `3`      | error         | `error`    |
+| `4`      | warning       | `warn`     |
+| `5`      | notice        | `info`     |
+| `6`      | informational | `info`     |
+| `7`      | debug         | `debug`    |
+
+An integer outside `0`-`7` is treated like any other unknown value: the level is `info` and `attributes.logpond_level_unrecognized` holds the number. A fractional JSON number such as `6.5` is not a level; Logpond tries the next candidate and, if none resolves, falls back as described below. A journald `PRIORITY`, for example, can be mapped straight into `level`.
+
+Earlier versions mapped the numbers the other way round (`0` and `1` to `debug` up to `5`, `6` and `7` to `error`). Events already stored keep the level they were given at ingest; they are not rewritten. Their `attributes.logpond_level_original` still holds the number, so `@logpond_level_original:6` finds them.
 
 Whenever normalization changed the value, the original is preserved in `attributes.logpond_level_original` so a query like `@logpond_level_original:fatal` will still find your panics.
 

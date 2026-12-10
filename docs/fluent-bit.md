@@ -77,7 +77,7 @@ sources:
       - "lpk_live_4f8a..."
     extract:
       timestamp: [date]
-      level: [level]
+      level: [PRIORITY]
       message: [MESSAGE]
       service: [SYSLOG_IDENTIFIER, _SYSTEMD_UNIT]
       host: [_HOSTNAME]
@@ -86,7 +86,7 @@ sources:
 What each source reads:
 
 - Files with a JSON line per event (the `tail` input with the `json` parser) yield a record with the app's own keys, plus `date` from the output. A line that is not JSON arrives as `{"date": ..., "log": "<the line>"}`, so `log` is a `message` candidate, and the event gets the fallback level `info` (flagged with `attributes.logpond_level_fallback`). `service` and `host` come from the app's own fields; `host` is added below for files that do not carry it.
-- The journal (the `systemd` input) yields the upper-case journald fields: `MESSAGE`, `SYSLOG_IDENTIFIER`, `_SYSTEMD_UNIT`, `_HOSTNAME`, `PRIORITY` and so on. Everything not mapped, such as `PRIORITY` and `_PID`, stays in `attributes`.
+- The journal (the `systemd` input) yields the upper-case journald fields: `MESSAGE`, `SYSLOG_IDENTIFIER`, `_SYSTEMD_UNIT`, `_HOSTNAME`, `PRIORITY` and so on. `PRIORITY` is a syslog severity (`0` emergency to `7` debug), which Logpond maps to a level (see [`level`](sources-and-extraction.md#level)) and keeps in `attributes.logpond_level_original`. Everything not mapped, such as `_PID`, stays in `attributes`.
 
 Reload with `POST /api/admin/reload`, or restart Logpond, after adding sources.
 
@@ -118,20 +118,6 @@ pipeline:
     - name: record_modifier
       match: files.*
       record: host ${HOSTNAME}
-
-    - name: lua
-      match: host.*
-      call: priority_to_level
-      code: |
-        function priority_to_level(tag, timestamp, record)
-          -- journald PRIORITY is syslog severity: 0 emerg ... 7 debug
-          local levels = { [0] = "error", "error", "error", "error", "warn", "info", "info", "debug" }
-          local p = tonumber(record["PRIORITY"])
-          if p ~= nil and levels[p] ~= nil then
-            record["level"] = levels[p]
-          end
-          return 1, timestamp, record
-        end
 
   outputs:
     - name: http
@@ -171,7 +157,6 @@ Notes on the pieces:
 
 - `tail` with `parser: json` expects the `json` parser from Fluent Bit's stock `parsers.conf`, which `parsers_file` loads. The `db` files remember how far each file was read, so a restart does not resend or skip lines. Set `read_from_head: true` the first time if you want existing file contents shipped.
 - The `record_modifier` adds a `host` field because plain files do not say which host wrote them. `${HOSTNAME}` is read from the environment of the Fluent Bit process.
-- The `lua` filter translates `PRIORITY` into a level. Do not map `PRIORITY` straight into `level`. Logpond reads a numeric level as `0` and `1` for debug up to `5`, `6` and `7` for error (see [`level`](sources-and-extraction.md#level)), which is the opposite direction from syslog, so a journald `info` (6) would show as `error`. The filter writes the word, which Logpond normalizes.
 - Two outputs keep the journal and the files in separate sources. Use one output and one source if you only tail files.
 - For a plain host, use `port: 8080` and `tls: off` when Logpond is reachable on a private address.
 
@@ -392,7 +377,7 @@ See [Troubleshooting](troubleshooting.md) for Logpond's side.
 Checked against Fluent Bit 5.2.1 in Docker, Fluent Bit Helm chart 0.59.0, and k3s v1.34.1+k3s1 running in Docker on a Mac, shipping to a locally built Logpond with sign-in off and per-source `ingest_tokens` on:
 
 - Local files: the `tail` input with the `json` parser, the `record_modifier` filter, and the `http` output with `json_lines`, `iso8601` dates, `gzip` and the bearer header. Events were accepted (`202`), and `service`, `level`, `message`, `host` and `timestamp` were extracted as described. A wrong token and an unknown source were both dropped without a retry.
-- Journal: the `lua` filter and the journal source were run on a record shaped like a journald entry. The real `systemd` input was not run, because there is no journal in a Docker Desktop container.
+- Journal: the journal source was run on a record shaped like a journald entry. The real `systemd` input was not run, because there is no journal in a Docker Desktop container. Mapping `PRIORITY` to `level` was checked by posting such records, one per severity `0` to `7`, straight to Logpond without Fluent Bit.
 - `429` handling: against a stand-in server that answered `429` with `Retry-After: 1` twice and then `202`, with `throttle` on.
 - k3s: the Helm values above, with the Secret, delivered pod logs from a JSON-logging pod and a plain-text pod. The `kubernetes` filter fields mapped to `service` (from the `app` label) and `host`, and the `Exclude_Path` rules kept the Logpond namespace and the Fluent Bit pods out.
 - Not checked: TLS to a public hostname (the tests used plain HTTP), the Docker container log tail, running Fluent Bit as a system service with an `EnvironmentFile`, and a multi-node cluster. The test cluster's Logpond was reached by `host.docker.internal`, so the in-cluster Service address is untested too.

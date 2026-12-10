@@ -15,6 +15,10 @@ First release candidate. The 16-phase implementation plan has landed in tree; th
 - Cross-tool Parquet output verified against DuckDB, pyarrow, pandas (PRD §8.5).
 - Multi-arch container (`linux/amd64`, `linux/arm64`); bats integration suite that boots Dokku + MinIO + a local registry under docker compose.
 
+### Fixes
+
+- Numeric levels now follow syslog severity, where `0` is the most severe: `0`-`3` are `error`, `4` is `warn`, `5`-`6` are `info` and `7` is `debug`. Up to v0.1.4 they mapped the other way round, so a journald `PRIORITY` of `6` was stored as `error`. Levels already stored from numbers are not rewritten; `attributes.logpond_level_original` still holds the number (#195).
+
 ### Operator tooling new in Phase 16
 
 - `cmd/loadgen` — sustained + burst NDJSON load generator.

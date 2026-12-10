@@ -66,12 +66,11 @@ func TestExtract_LevelNormalizationTable(t *testing.T) {
 		input    string
 		expected string
 	}{
-		{"trace", "debug"}, {"debug", "debug"}, {"dbg", "debug"}, {"0", "debug"}, {"1", "debug"},
-		{"info", "info"}, {"information", "info"}, {"notice", "info"}, {"2", "info"}, {"3", "info"},
-		{"warn", "warn"}, {"warning", "warn"}, {"4", "warn"},
+		{"trace", "debug"}, {"debug", "debug"}, {"dbg", "debug"},
+		{"info", "info"}, {"information", "info"}, {"notice", "info"},
+		{"warn", "warn"}, {"warning", "warn"},
 		{"error", "error"}, {"err", "error"}, {"critical", "error"}, {"crit", "error"},
 		{"fatal", "error"}, {"emerg", "error"}, {"alert", "error"}, {"panic", "error"},
-		{"5", "error"}, {"6", "error"}, {"7", "error"},
 		{"WARN", "warn"}, {"Error", "error"},
 	}
 	e := newTestExtractor(time.Now())
@@ -103,14 +102,102 @@ func TestExtract_LevelUnrecognizedPreservesOriginal(t *testing.T) {
 	}
 }
 
-func TestExtract_LevelSyslogNumberFromInteger(t *testing.T) {
+// TestExtract_LevelSyslogSeverities checks that every syslog severity
+// (RFC 5424, 0 most severe) maps to its bucket whether it arrives as a
+// JSON number or a string, and that the number is kept in
+// logpond_level_original.
+func TestExtract_LevelSyslogSeverities(t *testing.T) {
+	cases := []struct {
+		severity string
+		expected string
+	}{
+		{"0", "error"}, // emergency
+		{"1", "error"}, // alert
+		{"2", "error"}, // critical
+		{"3", "error"}, // error
+		{"4", "warn"},  // warning
+		{"5", "info"},  // notice
+		{"6", "info"},  // informational
+		{"7", "debug"}, // debug
+	}
 	e := newTestExtractor(time.Now())
-	ev, err := e.Extract([]byte(`{"timestamp":"2026-05-12T00:00:00Z","level":3,"message":"x"}`))
+	for _, c := range cases {
+		for _, form := range []struct{ name, value string }{
+			{"number", c.severity},
+			{"string", `"` + c.severity + `"`},
+		} {
+			t.Run(c.severity+"_"+form.name, func(t *testing.T) {
+				line := []byte(`{"timestamp":"2026-05-12T00:00:00Z","level":` + form.value + `,"message":"x"}`)
+				ev, err := e.Extract(line)
+				if err != nil {
+					t.Fatalf("extract: %v", err)
+				}
+				if ev.Level != c.expected {
+					t.Errorf("level %s: got %q, want %q", form.value, ev.Level, c.expected)
+				}
+				if v := ev.Attributes["logpond_level_original"]; v != c.severity {
+					t.Errorf("logpond_level_original: got %v, want %q", v, c.severity)
+				}
+				if _, ok := ev.Attributes["level"]; ok {
+					t.Errorf("level should have been removed from attributes; attrs=%v", ev.Attributes)
+				}
+				for _, k := range []string{"logpond_level_unrecognized", "logpond_level_fallback"} {
+					if _, ok := ev.Attributes[k]; ok {
+						t.Errorf("%s should not be set; attrs=%v", k, ev.Attributes)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestExtract_LevelNumberOutOfRange checks that integers outside the
+// syslog range are kept as unrecognized and stored as info.
+func TestExtract_LevelNumberOutOfRange(t *testing.T) {
+	e := newTestExtractor(time.Now())
+	for _, value := range []string{"8", "-1", "100", `"8"`} {
+		t.Run(value, func(t *testing.T) {
+			ev, err := e.Extract([]byte(`{"timestamp":"2026-05-12T00:00:00Z","level":` + value + `,"message":"x"}`))
+			if err != nil {
+				t.Fatalf("extract: %v", err)
+			}
+			if ev.Level != "info" {
+				t.Errorf("level: got %q", ev.Level)
+			}
+			want := strings.Trim(value, `"`)
+			if v := ev.Attributes["logpond_level_unrecognized"]; v != want {
+				t.Errorf("logpond_level_unrecognized: got %v, want %q", v, want)
+			}
+		})
+	}
+}
+
+// TestExtract_LevelFractionalNumberFallsThrough checks that a
+// fractional number is not a level: the next candidate is tried, and
+// with none left the level falls back to info.
+func TestExtract_LevelFractionalNumberFallsThrough(t *testing.T) {
+	e := newTestExtractor(time.Now())
+
+	ev, err := e.Extract([]byte(`{"timestamp":"2026-05-12T00:00:00Z","level":6.5,"message":"x"}`))
 	if err != nil {
 		t.Fatalf("extract: %v", err)
 	}
 	if ev.Level != "info" {
 		t.Errorf("level: got %q", ev.Level)
+	}
+	if v, _ := ev.Attributes["logpond_level_fallback"]; v != true {
+		t.Errorf("logpond_level_fallback not set; attrs=%v", ev.Attributes)
+	}
+	if _, ok := ev.Attributes["level"]; !ok {
+		t.Errorf("unused level should stay in attributes; attrs=%v", ev.Attributes)
+	}
+
+	ev, err = e.Extract([]byte(`{"timestamp":"2026-05-12T00:00:00Z","level":6.5,"severity":4,"message":"x"}`))
+	if err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	if ev.Level != "warn" {
+		t.Errorf("level from next candidate: got %q, want warn", ev.Level)
 	}
 }
 
