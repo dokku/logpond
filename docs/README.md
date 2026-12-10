@@ -16,6 +16,7 @@ Complete documentation for Logpond, a single-container log search service for Do
 ## Guides
 
 - [Sources and Extraction](sources-and-extraction.md) - defining ingest sources and mapping incoming JSON to core fields.
+- [Fluent Bit](fluent-bit.md) - shipping logs to Logpond with Fluent Bit, on one host and on k3s.
 - [Search View](search-view.md) - running searches, reading results, and the actions on the search page.
 - [Search Syntax](search-syntax.md) - the Datadog-style query language used by the search bar and `POST /api/parse-query`.
 - [Facets](facets.md) - the sidebar's faceted browsing, built-in facets, and adding your own.
