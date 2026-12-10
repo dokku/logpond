@@ -44,6 +44,8 @@ type Config struct {
 	Rehydration  Rehydration  `yaml:"rehydration"`
 	Archive      Archive      `yaml:"archive"`
 	Alerts       Alerts       `yaml:"alerts"`
+	Auth         Auth         `yaml:"auth"`
+	Audit        Audit        `yaml:"audit"`
 
 	// PromotedAttributes lists attribute fields sealing also stores as
 	// typed top-level columns (PRD §7.2). A reload applies to segments
@@ -196,6 +198,8 @@ func Defaults() *Config {
 			WebhookTimeout:      "10s",
 			ScriptTimeout:       "30s",
 		},
+		Auth:  defaultAuth(),
+		Audit: defaultAudit(),
 		Archive: Archive{
 			Backend: "none",
 			S3:      S3{Prefix: "logpond/", Region: "auto"},
@@ -236,6 +240,7 @@ func Load(path string) (*Config, error) {
 	if err := applyEnv(c); err != nil {
 		return nil, err
 	}
+	c.Auth.finishTrustedProxies()
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -278,6 +283,9 @@ func applyEnv(c *Config) error {
 			return fmt.Errorf("LOGPOND_PROMOTED_ATTRIBUTES_JSON: %w", err)
 		}
 		c.PromotedAttributes = pa
+	}
+	if v, ok := os.LookupEnv(EnvPrefix + "AUTH_PROXY_TRUSTED_PROXIES"); ok {
+		c.Auth.Proxy.TrustedProxies = parseCommaList(v)
 	}
 
 	const scriptEnvPrefix = EnvPrefix + "ARCHIVE_SCRIPT_ENV__"
@@ -573,6 +581,8 @@ func (c *Config) Validate() error {
 
 	errs = append(errs, c.Alerts.validate()...)
 	errs = append(errs, validatePromoted(c.PromotedAttributes)...)
+	errs = append(errs, c.Auth.validate()...)
+	errs = append(errs, c.Audit.validate()...)
 
 	switch c.Theme.Default {
 	case "", "auto", "light", "dark":
@@ -665,6 +675,7 @@ func diffStruct(a, b reflect.Value, path string, viol *[]string) {
 // when writing the config to startup logs.
 func (c *Config) Redacted() *Config {
 	cp := *c
+	cp.Auth.redact()
 	if cp.Archive.S3.SecretAccessKey != "" {
 		cp.Archive.S3.SecretAccessKey = "***"
 	}

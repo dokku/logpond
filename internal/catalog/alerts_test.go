@@ -45,7 +45,8 @@ func TestAlertsMigration_UpgradesExistingCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open old: %v", err)
 	}
-	if err := c.InsertSavedQuery(ctx, SavedQuery{ID: "sq-old", Name: "old", QueryJSON: `{"q":"level:error"}`}); err != nil {
+	// A raw insert: InsertSavedQuery writes created_by, which v7 adds.
+	if _, err := c.DB().ExecContext(ctx, `INSERT INTO saved_queries(id, name, query_json, created_at) VALUES ('sq-old', 'old', '{"q":"level:error"}', ?)`, time.Now().UTC()); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
 	c.Close()

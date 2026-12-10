@@ -19,6 +19,8 @@ import (
 
 	"github.com/dokku/logpond/internal/alerts"
 	"github.com/dokku/logpond/internal/archive"
+	"github.com/dokku/logpond/internal/audit"
+	"github.com/dokku/logpond/internal/auth"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/ingest"
@@ -71,6 +73,12 @@ type Server struct {
 	// (#154, filled by #157; see promoted_attributes.go). The default
 	// is a no-op.
 	auditPromotion promote154AuditFunc
+	// access is sign-in for the UI and API (#157); auth above is the
+	// per-source ingest token check.
+	access      *auth.Service
+	audit       *audit.Recorder
+	auditReader *catalog.Catalog
+	exportSlot  chan struct{}
 }
 
 // Metrics is the subset of the central metrics struct that the API
@@ -121,6 +129,15 @@ type Options struct {
 	// Promotions manages promoted attributes from the UI and API
 	// (#154). Nil leaves those endpoints answering 503.
 	Promotions *promote.Registry
+	// Auth is sign-in for the UI and API (#157). Nil means auth off
+	// with no banner.
+	Auth *auth.Service
+	// Audit records write requests and other changes (#157). Nil
+	// records nothing.
+	Audit *audit.Recorder
+	// AuditReader is a read-only catalog handle for audit log reads.
+	// Nil falls back to Catalog.
+	AuditReader *catalog.Catalog
 }
 
 // New builds a Server with all currently-implemented routes registered.
@@ -129,8 +146,12 @@ func New(opts Options) *Server {
 		opts.Logger = slog.Default()
 	}
 	r := chi.NewRouter()
+	// CapturePeer records the raw TCP peer before RealIP rewrites
+	// RemoteAddr from forwarding headers anyone can send.
+	r.Use(auth.CapturePeer(opts.Auth.PeerOptions(opts.Logger)))
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
+	r.Use(auth.Access(auth.AccessOptions{Service: opts.Auth, Audit: opts.Audit, Router: r, Logger: opts.Logger}))
 
 	start := opts.StartTime
 	if start.IsZero() {
@@ -172,7 +193,14 @@ func New(opts Options) *Server {
 		auth:            newAuthChecker(tokenMap(opts.IngestTokens), opts.Logger, authCounter),
 		alerts:          opts.Alerts,
 		promotions:      opts.Promotions,
-		auditPromotion:  promote154NoAudit,
+		auditPromotion:  promoteAudit,
+		access:          opts.Auth,
+		audit:           opts.Audit,
+		auditReader:     opts.AuditReader,
+		exportSlot:      make(chan struct{}, 1),
+	}
+	if s.auditReader == nil {
+		s.auditReader = opts.Catalog
 	}
 
 	r.Get("/healthz", s.handleHealthz)
@@ -262,6 +290,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
+	audit.Annotate(r.Context(), "config.reload", audit.Target{Type: "setting", Name: "config"}, nil)
 	if s.reloadHandler == nil {
 		writeError(w, http.StatusServiceUnavailable, "internal_error", "reload not configured", nil)
 		return

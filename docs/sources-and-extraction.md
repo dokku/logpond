@@ -174,8 +174,10 @@ dokku config:set logpond LOGPOND_INGEST_TOKEN__public=lpk_live_4f8a,lpk_live_9c3
 **Rotation, hot.** Tokens live in the YAML file's `sources[].ingest_tokens` list. Edit the file (the recommended Dokku setup mounts it via `dokku storage:mount` so the host path is the same as the container path), add a new token alongside the old, then:
 
 ```bash
-curl -X POST http://localhost:8080/api/admin/reload
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/admin/reload
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 The new token is accepted immediately. Update your producer to use it, then remove the old token from the file and reload again.
 
@@ -190,8 +192,10 @@ The new token is accepted immediately. Update your producer to use it, then remo
 The `sources` config key is reloadable. After editing the YAML or changing `LOGPOND_SOURCES_JSON`, hit `POST /api/admin/reload`:
 
 ```bash
-curl -X POST http://localhost:8080/api/admin/reload
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/admin/reload
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 The response confirms which fields changed. New sources begin accepting events on the next request. Existing segments are not rewritten - the source's old field-extraction rules are baked into rows already stored, so changing `extract` only affects events ingested from this moment on.
 

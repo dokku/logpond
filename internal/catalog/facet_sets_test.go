@@ -37,7 +37,8 @@ func TestFacetSetsMigration_FreshAndUpgradedCatalogs(t *testing.T) {
 	if hasTable(t, v2, "facet_sets") {
 		t.Fatal("v2 catalog already has facet_sets")
 	}
-	if err := v2.InsertSavedQuery(ctx, SavedQuery{ID: "sq-1", Name: "kept", QueryJSON: `{}`}); err != nil {
+	// A raw insert: InsertSavedQuery writes created_by, which v7 adds.
+	if _, err := v2.DB().ExecContext(ctx, `INSERT INTO saved_queries(id, name, query_json, created_at) VALUES ('sq-1', 'kept', '{}', ?)`, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	if err := v2.Close(); err != nil {

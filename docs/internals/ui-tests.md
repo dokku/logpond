@@ -55,6 +55,8 @@ Everything lives in `tests/ui/` and `cmd/demodata`.
    - starts Logpond, which recovers the still-open current hour as its active segment.
    - runs `demodata feed`, which posts a few events per second with the current time so the live tail has something to stream.
    A second container, **`logpond-archive`**, runs the same image with the files in `tests/ui/archive/` for the rehydrate banner spec: two Logponds with a test-only script archive backend, one that can retrieve (port 8080) and one that can't (port 8081), each with seeded history whose older part has been archived and deleted locally. The spec reaches them through `ARCHIVE_URL` and `NO_RETRIEVE_URL`.
+
+   A third, **`logpond-auth`**, runs the same image with sign-in on (#157), a bootstrap admin, and the proxy user header trusted from the compose network's pinned subnet (`10.213.57.0/24`), so specs can sign in with a password or with `X-Forwarded-User`. Specs reach it through `AUTH_URL`. `global-setup.mjs` does the bootstrap admin's forced password change once before any worker starts; `tests/ui/e2e/auth157-setup.mjs` has the sign-in helpers. The other two services set `LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER` to keep the banner out of their specs and captures.
 2. **`playwright` container** (`Dockerfile.playwright`, target `playwright`) runs `npx playwright test --project "$PROJECT"` with Chromium at 1440x900, in UTC and `en-US`, against `http://logpond:8080`. It runs as the invoking user, so the screenshots in `docs/images/` and the reports in `tests/ui/test-results/` are not owned by root.
 3. **`unit` image** (`Dockerfile.playwright`, target `unit`) has Node and the npm packages but no browser. `make ui-unit` builds and runs it directly, without the stack.
 
@@ -93,7 +95,7 @@ Unit tests suit logic that is awkward to reach from a browser: token quoting, ke
 
 ## Adding or changing a screenshot
 
-Shots are defined in the `SHOTS` map in `tests/ui/screenshots/capture.spec.mjs`. Each entry has a `prepare(page)` function that navigates and waits for the state to capture, plus an optional `viewport` (to override the default 1440x900) or `fullPage: true`. Every shot is captured at a device scale factor of 2 and converted from PNG to WebP with `cwebp`. Add an entry, run `SHOTS=<name> make screenshots`, then embed both themes where the image belongs:
+Shots are defined in the `SHOTS` map in `tests/ui/screenshots/capture.spec.mjs`. Each entry has a `prepare(page)` function that navigates and waits for the state to capture, plus an optional `viewport` (to override the default 1440x900), `fullPage: true`, or `auth: true` (capture from the `logpond-auth` stack). Every shot is captured at a device scale factor of 2 and converted from PNG to WebP with `cwebp`. Add an entry, run `SHOTS=<name> make screenshots`, then embed both themes where the image belongs:
 
 ```html
 <picture>

@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
 	"github.com/dokku/logpond/internal/alerts"
+	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/go-chi/chi/v5"
 )
@@ -65,6 +67,8 @@ type alertDTO struct {
 	LastDeliveryError *string `json:"last_delivery_error"`
 	CreatedAt         string  `json:"created_at"`
 	UpdatedAt         string  `json:"updated_at"`
+	// CreatedBy is who first created the alert (#157).
+	CreatedBy *creatorDTO `json:"created_by"`
 }
 
 func toAlertDTO(a catalog.SavedQueryAlert) alertDTO {
@@ -204,10 +208,14 @@ func (s *Server) handlePutAlert(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON: "+err.Error(), nil)
 		return
 	}
+	sq, _ := s.catalog.GetSavedQuery(r.Context(), id)
+	audit.Annotate(r.Context(), "alert.upsert", audit.Target{Type: "alert", ID: id, Name: sq.Name}, nil)
 	rule, ok := s.parseAlertRule(w, raw, id, "")
 	if !ok {
 		return
 	}
+	rule.CreatedBy = actorID(r)
+	before, beforeErr := s.catalog.GetAlert(r.Context(), id)
 	if err := s.catalog.UpsertAlert(r.Context(), rule, time.Now()); err != nil {
 		if catalog.IsNoRows(err) {
 			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("saved query %q not found", id), nil)
@@ -221,7 +229,12 @@ func (s *Server) handlePutAlert(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, toAlertDTO(a))
+	if beforeErr == nil {
+		audit.SetChange(r.Context(), alertChange(before.AlertRule), alertChange(a.AlertRule))
+	} else {
+		audit.SetChange(r.Context(), nil, alertChange(a.AlertRule))
+	}
+	writeJSON(w, http.StatusOK, s.alertDTO(r.Context(), a))
 }
 
 func (s *Server) handleDeleteAlert(w http.ResponseWriter, r *http.Request) {
@@ -230,6 +243,8 @@ func (s *Server) handleDeleteAlert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	before, beforeErr := s.catalog.GetAlert(r.Context(), id)
+	audit.Annotate(r.Context(), "alert.delete", audit.Target{Type: "alert", ID: id, Name: before.Name}, nil)
 	ok, err := s.catalog.DeleteAlert(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
@@ -239,7 +254,30 @@ func (s *Server) handleDeleteAlert(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("saved query %q has no alert", id), nil)
 		return
 	}
+	if beforeErr == nil {
+		audit.SetChange(r.Context(), alertChange(before.AlertRule), nil)
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// alertDTO renders one alert with its creator.
+func (s *Server) alertDTO(ctx context.Context, a catalog.SavedQueryAlert) alertDTO {
+	out := toAlertDTO(a)
+	out.CreatedBy = s.creators(ctx, []string{a.CreatedBy})(a.CreatedBy)
+	return out
+}
+
+// alertChange is an alert's audit before/after shape: never the webhook
+// URL or script path, only the delivery kind and the webhook host.
+func alertChange(a catalog.AlertRule) map[string]any {
+	out := map[string]any{"enabled": a.Enabled, "comparator": a.Comparator, "threshold": a.Threshold,
+		"window": a.Window, "delivery": a.Delivery}
+	if a.Delivery == alerts.DeliveryWebhook {
+		if u, err := url.Parse(a.Target); err == nil {
+			out["delivery_host"] = u.Host
+		}
+	}
+	return out
 }
 
 func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
@@ -256,8 +294,15 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 		Alerts        []alertDTO `json:"alerts"`
 		CheckInterval string     `json:"check_interval"`
 	}{Alerts: make([]alertDTO, 0, len(list))}
+	ids := make([]string, 0, len(list))
 	for _, a := range list {
-		out.Alerts = append(out.Alerts, toAlertDTO(a))
+		ids = append(ids, a.CreatedBy)
+	}
+	creator := s.creators(r.Context(), ids)
+	for _, a := range list {
+		d := toAlertDTO(a)
+		d.CreatedBy = creator(a.CreatedBy)
+		out.Alerts = append(out.Alerts, d)
 	}
 	interval := alerts.DefaultInterval
 	if s.alerts != nil {
@@ -292,6 +337,7 @@ func (s *Server) handleTestAlerts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer r.Body.Close()
+	audit.Annotate(r.Context(), "alert.test", audit.Target{Type: "alert"}, nil)
 	var req alertTestRequest
 	body, err := readAllLimited(w, r, alertMaxBody)
 	if err != nil {
@@ -354,6 +400,10 @@ func (s *Server) handleTestAlerts(w http.ResponseWriter, r *http.Request) {
 			failed++
 		}
 	}
+	if len(targets) == 1 {
+		audit.Annotate(r.Context(), "", audit.Target{Type: "alert", ID: targets[0].SavedQueryID, Name: targets[0].Name}, nil)
+	}
+	audit.Annotate(r.Context(), "", audit.Target{}, map[string]any{"sent": len(results) - failed, "failed": failed})
 	writeJSON(w, http.StatusOK, struct {
 		Results []alertTestResult `json:"results"`
 		Sent    int               `json:"sent"`

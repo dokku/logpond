@@ -45,11 +45,13 @@ type FacetSet struct {
 	FacetsJSON string
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+	// CreatedBy is the creating user's id (#157); empty when unknown.
+	CreatedBy string
 }
 
 // ListFacetSets returns every facet set ordered by name, ignoring case.
 func (c *Catalog) ListFacetSets(ctx context.Context) ([]FacetSet, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT id, name, facets_json, created_at, updated_at FROM facet_sets ORDER BY name COLLATE NOCASE ASC, name ASC`)
+	rows, err := c.db.QueryContext(ctx, `SELECT id, name, facets_json, created_at, updated_at, COALESCE(created_by, '') FROM facet_sets ORDER BY name COLLATE NOCASE ASC, name ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("listing facet sets: %w", err)
 	}
@@ -57,7 +59,7 @@ func (c *Catalog) ListFacetSets(ctx context.Context) ([]FacetSet, error) {
 	out := []FacetSet{}
 	for rows.Next() {
 		var s FacetSet
-		if err := rows.Scan(&s.ID, &s.Name, &s.FacetsJSON, &s.CreatedAt, &s.UpdatedAt); err != nil {
+		if err := rows.Scan(&s.ID, &s.Name, &s.FacetsJSON, &s.CreatedAt, &s.UpdatedAt, &s.CreatedBy); err != nil {
 			return nil, err
 		}
 		out = append(out, s)
@@ -69,8 +71,8 @@ func (c *Catalog) ListFacetSets(ctx context.Context) ([]FacetSet, error) {
 // is none.
 func (c *Catalog) GetFacetSet(ctx context.Context, id string) (FacetSet, bool, error) {
 	var s FacetSet
-	err := c.db.QueryRowContext(ctx, `SELECT id, name, facets_json, created_at, updated_at FROM facet_sets WHERE id = ?`, id).
-		Scan(&s.ID, &s.Name, &s.FacetsJSON, &s.CreatedAt, &s.UpdatedAt)
+	err := c.db.QueryRowContext(ctx, `SELECT id, name, facets_json, created_at, updated_at, COALESCE(created_by, '') FROM facet_sets WHERE id = ?`, id).
+		Scan(&s.ID, &s.Name, &s.FacetsJSON, &s.CreatedAt, &s.UpdatedAt, &s.CreatedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FacetSet{}, false, nil
 	}
@@ -89,8 +91,8 @@ func (c *Catalog) InsertFacetSet(ctx context.Context, s FacetSet) error {
 	if s.UpdatedAt.IsZero() {
 		s.UpdatedAt = s.CreatedAt
 	}
-	_, err := c.db.ExecContext(ctx, `INSERT INTO facet_sets(id, name, facets_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
-		s.ID, s.Name, s.FacetsJSON, s.CreatedAt.UTC(), s.UpdatedAt.UTC())
+	_, err := c.db.ExecContext(ctx, `INSERT INTO facet_sets(id, name, facets_json, created_at, updated_at, created_by) VALUES (?, ?, ?, ?, ?, ?)`,
+		s.ID, s.Name, s.FacetsJSON, s.CreatedAt.UTC(), s.UpdatedAt.UTC(), nullString(s.CreatedBy))
 	if err != nil {
 		if isFacetSetNameConflict(err) {
 			return ErrFacetSetNameTaken

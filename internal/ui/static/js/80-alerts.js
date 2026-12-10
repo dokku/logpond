@@ -1,7 +1,7 @@
 // #80 Alerts on saved-query result counts (PRD §7.13, §13.29): the
 // "Alert on this query" section of the save dialog (savedQueryAlert,
-// save-query-dialog slot) and the Alerts list in Admin (alertsAdmin,
-// admin-alerts slot, the Alerts tab).
+// save-query-dialog slot) and the Alerts list on the /alerts page
+// (alertsAdmin, alerts-page slot; #157 grouped it by creator).
 
 // Windows the form offers. A stored alert with another window (set
 // through the API) keeps it as an extra option.
@@ -158,6 +158,14 @@ document.addEventListener("alpine:init", () => {
     init() {
       const host = this.$el.closest(".sq-anchor");
       if (host) host.addEventListener("saved-query-before-save", (e) => this.addToRequest(e.detail));
+      // The More menu's "Create alert" (#157). The dialog's own listener
+      // opens it first, and opening resets the form in a microtask, so
+      // the alert is switched on after that, in a task.
+      window.addEventListener("create-alert", () => {
+        setTimeout(() => {
+          this.form.enabled = true;
+        }, 0);
+      });
       if (this.$watch) {
         this.$watch("open", (isOpen) => {
           if (isOpen) this.reset();
@@ -221,9 +229,10 @@ document.addEventListener("alpine:init", () => {
     },
   }));
 
-  // The Alerts list in Admin.
-  Alpine.data("alertsAdmin", () => ({
+  // The Alerts page list.
+  Alpine.data("alertsAdmin", (mine) => ({
     items: [],
+    mine: !!mine,
     loaded: false,
     loading: false,
     error: "",
@@ -245,6 +254,28 @@ document.addEventListener("alpine:init", () => {
     },
     destroy() {
       clearInterval(this.timer);
+    },
+    // The rows to show: grouped Yours / Others / Before sign-in with
+    // sign-in on, and only yours under Mine.
+    shown() {
+      const me = authCurrentUserId();
+      return this.mine && me ? this.items.filter((a) => a.created_by && a.created_by.id === me) : this.items;
+    },
+    visible() {
+      return authGroupHeads(this.shown()).order;
+    },
+    groupHead(a) {
+      return authGroupHeads(this.shown()).heads[a.saved_query_id] || "";
+    },
+    creatorNote(a) {
+      return authCreatorNote(a);
+    },
+    setMine(on) {
+      this.mine = on;
+      const url = new URL(window.location.href);
+      if (on) url.searchParams.set("mine", "1");
+      else url.searchParams.delete("mine");
+      history.replaceState(null, "", url.pathname + url.search);
     },
     async load() {
       this.loading = true;

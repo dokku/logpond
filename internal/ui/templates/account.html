@@ -1,0 +1,31 @@
+{{define "account.html" -}}
+<!doctype html>
+<html lang="en" x-data="themeController()" x-init="apply()" :data-theme="theme === 'auto' ? null : theme">
+{{template "fragments/head.html" .}}
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  {{template "fragments/topbar.html" .}}
+  <main id="main" class="view view-account">
+    {{with .Page}}
+    <div class="account">
+      {{- if .Changed}}
+      <p class="auth-message auth-message-ok" role="status">Your password is changed. Other sessions were signed out.</p>
+      {{- end}}
+      <section class="card account-card" aria-labelledby="account-title">
+        <div class="account-who">
+          <h1 id="account-title">{{.Name}}</h1>
+          <p class="muted">{{.RoleLabel}}, {{.SourceLabel}}</p>
+        </div>
+        {{- if .CanChangePassword}}
+        <a class="btn" href="/account/password">Change password</a>
+        {{- end}}
+      </section>
+      <div id="account-tokens">
+        {{template "fragments/tokens_card.html" .Tokens}}
+      </div>
+    </div>
+    {{end}}
+  </main>
+</body>
+</html>
+{{- end}}

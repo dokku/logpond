@@ -1,0 +1,7 @@
+{{define "slots/search-more-menu/80-create-alert.html" -}}
+{{- /* #157 (Alerts A): opens the Save query dialog with its alert
+       section on. The event waits a tick so the click that closes the
+       More menu doesn't also close the dialog. */ -}}
+<button type="button" role="menuitem" tabindex="-1" class="more-menu-item"
+  x-on:click="setTimeout(() => window.dispatchEvent(new CustomEvent('create-alert')), 0)">{{icon "bell"}} Create alert</button>
+{{- end}}

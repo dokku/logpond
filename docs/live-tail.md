@@ -21,6 +21,8 @@ GET /api/query/stream
 
 The connection is an HTTP GET upgraded to WebSocket. The Live tail view in the UI handles all the protocol details for you; this page covers it so you can build a programmatic client if you want one.
 
+With [sign-in](authentication.md) on, the upgrade needs a viewer: a browser session (from the same origin) or `Authorization: Bearer lp_...`. A stream ends when its token is revoked, its user is disabled or deleted, or the session reaches its absolute lifetime.
+
 ## Subscribing
 
 Once connected, send a subscription message containing a filter. Three forms are accepted; pick whichever is most convenient:
@@ -121,10 +123,12 @@ The server sends a heartbeat every 30 seconds. If the UI does not see one for 60
 For one-off debugging, a tiny client is enough:
 
 ```python
-import asyncio, json, websockets
+import asyncio, json, os, websockets
 
 async def tail():
-    async with websockets.connect("ws://localhost:8080/api/query/stream") as ws:
+    # The header is needed only when sign-in is on.
+    headers = {"Authorization": "Bearer " + os.environ["LOGPOND_TOKEN"]}
+    async with websockets.connect("ws://localhost:8080/api/query/stream", additional_headers=headers) as ws:
         await ws.send(json.dumps({"q": "service:api level:error"}))
         async for frame in ws:
             msg = json.loads(frame)

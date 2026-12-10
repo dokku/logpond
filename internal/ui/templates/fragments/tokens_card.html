@@ -1,0 +1,47 @@
+{{define "fragments/tokens_card.html" -}}
+{{- /* #157: Tokens A. The API tokens card on /account and on a service
+       account's detail in Admin Users. Forms swap .Target. */ -}}
+<section class="card tokens-card" aria-labelledby="tokens-title" x-data="{ creating: false }" data-auth-form>
+  <div class="tokens-head">
+    <h2 id="tokens-title">API tokens</h2>
+    {{- if .CanCreate}}
+    <button type="button" class="btn" x-show="!creating" x-on:click="creating = true; $nextTick(() => $refs.name.focus())">+ Create token</button>
+    {{- end}}
+  </div>
+  <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+  {{- if .New}}
+  <div class="token-new" role="status" x-data="tokenCopy()">
+    <p>Created <strong>{{.NewName}}</strong>. Copy it now; it won't be shown again.</p>
+    <div class="token-new-row">
+      <code class="token-secret" x-ref="secret">{{.New}}</code>
+      <button type="button" class="btn" x-on:click="copy()" x-text="copied ? 'Copied' : 'Copy'">Copy</button>
+    </div>
+  </div>
+  {{- end}}
+  {{- if .CanCreate}}
+  <form class="token-create" x-show="creating" x-cloak hx-post="{{.Base}}" hx-target="{{.Target}}" hx-swap="{{if eq .Target "#account-tokens"}}innerHTML{{else}}outerHTML{{end}}">
+    <label>Name<input type="text" name="name" x-ref="name" required maxlength="200" placeholder="ci-deploy"></label>
+    <label class="token-ro"><input type="checkbox" name="read_only" value="true"> Read-only</label>
+    <button type="button" class="btn" x-on:click="creating = false">Cancel</button>
+    <button type="submit" class="btn btn-primary">Create</button>
+  </form>
+  {{- end}}
+  {{- if .Tokens}}
+  <table class="meta-table tokens-table">
+    <thead><tr><th>Name</th><th>Access</th><th>Last used</th><th class="actions"><span class="auth-sr">Actions</span></th></tr></thead>
+    <tbody>
+      {{- range .Tokens}}
+      <tr>
+        <td><span class="token-name">{{.Name}}</span> <code class="muted">{{.Prefix}}…</code></td>
+        <td>{{if .ReadOnly}}<span class="role-badge role-readonly">read-only</span>{{else}}<span class="role-badge role-{{.Access}}">{{.Access}}</span>{{end}}</td>
+        <td>{{with .LastUsed}}<time datetime="{{.Format "2006-01-02T15:04:05Z07:00"}}">{{.Format "2006-01-02 15:04"}}</time>{{else}}<span class="muted">never</span>{{end}}</td>
+        <td class="actions"><button type="button" class="btn btn-danger" hx-delete="{{$.Base}}/{{.ID}}" hx-target="{{$.Target}}" hx-swap="{{if eq $.Target "#account-tokens"}}innerHTML{{else}}outerHTML{{end}}" hx-confirm="Revoke {{.Name}}? Anything using it stops working.">Revoke</button></td>
+      </tr>
+      {{- end}}
+    </tbody>
+  </table>
+  {{- else}}
+  <p class="muted tokens-empty">No tokens yet.</p>
+  {{- end}}
+</section>
+{{- end}}

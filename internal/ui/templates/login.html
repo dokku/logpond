@@ -1,0 +1,31 @@
+{{define "login.html" -}}
+<!doctype html>
+<html lang="en" x-data="themeController()" x-init="apply()" :data-theme="theme === 'auto' ? null : theme">
+{{template "fragments/head.html" .}}
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  {{template "fragments/masthead_min.html" .}}
+  <main id="main" class="view view-auth">
+    {{with .Page}}
+    <section class="card auth-card" aria-labelledby="login-title">
+      <h1 id="login-title">Sign in to Logpond</h1>
+      {{- if .Error}}
+      <p class="auth-message auth-message-warn" role="alert">{{.Error}}</p>
+      {{- end}}
+      <form method="post" action="/login" class="auth-form">
+        <input type="hidden" name="next" value="{{.Next}}">
+        <label>Username
+          <input type="text" name="username" value="{{.Username}}" autocomplete="username" autocapitalize="none" spellcheck="false" required{{if not .Username}} autofocus{{end}}>
+        </label>
+        <label>Password
+          <input type="password" name="password" autocomplete="current-password" required{{if .Username}} autofocus{{end}}>
+        </label>
+        <p class="auth-hint muted">Forgot your password? Ask an admin to reset it.</p>
+        <button type="submit" class="btn btn-primary auth-submit">Sign in</button>
+      </form>
+    </section>
+    {{end}}
+  </main>
+</body>
+</html>
+{{- end}}

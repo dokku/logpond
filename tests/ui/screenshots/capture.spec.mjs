@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, openRow, search, startTail, test } from "../fixtures.mjs";
+import { AUTH_URL, signInAdmin, signInAs } from "../e2e/auth157-setup.mjs";
 
 const OUT_DIR = process.env.OUT_DIR || "./out";
 const WEBP_QUALITY = "90";
@@ -95,7 +96,7 @@ const SHOTS = {
       await dialog.getByRole("textbox", { name: "Webhook URL" }).fill("https://hooks.example.com/logpond");
     },
   },
-  "alerts-admin": {
+  "alerts-page": {
     viewport: { width: 1440, height: 400 },
     async prepare(page) {
       // A rerun on the same stack answers 409; the alert is already there.
@@ -111,7 +112,7 @@ const SHOTS = {
           },
         });
       }
-      await page.goto("/admin/alerts");
+      await page.goto("/alerts");
       await page.locator("#alerts-pane tr.al-item").first().waitFor();
     },
   },
@@ -235,7 +236,83 @@ const SHOTS = {
       await dialog.locator(".pf154-badge-ok:visible").waitFor();
     },
   },
+  // #157 sign-in: shots with `auth` run against the logpond-auth stack.
+  "sign-in": {
+    auth: true,
+    viewport: { width: 1440, height: 700 },
+    async prepare(page) {
+      await page.goto("/login");
+      await page.getByLabel("Username").fill("vera");
+    },
+  },
+  "password-change": {
+    auth: true,
+    viewport: { width: 1440, height: 800 },
+    async prepare(page) {
+      // A fresh person each run, so the forced change always shows.
+      await signInAdmin(page);
+      const name = `jo-${Date.now().toString(36)}`;
+      const temp = "a temporary password 157";
+      const res = await page.request.post("/api/admin/users", { data: { username: name, kind: "person", role: "viewer", password: temp } });
+      expect(res.status()).toBe(201);
+      await page.context().clearCookies();
+      await signInAs(page, name, temp);
+      await page.getByLabel("New password", { exact: true }).fill("correct horse battery staple");
+      await page.getByLabel("Confirm new password").fill("correct horse battery staple");
+    },
+  },
+  users: {
+    auth: true,
+    viewport: { width: 1440, height: 800 },
+    async prepare(page) {
+      await signInAdmin(page);
+      await authSeedUsers(page);
+      await page.goto("/admin/users");
+      await page.locator(".users-row", { hasText: "prometheus" }).click();
+      await page.locator("#users-detail-title", { hasText: "prometheus" }).waitFor();
+    },
+  },
+  "account-tokens": {
+    auth: true,
+    viewport: { width: 1440, height: 700 },
+    async prepare(page) {
+      await signInAdmin(page);
+      await page.goto("/account");
+      const tokens = page.locator(".tokens-card");
+      await tokens.getByRole("button", { name: "+ Create token" }).click();
+      await tokens.getByLabel("Name").fill(`laptop-${Date.now().toString(36)}`);
+      await tokens.getByRole("button", { name: "Create", exact: true }).click();
+      await tokens.locator(".token-secret").waitFor();
+    },
+  },
+  "audit-log": {
+    auth: true,
+    viewport: { width: 1440, height: 900 },
+    async prepare(page) {
+      await signInAdmin(page);
+      await authSeedUsers(page);
+      await page.goto("/admin/audit?q=action%3Auser.*");
+      await page.locator("#audit-rows .audit-action", { hasText: "user.create" }).first().click();
+      await page.locator("#audit-entry-title").waitFor();
+    },
+  },
 };
+
+// The users the #157 shots show. A rerun answers 409; they are there.
+async function authSeedUsers(page) {
+  for (const data of [
+    { username: "vera", kind: "person", role: "viewer", password: "a temporary password 157" },
+    { username: "sam", kind: "person", role: "admin", password: "a temporary password 157" },
+    { username: "prometheus", kind: "service", role: "viewer" },
+  ]) {
+    await page.request.post("/api/admin/users", { data });
+  }
+  const users = (await (await page.request.get("/api/admin/users")).json()).users;
+  const prom = users.find((u) => u.username === "prometheus");
+  if (prom && prom.token_count === 0) {
+    await page.request.post(`/api/admin/users/${prom.id}/tokens`, { data: { name: "scrape", read_only: true } });
+  }
+}
 
 async function searchWithFacets(page, query) {
   await search(page, query);
@@ -270,6 +347,7 @@ for (const theme of themes) {
       test.describe(() => {
         if (shot.viewport) test.use({ viewport: shot.viewport });
         if (shot.timezone) test.use({ timezoneId: shot.timezone });
+        if (shot.auth) test.use({ baseURL: AUTH_URL });
         test(name, async ({ page }) => {
           await shot.prepare(page);
           // Park the pointer away from hover styles.

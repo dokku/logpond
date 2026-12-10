@@ -1,0 +1,193 @@
+{{define "fragments/users_pane.html" -}}
+{{- /* #157: the Admin Users tab (Users B: a list and a detail), with the
+       Add user, Reset password (UserCreate A) and Remove access
+       (DeleteUser C) dialogs. Every write answers with this pane. */ -}}
+<div id="users-pane" class="users-pane" x-data="usersDialogs()">
+  {{- if not .Enabled}}
+  <section class="admin-section">
+    <h2>Sign-in is off</h2>
+    <p>Logpond has no users while <code>auth.enabled</code> is false. <a href="{{.DocsURL}}">Turn on sign-in</a> to add people and service accounts.</p>
+  </section>
+  {{- else}}
+  {{- if .Notice}}<p class="auth-message auth-message-ok" role="status">{{.Notice}}</p>{{end}}
+  {{- if .Error}}<p class="auth-message auth-message-warn" role="alert">{{.Error}}</p>{{end}}
+  <div class="users-layout">
+    <section class="card users-list" aria-labelledby="users-list-title">
+      <div class="users-list-head">
+        <h2 id="users-list-title">Users</h2>
+        <button type="button" class="btn" x-on:click="openAdd('person')">+ Add</button>
+      </div>
+      {{- if .People}}
+      <h3 class="caption">People</h3>
+      <ul class="users-group">
+        {{- range .People}}{{template "fragments/users_row.html" .}}{{end}}
+      </ul>
+      {{- end}}
+      {{- if .Services}}
+      <h3 class="caption">Service accounts</h3>
+      <ul class="users-group">
+        {{- range .Services}}{{template "fragments/users_row.html" .}}{{end}}
+      </ul>
+      {{- end}}
+    </section>
+    {{- with .Selected}}
+    <section class="card users-detail" aria-labelledby="users-detail-title" data-auth-form>
+      <div class="users-detail-head">
+        <h2 id="users-detail-title"{{if .Service}} class="mono"{{end}}>{{.Username}}{{if .You}} <span class="muted">(you)</span>{{end}}</h2>
+        <p class="muted">{{.KindLabel}}, last seen {{with .LastSeen}}<time datetime="{{.Format "2006-01-02T15:04:05Z07:00"}}">{{.Format "2006-01-02 15:04"}}</time>{{else}}never{{end}}</p>
+      </div>
+      <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+      <form class="users-role" hx-patch="/ui/admin/users/{{.ID}}" hx-target="#users-pane" hx-swap="outerHTML" hx-trigger="change">
+        <fieldset{{if .You}} disabled{{end}}>
+          <legend class="caption">Role</legend>
+          <label><input type="radio" name="role" value="viewer"{{if eq .Role "viewer"}} checked{{end}}> <span><strong>Viewer</strong> <span class="muted">Search, tail and their own tokens</span></span></label>
+          <label><input type="radio" name="role" value="admin"{{if eq .Role "admin"}} checked{{end}}> <span><strong>Admin</strong> <span class="muted">Also the Admin tabs and users</span></span></label>
+        </fieldset>
+        {{- if .GroupAdmin}}<p class="muted small">Admin via the proxy's admin group, whatever the role here.</p>{{end}}
+      </form>
+      <dl class="meta users-meta">
+        <dt>Status</dt><dd>{{template "fragments/users_status.html" .Status}}</dd>
+        <dt>API tokens</dt><dd>{{.TokenCount}}{{with .TokensUsed}}, last used <time datetime="{{.Format "2006-01-02T15:04:05Z07:00"}}">{{.Format "2006-01-02 15:04"}}</time>{{end}}</dd>
+        <dt>Created</dt><dd><time datetime="{{.CreatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.CreatedAt.Format "2006-01-02"}}</time>{{if .CreatedBy}} by {{if eq .CreatedBy "deleted user"}}<span class="muted">deleted user</span>{{else}}{{.CreatedBy}}{{end}}{{else if eq .CreatedVia "bootstrap"}} at first start{{else if eq .CreatedVia "proxy"}} by the proxy{{end}}</dd>
+        <dt>Owns</dt><dd>{{.Owns}}</dd>
+      </dl>
+      <div class="admin-actions users-actions">
+        {{- if .Builtin}}
+        <button type="button" class="btn" x-on:click="openReset()">Reset password</button>
+        {{- end}}
+        {{- if not .You}}
+        {{- if .Disabled}}
+        <button type="button" class="btn" hx-patch="/ui/admin/users/{{.ID}}" hx-vals='{"disabled":"false"}' hx-target="#users-pane" hx-swap="outerHTML">Enable</button>
+        {{- else}}
+        <button type="button" class="btn" hx-patch="/ui/admin/users/{{.ID}}" hx-vals='{"disabled":"true"}' hx-target="#users-pane" hx-swap="outerHTML">Disable</button>
+        {{- end}}
+        {{- end}}
+        {{- if .CanDelete}}
+        <button type="button" class="btn btn-danger-fill" data-name="{{.Username}}" x-on:click="openDelete($el.dataset.name)">Delete</button>
+        {{- end}}
+      </div>
+    </section>
+    {{- if or .Service .Tokens.Tokens}}
+    <div class="users-tokens">{{template "fragments/tokens_card.html" .Tokens}}</div>
+    {{- end}}
+
+    {{- if .Builtin}}
+    <div x-show="dialog === 'reset'" x-cloak class="modal-overlay" x-on:click.self="close()" x-on:keydown.escape="close()">
+      <div class="modal users-dialog" role="dialog" aria-labelledby="reset-title" data-auth-form>
+        <h3 id="reset-title">Reset password for {{.Username}}</h3>
+        <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+        <form hx-post="/ui/admin/users/{{.ID}}/password" hx-target="#users-pane" hx-swap="outerHTML">
+          <label>New password
+            <span class="users-password-row">
+              <input type="text" name="password" x-ref="resetPassword" x-model="password" required minlength="12" autocomplete="off" spellcheck="false" class="mono">
+              <button type="button" class="btn" x-on:click="generate()">Generate</button>
+            </span>
+          </label>
+          <p class="muted small">This signs {{.Username}} out and they must change it at next sign-in.</p>
+          <div class="modal-actions">
+            <button type="button" class="btn" x-on:click="close()">Cancel</button>
+            <button type="submit" class="btn btn-primary">Reset password</button>
+          </div>
+        </form>
+      </div>
+    </div>
+    {{- end}}
+
+    {{- if .CanDelete}}
+    <div x-show="dialog === 'delete'" x-cloak class="modal-overlay" x-on:click.self="close()" x-on:keydown.escape="close()">
+      <div class="modal users-dialog users-delete" role="alertdialog" aria-labelledby="delete-title" aria-describedby="delete-desc" data-auth-form>
+        <h3 id="delete-title">Remove {{.Username}}'s access</h3>
+        <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+        <div class="users-delete-choices">
+          <div class="users-choice">
+            <strong>Keep disabled</strong>
+            <p class="muted small">{{if .Disabled}}Already done. {{end}}Reversible; tokens are kept but don't work.</p>
+            {{- if .Disabled}}
+            <button type="button" class="btn" x-on:click="close()">Keep disabled</button>
+            {{- else}}
+            <button type="button" class="btn" hx-patch="/ui/admin/users/{{.ID}}" hx-vals='{"disabled":"true"}' hx-target="#users-pane" hx-swap="outerHTML">Keep disabled</button>
+            {{- end}}
+          </div>
+          <div class="users-choice users-choice-danger">
+            <strong>Delete</strong>
+            <p class="muted small">Can't be undone. Tokens and sessions removed.</p>
+          </div>
+        </div>
+        <p id="delete-desc" class="small">Saved queries, alerts and facet sets stay, shown as created by "deleted user". The audit log keeps the name {{.Username}}.</p>
+        <form hx-delete="/ui/admin/users/{{.ID}}" hx-target="#users-pane" hx-swap="outerHTML">
+          <label>Type {{.Username}} to confirm
+            <input type="text" name="confirm_username" x-ref="confirmName" x-model="confirmName" autocomplete="off" spellcheck="false" autocapitalize="none">
+          </label>
+          <div class="modal-actions">
+            <button type="button" class="btn" x-on:click="close()">Cancel</button>
+            <button type="submit" class="btn btn-danger-fill" :disabled="confirmName !== target" disabled>Delete {{.Username}}</button>
+          </div>
+        </form>
+      </div>
+    </div>
+    {{- end}}
+    {{- else}}
+    <section class="card users-detail users-detail-empty">
+      <p class="muted">Pick a user to see their role, status and tokens.</p>
+    </section>
+    {{- end}}
+  </div>
+
+  <div x-show="dialog === 'add'" x-cloak class="modal-overlay" x-on:click.self="close()" x-on:keydown.escape="close()">
+    <div class="modal users-dialog" role="dialog" aria-labelledby="add-title" data-auth-form>
+      <h3 id="add-title" x-text="kind === 'service' ? 'Add service account' : 'Add user'">Add user</h3>
+      <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+      <form hx-post="/ui/admin/users" hx-target="#users-pane" hx-swap="outerHTML">
+        <div class="users-kind" role="radiogroup" aria-label="Kind">
+          <label><input type="radio" name="kind" value="person" x-model="kind"> Person</label>
+          <label><input type="radio" name="kind" value="service" x-model="kind"> Service account</label>
+        </div>
+        <label>Username
+          <input type="text" name="username" x-ref="addName" required maxlength="128" autocomplete="off" autocapitalize="none" spellcheck="false" :class="kind === 'service' ? 'mono' : ''">
+        </label>
+        <label>Role
+          <select name="role">
+            <option value="viewer">Viewer</option>
+            <option value="admin">Admin</option>
+          </select>
+        </label>
+        <template x-if="kind === 'person'">
+          <div class="users-password">
+            <label>Initial password
+              <span class="users-password-row">
+                <input type="text" name="password" x-model="password" required minlength="12" autocomplete="off" spellcheck="false" class="mono">
+                <button type="button" class="btn" x-on:click="generate()">Generate</button>
+              </span>
+            </label>
+            <p class="muted small">They must change it at first sign-in.</p>
+          </div>
+        </template>
+        <div class="modal-actions">
+          <button type="button" class="btn" x-on:click="close()">Cancel</button>
+          <button type="submit" class="btn btn-primary" x-text="kind === 'service' ? 'Add service account' : 'Add user'">Add user</button>
+        </div>
+      </form>
+    </div>
+  </div>
+  {{- end}}
+</div>
+{{- end}}
+
+{{define "fragments/users_row.html" -}}
+<li>
+  <a class="users-row{{if .Selected}} selected{{end}}" href="/admin/users?user={{.ID}}"{{if .Selected}} aria-current="true"{{end}}
+    hx-get="/ui/admin/users/{{.ID}}" hx-target="#users-pane" hx-swap="outerHTML">
+    <span class="users-name{{if .Service}} mono{{end}}">{{.Username}}{{if .You}} <span class="muted">(you)</span>{{end}}</span>
+    <span class="users-badges">
+      {{- if .Disabled}}<span class="state-badge users-badge-disabled">disabled</span>{{else if .MustChange}}<span class="state-badge users-badge-new">new password</span>{{end}}
+      <span class="role-badge role-{{.Role}}">{{.Role}}</span>
+    </span>
+  </a>
+</li>
+{{- end}}
+
+{{define "fragments/users_status.html" -}}
+{{- if eq . "disabled"}}<span class="state-badge users-badge-disabled">disabled</span>
+{{- else if eq . "must_change_password"}}<span class="state-badge users-badge-new">new password</span> <span class="muted small">must change at next sign-in</span>
+{{- else}}<span class="state-badge state-active">active</span>{{end}}
+{{- end}}

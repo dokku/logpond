@@ -4,6 +4,7 @@
        The popover's inputs have no name, so the search form does not
        send them. */ -}}
 <div class="sq-anchor" x-data="savedQuerySave()"
+  x-on:create-alert.window="if (!open) toggle()"
   x-on:keydown.escape.stop="close()"
   x-on:click.outside="close(false)">
   <button type="button" class="btn" x-ref="button"

@@ -17,7 +17,8 @@ for (const [path, expected] of [
   ["/", ["themeController", "searchView", "searchBar"]],
   ["/tail", ["themeController", "tailView", "searchBar"]],
   ["/admin", ["themeController", "adminView"]],
-  ["/admin/alerts", ["themeController", "adminView", "alertsAdmin"]],
+  ["/alerts", ["themeController", "alertsAdmin"]],
+  ["/admin/audit", ["themeController", "adminView"]],
   ["/admin/segments", ["themeController", "adminView"]],
   ["/admin/facets", ["themeController", "adminView"]],
 ]) {
@@ -27,7 +28,7 @@ for (const [path, expected] of [
     const components = await page.evaluate((ownKey) => {
       const out = {};
       for (const el of document.querySelectorAll("[x-data]")) {
-        const m = /^\s*(\w+)\(\)\s*$/.exec(el.getAttribute("x-data"));
+        const m = /^\s*(\w+)\([^()]*\)\s*$/.exec(el.getAttribute("x-data"));
         if (!m) continue;
         const data = window.Alpine.$data(el);
         out[m[1]] = Boolean(data) && ownKey[m[1]] in data;

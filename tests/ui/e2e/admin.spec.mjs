@@ -50,9 +50,11 @@ test("adding and deleting a facet", async ({ page }, testInfo) => {
 // tab's sections and marks the tab as current.
 const TABS = [
   { name: "Overview", path: "/admin", panes: ["#storage-pane", "#retention-pane", "#archive-pane"] },
-  { name: "Alerts", path: "/admin/alerts", panes: ["#alerts-pane"] },
   { name: "Segments", path: "/admin/segments", panes: ["#segments-pane"] },
   { name: "Facets", path: "/admin/facets", panes: ["#facets-pane"] },
+  // #157: Alerts moved to /alerts; the Audit log tab shows with sign-in
+  // off, and Users only with it on.
+  { name: "Audit log", path: "/admin/audit", panes: ["#audit-pane"] },
 ];
 const ALL_PANES = TABS.flatMap((t) => t.panes);
 

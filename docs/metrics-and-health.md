@@ -25,7 +25,19 @@ For Dokku's `CHECKS` health-check plugin, `/healthz` is the right URL.
 
 ## `/metrics`
 
-Prometheus exposition. Scrape on a 15-second interval for a typical small deployment. The metrics divide cleanly into a few groups:
+Prometheus exposition. Scrape on a 15-second interval for a typical small deployment. With [sign-in](authentication.md) on, `/metrics` needs an API token (a browser session is not enough); give Prometheus a read-only token for a service account:
+
+```yaml
+scrape_configs:
+  - job_name: logpond
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/logpond-token
+    static_configs:
+      - targets: ["logpond.internal:8080"]
+```
+
+The metrics divide cleanly into a few groups:
 
 ### Ingest
 
@@ -89,6 +101,14 @@ The standard Go process collector ships with `process_resident_memory_bytes`, `p
 | Metric                          | What it tells you                                                       |
 | ------------------------------- | ----------------------------------------------------------------------- |
 | `logpond_memory_inuse_bytes`    | Gauge, Go runtime in-use memory (heap, stacks and runtime structures). Compared against `GOMEMLIMIT`. Memory DuckDB allocates outside the Go heap is not included; `process_resident_memory_bytes` covers both. |
+
+### Sign-in and audit log
+
+| Metric                                           | What it tells you                                                                  |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `logpond_auth_failures_total{kind}`              | Counter, failed UI and API sign-ins by `kind`: `password`, `token`, `proxy` and `rate_limited`. A burst of `password` failures is someone guessing. |
+| `logpond_audit_events_total{result}`             | Counter, audit log entries written, by `result` (`success` or `failure`).         |
+| `logpond_audit_dropped_total`                    | Counter, failed-request entries dropped because the audit queue was full. Anything above 0 means a flood of failing requests. |
 
 ## The memory watchdog
 

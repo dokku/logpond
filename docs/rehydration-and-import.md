@@ -4,6 +4,8 @@ Once a segment is archived, its Parquet file is no longer on local disk. A query
 
 To look at a few archived segments without loading them into the service at all, download them and search them with [`logpond read`](reading-segments.md).
 
+Rehydrating, importing and deleting rehydrated segments are admin actions when [sign-in](authentication.md) is on, and each is recorded in the audit log; the evictor and the import watcher are recorded as `system`.
+
 Both paths put the segment into the `rehydrated` state. The catalog tracks it and queries pick it up immediately. There is a TTL (default 7 days), after which the segment is evicted from local disk again. The original archive is untouched throughout - rehydration is a download, not a move.
 
 ## Rehydration
@@ -23,7 +25,7 @@ You can also rehydrate a single segment from the segment list on the Admin view'
 ### From the API
 
 ```bash
-curl -X POST http://localhost:8080/api/rehydrate \
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/rehydrate \
   -H 'Content-Type: application/json' \
   -d '{
     "time_range": { "from": "2026-04-12T00:00:00Z", "to": "2026-04-13T00:00:00Z" },
@@ -31,6 +33,8 @@ curl -X POST http://localhost:8080/api/rehydrate \
     "persistent": false
   }'
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 Response (`202 Accepted`):
 
@@ -48,8 +52,10 @@ Response (`202 Accepted`):
 Poll the status URL for progress:
 
 ```bash
-curl http://localhost:8080/api/jobs/reh-3a02
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" http://localhost:8080/api/jobs/reh-3a02
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 ```json
 {
@@ -74,8 +80,10 @@ Retention's `max_age` does not apply to rehydrated or imported segments, so data
 To evict a rehydrated segment immediately:
 
 ```bash
-curl -X DELETE http://localhost:8080/api/rehydrated/202604120100
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X DELETE http://localhost:8080/api/rehydrated/202604120100
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 This deletes the local Parquet copy. The archive is untouched and you can rehydrate again later.
 
@@ -96,19 +104,23 @@ Importing lets you put any Parquet file into Logpond as a rehydrated segment, no
 ### Via the HTTP endpoint
 
 ```bash
-curl -X POST http://localhost:8080/api/import \
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/import \
   -F 'parquet=@segment-202604120100.parquet' \
   -F 'manifest=@manifest-202604120100.json'
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 The multipart request takes a `parquet` part and a `manifest` part. The manifest must be the JSON shape Logpond produces during sealing (see [Archival](archival.md#what-gets-archived)). Logpond validates the manifest's schema version, checks that the Parquet's SHA-256 matches the manifest's `parquet_sha256`, and verifies the file actually starts with the Parquet magic header (`PAR1`).
 
 Use the `persistent` query parameter to pin the segment indefinitely:
 
 ```bash
-curl -X POST 'http://localhost:8080/api/import?persistent=true' \
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST 'http://localhost:8080/api/import?persistent=true' \
   -F parquet=@segment.parquet -F manifest=@manifest.json
 ```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 Response (`201 Created`):
 

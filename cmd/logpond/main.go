@@ -20,6 +20,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/dokku/logpond/internal/audit"
+	"github.com/dokku/logpond/internal/auth"
+
 	awscfg "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -241,7 +244,31 @@ func run() error {
 		return fmt.Errorf("configuring archive backend: %w", err)
 	}
 
-	retentionEval, retentionInterval, err := buildRetention(cfg, cat, archiveBackend, logger)
+	// #157: the audit log and sign-in. The reader is a read-only handle
+	// for audit log reads, so a slow search never holds the write
+	// connection.
+	auditReader, err := catalog.OpenReader(ctx, catalogPath)
+	if err != nil {
+		return fmt.Errorf("opening audit reader: %w", err)
+	}
+	defer func() { _ = auditReader.Close() }()
+	recorder := audit.New(audit.Options{
+		Catalog:   cat,
+		Logger:    logger,
+		Retention: cfg.Audit.RetentionDuration(),
+		Events:    m.AuditEventsTotal,
+		Dropped:   m.AuditDroppedTotal,
+	})
+	authSvc, err := auth.New(ctx, auth.Options{Config: cfg.Auth, Catalog: cat, Audit: recorder, Logger: logger, Failures: m.AuthFailuresTotal})
+	if err != nil {
+		return fmt.Errorf("configuring auth: %w", err)
+	}
+	if err := authSvc.Bootstrap(ctx); err != nil {
+		return fmt.Errorf("bootstrap admin: %w", err)
+	}
+	warnAuth(cfg, logger)
+
+	retentionEval, retentionInterval, err := buildRetention(cfg, cat, archiveBackend, recorder, logger)
 	if err != nil {
 		return fmt.Errorf("configuring retention: %w", err)
 	}
@@ -263,6 +290,7 @@ func run() error {
 
 	reloader := newReloader(configPath, cfg, facetRegistry, logger)
 	reloader.promotions = promotions
+	reloader.audit = recorder
 
 	healthCheck := func(ctx context.Context) error {
 		if cat == nil {
@@ -277,7 +305,7 @@ func run() error {
 		return nil
 	}
 
-	srv := api.New(api.Options{
+	srv, _, err := newRouter(routerDeps{API: api.Options{
 		Logger:          logger,
 		Buffer:          buf,
 		Inflight:        inflight,
@@ -303,10 +331,10 @@ func run() error {
 		Version:         version,
 		IngestTokens:    initialTokens,
 		Alerts:          alertEval,
-	})
-	reloader.tokenSink = srv.SetIngestTokens
-
-	uiSrv, err := ui.New(ui.Options{
+		Auth:            authSvc,
+		Audit:           recorder,
+		AuditReader:     auditReader,
+	}, UI: ui.Options{
 		Logger:          logger,
 		Executor:        executor,
 		Facets:          facetRegistry,
@@ -326,33 +354,27 @@ func run() error {
 			MaxSize:             cfg.Retention.MaxSize,
 			ArchiveBeforeDelete: cfg.Retention.ArchiveBeforeDelete,
 		},
-	})
+		Auth:        authSvc,
+		Audit:       recorder,
+		AuditReader: auditReader,
+	}})
 	if err != nil {
-		return fmt.Errorf("configuring ui: %w", err)
+		return err
 	}
-	uiSrv.Register(srv.Router())
-
-	// A second WebSocket server emits HTML oob-swap fragments for the
-	// /ui/query/stream live tail view. /api/query/stream stays JSON for
-	// the programmatic API contract (PRD §13.7).
-	htmlTail := ws.New(ws.Options{
-		Fanout:   fanout,
-		Logger:   logger,
-		Renderer: uiSrv.NewHTMLStreamRenderer(),
-		Promoted: promoted,
-	})
-	srv.Router().Get("/ui/query/stream", htmlTail.Handle)
+	reloader.tokenSink = srv.SetIngestTokens
 
 	importWatcher := api.NewImportWatcher(api.ImportWatcherOptions{
 		DataDir: cfg.DataDir,
 		Catalog: cat,
 		TTL:     rehydrationTTL,
 		Logger:  logger,
+		Audit:   recorder,
 	})
 	evictor := api.NewEvictor(api.EvictorOptions{
 		Catalog:  cat,
 		Executor: executor,
 		Logger:   logger,
+		Audit:    recorder,
 	})
 
 	httpServer := &http.Server{
@@ -366,6 +388,19 @@ func run() error {
 	go func() {
 		defer wg.Done()
 		flusher.Run(ctx)
+	}()
+
+	// The audit writer drains its queue when ctx ends; the auth loop
+	// deletes expired sessions.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		recorder.Run(ctx)
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		authSvc.Run(ctx)
 	}()
 
 	wg.Add(1)
@@ -433,11 +468,7 @@ func run() error {
 			case <-ctx.Done():
 				return
 			case <-hupCh:
-				if changed, err := reloader.Reload(ctx); err != nil {
-					logger.Warn("SIGHUP reload failed", "err", err)
-				} else {
-					logger.Info("SIGHUP reload applied", "changed_fields", changed)
-				}
+				reloader.ReloadFromSignal(ctx)
 			}
 		}
 	}()
@@ -532,7 +563,7 @@ func buildAlerts(cfg *config.Config, cat *catalog.Catalog, executor *query.Execu
 // ready-to-run evaluator alongside the desired loop interval. An empty
 // policy still yields a valid Evaluator; RunLoop blocks until ctx ends
 // without doing any work in that case.
-func buildRetention(cfg *config.Config, cat *catalog.Catalog, backend archive.Backend, logger *slog.Logger) (*retention.Evaluator, time.Duration, error) {
+func buildRetention(cfg *config.Config, cat *catalog.Catalog, backend archive.Backend, recorder *audit.Recorder, logger *slog.Logger) (*retention.Evaluator, time.Duration, error) {
 	var maxAge time.Duration
 	if cfg.Retention.MaxAge != "" {
 		d, err := config.ParseDuration(cfg.Retention.MaxAge)
@@ -568,6 +599,7 @@ func buildRetention(cfg *config.Config, cat *catalog.Catalog, backend archive.Ba
 		BackendActive:       backendActive,
 		Backend:             backend,
 		Logger:              logger,
+		Audit:               recorder,
 	})
 	if err != nil {
 		return nil, 0, err
@@ -707,6 +739,9 @@ type reloader struct {
 	tokenSink func(map[string][]string)
 	// promotions re-merges UI promotions with the new config list.
 	promotions *promote.Registry
+	// audit gets the new audit.retention and records SIGHUP reloads
+	// (#157).
+	audit *audit.Recorder
 }
 
 func newReloader(path string, current *config.Config, fr *facets.Registry, logger *slog.Logger) *reloader {
@@ -789,6 +824,7 @@ func (r *reloader) Reload(ctx context.Context) ([]string, error) {
 	if r.promotions != nil {
 		r.promotions.Apply(next.Promoted())
 	}
+	r.audit.SetRetention(next.Audit.RetentionDuration())
 	r.logger.Info("config reload applied", "changed_fields", changed)
 	r.current = next
 	return changed, nil
@@ -907,4 +943,79 @@ func ingestRequestsLimit(memoryLimit string) (int64, error) {
 		bytes = 32 << 20 // 32MB default
 	}
 	return bytes, nil
+}
+
+// ReloadFromSignal is the SIGHUP path: it reloads and records a
+// config.reload event as system (#157; the HTTP path is recorded by the
+// request middleware).
+func (r *reloader) ReloadFromSignal(ctx context.Context) {
+	sys := audit.System
+	ev := audit.Event{Actor: &sys, Action: "config.reload", Request: "SIGHUP", Target: audit.Target{Type: "setting", Name: "config"}}
+	changed, err := r.Reload(ctx)
+	if err != nil {
+		r.logger.Warn("SIGHUP reload failed", "err", err)
+		ev.Outcome = audit.OutcomeFailure
+		ev.Details = map[string]any{"error": err.Error()}
+		if viol, ok := err.(*reloadViolation); ok {
+			ev.Code = "field_not_reloadable"
+			ev.Details = map[string]any{"fields": viol.fields}
+		}
+	} else {
+		r.logger.Info("SIGHUP reload applied", "changed_fields", changed)
+		ev.Details = map[string]any{"changed_fields": changed}
+	}
+	r.audit.Record(ctx, ev)
+}
+
+// routerDeps is what newRouter needs: the API and UI options.
+type routerDeps struct {
+	API api.Options
+	UI  ui.Options
+}
+
+// newRouter builds the API server, registers the UI routes on its
+// router and adds the HTML live-tail stream. main and the route
+// coverage test (auth_routes_test.go) both use it, so the test sees
+// every route main serves.
+func newRouter(d routerDeps) (*api.Server, *ui.Server, error) {
+	srv := api.New(d.API)
+	uiSrv, err := ui.New(d.UI)
+	if err != nil {
+		return nil, nil, fmt.Errorf("configuring ui: %w", err)
+	}
+	uiSrv.Register(srv.Router())
+	// A second WebSocket server emits HTML oob-swap fragments for the
+	// /ui/query/stream live tail view. /api/query/stream stays JSON for
+	// the programmatic API contract (PRD §13.7).
+	htmlTail := ws.New(ws.Options{
+		Fanout:   d.API.Fanout,
+		Logger:   d.API.Logger,
+		Renderer: uiSrv.NewHTMLStreamRenderer(),
+		Promoted: d.API.Promoted,
+	})
+	srv.Router().Get("/ui/query/stream", htmlTail.Handle)
+	return srv, uiSrv, nil
+}
+
+// warnAuth logs the startup warnings for sign-in (#157): auth off, a
+// plain-HTTP cookie, and wide trusted_proxies entries with proxy-header
+// sign-in.
+func warnAuth(cfg *config.Config, logger *slog.Logger) {
+	a := cfg.Auth
+	if !a.Enabled {
+		logger.Warn("auth: sign-in is off; anyone who can reach the UI or API can change settings and delete data (set auth.enabled)")
+		return
+	}
+	if a.Session.SecureCookie == "never" {
+		logger.Warn("auth: auth.session.secure_cookie is never; the session cookie is sent over plain HTTP")
+	}
+	if a.Session.SecureCookie == "auto" && a.Proxy.TrustedProxiesExplicit && len(a.Proxy.TrustedProxies) == 0 {
+		logger.Warn("auth: auth.proxy.trusted_proxies is empty, so behind a TLS-terminating proxy the session cookie will not be Secure; set trusted_proxies to the proxy's address or auth.session.secure_cookie to always")
+	}
+	if a.Proxy.UserHeader != "" {
+		if wide := a.Proxy.WideTrustedEntries(); len(wide) > 0 {
+			logger.Warn("auth: proxy-header sign-in trusts whole ranges; any host in them can claim any user",
+				"user_header", a.Proxy.UserHeader, "entries", wide)
+		}
+	}
 }

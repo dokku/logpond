@@ -1,10 +1,18 @@
-{{define "slots/admin-alerts/80-alerts.html" -}}
-{{- /* #80: the Alerts list in Admin (design C). alertsAdmin lives in
-       static/js/80-alerts.js and reads /api/alerts (PRD §13.29). */ -}}
-<section class="admin-section" id="alerts-pane" x-data="alertsAdmin()">
+{{define "slots/alerts-page/80-alerts.html" -}}
+{{- /* #80: the Alerts list (design C) on the /alerts page (#157, Alerts
+       A). alertsAdmin lives in static/js/80-alerts.js and reads
+       /api/alerts (PRD §13.29). With sign-in on, the list is grouped
+       Yours / Others / Before sign-in and has an All / Mine switch. */ -}}
+<section class="admin-section" id="alerts-pane" x-data="alertsAdmin({{if .Page.Mine}}true{{else}}false{{end}})">
   <div class="admin-section-head">
-    <h2>Alerts</h2>
+    <h1>Alerts</h1>
     <div class="al-head-actions">
+      {{- if .Auth.SignedIn}}
+      <div class="al-mine" role="radiogroup" aria-label="Show">
+        <label><input type="radio" name="al-mine" value="all" :checked="!mine" x-on:change="setMine(false)"{{if not .Page.Mine}} checked{{end}}> All</label>
+        <label><input type="radio" name="al-mine" value="mine" :checked="mine" x-on:change="setMine(true)"{{if .Page.Mine}} checked{{end}}> Mine</label>
+      </div>
+      {{- end}}
       <span class="muted" x-show="loaded" x-text="'Checked every ' + intervalText"></span>
       <button type="button" class="btn" x-on:click="testAll()"
         :disabled="testingAll || enabledCount() === 0">Send test to all</button>
@@ -14,6 +22,7 @@
   <p class="sq-error" role="alert" x-show="error" x-text="error"></p>
   <p class="muted" x-show="loading && !loaded">Loading alerts…</p>
   <p class="muted al-empty" x-show="loaded && items.length === 0">No alerts yet. Turn on "Alert on this query" when you save a query on the Search page.</p>
+  <p class="muted al-empty" x-show="loaded && items.length > 0 && visible().length === 0" x-cloak>You haven't made any alerts. Pick All to see everyone's.</p>
   <div class="al-table-wrap" x-show="items.length > 0" x-cloak>
   <table class="meta-table al-table">
     <thead>
@@ -21,12 +30,16 @@
         <th>Query</th><th>Rule</th><th>State</th><th>Last check</th><th>Send to</th><th class="actions">Actions</th>
       </tr>
     </thead>
-    <template x-for="a in items" :key="a.saved_query_id">
+    <template x-for="a in visible()" :key="a.saved_query_id">
       <tbody>
+        <tr class="al-group-row" x-show="groupHead(a)">
+          <th colspan="6" scope="colgroup" class="caption" x-text="groupHead(a)"></th>
+        </tr>
         <tr class="al-item" :data-alert-id="a.saved_query_id">
           <td>
             <a class="al-name" :href="searchLink(a)" x-text="a.name"></a>
             <span class="al-q" x-text="a.q || 'all events'"></span>
+            <span class="al-by muted" x-show="creatorNote(a)" x-text="creatorNote(a)"></span>
           </td>
           <td class="al-rule" x-text="ruleLabel(a)"></td>
           <td>

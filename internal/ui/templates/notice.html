@@ -1,0 +1,19 @@
+{{define "notice.html" -}}
+<!doctype html>
+<html lang="en" x-data="themeController()" x-init="apply()" :data-theme="theme === 'auto' ? null : theme">
+{{template "fragments/head.html" .}}
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  {{template "fragments/topbar.html" .}}
+  <main id="main" class="view view-auth">
+    {{with .Page}}
+    <section class="card auth-card" aria-labelledby="notice-title">
+      <h1 id="notice-title">{{.Heading}}</h1>
+      <p class="auth-lede">{{.Message}}</p>
+      <p><a href="{{.LinkURL}}">{{.LinkText}}</a></p>
+    </section>
+    {{end}}
+  </main>
+</body>
+</html>
+{{- end}}

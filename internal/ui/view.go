@@ -20,6 +20,12 @@ type pageData struct {
 	View    string
 	Archive ArchiveInfo
 	Page    any
+	// Auth is the sign-in state for the banner, the user menu and the
+	// masthead links (#157).
+	Auth authView
+	// AlertsFiring is the number of triggered alerts, shown on the
+	// masthead's Alerts link.
+	AlertsFiring int
 }
 
 // searchPage is the body of the Search view.
@@ -34,7 +40,7 @@ type searchPage struct {
 // adminPage is the body of the Admin view (PRD §14.4). Only the active
 // tab's panes are filled.
 type adminPage struct {
-	Tab         string // overview|alerts|segments|facets
+	Tab         string // overview|segments|facets|users|audit
 	Tabs        []adminTabView
 	Retention   retentionView
 	Archive     archiveView
@@ -43,6 +49,8 @@ type adminPage struct {
 	Segments    segmentsTableView
 	SampleSize  int
 	FacetFields []string // candidate fields for the Add-facet modal
+	Users       usersPane
+	Audit       auditPane
 }
 
 // adminTabView is one link in the Admin tab strip.
@@ -51,7 +59,6 @@ type adminTabView struct {
 	Label  string
 	URL    string
 	Active bool
-	Count  int // the Alerts tab's triggered alerts; 0 shows no badge
 }
 
 type retentionView struct {
@@ -247,6 +254,9 @@ type resultsView struct {
 	// shown, for the export links (export.go).
 	Export    exportSearch
 	Rehydrate *rehydrateBannerView // #39, nil when the range is all local
+	// IsAdmin is true when the viewer may use admin actions, such as
+	// the rehydrate banner's button (#157).
+	IsAdmin bool
 }
 
 // eventView is a flat, template-friendly projection of query.ResultEvent.

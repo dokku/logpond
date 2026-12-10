@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -44,6 +45,7 @@ type facetSetDTO struct {
 	Facets    []facetSetEntry `json:"facets"`
 	CreatedAt string          `json:"created_at"`
 	UpdatedAt string          `json:"updated_at"`
+	CreatedBy *creatorDTO     `json:"created_by"`
 }
 
 // facetSetRequest is the body of create and update. Name and Facets are
@@ -53,8 +55,9 @@ type facetSetRequest struct {
 	Facets json.RawMessage `json:"facets"`
 }
 
-func facetSetToDTO(s catalog.FacetSet) facetSetDTO {
+func facetSetToDTO(s catalog.FacetSet, creator creatorResolver) facetSetDTO {
 	out := facetSetDTO{
+		CreatedBy: creator(s.CreatedBy),
 		ID:        s.ID,
 		Name:      s.Name,
 		Facets:    []facetSetEntry{},
@@ -82,8 +85,13 @@ func (s *Server) handleListFacetSets(w http.ResponseWriter, r *http.Request) {
 	out := struct {
 		FacetSets []facetSetDTO `json:"facet_sets"`
 	}{FacetSets: make([]facetSetDTO, 0, len(rows))}
+	ids := make([]string, 0, len(rows))
 	for _, row := range rows {
-		out.FacetSets = append(out.FacetSets, facetSetToDTO(row))
+		ids = append(ids, row.CreatedBy)
+	}
+	creator := s.creators(r.Context(), ids)
+	for _, row := range rows {
+		out.FacetSets = append(out.FacetSets, facetSetToDTO(row, creator))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -96,6 +104,11 @@ func (s *Server) handleCreateFacetSet(w http.ResponseWriter, r *http.Request) {
 	req, ok := s.decodeFacetSetRequest(w, r)
 	if !ok {
 		return
+	}
+	if req.Name != nil {
+		audit.Annotate(r.Context(), "facet_set.create", audit.Target{Type: "facet_set", Name: strings.TrimSpace(*req.Name)}, nil)
+	} else {
+		audit.Annotate(r.Context(), "facet_set.create", audit.Target{}, nil)
 	}
 	if req.Name == nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "name is required", map[string]any{"field": "name"})
@@ -120,12 +133,15 @@ func (s *Server) handleCreateFacetSet(w http.ResponseWriter, r *http.Request) {
 		FacetsJSON: facetsJSON,
 		CreatedAt:  now,
 		UpdatedAt:  now,
+		CreatedBy:  actorID(r),
 	}
 	if err := s.catalog.InsertFacetSet(r.Context(), row); err != nil {
 		s.writeFacetSetStoreError(w, err, name)
 		return
 	}
-	writeJSON(w, http.StatusCreated, facetSetToDTO(row))
+	audit.Annotate(r.Context(), "", audit.Target{Type: "facet_set", ID: row.ID, Name: row.Name}, nil)
+	audit.SetChange(r.Context(), nil, facetSetChange(row))
+	writeJSON(w, http.StatusCreated, facetSetToDTO(row, s.creators(r.Context(), []string{row.CreatedBy})))
 }
 
 func (s *Server) handleUpdateFacetSet(w http.ResponseWriter, r *http.Request) {
@@ -134,6 +150,7 @@ func (s *Server) handleUpdateFacetSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	audit.Annotate(r.Context(), "facet_set.update", audit.Target{Type: "facet_set", ID: id}, nil)
 	req, ok := s.decodeFacetSetRequest(w, r)
 	if !ok {
 		return
@@ -148,6 +165,8 @@ func (s *Server) handleUpdateFacetSet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("facet set %q not found", id), nil)
 		return
 	}
+	before := row
+	audit.Annotate(r.Context(), "", audit.Target{Type: "facet_set", ID: id, Name: row.Name}, nil)
 	if req.Name != nil {
 		if row.Name, ok = validateFacetSetName(w, *req.Name); !ok {
 			return
@@ -163,7 +182,8 @@ func (s *Server) handleUpdateFacetSet(w http.ResponseWriter, r *http.Request) {
 		s.writeFacetSetStoreError(w, err, row.Name)
 		return
 	}
-	writeJSON(w, http.StatusOK, facetSetToDTO(row))
+	audit.SetChange(r.Context(), facetSetChange(before), facetSetChange(row))
+	writeJSON(w, http.StatusOK, facetSetToDTO(row, s.creators(r.Context(), []string{row.CreatedBy})))
 }
 
 func (s *Server) handleDeleteFacetSet(w http.ResponseWriter, r *http.Request) {
@@ -172,6 +192,8 @@ func (s *Server) handleDeleteFacetSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	before, found, _ := s.catalog.GetFacetSet(r.Context(), id)
+	audit.Annotate(r.Context(), "facet_set.delete", audit.Target{Type: "facet_set", ID: id, Name: before.Name}, nil)
 	ok, err := s.catalog.DeleteFacetSet(r.Context(), id)
 	if err != nil {
 		s.logger.Error("deleting facet set", "err", err)
@@ -182,7 +204,17 @@ func (s *Server) handleDeleteFacetSet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("facet set %q not found", id), nil)
 		return
 	}
+	if found {
+		audit.SetChange(r.Context(), facetSetChange(before), nil)
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// facetSetChange is a facet set's audit before/after shape.
+func facetSetChange(s catalog.FacetSet) map[string]any {
+	var facets any
+	_ = json.Unmarshal([]byte(s.FacetsJSON), &facets)
+	return map[string]any{"id": s.ID, "name": s.Name, "facets": facets}
 }
 
 func (s *Server) decodeFacetSetRequest(w http.ResponseWriter, r *http.Request) (facetSetRequest, bool) {

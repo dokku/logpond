@@ -87,7 +87,7 @@ The server builds every served asset once, at startup, in `newStaticHandler` (`i
 
 Every asset keeps its served path and gets an ETag of its served bytes, so conditional requests still get a 304.
 
-`TestStaticPayload_UnderBudget` (`internal/ui/payload_test.go`) loads every `/static/` asset the head template links, gzips each at the default level and fails when the total is over `payloadBudget` (PRD §3.1 asks for about 60KB). The test logs each asset's size, so `go test ./internal/ui -run TestStaticPayload -v` prints the current numbers. The vendored files are gitignored, so on a checkout without them the test skips; with `CI` set it fails instead, and the `ci` workflow runs `scripts/vendor.sh` before `go test`. When a change has to go over the budget, raise `payloadBudget` in the same pull request and say why. The fonts are not in the total: the head template does not link them, and the browser fetches a weight only when a page first uses it.
+`TestStaticPayload_UnderBudget` (`internal/ui/payload_test.go`) loads every `/static/` asset the head template links, gzips each at the default level and fails when the total is over `payloadBudget` (PRD §3.1 asks for about 60KB). The test logs each asset's size, so `go test ./internal/ui -run TestStaticPayload -v` prints the current numbers. The vendored files are gitignored, so on a checkout without them the test skips; with `CI` set it fails instead, and the `ci` workflow runs `scripts/vendor.sh` before `go test`. When a change has to go over the budget, raise `payloadBudget` in the same pull request and say why. #157 (sign-in, the Users and Audit log tabs, the Alerts page and creator grouping), merged after #154's promoted fields, raised it to 69 KiB. The fonts are not in the total: the head template does not link them, and the browser fetches a weight only when a page first uses it.
 
 ## Template slots
 
@@ -95,25 +95,27 @@ A slot is a named place in a host template that renders every fragment in `inter
 
 | Slot | Host template | Position | Fragment data |
 | --- | --- | --- | --- |
-| `topbar-controls` | `fragments/topbar.html` (every page) | after the archive status pill, before the theme toggle | `pageData` (`.Title`, `.View`, `.Archive`, `.Page`) |
+| `topbar-controls` | `fragments/topbar.html` (every page) | after the archive status pill, before the theme toggle | `pageData` (`.Title`, `.View`, `.Archive`, `.Page`, `.Auth`, `.AlertsFiring`) |
 | `search-time-row` | `search.html` | at the end of the time range row, after the custom From and To inputs | `pageData` |
 | `facets-sidebar` | `search.html` | at the top of the facet sidebar, before `#facets`, outside the search form | `pageData` |
 | `facet-header-actions` | `fragments/facet.html` | inside each facet's `<header>`, after the toggle button (the #154 facet menu) | `facetView` |
 | `search-toolbar` | `search.html` | in the submit row, right after the Search button | `pageData` |
 | `search-below-bar` | `search.html` | inside the search form, between the search bar row and the submit row | `pageData` |
-| `results-header-actions` | `fragments/result_list.html` | inside `<header class="result-header">`, after the match summary | `resultsView` (`.Events`, `.Stats`, `.NextCursor`, `.RequestB64`, `.Sidebar`) |
+| `results-header-actions` | `fragments/result_list.html` | inside `<header class="result-header">`, after the match summary | `resultsView` (`.Events`, `.Stats`, `.NextCursor`, `.RequestB64`, `.Sidebar`, `.IsAdmin`) |
 | `results-above-list` | `fragments/result_list.html` | after the result header, before the rows or the empty state | `resultsView` |
 | `row-detail-actions` | `fragments/result_row.html` | at the end of an expanded row's detail, after the raw payload | `eventView` (the row's event) |
 | `row-attr-actions` | `fragments/result_row.html` | inside each `<dd>` of an expanded row's attribute list, after the value: `source`, `host` and every attribute | `attrSlotData` (`.Event`, `.Field`, `.Key`, `.Value`) |
-| `page-overlays` | `search.html`, `tail.html`, `admin.html` | after `</main>`, before `</body>` | `pageData` (check `.View` to target one page) |
+| `page-overlays` | `search.html`, `tail.html`, `admin.html`, `alerts.html` | after `</main>`, before `</body>` | `pageData` (check `.View` to target one page) |
 | `search-more-menu` | `slots/search-toolbar/43-search-share.html` | inside the "More" menu next to Search, after its own items | `pageData` |
 | `save-query-dialog` | `slots/search-toolbar/37-saved-queries.html` | inside the Save query popover, after Freeze times, before Cancel and Save | `pageData` |
 | `admin-overview` | `admin.html` | at the end of the Admin Overview tab (`/admin`), after Archive backend | `pageData` (`.Page` is `adminPage`) |
-| `admin-alerts` | `admin.html` | the body of the Admin Alerts tab (`/admin/alerts`); #80's Alerts list is its only fragment | `pageData` |
 | `admin-segments` | `admin.html` | at the end of the Admin Segments tab (`/admin/segments`), after the Segments section | `pageData` |
 | `admin-facets` | `admin.html` | at the end of the Admin Facets tab (`/admin/facets`), after the Facets section | `pageData` |
+| `admin-users` | `admin.html` | at the end of the Admin Users tab (`/admin/users`, shown only with sign-in on), after the users pane | `pageData` |
+| `admin-audit` | `admin.html` | at the end of the Admin Audit log tab (`/admin/audit`), after the audit pane | `pageData` |
+| `alerts-page` | `alerts.html` | the body of the Alerts page (`/alerts`); #80's Alerts list is its only fragment (#157 moved it from the Admin Alerts tab) | `pageData` (`.Page` is `alertsPage`) |
 
-The Admin page is split into tabs (#124), each its own URL and its own server-rendered page, so each tab has its own slot and a fragment renders only on its tab. `adminPage` fills only the active tab's data (`.Page.Tab` names it), so a fragment that needs, say, the segment list belongs in `admin-segments`. The tabs themselves are the `adminTabs` list in `internal/ui/pages.go`; adding a tab is a core change (a route, an entry there, a branch in `admin.html` and a slot).
+The Admin page is split into tabs (#124; #157 moved Alerts to its own `/alerts` page and added Users and Audit log), each its own URL and its own server-rendered page, so each tab has its own slot and a fragment renders only on its tab. `adminPage` fills only the active tab's data (`.Page.Tab` names it), so a fragment that needs, say, the segment list belongs in `admin-segments`. The tabs themselves are the `adminTabs` list in `internal/ui/pages.go`; adding a tab is a core change (a route, an entry there, a branch in `admin.html` and a slot).
 
 A `save-query-dialog` fragment sits inside `savedQuerySave`'s scope, so it can read `open` and `name`. Just before posting, `savedQuerySave` dispatches a `saved-query-before-save` event on its root (`.sq-anchor`) with `detail.body`, the request body, and `detail.error`; a listener adds fields to the body, or sets `detail.error` to show that message and stop the save. Give its inputs no `name`, so the search form does not send them.
 
@@ -153,7 +155,17 @@ func init() {
 }
 ```
 
-Feature routes run after the core routes, on the same router, so they get the same middleware (`RealIP` and `Recoverer` for every route). The UI `Router` interface has `Get`, `Post`, `Put`, `Patch`, `Delete` and `Handle`.
+Feature routes run after the core routes, on the same router, so they get the same middleware (`CapturePeer`, `RealIP`, `Recoverer` and the #157 access check for every route). The UI `Router` interface has `Get`, `Post`, `Put`, `Patch`, `Delete` and `Handle`.
+
+### Route policy
+
+With sign-in on, every route gets an access level from its chi pattern, in `auth.Classify` (`internal/auth/policy.go`): open (`/healthz`, ingest, `/static/*`, sign-in), token-only (`/metrics`), viewer, or admin. A `GET` is viewer-level unless it is under `/admin`, `/ui/admin/` or `/api/admin/` (or one of the few admin routes outside them); a write is admin-level unless it is listed as a viewer write. So a new admin page or action needs nothing. A new viewer-level write (like saving a query) needs a line in `viewerWrites`, and a new `POST` that only reads (like a query) one in `readPosts`. A route that must refuse bearer tokens goes in `browserOnly`. `cmd/logpond/auth_routes_test.go` lists every route with its rule, so a new route fails that test until it is added there.
+
+Templates get the sign-in state as `pageData.Auth` (fill it with `s.newPageData(r, title, view)` in a page handler), and `s.isAdmin(r)` is the one check for admin-only markup; `resultsView.IsAdmin` carries it into the results fragment.
+
+### Recording changes in the audit log
+
+The access middleware records every write request in the audit log after the handler runs: success for 2xx, failure (aggregated) for 4xx and 5xx. A handler names the entry with `audit.Annotate(r.Context(), "thing.verb", audit.Target{...}, details)` once it knows what it is changing, and `audit.SetChange(ctx, before, after)` for an update's diff; without it the entry is named after the route pattern. Background work calls `Recorder.Record` with `audit.System` as the actor. Actions are `<object>.<verb>` in lower case (`saved_query.create`, `user.update`, `rehydrated.delete`). Never put secrets in details: `audit.Change` drops password, secret, token and URL keys.
 
 ## Icons
 

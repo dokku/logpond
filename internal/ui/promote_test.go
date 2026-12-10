@@ -158,7 +158,7 @@ func TestBuildResultsViewQ_MarksFacetMenus(t *testing.T) {
 		"status_code": {Values: []query.FacetValue{{Value: "200", Count: 1}}},
 		"service":     {Values: []query.FacetValue{{Value: "api", Count: 1}}},
 	}}
-	view := s.buildResultsViewQ(resp, query.Request{}, "")
+	view := s.buildResultsViewQ(httptest.NewRequest(http.MethodGet, "/", nil), resp, query.Request{}, "")
 	if len(view.Sidebar) == 0 {
 		t.Fatal("empty sidebar")
 	}
@@ -173,7 +173,7 @@ func TestBuildResultsViewQ_MarksFacetMenus(t *testing.T) {
 	if _, err := reg.Delete(context.Background(), "attributes.http.endpoint"); err != nil {
 		t.Fatal(err)
 	}
-	view = s.buildResultsViewQ(resp, query.Request{}, "")
+	view = s.buildResultsViewQ(httptest.NewRequest(http.MethodGet, "/", nil), resp, query.Request{}, "")
 	for _, v := range view.Sidebar {
 		if v.Name == "endpoint" && !v.Promotable {
 			t.Error("endpoint not promotable after its promotion was removed")
@@ -182,7 +182,7 @@ func TestBuildResultsViewQ_MarksFacetMenus(t *testing.T) {
 
 	// Without a registry the sidebar renders unmarked.
 	s.promotions = nil
-	view = s.buildResultsViewQ(resp, query.Request{}, "")
+	view = s.buildResultsViewQ(httptest.NewRequest(http.MethodGet, "/", nil), resp, query.Request{}, "")
 	for _, v := range view.Sidebar {
 		if v.Promotable || v.EditInAdmin {
 			t.Errorf("%s marked without a registry", v.Name)
@@ -218,12 +218,20 @@ func TestPromoteCardAndDialog_Render(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := tmpl.render("search.html", pageData{Title: "Search", View: "search", Page: searchPage{}})
+	body, err := tmpl.render("search.html", pageData{Title: "Search", View: "search", Page: searchPage{}, Auth: authView{IsAdmin: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(body), `x-data="promote154Dialog()"`) || !strings.Contains(string(body), `id="pf154-status"`) {
 		t.Error("search page lacks the promote dialog or its status")
+	}
+	// #157: viewers don't get the dialog.
+	body, err = tmpl.render("search.html", pageData{Title: "Search", View: "search", Page: searchPage{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), `id="pf154-status"`) {
+		t.Error("promote dialog rendered for a viewer")
 	}
 	body, err = tmpl.render("tail.html", pageData{Title: "Tail", View: "tail", Page: struct{}{}})
 	if err == nil && strings.Contains(string(body), "promote154Dialog") {

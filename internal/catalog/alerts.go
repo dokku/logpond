@@ -24,6 +24,9 @@ type AlertRule struct {
 	Window       string // a duration such as "5m"
 	Delivery     string // webhook|script
 	Target       string // webhook URL or script path
+	// CreatedBy is the creating user's id (#157). It is written only
+	// when the alert is first created; an edit keeps the original.
+	CreatedBy string
 }
 
 // SavedQueryAlert mirrors a saved_query_alerts row joined with its
@@ -58,7 +61,8 @@ type AlertCheck struct {
 
 const alertColumns = `a.saved_query_id, a.enabled, a.comparator, a.threshold, a.time_window, a.delivery, a.target,
         q.name, q.query_json, a.state, a.notified_state, a.triggered_at, a.last_checked_at, a.last_count,
-        a.last_count_exact, a.last_error, a.last_notified_at, a.last_delivery_error, a.created_at, a.updated_at`
+        a.last_count_exact, a.last_error, a.last_notified_at, a.last_delivery_error, a.created_at, a.updated_at,
+        COALESCE(a.created_by, '')`
 
 func scanAlert(r rowScanner) (SavedQueryAlert, error) {
 	var a SavedQueryAlert
@@ -66,7 +70,7 @@ func scanAlert(r rowScanner) (SavedQueryAlert, error) {
 	var lastErr, deliveryErr sql.NullString
 	err := r.Scan(&a.SavedQueryID, &a.Enabled, &a.Comparator, &a.Threshold, &a.Window, &a.Delivery, &a.Target,
 		&a.Name, &a.QueryJSON, &a.State, &a.NotifiedState, &a.TriggeredAt, &a.LastCheckedAt, &a.LastCount,
-		&exact, &lastErr, &a.LastNotifiedAt, &deliveryErr, &a.CreatedAt, &a.UpdatedAt)
+		&exact, &lastErr, &a.LastNotifiedAt, &deliveryErr, &a.CreatedAt, &a.UpdatedAt, &a.CreatedBy)
 	a.LastCountExact = exact.Bool
 	a.LastError = lastErr.String
 	a.LastDeliveryError = deliveryErr.String
@@ -77,8 +81,8 @@ func scanAlert(r rowScanner) (SavedQueryAlert, error) {
 // sql.ErrNoRows.
 func (c *Catalog) GetSavedQuery(ctx context.Context, id string) (SavedQuery, error) {
 	var q SavedQuery
-	err := c.db.QueryRowContext(ctx, `SELECT id, name, query_json, created_at FROM saved_queries WHERE id = ?`, id).
-		Scan(&q.ID, &q.Name, &q.QueryJSON, &q.CreatedAt)
+	err := c.db.QueryRowContext(ctx, `SELECT id, name, query_json, created_at, COALESCE(created_by, '') FROM saved_queries WHERE id = ?`, id).
+		Scan(&q.ID, &q.Name, &q.QueryJSON, &q.CreatedAt, &q.CreatedBy)
 	return q, err
 }
 
@@ -90,8 +94,8 @@ func (c *Catalog) GetSavedQuery(ctx context.Context, id string) (SavedQuery, err
 func (c *Catalog) UpsertAlert(ctx context.Context, r AlertRule, now time.Time) error {
 	now = now.UTC()
 	res, err := c.db.ExecContext(ctx, `INSERT INTO saved_query_alerts(
-    saved_query_id, enabled, comparator, threshold, time_window, delivery, target, created_at, updated_at)
-SELECT id, ?, ?, ?, ?, ?, ?, ?, ? FROM saved_queries WHERE id = ?
+    saved_query_id, enabled, comparator, threshold, time_window, delivery, target, created_at, updated_at, created_by)
+SELECT id, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM saved_queries WHERE id = ?
 ON CONFLICT(saved_query_id) DO UPDATE SET
     enabled = excluded.enabled,
     comparator = excluded.comparator,
@@ -103,7 +107,7 @@ ON CONFLICT(saved_query_id) DO UPDATE SET
     state = CASE WHEN excluded.enabled THEN state ELSE 'ok' END,
     notified_state = CASE WHEN excluded.enabled THEN notified_state ELSE 'ok' END,
     triggered_at = CASE WHEN excluded.enabled THEN triggered_at ELSE NULL END`,
-		r.Enabled, r.Comparator, r.Threshold, r.Window, r.Delivery, r.Target, now, now, r.SavedQueryID)
+		r.Enabled, r.Comparator, r.Threshold, r.Window, r.Delivery, r.Target, now, now, nullString(r.CreatedBy), r.SavedQueryID)
 	if err != nil {
 		return fmt.Errorf("saving alert for %s: %w", r.SavedQueryID, err)
 	}

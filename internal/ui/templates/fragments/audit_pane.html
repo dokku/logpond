@@ -1,0 +1,62 @@
+{{define "fragments/audit_pane.html" -}}
+{{- /* #157: the Admin Audit log tab (AuditLog B plus A's Export CSV).
+       The query row, the filter sidebar, the results and the side
+       panel. The state is in the URL, so the page works without JS. */ -}}
+<div id="audit-pane" class="audit-pane">
+  <form class="audit-search" method="get" action="/admin/audit" hx-get="/ui/admin/audit" hx-target="#audit-pane" hx-swap="outerHTML">
+    <label class="audit-range"><span class="auth-sr">Time range</span>
+      <select name="range" x-data x-on:change="$el.form.requestSubmit()">
+        {{- range .Ranges}}
+        <option value="{{.Key}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+        {{- end}}
+      </select>
+    </label>
+    <label class="audit-q"><span class="auth-sr">Query</span>
+      <input type="text" name="q" value="{{.Q}}" class="mono" placeholder="who:alice action:user.* result:failed" autocomplete="off" spellcheck="false">
+    </label>
+    <button type="submit" class="btn btn-primary">Search</button>
+    <a class="btn" href="{{.ExportURL}}" download>{{icon "download"}} Export CSV</a>
+  </form>
+  {{- if .Error}}
+  <p class="auth-message auth-message-warn" role="alert">{{.Error}}</p>
+  {{- end}}
+  <div class="audit-layout{{if .Entry}} audit-with-entry{{end}}">
+    <aside class="card audit-sidebar" aria-label="Filters">
+      {{- range .Facets}}
+      <fieldset class="audit-facet">
+        <legend class="caption">{{.Title}}</legend>
+        {{- range .Values}}
+        <a class="audit-facet-value{{if .Checked}} checked{{end}}" href="{{.Toggle}}" role="checkbox" aria-checked="{{if .Checked}}true{{else}}false{{end}}"
+          hx-get="/ui/{{slice .Toggle 1}}" hx-target="#audit-pane" hx-swap="outerHTML">
+          <span class="audit-box" aria-hidden="true"></span>
+          <span class="audit-facet-label">{{.Label}}</span>
+          <span class="audit-facet-count muted">{{.Count}}</span>
+        </a>
+        {{- end}}
+        {{- if .More}}<p class="muted small">and {{.More}} more</p>{{end}}
+      </fieldset>
+      {{- else}}
+      <p class="muted small">No filters for this range.</p>
+      {{- end}}
+    </aside>
+    <section class="card audit-results" aria-labelledby="audit-results-title">
+      <h2 id="audit-results-title" class="audit-summary">{{.Total}} {{if eq .Total 1}}entry{{else}}entries{{end}}.{{with .Retention}} <span class="muted">Kept for {{.}} (set in config).</span>{{end}}</h2>
+      {{- if .Rows}}
+      <div class="audit-table-wrap">
+      <table class="meta-table audit-table">
+        <thead><tr><th>Time</th><th>Who</th><th>Action</th><th>Target</th><th>IP</th></tr></thead>
+        <tbody id="audit-rows">
+          {{template "fragments/audit_rows.html" .}}
+        </tbody>
+      </table>
+      </div>
+      {{- else if not .Error}}
+      <p class="muted">No entries match.</p>
+      {{- end}}
+    </section>
+    <div id="audit-entry" class="audit-entry-slot">
+      {{- with .Entry}}{{template "fragments/audit_entry.html" .}}{{end}}
+    </div>
+  </div>
+</div>
+{{- end}}

@@ -1,0 +1,23 @@
+{{define "fragments/user_menu.html" -}}
+{{- /* #157: UserMenu A, the initials button after the theme toggle.
+       userMenu lives in static/js/157-auth.js. */ -}}
+<div class="user-menu" x-data="userMenu()" x-on:keydown.escape.window="close()" x-on:click.outside="close()">
+  <button type="button" class="user-menu-button" x-ref="button" aria-haspopup="menu" aria-controls="user-menu-list"
+    aria-expanded="false" :aria-expanded="open ? 'true' : 'false'" aria-label="Account menu for {{.Name}}" x-on:click="toggle()">{{.Initials}}</button>
+  <div id="user-menu-list" class="user-menu-list" role="menu" aria-label="Account" x-show="open" x-cloak>
+    <div class="user-menu-who">
+      <strong>{{.Name}}</strong>
+      <span class="muted">{{.RoleLabel}}, {{.SourceLabel}}</span>
+    </div>
+    <a role="menuitem" class="more-menu-item" href="/account">Account and API tokens</a>
+    {{- if .CanChangePassword}}
+    <a role="menuitem" class="more-menu-item" href="/account/password">Change password</a>
+    {{- end}}
+    {{- if .CanSignOut}}
+    <form method="post" action="/logout" class="user-menu-signout">
+      <button type="submit" role="menuitem" class="more-menu-item">Sign out</button>
+    </form>
+    {{- end}}
+  </div>
+</div>
+{{- end}}

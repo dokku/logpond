@@ -5,6 +5,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+
+	"github.com/dokku/logpond/internal/audit"
+	"github.com/dokku/logpond/internal/retention"
 )
 
 type retentionRunRequest struct {
@@ -32,6 +35,7 @@ func (s *Server) handleRetentionRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	audit.Annotate(r.Context(), "retention.run", audit.Target{Type: "retention"}, map[string]any{"dry_run": req.DryRun})
 	result, err := s.retention.Run(r.Context(), req.DryRun)
 	if err != nil {
 		if errors.Is(err, r.Context().Err()) {
@@ -41,5 +45,6 @@ func (s *Server) handleRetentionRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
 		return
 	}
+	audit.Annotate(r.Context(), "", audit.Target{}, retention.ActionCounts(result))
 	writeJSON(w, http.StatusOK, result)
 }

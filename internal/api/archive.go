@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/dokku/logpond/internal/archive"
+	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/jobs"
@@ -32,6 +33,7 @@ type archiveResponse struct {
 
 func (s *Server) handleArchive(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
+	audit.Annotate(r.Context(), "archive.run", audit.Target{Type: "segment"}, nil)
 	if s.archiveBackend == nil || s.archiveBackend.Capabilities().Name == "none" {
 		writeError(w, http.StatusNotImplemented, "archive_unsupported",
 			"archive backend is set to 'none'", nil)
@@ -228,6 +230,7 @@ type verifyRequest struct {
 
 func (s *Server) handleArchiveVerify(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
+	audit.Annotate(r.Context(), "archive.verify", audit.Target{Type: "segment"}, nil)
 	if s.archiveBackend == nil || s.archiveBackend.Capabilities().Name == "none" {
 		writeError(w, http.StatusNotImplemented, "archive_unsupported",
 			"archive backend is set to 'none'", nil)

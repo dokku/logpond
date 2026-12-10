@@ -36,7 +36,7 @@ The trade-off callouts make these choices visible so future maintainers and oper
 ### 3.2 Non-goals (v1)
 
 - Metrics, traces, or alerting on log content. The one exception is alerting on a saved query's result count (§7.13), brought into scope after v1 by #80.
-- Multi-tenancy, role-based access control, or any UI / query-side authentication beyond what a reverse proxy provides. The single ingest-path exception is per-source bearer tokens described in §7.1.5; see also §5.
+- Multi-tenancy, or access control finer than the two roles of §7.14 (admin and viewer). UI and API sign-in is built in and opt-in since #157 (§7.14); before that it was left to a reverse proxy. Ingest keeps its own per-source bearer tokens (§7.1.5); see also §5.
 - Distributed or multi-node deployment.
 - Ingest protocols other than HTTP/NDJSON (gRPC, OTLP, syslog, etc.).
 - Server-side log parsing for arbitrary formats — parsing is delegated to Vector.
@@ -54,7 +54,7 @@ They are familiar with Datadog's log explorer UI (or willing to learn a similar 
 - The host has 2GB of total RAM and is shared with other Dokku applications; Logpond's memory budget is 256MB.
 - Logs are shipped exclusively by Vector and arrive as JSON. Vector's disk buffer is treated as the durability layer for in-flight events.
 - An S3-compatible object store is available *or* the operator has a script capable of archiving a single Parquet file to wherever they want it.
-- Authentication for the UI and query API is handled outside the service (reverse proxy). Ingest is the only path with in-process authentication, and only opt-in via per-source bearer tokens (§7.1.5); sources without tokens accept unauthenticated POSTs as before.
+- Authentication for the UI and query API is opt-in (§7.14): off by default, in which case it is handled outside the service (reverse proxy) as before. Ingest keeps its own opt-in per-source bearer tokens (§7.1.5) whether or not UI sign-in is on; sources without tokens accept unauthenticated POSTs as before.
 - A single operator administers the service; concurrent admin actions are not a design concern.
 
 ## 6. Terminology
@@ -605,7 +605,9 @@ The UI is server-rendered HTML with HTMX driving server interactions and Alpine.
 
 - **Search.** Search bar with autocomplete (top), faceted sidebar (left), results table (center). Time-range picker above the search bar.
 - **Live tail.** Search bar with autocomplete (top, required), streaming results.
-- **Admin.** Segment list, retention policy, archive backend status, facet configuration pane, manual archive/rehydrate/evict/import controls.
+- **Admin.** Segment list, retention policy, archive backend status, facet configuration pane, manual archive/rehydrate/evict/import controls, and (#157) the Users tab and the Audit log tab.
+
+With sign-in on (§7.14) there are also a sign-in page (`/login`), an Account page (`/account`: your API tokens and a link to change your password) and the top-level Alerts page (`/alerts`, moved from the Admin Alerts tab).
 
 **Theme support.** Three modes — Auto (default, follows `prefers-color-scheme`), Light, Dark. Stored in `localStorage` as `logpond.theme`. Default for new sessions configurable via `theme.default`. See §12 for palette details.
 
@@ -884,11 +886,31 @@ Added after v1 by #80, as the one exception to the alerting non-goal (§3.2). A 
 
 **Test notifications** (`event: test`) use the alert's last check and run no query; webhooks get one attempt.
 
-**UI.** The save dialog has an optional "Alert on this query" section with the rule, the delivery and Send test (§14.2). Admin lists every alert with its state, last check and delivery, edits them in place, and sends a test to one or all (§14.4).
+**UI.** The save dialog has an optional "Alert on this query" section with the rule, the delivery and Send test (§14.2). The Alerts page (`/alerts`, #157) lists every alert with its state, last check and delivery, edits them in place, and sends a test to one or all (§14.5).
 
 **Budget.** A check is one count query, so the concurrency cap bounds the extra memory to that of `alerts.max_concurrent_checks` live counts (§8.2). Alert scripts, like archive scripts, are not counted in the 256MB budget.
 
 > **⚖ Trade-off.** Retrying an undelivered notification only at the next check, instead of on a backoff schedule of its own, keeps the evaluator stateless between cycles and bounds retries to one per alert per interval. A receiver that is down gets the current state once it is back, not every change it missed.
+
+### 7.14 Authentication
+
+Added by #157. Off by default (`auth.enabled: false`); while off, every request is the `anonymous` admin, as before, and every page shows a banner saying so (hidden by `auth.hide_unauthenticated_banner`). Ingest and `/healthz` are never gated. The user guide is `docs/authentication.md`.
+
+**Principals.** A request is signed in by, in order: an `Authorization: Bearer lp_...` API token, a session cookie (`__Host-logpond_session` when `Secure`, else `logpond_session`), or a trusted proxy's user header (`auth.proxy.user_header`, believed only from a peer in `auth.proxy.trusted_proxies`, which must be set explicitly when the header is). Bearer values without the `lp_` prefix are ignored. Proxy users are created as viewers on first sight; members of `auth.proxy.admin_group` are admins while they are in it.
+
+**Users.** People (built-in, with an argon2id password of 12 to 1,024 bytes, or proxy) and service accounts (no password; own tokens). Usernames are unique without regard to case. The bootstrap admin comes from `auth.bootstrap_admin` when no enabled admin exists, which is also the lockout recovery path; it and admin-set passwords must be changed at the next sign-in. The last enabled admin can't be demoted, disabled or deleted.
+
+**Roles.** Two: viewer and admin. Viewers search, tail, and create, edit and delete any saved query, alert and facet set, and manage their own tokens and password. Admins also do everything under `/admin`, `/api/admin`, segments, jobs, archive, rehydrate, import, facet writes and reloads. The route policy is by chi pattern (`auth.Classify`): an unlisted `GET` is viewer, an unlisted write is admin. Read-only tokens can only use `GET`s and the read-only `POST`s. Token creation and user management writes need a browser session.
+
+**Sessions.** Server-side, 7-day sliding idle timeout, 30-day absolute lifetime, at most 50 per user. Password change ends the user's other sessions; reset, disable and delete end all of them and close their live tail streams. Browser writes are checked for cross-origin (`Sec-Fetch-Site`, `Origin`), and the live tail WebSocket for same origin.
+
+**Rate limiting.** Per username and client (5 failures, then 1 minute doubling to 15) and per client (30 failures in 15 minutes); IPv6 keyed by /64; fails closed when its table is full of blocked entries.
+
+> **⚖ Trade-off.** Built-in sign-in reverses the v1 non-goal of leaving UI auth to a reverse proxy (§3.2), because a proxy alone can't attribute changes to a person for the audit log (§7.15) or tell viewers from admins. Keeping it opt-in, and keeping proxy-header sign-in, leaves existing proxy setups working.
+
+### 7.15 Audit log
+
+Added by #157. Every write request is recorded in the `audit_events` table (§10.2), with sign-in on or off: who (name, kind, method, token name), client address, action (`<object>.<verb>`), target, a before/after diff with secrets dropped, HTTP status and error code. Handlers name their entries with `audit.Annotate`; background work (scheduled retention that archives or deletes, eviction, the import watcher, bootstrap, `SIGHUP` reloads) is recorded as `system`. Failed writes and failed sign-ins are aggregated per client, action and error within a minute, with a global cap of 120 failure entries a minute (the rest are counted in `audit.failures_suppressed`). Reads and ingest are not recorded. Entries are kept for `audit.retention` (default 90d, hot-reloadable) and deleted hourly after. Admins read them on the Audit log tab with a query language modelled on §7.3, facets for who, action and result, and a CSV export (100,000 rows, one at a time, formula-quoted cells).
 
 ## 8. Non-functional requirements
 
@@ -1088,6 +1110,8 @@ CREATE TABLE saved_query_alerts (
   updated_at          TIMESTAMP NOT NULL
 );
 ```
+
+#157 (§7.14, §7.15) adds migration 7 (6 is #154's promoted attributes): `users`, `sessions` (keyed by a hash of the session id), `api_tokens` (keyed by id, with a unique hash of the token), `auth_secrets` (the generated session signing key) and `audit_events`, with indexes on `audit_events(at)`, `(actor_user_id, at)`, `(action, at)` and `(outcome, at)`. `saved_queries`, `saved_query_alerts` and `facet_sets` gain a nullable `created_by` user id with no foreign key, so a creator who was deleted reads as "deleted user" and a `NULL` as made before sign-in. The full statements are in `internal/catalog/auth.go`.
 
 ### 10.3 Manifest format
 
@@ -1446,7 +1470,7 @@ The spacing above is the default, **Compact** mode. A **Comfortable** mode adds 
   }
   ```
 
-- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `internal_error`.
+- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `internal_error`.
 - Trailing slashes redirect (308). Wrong method returns 405 with `Allow`.
 - CORS: GET/OPTIONS allow `*`; mutations same-origin only.
 
@@ -1985,7 +2009,7 @@ An optional `alert` object (the §13.29.2 body) saves the query's alert in the s
 
 ### 13.25 `GET /metrics`
 
-Prometheus format. Notable v1 metrics include `logpond_ingest_events_total`, `logpond_ingest_events_dropped_total`, `logpond_ingest_skipped_lines_total`, `logpond_ingest_auth_failures_total`, `logpond_ingest_request_duration_seconds{code}`, `logpond_ring_buffer_fill_ratio`, `logpond_memory_inuse_bytes`, `logpond_query_duration_seconds`, `logpond_facet_compute_duration_seconds`, `logpond_search_suggest_duration_seconds`, `logpond_query_count_duration_seconds`, `logpond_search_bar_parse_duration_seconds`, `logpond_archive_script_invocations_total{mode,exit}`, `logpond_archive_script_duration_seconds{mode}`, `logpond_segments{state}`, `logpond_disk_bytes{state}`, `logpond_facets{kind,source}`, `logpond_live_tail_clients`, `logpond_segment_seal_duration_seconds{result}`, `logpond_segment_flush_duration_seconds{result}`. Saved-query alerts (§7.13) add `logpond_alert_checks_total{result}`, `logpond_alert_notifications_total{delivery,event,outcome}` and `logpond_alert_check_duration_seconds`.
+Prometheus format. Notable v1 metrics include `logpond_ingest_events_total`, `logpond_ingest_events_dropped_total`, `logpond_ingest_skipped_lines_total`, `logpond_ingest_auth_failures_total`, `logpond_ingest_request_duration_seconds{code}`, `logpond_ring_buffer_fill_ratio`, `logpond_memory_inuse_bytes`, `logpond_query_duration_seconds`, `logpond_facet_compute_duration_seconds`, `logpond_search_suggest_duration_seconds`, `logpond_query_count_duration_seconds`, `logpond_search_bar_parse_duration_seconds`, `logpond_archive_script_invocations_total{mode,exit}`, `logpond_archive_script_duration_seconds{mode}`, `logpond_segments{state}`, `logpond_disk_bytes{state}`, `logpond_facets{kind,source}`, `logpond_live_tail_clients`, `logpond_segment_seal_duration_seconds{result}`, `logpond_segment_flush_duration_seconds{result}`. Saved-query alerts (§7.13) add `logpond_alert_checks_total{result}`, `logpond_alert_notifications_total{delivery,event,outcome}` and `logpond_alert_check_duration_seconds`. Sign-in (§7.14) adds `logpond_auth_failures_total{kind}`, `logpond_audit_events_total{result}` and `logpond_audit_dropped_total`. With sign-in on, `/metrics` needs an API token.
 
 ### 13.26 `POST /api/query/histogram`
 
@@ -2144,6 +2168,26 @@ Send test notifications. **Request**, one of: `{"alert": {...}, "name": "...", "
 
 **Other responses.** 400 (bad `alert`), 404 (`saved_query_id` without an alert), 503 (alerts not configured).
 
+### 13.30 Users, account and audit log (#157)
+
+All answer `404 auth_disabled` with sign-in off, except the audit log routes, which work either way. The request and response shapes are in `docs/api-reference.md`.
+
+| Route | Role | Notes |
+| --- | --- | --- |
+| `GET /api/admin/users`, `GET /api/admin/users/:id` | admin | |
+| `POST /api/admin/users` | admin, browser | `409 user_conflict` |
+| `PATCH /api/admin/users/:id` | admin, browser | role, disabled; `409 last_admin` |
+| `POST /api/admin/users/:id/password` | admin, browser | temporary password, signs out |
+| `DELETE /api/admin/users/:id` | admin, browser | `confirm_username` must match |
+| `GET`, `POST /api/admin/users/:id/tokens` | admin (`POST` browser) | `POST` only for service accounts; `409 token_conflict`, `token_limit` |
+| `DELETE /api/admin/users/:id/tokens/:token_id` | admin | |
+| `GET /api/account` | viewer | |
+| `POST /api/account/password` | viewer, browser | built-in users; `429 rate_limited` |
+| `GET`, `POST /api/account/tokens`, `DELETE /api/account/tokens/:id` | viewer (`POST` browser) | |
+| `GET /api/admin/audit`, `GET /api/admin/audit/:id` | admin | `q`, `from`, `to`, `limit`, `before`; facets |
+| `GET /api/admin/audit/export` | admin | CSV, 100,000 rows, one at a time |
+
+Saved queries, alerts and facet sets gain `created_by: {id, name}` in their responses.
 ### 13.31 Promoted attributes
 
 Promoted attribute fields (§7.2) can be managed from the Admin Facets tab and this API as well as from `promoted_attributes` (§7.11.1). UI rows are stored in the catalog's `promoted_attributes` table (`field` unique ignoring case, `type`, `created_at`, `updated_at`), read at startup and kept in memory; each write updates the table and the in-memory list together, and a reload re-merges them with the new config without reading the catalog. The merge keeps config entries first, in config order, then UI rows oldest first. A UI row whose field the config also names (ignoring case) is `config_wins` and not applied; UI rows past the 32-field limit are `over_limit` and not applied until a slot frees, with a warning logged at startup and reload for each. A change applies to segments sealed afterwards, as a reload does.
@@ -2170,11 +2214,11 @@ Samples up to 2,000 non-null values of the field from the active segment and the
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
-│  Logpond   [ Search ] [ Live tail ] [ Admin ]   Archive: ● s3   Disk: 4.2G   ☼/☾ ⌄    │
+│  Logpond   [ Search ] [ Live tail ] [ Alerts 2 ] [ Admin ]   Archive: ● s3   ☼/☾ ⌄  (JD)│
 └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Theme toggle on the right cycles through Auto/Light/Dark; click for an explicit dropdown. Archive status: ● green / yellow / red; hover for backend type. Before the theme toggle sit the Local | UTC timestamp switch and a **Display** button. Display opens a small panel of per-browser display options, saved in this browser: today a "Density" group of two radios, Compact (the default) and Comfortable (§12.11). Later display options join the panel as their own groups. The panel is a disclosure, not an ARIA menu, since it holds form controls: the button carries `aria-expanded`, opening it focuses the checked radio, Escape closes it and returns focus to the button, and clicking outside or tabbing away closes it.
+#157 adds the **Alerts** link (with the number of triggered enabled alerts, on every page) before Admin, shows Admin only to admins, and puts a round user button with the user's initials at the far right when sign-in is on. It opens a menu with the name and role, Account and API tokens, Change password and Sign out (the last two hidden for proxy users). With sign-in off, a yellow banner above the bar says the UI is unauthenticated. Theme toggle on the right cycles through Auto/Light/Dark; click for an explicit dropdown. Archive status: ● green / yellow / red; hover for backend type. Before the theme toggle sit the Local | UTC timestamp switch and a **Display** button. Display opens a small panel of per-browser display options, saved in this browser: today a "Density" group of two radios, Compact (the default) and Comfortable (§12.11). Later display options join the panel as their own groups. The panel is a disclosure, not an ARIA menu, since it holds form controls: the button carries `aria-expanded`, opening it focuses the checked radio, Escape closes it and returns focus to the button, and clicking outside or tabbing away closes it.
 
 ### 14.2 Search view (`GET /`)
 
@@ -2275,7 +2319,7 @@ Same search-bar autocomplete as Search. Filter changes mid-stream send a replace
 
 ### 14.4 Admin view (`GET /admin`)
 
-The Admin view is split into four underline tabs under the top bar, each its own server-rendered page at its own URL (#124): **Overview** (`/admin`: Storage, Retention policy, Archive backend), **Alerts** (`/admin/alerts`), **Segments** (`/admin/segments`: the segment list and Import segment) and **Facets** (`/admin/facets`). Each tab is a plain link, the current one marked `aria-current="page"`, so the tabs work without JavaScript and a link or bookmark opens that tab. Each page renders only its own tab's sections. The Alerts tab shows how many enabled alerts are triggered, when any are. The strip scrolls sideways when it is wider than the screen.
+The Admin view is split into underline tabs under the top bar, each its own server-rendered page at its own URL (#124): **Overview** (`/admin`: Storage, Retention policy, Archive backend), **Segments** (`/admin/segments`: the segment list and Import segment), **Facets** (`/admin/facets`), **Users** (`/admin/users`, only with sign-in on) and **Audit log** (`/admin/audit`). #157 moved the Alerts tab to the top-level Alerts page (§14.5); `/admin/alerts` redirects there with a `308`. Each tab is a plain link, the current one marked `aria-current="page"`, so the tabs work without JavaScript and a link or bookmark opens that tab. Each page renders only its own tab's sections. The strip scrolls sideways when it is wider than the screen.
 
 **Overview tab, S3 backend variant:**
 
@@ -2365,7 +2409,32 @@ When `retrieve` is unsupported (as shown above), the `[ Get ]` action on archive
 
 Facets pane lists all facets with kind (builtin/config/ui) and source. UI facets show Edit/Del; built-in facets show Edit cap; config facets show — (edit the source config).
 
-**Alerts tab** (#80, §7.13; `/admin/alerts`):
+**Users tab** (#157, §7.14; `/admin/users`):
+
+```
+Users                                                                        [ Add ]
+People ───────────────────────────────────────────    ┌ vera ─────────────────────────┐
+(AD) admin     Admin    active          seen 2m ago   │ Viewer · New password          │
+(VE) vera      Viewer   new password    never         │ Created by admin, 10:02        │
+Service accounts ─────────────────────────────────    │ [Reset password] [Disable]     │
+(PR) prometheus Viewer  1 token         used 15s ago  │ [Delete]                       │
+                                                      └────────────────────────────────┘
+```
+
+Add asks for a username, People or Service account, a role and an initial password (with Generate). The detail edits the role, resets the password, disables or enables, lists tokens (and creates them for service accounts) and deletes after typing the username.
+
+**Audit log tab** (#157, §7.15; `/admin/audit`):
+
+```
+[ Last 7 days ⌄ ] [ who:admin action:user.*                    ] [ Search ] [ Export CSV ]
+Who ▾  Action ▾  Result ▾
+Time       Who     Action        Target      Result
+10:02:11   admin   user.update   user vera   success        → side panel: before/after, request, IP
+```
+
+### 14.5 Alerts page (`GET /alerts`)
+
+#157 moved #80's Alerts tab here, a top-level page linked from the top bar. With sign-in on, the list is grouped into Yours, Others ("by <name>") and Before sign-in, with All / Mine at the top.
 
 ```
 Alerts                                       Checked every minute   [ Send test to all ]
@@ -2587,6 +2656,7 @@ Catalog rebuild from scratch is supported: on startup, Logpond scans `/data/segm
 - **No build step / no SPA framework** — accepts more imperative JS for complex components in exchange for deployment simplicity (§11.1).
 - **Pixel-exact spacing** ignores user browser-zoom for layout density (§12.4).
 - **Undelivered alert notifications retry at the next check** instead of on their own schedule (§7.13).
+- **Built-in, opt-in sign-in with two roles** instead of leaving UI auth to a reverse proxy (§7.14).
 
 ## 17. Open questions
 
@@ -2604,7 +2674,7 @@ Catalog rebuild from scratch is supported: on startup, Logpond scans `/data/segm
 ## 18. Future enhancements (post-v1)
 
 - Multi-tenant data isolation. (Per-source authentication tokens shipped in v1.x — see §7.1.5.)
-- Authentication for the web UI (basic auth, OAuth, SSO).
+- OAuth / OIDC sign-in for the web UI (proxy-header sign-in covers SSO through an auth proxy; §7.14).
 - Per-segment FTS indexes for faster substring search.
 - Automatic facet discovery.
 - Additional ingest protocols (OTLP, syslog, raw socket).

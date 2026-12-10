@@ -12,6 +12,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dokku/logpond/internal/audit"
+	"github.com/dokku/logpond/internal/auth"
+
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/facets"
@@ -56,6 +59,11 @@ type Server struct {
 	// so the admin view can re-render them after a partial-page refresh.
 	adminMu    sync.Mutex
 	adminState adminLiveState
+
+	// #157: sign-in, the audit log and its read-only handle.
+	auth        *auth.Service
+	audit       *audit.Recorder
+	auditReader *catalog.Catalog
 }
 
 // adminLiveState is the in-memory record of the most recent admin
@@ -99,6 +107,12 @@ type Options struct {
 	// Promotions is the promoted attribute registry (#154): the facet
 	// menu offers Promote only for fields it doesn't know.
 	Promotions *promote.Registry
+	// Auth is sign-in (#157); nil means auth off with no banner.
+	Auth *auth.Service
+	// Audit and AuditReader back the Audit log tab (#157). AuditReader
+	// falls back to Catalog.
+	Audit       *audit.Recorder
+	AuditReader *catalog.Catalog
 }
 
 // RetentionInfo carries the retention policy summary the admin view
@@ -130,7 +144,13 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{
+	if opts.AuditReader == nil {
+		opts.AuditReader = opts.Catalog
+	}
+	srv := &Server{
+		auth:            opts.Auth,
+		audit:           opts.Audit,
+		auditReader:     opts.AuditReader,
 		logger:          opts.Logger,
 		executor:        opts.Executor,
 		facets:          opts.Facets,
@@ -148,7 +168,9 @@ func New(opts Options) (*Server, error) {
 		rehydrationTTL:  opts.RehydrationTTL,
 		archiveInfo:     opts.Archive,
 		retentionInfo:   opts.RetentionInfo,
-	}, nil
+	}
+	opts.Auth.SetForbiddenRenderer(srv.renderForbidden)
+	return srv, nil
 }
 
 // Router is the subset of chi.Router the UI registers its routes on.
@@ -169,7 +191,6 @@ func (s *Server) Register(r Router) {
 	r.Get("/", s.handleSearchPage)
 	r.Get("/tail", s.handleTailPage)
 	r.Get("/admin", s.adminTabHandler(adminTabOverview))
-	r.Get("/admin/alerts", s.adminTabHandler(adminTabAlerts))
 	r.Get("/admin/segments", s.adminTabHandler(adminTabSegments))
 	r.Get("/admin/facets", s.adminTabHandler(adminTabFacets))
 

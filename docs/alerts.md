@@ -18,13 +18,19 @@ The alert counts the saved query's search text over its own window, ending at th
   <img alt="The Save query dialog with Alert on this query ticked, showing the comparator, threshold, window and webhook URL fields and the Send test button" src="images/alert-dialog-light.webp">
 </picture>
 
-## The Alerts list in Admin
+## The Alerts page
 
-The Admin page's **Alerts** tab (`/admin/alerts`) lists every alert: the saved query (a link to its search over the alert's window), the rule, the state, the last check time and count, and where it sends. **Edit** opens the rule in place, where you can change it, turn it off or delete it; deleting an alert keeps the saved query. **Send test** sends a test for one alert, and **Send test to all** sends one to every enabled alert. When any enabled alert is triggered, the tab shows how many, so you can see it from any Admin tab.
+The **Alerts** page (`/alerts`, linked from the masthead) lists every alert: the saved query (a link to its search over the alert's window), the rule, the state, the last check time and count, and where it sends. **Edit** opens the rule in place, where you can change it, turn it off or delete it; deleting an alert keeps the saved query. **Send test** sends a test for one alert, and **Send test to all** sends one to every enabled alert. When any enabled alert is triggered, the masthead's Alerts link shows how many, on every page. The old Admin Alerts tab address, `/admin/alerts`, redirects here.
+
+With [sign-in](authentication.md) on, the list is grouped into **Yours**, **Others** (with "by <name>", or "by deleted user") and **Before sign-in** (alerts made while sign-in was off), and **All** / **Mine** at the top shows everyone's or only yours. Any signed-in user can create, edit, test and delete any alert, viewers included.
+
+An alert can make Logpond `POST` to any URL or run any executable on the host, so anyone who can sign in can do that. Give accounts only to people you would trust with it.
+
+Two shortcuts on the Search page: **More > Create alert** opens the Save query dialog with the alert section on, and the **Saved** picker shows a bell beside saved queries that have an alert.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="images/alerts-admin-dark.webp">
-  <img alt="The Alerts tab of the Admin view listing two alerts with their rule, state, last check and webhook target" src="images/alerts-admin-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="images/alerts-page-dark.webp">
+  <img alt="The Alerts page listing alerts with their rule, state, last check and webhook target" src="images/alerts-page-light.webp">
 </picture>
 
 States:
@@ -48,7 +54,7 @@ The state survives restarts, so restarting Logpond does not repeat a notificatio
 
 Turning an alert off resets it to OK without a notification. Changing a rule keeps the current state, and the next check judges the new rule against it. Deleting a saved query deletes its alert.
 
-Counts stop at 10,000 (or just above the threshold, when that is higher), the same cap as the live count on the Search page. Such counts are marked as "at least" in notifications and shown as `≥` in Admin.
+Counts stop at 10,000 (or just above the threshold, when that is higher), the same cap as the live count on the Search page. Such counts are marked as "at least" in notifications and shown as `≥` on the Alerts page.
 
 ## Webhook notifications
 

@@ -1,0 +1,19 @@
+{{define "fragments/audit_rows.html" -}}
+{{- range .Rows}}
+<tr class="audit-row{{if .Selected}} selected{{end}}"{{if .Selected}} aria-current="true"{{end}}>
+  <td class="audit-time"><time datetime="{{.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.At.Format "2006-01-02 15:04:05"}}</time></td>
+  <td{{if .WhoMuted}} class="muted"{{end}}>{{.Who}}</td>
+  <td><a class="mono audit-action" href="{{.URL}}" hx-get="{{.Fragment}}" hx-target="#audit-entry" hx-swap="innerHTML"
+    x-data x-on:click="document.querySelectorAll('.audit-row.selected').forEach((r) => { r.classList.remove('selected'); r.removeAttribute('aria-current') }); $el.closest('tr').classList.add('selected'); $el.closest('tr').setAttribute('aria-current', 'true')">{{.Action}}</a>
+    {{- if .Failed}} <span class="state-badge audit-failed">failed</span>{{end}}
+    {{- if gt .Repeat 1}} <span class="muted small">×{{.Repeat}}</span>{{end}}</td>
+  <td>{{.Target}}</td>
+  <td class="mono">{{.IP}}</td>
+</tr>
+{{- end}}
+{{- if .OlderURL}}
+<tr class="audit-older">
+  <td colspan="5"><button type="button" class="btn" hx-get="{{.OlderURL}}" hx-target="closest tr" hx-swap="outerHTML">Load older</button></td>
+</tr>
+{{- end}}
+{{- end}}

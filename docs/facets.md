@@ -61,12 +61,14 @@ A facet on an attribute field reads every sampled event's attributes JSON. If th
 For ad-hoc facets - the case of "I just realized I want to see request_id values" - the admin view's **Facets** tab (`/admin/facets`) has a "+ Add facet" button that POSTs to `/api/facets`. The same endpoint is available directly:
 
 ```bash
-curl -X POST http://localhost:8080/api/facets \
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/facets \
   -H 'Content-Type: application/json' \
   -d '{"name":"request_id","field":"attributes.request_id","cardinality_cap":50}'
 ```
 
-UI-managed facets are stored in the SQLite catalog and survive restarts. Edit with `PATCH /api/facets/<name>`; delete with `DELETE /api/facets/<name>`.
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
+
+Adding, editing and deleting facets is for admins when [sign-in](authentication.md) is on. UI-managed facets are stored in the SQLite catalog and survive restarts. Edit with `PATCH /api/facets/<name>`; delete with `DELETE /api/facets/<name>`.
 
 The Facets tab lists every facet, built-in and custom; the retention policy, storage usage and segment table are on the other Admin tabs:
 
@@ -88,6 +90,8 @@ Each facet in the Search sidebar has a menu button (**⋯**) in its header, next
 - **Promote this field**, on attribute facets whose field isn't promoted yet. It opens a dialog with the field filled in and a type suggested from recent values, and promotes the field when you confirm. The item is gone on the next search once the field is promoted. See [Promoting attributes](configuration.md#promoting-attributes).
 - **Copy field name**, which copies the field as you'd type it in the search bar (`@http.endpoint`, or `service` for a built-in facet).
 - **Edit facet in Admin**, which opens the Admin **Facets** tab with that facet's row highlighted.
+
+With [sign-in](authentication.md) on, Promote this field and Edit facet in Admin are for admins; a viewer's menu has only Copy field name. Promoting, changing and removing a field are recorded in the audit log as `promoted_attribute.create`, `promoted_attribute.update` and `promoted_attribute.delete`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/facet-menu-dark.webp">
@@ -124,7 +128,7 @@ Type a name under **Set name** and click **Save set**. The panel closes and the 
 
 ### Switching, renaming and deleting
 
-The **Facet set** picker at the top of the panel switches sets. Picking one applies it to the sidebar right away; pick **All facets (default)** to go back to every facet in its usual order. The button at the top of the sidebar shows the active set's full name, wrapping onto more lines when it is long.
+The **Facet set** picker at the top of the panel switches sets. Picking one applies it to the sidebar right away; pick **All facets (default)** to go back to every facet in its usual order. With [sign-in](authentication.md) on, the picker groups sets under **Yours**, **Others** (with "by <name>") and **Before sign-in**; anyone signed in can use and change any set. The button at the top of the sidebar shows the active set's full name, wrapping onto more lines when it is long.
 
 With a set picked, the panel edits it: change the facets or the name and click **Save set** to update it, or click **Save as new** to keep the original and save a copy under the new name. **Delete set** removes it.
 
@@ -185,8 +189,10 @@ The autocomplete dropdown also picks up these fields - typing `@end` will sugges
 ## Inspecting current facets
 
 ```bash
-curl http://localhost:8080/api/facets
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" http://localhost:8080/api/facets
 ```
+
+The `Authorization` header is needed only when sign-in is on; any token works (see [Authentication](authentication.md)).
 
 Each entry's `kind` is `builtin`, and `source` tells you whether it came from config (`config`) or the admin UI (`ui`):
 

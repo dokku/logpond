@@ -1,10 +1,16 @@
 {{define "fragments/topbar.html" -}}
-<header class="topbar">
+{{template "fragments/auth_banner.html" .}}
+<header class="topbar"{{if .Auth.SignedIn}} data-user-id="{{.Auth.UserID}}"{{end}}{{if .Auth.Enabled}} data-auth-enabled{{end}}>
   <a class="brand" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14c2 0 2-1.4 4-1.4S10 14 12 14s2-1.4 4-1.4S18 14 20 14v3c-2 0-2 1.4-4 1.4S14 17 12 17s-2 1.4-4 1.4S6 17 4 17zM7.5 5.5a2 2 0 1 1 3.2 2.4c1 .3 2 .3 3 0A2 2 0 1 1 17 5.4"/></svg>Logpond</a>
   <nav class="nav">
     <a href="/"{{if eq .View "search"}} class="active"{{end}}>Search</a>
     <a href="/tail"{{if eq .View "tail"}} class="active"{{end}}>Live tail</a>
+    <a href="/alerts"{{if eq .View "alerts"}} class="active"{{end}}>Alerts
+      {{- if .AlertsFiring}}<span class="alerts-count" title="{{.AlertsFiring}} triggered">{{.AlertsFiring}}<span class="alerts-count-label"> triggered</span></span>{{end -}}
+    </a>
+    {{- if .Auth.IsAdmin}}
     <a href="/admin"{{if eq .View "admin"}} class="active"{{end}}>Admin</a>
+    {{- end}}
   </nav>
   <div class="status">
     {{- with .Archive -}}
@@ -26,5 +32,6 @@
       <span x-show="theme === 'auto'">{{icon "monitor"}}</span>
     </button>
   </div>
+  {{- if .Auth.SignedIn}}{{template "fragments/user_menu.html" .Auth}}{{end}}
 </header>
 {{- end}}

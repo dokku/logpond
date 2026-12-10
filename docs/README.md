@@ -28,6 +28,7 @@ Complete documentation for Logpond, a single-container log search service for Do
 
 ## Operations
 
+- [Authentication](authentication.md) - turning on sign-in, users and roles, API tokens, auth proxies, and the audit log.
 - [Troubleshooting](troubleshooting.md) - symptom-indexed responses to the most common operator issues.
 - [Soak Test](soak-test.md) - the operator playbook for the 7-day load run that gates v1 releases.
 

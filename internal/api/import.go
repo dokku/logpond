@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/segments"
 )
@@ -42,6 +43,7 @@ type OverlapID struct {
 
 func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
+	audit.Annotate(r.Context(), "import.start", audit.Target{Type: "segment"}, nil)
 
 	persistent := r.URL.Query().Get("persistent") == "true"
 
@@ -246,6 +248,7 @@ type ImportWatcher struct {
 	catalog *catalog.Catalog
 	ttl     time.Duration
 	logger  interface{ Warn(msg string, args ...any) }
+	audit   *audit.Recorder
 }
 
 // ImportWatcherOptions configures the watcher.
@@ -254,6 +257,9 @@ type ImportWatcherOptions struct {
 	Catalog *catalog.Catalog
 	TTL     time.Duration
 	Logger  interface{ Warn(msg string, args ...any) }
+	// Audit records each import as a system event (#157). Nil records
+	// nothing.
+	Audit *audit.Recorder
 }
 
 // NewImportWatcher constructs an ImportWatcher.
@@ -263,6 +269,7 @@ func NewImportWatcher(opts ImportWatcherOptions) *ImportWatcher {
 		catalog: opts.Catalog,
 		ttl:     opts.TTL,
 		logger:  opts.Logger,
+		audit:   opts.Audit,
 	}
 }
 
@@ -393,6 +400,9 @@ func (w *ImportWatcher) processOne(ctx context.Context, importDir, stem string) 
 		return err
 	}
 	_ = os.Rename(readySrc, filepath.Join(importedDir, stem+".ready"))
+	sys := audit.System
+	w.audit.Record(ctx, audit.Event{Actor: &sys, Action: "import.watch",
+		Target: audit.Target{Type: "segment", ID: manifest.SegmentID}, Details: map[string]any{"persistent": manifest.Persistent}})
 	return nil
 }
 
