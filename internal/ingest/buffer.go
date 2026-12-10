@@ -409,8 +409,13 @@ func (f *Flusher) store(ctx context.Context, batch []Event) bool {
 	for i := range unstored {
 		bytes += EventSize(unstored[i])
 	}
-	f.buf.Hold(bytes)
-	f.buf.Unhold(f.heldBytes)
+	// Move the charge by the difference in one call, so the buffer never
+	// counts the old and new held events at once (#220).
+	if d := bytes - f.heldBytes; d > 0 {
+		f.buf.Hold(d)
+	} else {
+		f.buf.Unhold(-d)
+	}
 	f.held, f.heldBytes, f.heldErr = unstored, bytes, err
 	if f.backoff == 0 {
 		f.backoff = f.minRetry
