@@ -1,0 +1,31 @@
+/* Built-in facet caps on the Admin Facets tab (#155, design Caps A):
+   the cap editor in the row, the config-wins badge, the hint and the
+   row's error line. */
+.facet-table .fc155-cap-row { display: flex; align-items: center; gap: var(--size-px-2); }
+.facet-table .fc155-cap-row input { width: 7.5em; }
+.facet-table .fc155-badge {
+  display: block;
+  width: fit-content;
+  margin-top: 2px;
+  padding: 0 6px;
+  border-radius: var(--logpond-radius-control);
+  font-size: var(--logpond-text-xs);
+  white-space: nowrap;
+  color: var(--level-warn-text);
+  background: var(--level-warn-bg);
+}
+.facet-table .fc155-hint {
+  display: block;
+  max-width: 28ch;
+  margin-top: 2px;
+  font-size: var(--logpond-text-xs);
+  color: var(--text-muted);
+}
+/* The Actions cell doesn't wrap; the error line does. */
+.facet-table td.actions .fc155-error {
+  margin-top: var(--size-px-1);
+  margin-left: auto;
+  max-width: 30ch;
+  white-space: normal;
+  text-align: left;
+}

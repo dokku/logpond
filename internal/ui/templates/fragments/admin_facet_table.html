@@ -1,50 +1,82 @@
 {{define "fragments/admin_facet_table.html" -}}
+{{- /* #155: each row is a data-auth-form scope, so a refused edit or
+       delete shows its message in the row's error line (157-auth.js)
+       and the editor stays open. A successful save swaps the table, so
+       the edit forms need no after-request handler. x-show sits on a
+       span, not on the form: htmx settles the style of elements whose id
+       survives the swap, which undid Alpine's display:none on the forms. */ -}}
 <table class="meta-table facet-table">
   <thead><tr><th>Name</th><th>Field</th><th>Label</th><th>Cap</th><th>Source</th><th class="actions">Actions</th></tr></thead>
   <tbody>
     {{range .Items}}
-    <tr x-data="{ edit: false }">
+    <tr x-data="facetRow155()" data-facet-name="{{.Name}}" data-auth-form x-on:keydown.escape="if (edit) cancel()">
       <td>{{.Name}}</td>
       <td><code>{{.Field}}</code></td>
       <td>
+        {{if .Editable -}}
         <span x-show="!edit">{{.DisplayLabel}}</span>
-        <template x-if="edit"><input type="text" name="display_label" form="facet-edit-{{.Name}}" value="{{.DisplayLabel}}"></template>
+        <template x-if="edit"><input type="text" name="display_label" form="facet-edit-{{.Name}}" value="{{.DisplayLabel}}" aria-label="Label for {{.Name}}"></template>
+        {{- else}}{{.DisplayLabel}}{{end}}
       </td>
-      <td>
+      <td class="fc155-cap">
+        {{if .CapEditable -}}
+        <div class="fc155-cap-row">
+          <span class="fc155-cap-value">{{.CardinalityCap}}</span>
+          <template x-if="edit">
+            <input type="number" name="cardinality_cap" form="facet-edit-{{.Name}}" min="1" max="1000"
+              value="{{if .UICap}}{{.UICap}}{{end}}" placeholder="{{.Placeholder}}" aria-label="Cap for {{.Name}}"
+              {{- if .ConfigCap}} aria-describedby="fc155-hint-{{.Name}}"{{end}} x-init="$nextTick(() => $el.focus())">
+          </template>
+        </div>
+        {{- if .Conflict}}
+        <span class="fc155-badge">config wins, UI {{.UICap}} ignored</span>
+        {{- end}}
+        {{- if .ConfigCap}}
+        <template x-if="edit"><span class="fc155-hint" id="fc155-hint-{{.Name}}">Config sets {{.ConfigCap}} and wins. Your value applies once that's removed.</span></template>
+        {{- end}}
+        {{- else -}}
         <span x-show="!edit">{{.CardinalityCap}}</span>
-        <template x-if="edit"><input type="number" name="cardinality_cap" form="facet-edit-{{.Name}}" min="1" max="1000" value="{{.CardinalityCap}}"></template>
+        {{- if .Editable}}
+        <template x-if="edit"><input type="number" name="cardinality_cap" form="facet-edit-{{.Name}}" min="1" max="1000" value="{{.CardinalityCap}}" aria-label="Cap for {{.Name}}"></template>
+        {{- end}}
+        {{- end}}
       </td>
-      <td>{{if eq .Source ""}}{{.Kind}}{{else}}{{.Source}}{{end}}</td>
+      <td>{{if eq .Kind "builtin"}}built-in{{else}}{{.Source}}{{end}}</td>
       <td class="actions">
         {{if .Editable}}
           <span x-show="!edit">
-            <button type="button" class="btn" x-on:click="edit = true">Edit</button>
+            <button type="button" class="btn" x-ref="editBtn" x-on:click="open()">Edit</button>
             <button type="button" class="btn btn-danger"
               hx-delete="/ui/admin/facets/{{.Name}}"
               hx-target="#facet-table" hx-swap="innerHTML"
               hx-confirm="Delete facet {{.Name}}?">Del</button>
           </span>
-          <form id="facet-edit-{{.Name}}" x-show="edit" class="inline-form"
+          <span x-show="edit">
+          <form id="facet-edit-{{.Name}}" class="inline-form"
             hx-patch="/ui/admin/facets/{{.Name}}"
-            hx-target="#facet-table" hx-swap="innerHTML"
-            x-on:htmx:after-request="edit = false">
+            hx-target="#facet-table" hx-swap="innerHTML">
             <button type="submit" class="btn btn-primary">Save</button>
-            <button type="button" class="btn" x-on:click="edit = false">Cancel</button>
+            <button type="button" class="btn" x-on:click="cancel()">Cancel</button>
           </form>
+          </span>
         {{else if .CapEditable}}
           <span x-show="!edit">
-            <button type="button" class="btn" x-on:click="edit = true">Edit cap</button>
+            <button type="button" class="btn" x-ref="editBtn" x-on:click="open()" aria-label="Edit cap for {{.Name}}">Edit cap</button>
           </span>
-          <form id="facet-edit-{{.Name}}" x-show="edit" class="inline-form"
+          <span x-show="edit">
+          <form id="facet-edit-{{.Name}}" class="inline-form"
             hx-patch="/ui/admin/facets/{{.Name}}"
-            hx-target="#facet-table" hx-swap="innerHTML"
-            x-on:htmx:after-request="edit = false">
+            hx-target="#facet-table" hx-swap="innerHTML">
             <button type="submit" class="btn btn-primary">Save</button>
-            <button type="button" class="btn" x-on:click="edit = false">Cancel</button>
+            <button type="button" class="btn" x-on:click="cancel()">Cancel</button>
           </form>
+          </span>
         {{else}}
           <span class="muted">—</span>
         {{end}}
+        {{- if or .Editable .CapEditable}}
+        <p class="auth-message auth-message-warn fc155-error" role="alert" data-auth-error hidden></p>
+        {{- end}}
       </td>
     </tr>
     {{end}}

@@ -33,8 +33,9 @@ func TestLoad_Defaults_PopulatedWhenNoFile(t *testing.T) {
 	if c.SegmentWindow != "1h" {
 		t.Errorf("SegmentWindow: want 1h, got %q", c.SegmentWindow)
 	}
-	if c.Facets.Builtin.Service.Cap != 100 {
-		t.Errorf("builtin service cap: want 100, got %d", c.Facets.Builtin.Service.Cap)
+	// #155: built-in caps are unset unless config sets them.
+	if c.Facets.Builtin.Service.Cap != 0 {
+		t.Errorf("builtin service cap: want 0 (unset), got %d", c.Facets.Builtin.Service.Cap)
 	}
 	if c.Theme.Default != "auto" {
 		t.Errorf("theme default: want auto, got %q", c.Theme.Default)
@@ -81,8 +82,8 @@ sources:
 	if c.Facets.Builtin.Level.Cap != 5 {
 		t.Errorf("level.cap: %d", c.Facets.Builtin.Level.Cap)
 	}
-	// Untouched builtin keeps its default.
-	if c.Facets.Builtin.Service.Cap != 100 {
+	// Untouched builtin stays unset.
+	if c.Facets.Builtin.Service.Cap != 0 {
 		t.Errorf("service.cap: %d", c.Facets.Builtin.Service.Cap)
 	}
 	if len(c.Facets.Custom) != 1 || c.Facets.Custom[0].Name != "user_id" {
@@ -508,5 +509,18 @@ func TestValidate_RehydrationTTLDaysCap(t *testing.T) {
 	c.Rehydration.TTLDays = 0
 	if err := c.Validate(); err != nil {
 		t.Fatalf("0 should be valid: %v", err)
+	}
+}
+
+// #155: a built-in cap over the UI's 1000 limit is not a config error;
+// the facets registry uses it as 1000 and warns.
+func TestValidate_BuiltinCapOverLimitIsAccepted(t *testing.T) {
+	t.Setenv("LOGPOND_FACETS_BUILTIN_LEVEL_CAP", "5000")
+	c, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Facets.Builtin.Level.Cap != 5000 {
+		t.Errorf("level cap: %d", c.Facets.Builtin.Level.Cap)
 	}
 }

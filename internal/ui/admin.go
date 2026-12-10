@@ -83,6 +83,14 @@ func (s *Server) buildFacetTable() facetTableView {
 		switch {
 		case d.Kind == facets.KindBuiltin:
 			row.CapEditable = true
+			row.UICap = d.UICap
+			row.ConfigCap = d.ConfigCap
+			row.Conflict = d.Conflict()
+			if d.ConfigCap > 0 {
+				row.Placeholder = fmt.Sprintf("config %d", d.ConfigCap)
+			} else {
+				row.Placeholder = fmt.Sprintf("default %d", d.DefaultCap)
+			}
 		case d.Source == facets.SourceUI:
 			row.Editable = true
 		}
@@ -377,6 +385,9 @@ func (s *Server) handleAdminFacetCreate(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "facets registry not configured", http.StatusServiceUnavailable)
 		return
 	}
+	// Named before the form is parsed so a bad form is still recorded
+	// as facet.create; the target follows once the name is known.
+	audit.Annotate(r.Context(), "facet.create", audit.Target{}, nil)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -389,12 +400,19 @@ func (s *Server) handleAdminFacetCreate(w http.ResponseWriter, r *http.Request) 
 		CardinalityCap: cap,
 		ValueType:      strings.TrimSpace(r.FormValue("value_type")),
 	}
-	if _, err := s.facets.CreateUI(r.Context(), in); err != nil {
-		s.renderFacetError(w, err)
+	audit.Annotate(r.Context(), "facet.create", audit.Target{Type: "facet", ID: in.Name, Name: in.Name}, nil)
+	def, err := s.facets.CreateUI(r.Context(), in)
+	if err != nil {
+		s.renderFacetError(w, err, in.Name, true)
 		return
 	}
+	audit.SetChange(r.Context(), nil, facets.AuditChange(def))
 	s.renderHTML(w, "fragments/admin_facet_table.html", s.buildFacetTable(), http.StatusOK)
 }
+
+// facetCapMessage is the Facets tab's answer to a built-in cap it can't
+// take (#155).
+var facetCapMessage = fmt.Sprintf("Cap must be a whole number from 1 to %d, or empty to remove it.", facets.MaxBuiltinCap)
 
 func (s *Server) handleAdminFacetPatch(w http.ResponseWriter, r *http.Request) {
 	if s.facets == nil {
@@ -402,10 +420,16 @@ func (s *Server) handleAdminFacetPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := chi.URLParam(r, "name")
+	audit.Annotate(r.Context(), "facet.update", audit.Target{Type: "facet", ID: name, Name: name}, nil)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if d, ok := s.facets.Get(name); ok && d.Kind == facets.KindBuiltin {
+		s.patchBuiltinFacetCap(w, r, name)
+		return
+	}
+	before, _ := s.facets.Get(name)
 	patch := facets.PatchInput{}
 	if v := strings.TrimSpace(r.FormValue("display_label")); v != "" {
 		patch.DisplayLabel = &v
@@ -415,9 +439,37 @@ func (s *Server) handleAdminFacetPatch(w http.ResponseWriter, r *http.Request) {
 			patch.CardinalityCap = &n
 		}
 	}
-	if _, err := s.facets.UpdateUI(r.Context(), name, patch); err != nil {
-		s.renderFacetError(w, err)
+	after, err := s.facets.UpdateUI(r.Context(), name, patch)
+	if err != nil {
+		s.renderFacetError(w, err, name, false)
 		return
+	}
+	if b, a, changed := facets.AuditChanges(before, after); changed {
+		audit.SetChange(r.Context(), b, a)
+	}
+	s.renderHTML(w, "fragments/admin_facet_table.html", s.buildFacetTable(), http.StatusOK)
+}
+
+// patchBuiltinFacetCap sets or clears a built-in facet's UI cap from the
+// Facets tab (#155): an empty cap removes it, 1-1000 sets it. The label
+// is fixed, so the form doesn't send one.
+func (s *Server) patchBuiltinFacetCap(w http.ResponseWriter, r *http.Request, name string) {
+	cap := 0
+	if v := strings.TrimSpace(r.FormValue("cardinality_cap")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > facets.MaxBuiltinCap {
+			http.Error(w, facetCapMessage, http.StatusBadRequest)
+			return
+		}
+		cap = n
+	}
+	before, after, err := s.facets.UpdateBuiltinCap(r.Context(), name, cap)
+	if err != nil {
+		s.renderFacetError(w, err, name, false)
+		return
+	}
+	if b, a, changed := facets.AuditChanges(before, after); changed {
+		audit.SetChange(r.Context(), b, a)
 	}
 	s.renderHTML(w, "fragments/admin_facet_table.html", s.buildFacetTable(), http.StatusOK)
 }
@@ -428,24 +480,56 @@ func (s *Server) handleAdminFacetDelete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	name := chi.URLParam(r, "name")
+	audit.Annotate(r.Context(), "facet.delete", audit.Target{Type: "facet", ID: name, Name: name}, nil)
+	before, hadBefore := s.facets.Get(name)
 	if err := s.facets.DeleteUI(r.Context(), name); err != nil {
-		s.renderFacetError(w, err)
+		s.renderFacetError(w, err, name, false)
 		return
+	}
+	if hadBefore {
+		audit.SetChange(r.Context(), facets.AuditChange(before), nil)
 	}
 	s.renderHTML(w, "fragments/admin_facet_table.html", s.buildFacetTable(), http.StatusOK)
 }
 
-func (s *Server) renderFacetError(w http.ResponseWriter, err error) {
+// renderFacetError answers a failed facet write with a plain sentence,
+// which the Facets table row shows in its error line (#155). create says
+// whether the write was a create, where a conflict is a taken name rather
+// than a facet that can't be changed here.
+func (s *Server) renderFacetError(w http.ResponseWriter, err error, name string, create bool) {
+	var fe *facets.FieldError
 	switch {
+	case errors.As(err, &fe):
+		status := http.StatusBadRequest
+		if errors.Is(err, facets.ErrConflict) {
+			status = http.StatusConflict
+		}
+		msg := upperFirst(fe.Message) + "."
+		if fe.Field == "cardinality_cap" {
+			msg = facetCapMessage
+		}
+		http.Error(w, msg, status)
+	case errors.Is(err, facets.ErrConflict) && create:
+		http.Error(w, fmt.Sprintf("Facet %q already exists.", name), http.StatusConflict)
 	case errors.Is(err, facets.ErrConflict):
-		http.Error(w, err.Error(), http.StatusConflict)
+		http.Error(w, fmt.Sprintf("Facet %q can't be changed or removed here: only facets added on this tab can.", name), http.StatusConflict)
 	case errors.Is(err, facets.ErrNotFound):
-		http.Error(w, err.Error(), http.StatusNotFound)
+		http.Error(w, fmt.Sprintf("Facet %q no longer exists. Reload the page.", name), http.StatusNotFound)
 	case errors.Is(err, facets.ErrInvalid):
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		msg := strings.TrimPrefix(err.Error(), facets.ErrInvalid.Error()+": ")
+		http.Error(w, upperFirst(msg)+".", http.StatusBadRequest)
 	default:
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		s.logger.Error("admin facet write failed", "facet", name, "err", err)
+		http.Error(w, "Couldn't save the facet. Try again.", http.StatusInternalServerError)
 	}
+}
+
+// upperFirst capitalizes the first letter of an error message.
+func upperFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 func (s *Server) handleAdminStorage(w http.ResponseWriter, r *http.Request) {

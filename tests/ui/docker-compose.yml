@@ -16,6 +16,9 @@ services:
       # Keeps the unauthenticated banner out of every existing spec and
       # capture; the logpond-auth service below tests sign-in.
       LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER: "true"
+      # #155: a built-in cap set in config (10 is level's default, so
+      # nothing else changes), for the facet caps spec and capture.
+      LOGPOND_FACETS_BUILTIN_LEVEL_CAP: "10"
     healthcheck:
       test: ["CMD", "curl", "-fs", "-o", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 2s

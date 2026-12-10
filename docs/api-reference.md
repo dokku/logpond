@@ -591,11 +591,14 @@ List configured facets, including built-ins.
 ```json
 {
   "facets": [
-    { "name": "service", "field": "service",            "kind": "builtin", "source": null, "cardinality_cap": 100, "value_type": "string", "display_label": "Service" },
+    { "name": "service", "field": "service",            "kind": "builtin", "source": null, "cardinality_cap": 100, "cap_source": "default", "value_type": "string", "display_label": "Service" },
+    { "name": "level",   "field": "level",              "kind": "builtin", "source": null, "cardinality_cap": 10,  "cap_source": "config", "ui_cardinality_cap": 25, "value_type": "string", "display_label": "Level" },
     { "name": "user_id", "field": "attributes.user.id", "kind": "custom",  "source": "ui",  "cardinality_cap": 25,  "value_type": "string", "display_label": "User ID", "created_at": "...", "updated_at": "..." }
   ]
 }
 ```
+
+Built-in facets carry `cap_source`, where `cardinality_cap` comes from: `default`, `config` (`facets.builtin.<name>.cap`, which wins) or `ui` (set with `PATCH`). `ui_cardinality_cap` is the cap set with `PATCH`, present only when there is one; next to `cap_source: "config"` it is saved but ignored until the config value is removed.
 
 ## `POST /api/facets`
 
@@ -615,7 +618,15 @@ Edit a UI-managed facet. Body is a partial update.
 { "cardinality_cap": 50, "display_label": "User" }
 ```
 
-**Errors:** `409` when the named facet is built-in or config-defined (those are not editable through the API).
+**Errors:** `409 facet_conflict` when the named facet is config-defined (edit it in the config), `404 not_found` when there is no such facet.
+
+For a built-in facet (`service`, `level`, `host`, `source`) only the cap can change:
+
+```json
+{ "cardinality_cap": 25 }
+```
+
+A cap from 1 to 1000 is stored as the facet's UI cap, and `0` removes it. Sending the stored cap again, or no `cardinality_cap`, changes nothing. When config sets the cap, the UI cap is still stored: the response keeps the config value in `cardinality_cap`, with `cap_source: "config"` and the new `ui_cardinality_cap`. A `display_label` equal to the facet's label is ignored. **Errors:** `400 bad_request` with `details.field: "cardinality_cap"` for a cap below 0, above 1000 or not a whole number; `409 facet_conflict` with `details.field: "display_label"` for any other label.
 
 ## `DELETE /api/facets/:name`
 

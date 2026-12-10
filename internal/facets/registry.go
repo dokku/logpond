@@ -36,6 +36,20 @@ const (
 	SourceUI     Source = "ui"
 )
 
+// CapSource says where a built-in facet's effective cap comes from
+// (#155). Custom facets leave it empty.
+type CapSource string
+
+const (
+	CapSourceDefault CapSource = "default"
+	CapSourceConfig  CapSource = "config"
+	CapSourceUI      CapSource = "ui"
+)
+
+// MaxBuiltinCap is the largest cap a built-in facet takes, from the UI,
+// the API or config (a larger config value is used as this, #155).
+const MaxBuiltinCap = 1000
+
 // Definition is the resolved, post-conflict view of a single facet.
 type Definition struct {
 	Name           string
@@ -47,17 +61,46 @@ type Definition struct {
 	Source         Source
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+
+	// Built-in facets only (#155): where the effective cap comes from,
+	// the cap set from the UI or API (0 for none), the cap set in config
+	// (0 for none, at most MaxBuiltinCap) and the default.
+	CapSource  CapSource
+	UICap      int
+	ConfigCap  int
+	DefaultCap int
+}
+
+// Conflict reports whether config sets a built-in facet's cap while a
+// UI cap is stored too (the UI cap is ignored).
+func (d Definition) Conflict() bool {
+	return d.Kind == KindBuiltin && d.ConfigCap > 0 && d.UICap > 0
 }
 
 // Registry holds the active facet set in memory. It merges built-in
 // facets, the static config block, and the catalog-persisted UI rows;
 // callers refresh after edits via the CreateUI/UpdateUI/DeleteUI
 // helpers, which keep the in-memory state aligned with the database.
+//
+// writeMu serializes Load and every write across their catalog I/O, so
+// a reload can't drop a write that lands between its catalog read and
+// its swap (#155). mu guards the in-memory state for readers.
 type Registry struct {
-	mu       sync.RWMutex
-	defs     map[string]Definition
-	order    []string // preserves builtin → config → UI ordering for List()
-	warnings []string
+	writeMu sync.Mutex
+	// afterLoadRead, when set (tests only), runs in Load between its
+	// catalog reads and the swap.
+	afterLoadRead func()
+	mu            sync.RWMutex
+	defs          map[string]Definition
+	order         []string // preserves builtin → config → UI ordering for List()
+	warnings      []string
+
+	// configCaps and uiCaps hold the built-in caps set in config (at
+	// most MaxBuiltinCap) and from the UI; defaultCap is the custom
+	// facets' default cap.
+	configCaps map[string]int
+	uiCaps     map[string]int
+	defaultCap int
 
 	catalog *catalog.Catalog
 	logger  *slog.Logger
@@ -90,23 +133,81 @@ func New(opts Options) *Registry {
 		opts.Logger = slog.Default()
 	}
 	return &Registry{
-		defs:    map[string]Definition{},
-		catalog: opts.Catalog,
-		logger:  opts.Logger,
+		defs:       map[string]Definition{},
+		configCaps: map[string]int{},
+		uiCaps:     map[string]int{},
+		defaultCap: 50,
+		catalog:    opts.Catalog,
+		logger:     opts.Logger,
 	}
 }
 
 // Load resets the registry from the given config and catalog state.
 // Safe to call repeatedly (after SIGHUP or admin reload).
 func (r *Registry) Load(ctx context.Context, cfg *config.Config) error {
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	uiRows, err := r.loadUIRows(ctx)
 	if err != nil {
 		return err
 	}
+	capRows, err := r.loadBuiltinCaps(ctx)
+	if err != nil {
+		return err
+	}
+	if r.afterLoadRead != nil {
+		r.afterLoadRead()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.rebuildLocked(cfg, uiRows)
+	r.rebuildLocked(cfg, uiRows, capRows)
 	return nil
+}
+
+func (r *Registry) loadBuiltinCaps(ctx context.Context) ([]catalog.BuiltinFacetCap, error) {
+	if r.catalog == nil {
+		return nil, nil
+	}
+	rows, err := r.catalog.ListBuiltinFacetCaps(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("loading built-in facet caps: %w", err)
+	}
+	return rows, nil
+}
+
+func builtinSpecFor(name string) (builtinSpec, bool) {
+	for _, b := range builtinSpecs {
+		if b.name == name {
+			return b, true
+		}
+	}
+	return builtinSpec{}, false
+}
+
+// builtinDefLocked resolves a built-in facet from the cap maps: config
+// wins, then the UI cap, then the default.
+func (r *Registry) builtinDefLocked(b builtinSpec) Definition {
+	d := Definition{
+		Name:           b.name,
+		Field:          b.field,
+		DisplayLabel:   b.label,
+		CardinalityCap: b.cap,
+		ValueType:      "string",
+		Kind:           KindBuiltin,
+		CapSource:      CapSourceDefault,
+		UICap:          r.uiCaps[b.name],
+		ConfigCap:      r.configCaps[b.name],
+		DefaultCap:     b.cap,
+	}
+	switch {
+	case d.ConfigCap > 0:
+		d.CardinalityCap = d.ConfigCap
+		d.CapSource = CapSourceConfig
+	case d.UICap > 0:
+		d.CardinalityCap = d.UICap
+		d.CapSource = CapSourceUI
+	}
+	return d
 }
 
 func (r *Registry) loadUIRows(ctx context.Context) ([]catalog.CustomFacet, error) {
@@ -126,27 +227,42 @@ func (r *Registry) loadUIRows(ctx context.Context) ([]catalog.CustomFacet, error
 	return out, nil
 }
 
-func (r *Registry) rebuildLocked(cfg *config.Config, uiRows []catalog.CustomFacet) {
+func (r *Registry) rebuildLocked(cfg *config.Config, uiRows []catalog.CustomFacet, capRows []catalog.BuiltinFacetCap) {
 	defs := make(map[string]Definition, len(builtinSpecs)+8)
 	order := make([]string, 0, len(builtinSpecs)+8)
 	warnings := []string{}
 
-	// 1. Builtins always present. Config may customize cap/label per §7.4.1.
-	for _, b := range builtinSpecs {
-		d := Definition{
-			Name:           b.name,
-			Field:          b.field,
-			DisplayLabel:   b.label,
-			CardinalityCap: b.cap,
-			ValueType:      "string",
-			Kind:           KindBuiltin,
-		}
-		if cfg != nil {
-			if c := overrideForBuiltin(b.name, cfg); c != nil {
-				if c.Cap > 0 {
-					d.CardinalityCap = c.Cap
-				}
+	// 1. Builtins always present. Their caps come from config, else the
+	// UI, else the default (#155); field and label are fixed.
+	configCaps := map[string]int{}
+	if cfg != nil {
+		for _, b := range builtinSpecs {
+			c := overrideForBuiltin(b.name, cfg)
+			if c == nil || c.Cap <= 0 {
+				continue
 			}
+			v := c.Cap
+			if v > MaxBuiltinCap {
+				warnings = append(warnings, fmt.Sprintf("facets.builtin.%s.cap %d is over %d; using %d", b.name, v, MaxBuiltinCap, MaxBuiltinCap))
+				v = MaxBuiltinCap
+			}
+			configCaps[b.name] = v
+		}
+	}
+	uiCaps := map[string]int{}
+	for _, row := range capRows {
+		if _, ok := builtinSpecFor(row.Name); !ok {
+			warnings = append(warnings, fmt.Sprintf("builtin_facet_caps row %q is not a built-in facet; ignored", row.Name))
+			continue
+		}
+		uiCaps[row.Name] = row.Cap
+	}
+	r.configCaps = configCaps
+	r.uiCaps = uiCaps
+	for _, b := range builtinSpecs {
+		d := r.builtinDefLocked(b)
+		if d.Conflict() {
+			warnings = append(warnings, fmt.Sprintf("built-in facet %q: config cap %d wins over UI cap %d", d.Name, d.ConfigCap, d.UICap))
 		}
 		defs[d.Name] = d
 		order = append(order, d.Name)
@@ -156,6 +272,7 @@ func (r *Registry) rebuildLocked(cfg *config.Config, uiRows []catalog.CustomFace
 	if cfg != nil && cfg.Facets.DefaultCardinalityCap > 0 {
 		defaultCap = cfg.Facets.DefaultCardinalityCap
 	}
+	r.defaultCap = defaultCap
 
 	// 2. Config-declared customs (§7.4.2). Conflicts with builtins
 	// are dropped with a warning; config replaces any same-named UI row.
@@ -312,6 +429,8 @@ func (r *Registry) CreateUI(ctx context.Context, in CreateInput) (Definition, er
 		return Definition{}, err
 	}
 
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.defs[in.Name]; ok {
@@ -344,7 +463,7 @@ func (r *Registry) CreateUI(ctx context.Context, in CreateInput) (Definition, er
 		Name:           stored.Name,
 		Field:          stored.Field,
 		DisplayLabel:   resolveLabel(stored.DisplayLabel.String, stored.Name),
-		CardinalityCap: defaultCapOr(int(stored.CardinalityCap.Int64), in.CardinalityCap),
+		CardinalityCap: r.capOrDefaultLocked(stored.CardinalityCap),
 		ValueType:      resolveValueType(stored.ValueType),
 		Kind:           KindCustom,
 		Source:         SourceUI,
@@ -364,10 +483,19 @@ type PatchInput struct {
 
 // UpdateUI mutates a UI-sourced facet. Returns ErrConflict if the
 // target is builtin or config-defined, and ErrNotFound if missing.
+//
+// A built-in facet's patch goes to PatchBuiltin (#155): its cap can
+// change, its label can't.
 func (r *Registry) UpdateUI(ctx context.Context, name string, in PatchInput) (Definition, error) {
 	if r.catalog == nil {
 		return Definition{}, fmt.Errorf("registry has no catalog")
 	}
+	if d, ok := r.Get(name); ok && d.Kind == KindBuiltin {
+		_, after, err := r.PatchBuiltin(ctx, name, in)
+		return after, err
+	}
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	existing, ok := r.defs[name]
@@ -397,9 +525,9 @@ func (r *Registry) UpdateUI(ctx context.Context, name string, in PatchInput) (De
 		return Definition{}, err
 	}
 	existing.DisplayLabel = resolveLabel(row.DisplayLabel.String, row.Name)
-	if row.CardinalityCap.Valid && row.CardinalityCap.Int64 > 0 {
-		existing.CardinalityCap = int(row.CardinalityCap.Int64)
-	}
+	// A cap of 0 stores NULL, which means the default (#155 fixed the
+	// in-memory cap keeping its old value until the next Load).
+	existing.CardinalityCap = r.capOrDefaultLocked(row.CardinalityCap)
 	existing.UpdatedAt = row.UpdatedAt
 	r.defs[name] = existing
 	return existing, nil
@@ -411,6 +539,8 @@ func (r *Registry) DeleteUI(ctx context.Context, name string) error {
 	if r.catalog == nil {
 		return fmt.Errorf("registry has no catalog")
 	}
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	existing, ok := r.defs[name]
@@ -437,14 +567,13 @@ func (r *Registry) DeleteUI(ctx context.Context, name string) error {
 	return nil
 }
 
-func defaultCapOr(stored, requested int) int {
-	if stored > 0 {
-		return stored
+// capOrDefaultLocked is a custom facet's effective cap: the stored cap,
+// or the configured default when none is stored (as Load resolves it).
+func (r *Registry) capOrDefaultLocked(stored sql.NullInt64) int {
+	if stored.Valid && stored.Int64 > 0 {
+		return int(stored.Int64)
 	}
-	if requested > 0 {
-		return requested
-	}
-	return 50
+	return r.defaultCap
 }
 
 // nameRE bounds facet names to the same character class we accept for

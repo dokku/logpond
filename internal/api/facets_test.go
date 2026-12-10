@@ -120,18 +120,6 @@ func TestFacets_PatchUpdatesCap(t *testing.T) {
 	}
 }
 
-func TestFacets_PatchBuiltin_409(t *testing.T) {
-	srv := newFacetServer(t)
-	body := bytes.NewBufferString(`{"cardinality_cap":5}`)
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPatch, "/api/facets/service", body)
-	req.Header.Set("Content-Type", "application/json")
-	srv.Handler().ServeHTTP(rr, req)
-	if rr.Code != http.StatusConflict {
-		t.Fatalf("status %d body=%s", rr.Code, rr.Body)
-	}
-}
-
 func TestFacets_DeleteUIFacet(t *testing.T) {
 	srv := newFacetServer(t)
 	createBody := bytes.NewBufferString(`{"name":"request_id","field":"attributes.request_id"}`)
