@@ -1,0 +1,207 @@
+package segments
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/diskspace"
+)
+
+// Recovery on a full disk (#144). A catalog write at startup that fails
+// for lack of disk is deferred instead of stopping startup, and so is a
+// reopen; the seal pass retries them before it seals anything, and
+// while any remain the disk level is flood.
+
+type deferKind int
+
+const (
+	deferInsertActive deferKind = iota
+	deferMarkSealed
+	deferRegisterSealed
+	deferMarkLost
+	deferMarkActive
+)
+
+func (k deferKind) String() string {
+	switch k {
+	case deferInsertActive:
+		return "insert_active_row"
+	case deferMarkSealed:
+		return "mark_sealed"
+	case deferRegisterSealed:
+		return "register_sealed"
+	case deferMarkActive:
+		return "mark_active"
+	default:
+		return "mark_lost"
+	}
+}
+
+type deferredAction struct {
+	kind deferKind
+	id   string
+	path string
+}
+
+func (m *Manager) deferAction(a deferredAction, err error) {
+	m.logger.Warn("recovery: a catalog write failed on a full disk; it is retried once space frees, and ingest is paused meanwhile",
+		"action", a.kind.String(), "id", a.id, "err", err)
+	m.mu.Lock()
+	m.deferred = append(m.deferred, a)
+	m.mu.Unlock()
+}
+
+func (m *Manager) runDeferred(ctx context.Context, a deferredAction) error {
+	switch a.kind {
+	case deferInsertActive:
+		start, err := ParseSegmentID(a.id)
+		if err != nil {
+			return err
+		}
+		return m.ensureCatalogRow(ctx, a.id, start, start.Add(m.window), a.path)
+	case deferMarkSealed:
+		err := m.markSealedFromDisk(ctx, a.id, a.path)
+		if errors.Is(err, catalog.ErrNotActive) {
+			return nil
+		}
+		return err
+	case deferRegisterSealed:
+		if _, err := m.catalog.GetSegment(ctx, a.id); err == nil {
+			return nil
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return m.registerSealedFromDisk(ctx, a.id, a.path)
+	case deferMarkActive:
+		return m.catalog.UpdateSegmentState(ctx, a.id, catalog.StateActive)
+	default:
+		return m.catalog.UpdateSegmentState(ctx, a.id, catalog.StateLost)
+	}
+}
+
+// retryDeferred retries the deferred catalog writes, then the deferred
+// reopens. It reports whether none remain.
+func (m *Manager) retryDeferred(ctx context.Context) bool {
+	m.mu.Lock()
+	todo := m.deferred
+	m.deferred = nil
+	m.mu.Unlock()
+	wctx := context.WithoutCancel(ctx)
+	var left []deferredAction
+	for _, a := range todo {
+		if err := m.runDeferred(wctx, a); err != nil {
+			if !diskspace.IsFull(err) {
+				m.logger.Warn("recovery: retrying a deferred catalog write failed", "action", a.kind.String(), "id", a.id, "err", err)
+			}
+			left = append(left, a)
+			continue
+		}
+		m.logger.Info("recovery: finished a catalog write deferred for a full disk", "action", a.kind.String(), "id", a.id)
+	}
+	m.mu.Lock()
+	m.deferred = append(left, m.deferred...)
+	insertPending := map[string]bool{}
+	for _, a := range m.deferred {
+		if a.kind == deferInsertActive {
+			insertPending[a.id] = true
+		}
+	}
+	var opens []string
+	for id := range m.openPending {
+		opens = append(opens, id)
+	}
+	m.mu.Unlock()
+	for _, id := range opens {
+		if ctx.Err() != nil {
+			break
+		}
+		if _, err := m.open(wctx, id, !insertPending[id]); err != nil {
+			m.logger.Debug("recovery: a deferred reopen failed again", "id", id, "err", err)
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.deferred) == 0 && len(m.openPending) == 0
+}
+
+// Deferred is the number of recovery actions waiting for free space.
+func (m *Manager) Deferred() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.deferred) + len(m.openPending)
+}
+
+// sweep moves lone WALs to orphans/ and removes scratch: the spill
+// folder of an id with no files, and every partial Parquet and private
+// spill folder in segments/tmp. A lone WAL can hold rows, so it is kept.
+func (m *Manager) sweep() {
+	entries, err := os.ReadDir(m.activeDir)
+	if err != nil {
+		m.logger.Warn("recovery: reading the active folder for the sweep", "err", err)
+		return
+	}
+	names := map[string]bool{}
+	for _, e := range entries {
+		names[e.Name()] = true
+	}
+	hasFiles := func(id string) bool {
+		if names[id+".duckdb"] || names[id+".duckdb.b"] || names[id+".duckdb"+tombstoneSuffix] {
+			return true
+		}
+		for n := range names {
+			if strings.HasPrefix(n, id+lateMarker) && strings.HasSuffix(n, ".duckdb.b") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, e := range entries {
+		name := e.Name()
+		path := filepath.Join(m.activeDir, name)
+		switch {
+		case e.IsDir() && strings.HasSuffix(name, ".duckdb.tmp"):
+			id := strings.TrimSuffix(name, ".duckdb.tmp")
+			if hasFiles(id) {
+				continue
+			}
+			if err := os.RemoveAll(path); err == nil {
+				m.logger.Info("recovery: removed a spill folder with no segment", "path", path)
+			}
+		case !e.IsDir() && (strings.HasSuffix(name, ".duckdb.wal") || strings.HasSuffix(name, ".duckdb.b.wal")):
+			base := strings.TrimSuffix(strings.TrimSuffix(name, ".wal"), ".b")
+			base = strings.TrimSuffix(base, ".duckdb")
+			if isLateID(base) {
+				if names[base+".duckdb.b"] {
+					continue
+				}
+			} else if !isSegmentID(base) || hasFiles(base) {
+				continue
+			}
+			dest := filepath.Join(m.orphansDir, name+m.orphanSuffix([]string{path}))
+			if err := os.Rename(path, dest); err != nil {
+				m.logger.Warn("recovery: moving a WAL with no database file to orphans/", "path", path, "err", err)
+				continue
+			}
+			m.logger.Warn("recovery: moved a WAL with no database file to orphans/; it may hold rows", "path", path, "orphan", dest)
+		}
+	}
+	tmp, err := os.ReadDir(m.tmpDir)
+	if err != nil {
+		return
+	}
+	for _, e := range tmp {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".parquet.tmp") && !strings.HasSuffix(name, ".spill") {
+			continue
+		}
+		path := filepath.Join(m.tmpDir, name)
+		if err := os.RemoveAll(path); err == nil {
+			m.logger.Info("recovery: removed scratch left by an interrupted seal", "path", path)
+		}
+	}
+}

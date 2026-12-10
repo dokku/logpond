@@ -82,16 +82,23 @@ def monitor(fn, skip):
         v = col(name, rows)
         if v:
             print(f"  {name.replace('_mib', '')} max {max(v) / 1024:.1f} GiB")
-    ev = [(r["_t"], float(r["events"]), float(r["req_429"])) for r in after if r.get("events") and r.get("req_429")]
+    # disk_full 429s (#144) are not rate refusals: they are counted apart
+    # and left out of the 429 rate the no-429s budget is judged on.
+    ev = [(r["_t"], float(r["events"]), float(r["req_429"]), float(r.get("req_429_disk_full") or 0))
+          for r in after if r.get("events") and r.get("req_429")]
     rates, r429 = [], []
-    for (ta, ea, ra), (tb, eb, rb) in zip(ev, ev[1:]):
+    for (ta, ea, ra, da), (tb, eb, rb, db) in zip(ev, ev[1:]):
         dt = (tb - ta).total_seconds()
         if dt > 0:
             rates.append((eb - ea) / dt)
-            r429.append((rb - ra) / dt)
+            r429.append(((rb - db) - (ra - da)) / dt)
     if rates:
         print(f"  ingest events/s: {fstats(rates, '.0f')}; mean {statistics.mean(rates):.0f}")
-        print(f"  429 requests/s: {fstats(r429)}; total {ev[-1][2] - ev[0][2]:.0f}")
+        disk = ev[-1][3] - ev[0][3]
+        print(f"  rate 429 requests/s: {fstats(r429)}; total {ev[-1][2] - ev[0][2] - disk:.0f}; disk_full 429s {disk:.0f}")
+    levels = col("disk_level")
+    if levels and max(levels) > 0:
+        print(f"  disk level: max {max(levels):.0f} (1 low, 2 seal_short, 3 flood)")
     print(f"  ring buffer fill: {fstats(col('fill_ratio'), '.2f')}; in-flight MiB: {fstats(col('inflight_mib'))}")
 
 

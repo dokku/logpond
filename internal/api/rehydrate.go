@@ -18,6 +18,7 @@ import (
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/jobs"
 	"github.com/dokku/logpond/internal/rehydration"
 	"github.com/dokku/logpond/internal/segmentlock"
@@ -112,15 +113,26 @@ func (s *Server) handleRehydrate(w http.ResponseWriter, r *http.Request) {
 	}
 	audit.Annotate(r.Context(), "", audit.Target{}, map[string]any{"segment_count": len(segs)})
 
+	// #144: refused when the downloads would take free space below the
+	// reserve plus the next seal's need; the bytes are reserved until
+	// the job ends.
+	ticket, err := s.disk.Admit(totalBytes, "rehydrate")
+	if err != nil {
+		writeDiskFull(w, err)
+		return
+	}
 	jobID, err := s.jobs.Run(r.Context(), jobs.CreatePayload{
 		Type:       jobs.TypeRehydrate,
 		Payload:    map[string]any{"segments": segIDs(segs), "ttl_days": keep.Days, "ttl_seconds": int(ttl.Seconds()), "persistent": persistent},
 		TotalItems: len(segs),
 		TotalBytes: totalBytes,
 	}, func(ctx context.Context, id string) error {
-		return s.runRehydrateJob(ctx, backend, id, segs, keep)
+		ctx, done := ticket.Bind(ctx)
+		defer done()
+		return diskspace.Cause(ctx, s.runRehydrateJob(ctx, backend, id, segs, keep))
 	})
 	if err != nil {
+		ticket.Release()
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
 		return
 	}
@@ -133,6 +145,18 @@ func (s *Server) handleRehydrate(w http.ResponseWriter, r *http.Request) {
 		EstimatedSeconds: estimateRehydrateSeconds(totalBytes),
 		StatusURL:        "/api/jobs/" + jobID,
 	})
+}
+
+// writeDiskFull answers a request refused or stopped for a full disk
+// (#144): 429 disk_full with Retry-After, like ingest's refusal.
+func writeDiskFull(w http.ResponseWriter, err error) {
+	msg := "disk is nearly full; retry once space frees"
+	var refused *diskspace.RefusedError
+	if errors.As(err, &refused) {
+		msg = refused.Error()
+	}
+	w.Header().Set("Retry-After", "30")
+	writeError(w, http.StatusTooManyRequests, "disk_full", msg, nil)
 }
 
 func (s *Server) selectRehydrateCandidates(ctx context.Context, req rehydrateRequest) ([]catalog.Segment, error) {
@@ -222,7 +246,7 @@ func (s *Server) runRehydrateJob(ctx context.Context, backend archive.Backend, j
 		}
 		return rehydrateUpdateFrom(res), nil
 	}
-	opts := rehydration.SettleOptions{Logger: s.logger}
+	opts := rehydration.SettleOptions{Logger: s.logger, Dir: rehydratedDir}
 	if s.executor != nil {
 		opts.Busy = s.executor.IsSegmentBusy
 	}

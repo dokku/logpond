@@ -156,6 +156,10 @@ Rehydrating is for admins: with sign-in on, a viewer sees "Ask an admin to rehyd
 If the archive backend can't retrieve segments, for example a script backend without a `retrieve` mode or `archive.backend: none`, the banner says so in yellow instead of offering the button. The [rehydration guide](rehydration-and-import.md#when-the-backend-cannot-retrieve) covers what to do then.
 
 <!-- #45 quick filter actions -->
+## An open hour that is unavailable
+
+When the disk is full, an open segment can become unreadable for a while, for example after a seal failed and its database could not be reopened. Its events are safe in its files, but search cannot read them until space frees. The results then show a yellow banner such as "The open hour 202605121300 is unavailable while the disk is full. Its events are safe and show again once space frees." Everything else in the range is searched as usual, and the histogram and count leave that hour out too. See [troubleshooting](troubleshooting.md#search-warns-that-an-open-hour-is-unavailable-while-the-disk-is-full).
+
 ## Quick filter actions
 
 An expanded result row lets you narrow the search from the event in front of you. Hover over an attribute, or move keyboard focus onto it, and two buttons appear at the end of its row:

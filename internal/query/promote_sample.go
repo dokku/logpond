@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
@@ -198,6 +199,10 @@ func (e *Executor) samplePromoteActive(ctx context.Context, s catalog.Segment, s
 	defer release()
 	rows, open, err := e.active.QueryActive(ctx, s.ID, sqlText)
 	if err != nil {
+		if errors.Is(err, diskspace.ErrSegmentUnavailable) {
+			e.logger.Debug("promote fit: skipping an open segment unavailable while the disk is full", "segment_id", s.ID)
+			return false, nil
+		}
 		return false, err
 	}
 	if !open {

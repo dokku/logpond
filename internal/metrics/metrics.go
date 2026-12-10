@@ -36,6 +36,8 @@ type Metrics struct {
 	LiveTailClients     prometheus.GaugeFunc
 	// #192: the derived limits and the host.
 	limitMetrics
+	// #144: free disk, the level, delayed seals and ingest refusals.
+	*diskMetrics
 
 	// Histograms.
 	QueryDuration          prometheus.Histogram
@@ -77,6 +79,7 @@ func New(opts Options) *Metrics {
 
 	m := &Metrics{Registry: reg}
 	m.limitMetrics = newLimitMetrics(reg)
+	m.diskMetrics = newDiskMetrics(reg)
 
 	m.IngestEventsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "logpond_ingest_events_total",

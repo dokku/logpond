@@ -26,6 +26,11 @@ type SettleOptions struct {
 	Busy func(id string) bool
 	// Now defaults to time.Now.
 	Now func() time.Time
+	// Dir is the rehydrated directory retrieve downloads into. When set,
+	// a failed or cancelled retrieve, or a catalog write that did not
+	// commit, removes the files this retrieve created there and no
+	// others (#144).
+	Dir string
 	// Logger receives notes about files Settle leaves or can't remove.
 	Logger interface {
 		Warn(msg string, args ...any)
@@ -91,8 +96,10 @@ func Settle(ctx context.Context, cat *catalog.Catalog, id string, keep Keep, ret
 		}
 	}
 
+	pending := markPending(opts.Dir, id)
 	u, err := retrieve(ctx, seg)
 	if err != nil {
+		pending.remove(opts)
 		return res, err
 	}
 	res.Downloaded = true
@@ -100,7 +107,14 @@ func Settle(ctx context.Context, cat *catalog.Catalog, id string, keep Keep, ret
 	if restore {
 		ok, err := cat.RestoreRehydratedFile(ctx, id, u)
 		if err != nil {
-			removeDownload(u.LocalPath, id, opts)
+			if pending == nil {
+				removeDownload(u.LocalPath, id, opts)
+			} else if opts.Logger != nil {
+				// The row named this path before the write, so a read
+				// cannot tell whether it committed; the files passed
+				// retrieve's checks, so they are kept.
+				opts.Logger.Warn("rehydrate: keeping a restored download after a catalog error", "id", id, "path", u.LocalPath, "err", err)
+			}
 			return res, fmt.Errorf("segment %s catalog update: %w", id, err)
 		}
 		if ok {
@@ -112,7 +126,11 @@ func Settle(ctx context.Context, cat *catalog.Catalog, id string, keep Keep, ret
 	u.EvictAfter = keep.EvictAt(opts.Now())
 	ok, err := cat.MarkSegmentRehydratedIfNot(ctx, id, u)
 	if err != nil {
-		removeDownload(u.LocalPath, id, opts)
+		if pending == nil {
+			removeDownload(u.LocalPath, id, opts)
+		} else {
+			pending.removeUnlessCommitted(ctx, cat, id, err, opts)
+		}
 		return res, fmt.Errorf("segment %s catalog update: %w", id, err)
 	}
 	if !ok {
@@ -133,6 +151,78 @@ func Settle(ctx context.Context, cat *catalog.Catalog, id string, keep Keep, ret
 		}
 	}
 	return res, nil
+}
+
+// pendingDownload is a retrieve in progress (#144): the files it may
+// create in the rehydrated directory and which of them existed before.
+type pendingDownload struct {
+	paths   []string
+	existed map[string]bool
+}
+
+// markPending records which of id's Parquet and manifest, and their
+// .tmp names, already exist in dir. A nil result (no dir) does nothing.
+func markPending(dir, id string) *pendingDownload {
+	if dir == "" {
+		return nil
+	}
+	p := &pendingDownload{existed: map[string]bool{}}
+	for _, name := range []string{segments.ParquetFilename(id), segments.ManifestFilename(id)} {
+		for _, path := range []string{filepath.Join(dir, name), filepath.Join(dir, name) + ".tmp"} {
+			p.paths = append(p.paths, path)
+			if _, err := os.Lstat(path); err == nil {
+				p.existed[path] = true
+			}
+		}
+	}
+	return p
+}
+
+// remove deletes the files this retrieve created; a file that existed
+// before it started is kept.
+func (p *pendingDownload) remove(opts SettleOptions) {
+	if p == nil {
+		return
+	}
+	for _, path := range p.paths {
+		if p.existed[path] {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) && opts.Logger != nil {
+			opts.Logger.Warn("rehydrate: removing a download that was not kept", "path", path, "err", err)
+		}
+	}
+}
+
+// removeUnlessCommitted runs after MarkSegmentRehydratedIfNot failed: it
+// re-reads the row on a context that is not cancelled (the job's may
+// be), keeps the files if the write committed (the row is now
+// rehydrated) or if the read fails, and otherwise removes them.
+func (p *pendingDownload) removeUnlessCommitted(ctx context.Context, cat *catalog.Catalog, id string, writeErr error, opts SettleOptions) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	seg, err := cat.GetSegment(ctx, id)
+	if err != nil {
+		if opts.Logger != nil {
+			opts.Logger.Warn("rehydrate: keeping a download whose catalog write may have committed; remove it if the segment is not rehydrated",
+				"id", id, "paths", p.created(), "write_err", writeErr, "err", err)
+		}
+		return
+	}
+	if seg.State == catalog.StateRehydrated {
+		return
+	}
+	p.remove(opts)
+}
+
+func (p *pendingDownload) created() []string {
+	var out []string
+	for _, path := range p.paths {
+		if !p.existed[path] {
+			out = append(out, path)
+		}
+	}
+	return out
 }
 
 // removeDownload deletes a downloaded parquet and the manifest beside it.

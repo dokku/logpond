@@ -130,6 +130,12 @@ The S3 backend always supports retrieve. The script backend may or may not - it 
 
 In that case, retrieve the Parquet manually using whatever tooling your script wraps, then sideload it via import.
 
+### When the disk is nearly full
+
+A rehydrate is refused with `429 disk_full` when free disk space is at the [reserve](configuration.md#free-disk-space), or when the segments' size would take it below the reserve plus what the next seal needs, so a rehydrate never takes the room the end of the hour's seal will need. On the Segments tab the refusal shows on the segment's row, `disk is nearly full (N bytes free, M reserved); rehydrate refused`. The space is held for the job until it ends, so two rehydrates started back to back don't both count the same free space.
+
+A running rehydrate stops if free space reaches the reserve: the job fails with `disk_full`, and what it had downloaded of the segment it was on is removed. Segments it had already finished stay rehydrated. Free space and start it again.
+
 ## Import (sideload)
 
 Importing lets you put any Parquet file into Logpond as a rehydrated segment, no archive backend required. Two transport paths exist: the HTTP endpoint, and a watched directory.
@@ -172,6 +178,8 @@ Response (`201 Created`):
 If the segment ID overlaps an existing segment's time window, the response includes the overlapping segment IDs in `overlaps`. Logpond accepts the overlap - rejecting would block legitimate "merge logs from two environments" use cases - and the UI flags it with a yellow indicator so you know.
 
 Body size cap on `/api/import` is 5 GB.
+
+An import is checked against free disk space the same way as a rehydrate, from the upload's `Content-Length`, before anything is read: it is refused with `429 disk_full` when it would not fit. An upload over 32MB is buffered in the system temp folder before it is copied into `rehydrated/`, so when that folder is on the data disk the upload counts twice. An import that is being read when free space reaches the reserve stops with `429 disk_full` and leaves nothing behind. On the Admin view, the import form shows the same `disk is nearly full` message as its error.
 
 ### Via the watched directory
 

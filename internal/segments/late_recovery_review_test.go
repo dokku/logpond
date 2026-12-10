@@ -13,11 +13,13 @@ import (
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
-// A sealed segment's files go B's WAL, B, A's WAL, A, so a crash part
-// way never leaves B alone next to the Parquet (PR review nit 5).
+// A sealed segment's A is renamed to its tombstone first, then B's WAL,
+// B, A's WAL and the spill folder go, and the tombstone last, so a crash
+// part way never leaves B alone next to the Parquet (PR review nit 5)
+// nor A alone (#144).
 func TestSealRemovalOrder(t *testing.T) {
 	got := segments.SealRemovalOrder("/d/x.duckdb")
-	want := []string{"/d/x.duckdb.b.wal", "/d/x.duckdb.b", "/d/x.duckdb.wal", "/d/x.duckdb"}
+	want := []string{"/d/x.duckdb.b.wal", "/d/x.duckdb.b", "/d/x.duckdb.wal", "/d/x.duckdb.tmp", "/d/x.duckdb.removing"}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("removal order = %v, want %v", got, want)
 	}
@@ -34,7 +36,7 @@ func TestRecover_StrayWALSkipsASealedLateFile(t *testing.T) {
 	sealWindow(t, mgr, clock)
 	plantB(t, dir, lateWindow, 20)
 	mgr = restart(t, mgr, cat, dir, clock)
-	if _, err := mgr.Recover(ctx); err != nil {
+	if _, err := segments.RecoverAll(ctx, mgr); err != nil {
 		t.Fatal(err)
 	}
 	// A crash after late-1's catalog row and before its file was
@@ -51,7 +53,7 @@ func TestRecover_StrayWALSkipsASealedLateFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	mgr = restart(t, mgr, cat, dir, clock)
-	rec, err := mgr.Recover(ctx)
+	rec, err := segments.RecoverAll(ctx, mgr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +93,7 @@ func TestRecover_FailedLateSealIsSkipped(t *testing.T) {
 				t.Fatal(err)
 			}
 			mgr = restart(t, mgr, cat, dir, clock)
-			rec, err := mgr.Recover(ctx)
+			rec, err := segments.RecoverAll(ctx, mgr)
 			if err != nil {
 				t.Fatalf("recover stopped on a failed late seal: %v", err)
 			}

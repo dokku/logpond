@@ -24,14 +24,20 @@ type fakeCounter struct {
 	count int64
 	err   error
 	reqs  []query.Request
+	// unavailable, when set, is reported as an open segment the count
+	// skipped (#144).
+	unavailable string
 }
 
 func (f *fakeCounter) set(n int64) { f.mu.Lock(); f.count = n; f.mu.Unlock() }
 
-func (f *fakeCounter) Count(_ context.Context, req query.Request, guard int) (int64, bool, int, int64, error) {
+func (f *fakeCounter) Count(ctx context.Context, req query.Request, guard int) (int64, bool, int, int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reqs = append(f.reqs, req)
+	if f.unavailable != "" {
+		query.MarkUnavailable(ctx, f.unavailable)
+	}
 	if f.err != nil {
 		return 0, false, 0, 0, f.err
 	}

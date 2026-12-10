@@ -17,10 +17,11 @@ import (
 const countLimitGuard = 10001
 
 type countResponse struct {
-	Count      int64 `json:"count"`
-	Exact      bool  `json:"exact"`
-	LowerBound bool  `json:"lower_bound,omitempty"`
-	DurationMs int64 `json:"duration_ms"`
+	Count      int64        `json:"count"`
+	Exact      bool         `json:"exact"`
+	LowerBound bool         `json:"lower_bound,omitempty"`
+	DurationMs int64        `json:"duration_ms"`
+	Warnings   []warningDTO `json:"warnings,omitempty"`
 }
 
 func (s *Server) handleQueryCount(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +102,8 @@ func (s *Server) handleQueryCount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	countStart := time.Now()
-	count, exact, _, durationMs, err := s.executor.Count(r.Context(), query.Request{
+	ctx, unavailable := query.WithUnavailable(r.Context())
+	count, exact, _, durationMs, err := s.executor.Count(ctx, query.Request{
 		From:         req.TimeRange.From.UTC(),
 		To:           req.TimeRange.To.UTC(),
 		Filter:       root,
@@ -119,6 +121,7 @@ func (s *Server) handleQueryCount(w http.ResponseWriter, r *http.Request) {
 		Count:      count,
 		Exact:      exact,
 		DurationMs: durationMs,
+		Warnings:   unavailableWarnings(unavailable.IDs()),
 	}
 	if !exact {
 		out.Count = countLimitGuard - 1

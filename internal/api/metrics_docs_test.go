@@ -44,6 +44,12 @@ func exposedLogpondMetrics(t *testing.T) map[string]string {
 	m.Segments.WithLabelValues("sealed")
 	m.DiskBytes.WithLabelValues("sealed")
 	m.Facets.WithLabelValues("builtin", "")
+	// #144: free disk, delayed seals and refusals.
+	m.DiskFreeBytes.WithLabelValues("data")
+	m.DiskTotalBytes.WithLabelValues("data")
+	m.DiskWatermarkBytes.WithLabelValues("seal")
+	m.SegmentSealsDelayed.WithLabelValues("disk")
+	m.IngestRefusedTotal.WithLabelValues("disk_full")
 	// #192: the limits and the host, set at startup.
 	m.SetLimits(limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{}, limits.GoMem{}, limits.Host{MemoryBytes: 2 << 30, CPUs: 1}, limits.Stopgap))
 

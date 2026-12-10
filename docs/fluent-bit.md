@@ -11,7 +11,7 @@ Every config below is an instance of the same contract, described in full in [AP
 - `POST /ingest/<source>` with a body of one JSON object per line. The source must exist in `logpond.yaml`, or the request gets `404 unknown_source`.
 - `Content-Encoding: gzip` is accepted. The decompressed body is capped at 32 MB.
 - When the source has `ingest_tokens`, the request needs `Authorization: Bearer <token>`. Ingest tokens are separate from sign-in: ingest never needs a user session, and a source without tokens is open.
-- A request is answered with `202` and `{"accepted": N, "skipped": M}`. When the buffer is full, Logpond answers `429` with `Retry-After: 1`.
+- A request is answered with `202` and `{"accepted": N, "skipped": M}`. When the buffer is full, Logpond answers `429` with `Retry-After: 1`, and when its disk is nearly full, `429 disk_full` with `Retry-After: 30`.
 - Each line's timestamp must be RFC 3339 or a Unix-seconds number.
 
 ## The output settings that matter
@@ -34,7 +34,7 @@ Fluent Bit has no batch size setting on the `http` output. It sends one request 
 
 ### Retries and backpressure
 
-Logpond answers `429 buffer_full` or `429 ingest_busy` with `Retry-After: 1` when it is briefly over its memory limits. Nothing from that request is kept, so the whole request is sent again.
+Logpond answers `429 buffer_full` or `429 ingest_busy` with `Retry-After: 1` when it is briefly over its memory limits, and `429 disk_full` with `Retry-After: 30` while its free disk space is at the reserve (see [Free disk space](configuration.md#free-disk-space)), which can last until someone frees space. Nothing from that request is kept, so the whole request is sent again. Fluent Bit buffers the chunks meanwhile, so give it room for them (its `storage.path` filesystem buffer) if Logpond's disk can stay full for long.
 
 - On Fluent Bit 5.2 or later, set `throttle` to `on`. Fluent Bit then pauses the output for a short cooldown, honors `Retry-After`, and resends the same chunk without counting the wait against `retry_limit`. This was checked against a server that answered `429` twice and then `202`: the chunk was delivered on the third attempt.
 - Without `throttle` (or on a version before 5.2, which has no such key, so leave the three `throttle` lines out), a `429` is retried through Fluent Bit's normal retry scheduler, which ignores `Retry-After`. Keep `retry_limit` high so the chunk is not dropped.

@@ -236,6 +236,9 @@ func (e *Executor) streamActive(ctx context.Context, s catalog.Segment, w *segme
 		sqlText += " ORDER BY " + strings.Join(order, ", ") + fmt.Sprintf(" LIMIT %d", page)
 		rows, open, err := e.active.QueryActive(ctx, s.ID, sqlText, args...)
 		if err != nil {
+			if n == 0 && skipForExport(ctx, s.ID, err) {
+				return 0, nil
+			}
 			return n, fmt.Errorf("segment %s: %w", s.ID, err)
 		}
 		if !open {

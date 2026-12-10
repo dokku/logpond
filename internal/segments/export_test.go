@@ -1,5 +1,13 @@
 package segments
 
+import (
+	"context"
+	"sort"
+	"time"
+
+	"github.com/dokku/logpond/internal/storage/duckdb"
+)
+
 // TestHooks are the #208 seams; see testHooks.
 type TestHooks struct {
 	AfterResolve   func(ids []string)
@@ -31,3 +39,136 @@ func SetTestHooks(m *Manager, h TestHooks) {
 
 // SealRemovalOrder is sealRemovalOrder for tests.
 func SealRemovalOrder(path string) []string { return sealRemovalOrder(path) }
+
+// RecoverAllResult is Recover's result plus what the leftover queue did.
+type RecoverAllResult struct {
+	RecoverResult
+	LateSealed   []string // late ids sealed by the queue
+	OrphansMoved []string // windows whose files a copy check moved to orphans/
+}
+
+// RecoverAll runs Recover and then the leftover queue until it has
+// nothing to run, without waiting for closed windows to seal.
+func RecoverAll(ctx context.Context, m *Manager) (RecoverAllResult, error) {
+	var out RecoverAllResult
+	rec, err := m.Recover(ctx)
+	out.RecoverResult = rec
+	if err != nil {
+		return out, err
+	}
+	DrainQueue(ctx, m, &out)
+	return out, nil
+}
+
+// DrainQueue runs the leftover queue until no job can run, recording
+// what it did in out when out is not nil.
+func DrainQueue(ctx context.Context, m *Manager, out *RecoverAllResult) {
+	ls, or := m.hooks.lateSealed, m.hooks.orphaned
+	defer func() { m.hooks.lateSealed, m.hooks.orphaned = ls, or }()
+	if out != nil {
+		m.hooks.lateSealed = func(lid string) {
+			out.LateSealed = append(out.LateSealed, lid)
+			sort.Strings(out.LateSealed)
+		}
+		m.hooks.orphaned = func(id string) { out.OrphansMoved = append(out.OrphansMoved, id) }
+	}
+	for i := 0; i < 100 && m.runQueueOnce(ctx, false); i++ {
+	}
+}
+
+// DiskHooks are the #144 seams; see testHooks.
+type DiskHooks struct {
+	MarkSealed    func(id string, err error) error
+	GetSegment    func(id string) error
+	DeleteSegment func(id string, del func() error) error
+	BeforeReopen  func(id string) error
+	OpenFile      func(path string) error
+	Fold          func(path string)
+	QueueJob      func(kind string)
+	TempCap       func(id string, capBytes int64) int64
+}
+
+// SetDiskHooks installs h on m, keeping the #208 hooks.
+func SetDiskHooks(m *Manager, h DiskHooks) {
+	m.hooks.markSealed = h.MarkSealed
+	m.hooks.getSegment = h.GetSegment
+	m.hooks.deleteSegment = h.DeleteSegment
+	m.hooks.beforeReopen = h.BeforeReopen
+	m.hooks.openFile = h.OpenFile
+	m.hooks.fold = h.Fold
+	m.hooks.tempCap = h.TempCap
+	if h.QueueJob != nil {
+		m.hooks.queueJob = func(j leftoverJob) { h.QueueJob(j.kind.String()) }
+	} else {
+		m.hooks.queueJob = nil
+	}
+}
+
+// State lists the ids in each of m's maps, sorted.
+type State struct {
+	Active, Sealing, ReopenPending, Unresolved, OpenPending, Removals []string
+}
+
+// StateOf returns m's maps.
+func StateOf(m *Manager) State {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	keys := func(n int, add func(func(string))) []string {
+		out := make([]string, 0, n)
+		add(func(id string) { out = append(out, id) })
+		sort.Strings(out)
+		return out
+	}
+	return State{
+		Active: keys(len(m.active), func(f func(string)) {
+			for id := range m.active {
+				f(id)
+			}
+		}),
+		Sealing: keys(len(m.sealing), func(f func(string)) {
+			for id := range m.sealing {
+				f(id)
+			}
+		}),
+		ReopenPending: keys(len(m.reopenPending), func(f func(string)) {
+			for id := range m.reopenPending {
+				f(id)
+			}
+		}),
+		Unresolved: keys(len(m.sealUnresolved), func(f func(string)) {
+			for id := range m.sealUnresolved {
+				f(id)
+			}
+		}),
+		OpenPending: keys(len(m.openPending), func(f func(string)) {
+			for id := range m.openPending {
+				f(id)
+			}
+		}),
+		Removals: keys(len(m.removals), func(f func(string)) {
+			for id := range m.removals {
+				f(id)
+			}
+		}),
+	}
+}
+
+// Conn returns the connection of open segment id, or nil.
+func Conn(m *Manager, id string) *duckdb.Connection {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.active[id]; ok {
+		return s.conn
+	}
+	return nil
+}
+
+// HoldCheckpoints is holdCheckpoints for tests.
+func HoldCheckpoints(m *Manager) func() { return m.holdCheckpoints(context.Background()) }
+
+// SetJobCloseWait sets how long Close waits for a running job.
+func SetJobCloseWait(d time.Duration) func() {
+	old := jobCloseWait
+	jobCloseWait = d
+	return func() { jobCloseWait = old }
+}

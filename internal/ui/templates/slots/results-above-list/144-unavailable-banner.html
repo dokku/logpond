@@ -1,0 +1,15 @@
+{{define "slots/results-above-list/144-unavailable-banner.html" -}}
+{{- /* #144: an open segment that cannot be read while the disk is
+       full is skipped; the results are otherwise complete. Uses the
+       rehydrate banner's warning style. */ -}}
+{{with .Unavailable -}}
+<section class="rh39 rh39-warn" aria-label="Unavailable time range" role="status">
+  <span class="rh39-icon rh39-icon-warn">{{icon "triangle-alert"}}</span>
+  <div class="rh39-body">
+  <div class="rh39-row">
+    <span class="rh39-msg">The open {{if eq (len .) 1}}hour{{else}}hours{{end}} {{range $i, $id := .}}{{if $i}}, {{end}}{{$id}}{{end}} {{if eq (len .) 1}}is{{else}}are{{end}} unavailable while the disk is full. {{if eq (len .) 1}}Its{{else}}Their{{end}} events are safe and show again once space frees.</span>
+  </div>
+  </div>
+</section>
+{{- end}}
+{{- end}}

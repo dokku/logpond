@@ -117,7 +117,7 @@ func activeNames(t *testing.T, dir string) []string {
 	return out
 }
 
-func checkLateSealed(t *testing.T, dir string, rec segments.RecoverResult, mgr *segments.Manager, lid string, want int) {
+func checkLateSealed(t *testing.T, dir string, rec segments.RecoverAllResult, mgr *segments.Manager, lid string, want int) {
 	t.Helper()
 	if fmt.Sprint(rec.LateSealed) != "["+lid+"]" {
 		t.Errorf("LateSealed = %v, want [%s]", rec.LateSealed, lid)
@@ -189,7 +189,7 @@ func TestRecover_LateSealsB(t *testing.T) {
 			clock.Set(time.Date(2026, 5, 12, 16, 30, 0, 0, time.UTC))
 			plantB(t, dir, lateWindow, 20)
 			mgr = restart(t, mgr, cat, dir, clock)
-			rec, err := mgr.Recover(ctx)
+			rec, err := segments.RecoverAll(ctx, mgr)
 			if err != nil {
 				t.Fatalf("recover: %v", err)
 			}
@@ -218,7 +218,7 @@ func TestRecover_ReopensBForTheCurrentWindow(t *testing.T) {
 	clock.Set(time.Date(2026, 5, 12, 13, 50, 0, 0, time.UTC))
 	mgr, _, dir := newTestManager(t, clock)
 	plantB(t, dir, lateWindow, 20)
-	rec, err := mgr.Recover(ctx)
+	rec, err := segments.RecoverAll(ctx, mgr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +259,7 @@ func TestRecover_LateSealCrashPoints(t *testing.T) {
 			t.Fatal(err)
 		}
 		mgr = restart(t, mgr, cat, dir, clock)
-		rec, err := mgr.Recover(ctx)
+		rec, err := segments.RecoverAll(ctx, mgr)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -275,7 +275,7 @@ func TestRecover_LateSealCrashPoints(t *testing.T) {
 			t.Fatal(err)
 		}
 		mgr = restart(t, mgr, cat, dir, clock)
-		rec, err := mgr.Recover(ctx)
+		rec, err := segments.RecoverAll(ctx, mgr)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,7 +285,7 @@ func TestRecover_LateSealCrashPoints(t *testing.T) {
 	t.Run("after the parquet rename, before the catalog", func(t *testing.T) {
 		mgr, cat, dir, clock := setup(t)
 		mgr = restart(t, mgr, cat, dir, clock)
-		if _, err := mgr.Recover(ctx); err != nil {
+		if _, err := segments.RecoverAll(ctx, mgr); err != nil {
 			t.Fatal(err)
 		}
 		// Put the state back to just before the catalog insert: the
@@ -303,7 +303,7 @@ func TestRecover_LateSealCrashPoints(t *testing.T) {
 			t.Fatal(err)
 		}
 		mgr = restart(t, mgr, cat, dir, clock)
-		rec, err := mgr.Recover(ctx)
+		rec, err := segments.RecoverAll(ctx, mgr)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -333,7 +333,7 @@ func TestRecover_LateSealCrashPoints(t *testing.T) {
 			t.Fatal(err)
 		}
 		mgr = restart(t, mgr, cat, dir, clock)
-		rec, err := mgr.Recover(ctx)
+		rec, err := segments.RecoverAll(ctx, mgr)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -361,7 +361,7 @@ func TestRecover_LateNumbering(t *testing.T) {
 	sealWindow(t, mgr, clock)
 	plantB(t, dir, lateWindow, 5)
 	mgr = restart(t, mgr, cat, dir, clock)
-	if _, err := mgr.Recover(ctx); err != nil {
+	if _, err := segments.RecoverAll(ctx, mgr); err != nil {
 		t.Fatal(err)
 	}
 	// late-1 is sealed. A reserved late-2 and a new B arrive.
@@ -375,7 +375,7 @@ func TestRecover_LateNumbering(t *testing.T) {
 	}
 	plantB(t, dir, lateWindow, 7)
 	mgr = restart(t, mgr, cat, dir, clock)
-	rec, err := mgr.Recover(ctx)
+	rec, err := segments.RecoverAll(ctx, mgr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +397,7 @@ func TestRecover_RegistersLateParquetFromDisk(t *testing.T) {
 	sealWindow(t, mgr, clock)
 	plantB(t, dir, lateWindow, 5)
 	mgr = restart(t, mgr, cat, dir, clock)
-	if _, err := mgr.Recover(ctx); err != nil {
+	if _, err := segments.RecoverAll(ctx, mgr); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{lateWindow, lateWindow + "-late-1"} {
@@ -406,7 +406,7 @@ func TestRecover_RegistersLateParquetFromDisk(t *testing.T) {
 		}
 	}
 	mgr = restart(t, mgr, cat, dir, clock)
-	rec, err := mgr.Recover(ctx)
+	rec, err := segments.RecoverAll(ctx, mgr)
 	if err != nil {
 		t.Fatal(err)
 	}

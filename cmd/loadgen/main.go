@@ -1,7 +1,8 @@
 // Command loadgen drives a Logpond instance with sustained and/or burst
 // NDJSON ingest. It targets the §8.1 performance envelope: 1,000 events/sec
 // sustained and 5,000 events/sec bursts of up to 10 seconds. Output is a
-// summary of accepted, skipped, 429s, errors, and request-latency percentiles.
+// summary of accepted, skipped, 429s (rate refusals and disk_full apart),
+// errors, and request-latency percentiles.
 //
 // Each event is an NDJSON line of -event-bytes bytes (1,024 by default, the
 // standard soak's event size), padded through its message field. Pass
@@ -209,7 +210,20 @@ func send(ctx context.Context, client *http.Client, url string, body []byte, pha
 		phase.recordAccepted(r.Accepted, r.Skipped)
 		totals.recordAccepted(r.Accepted, r.Skipped)
 	case http.StatusTooManyRequests:
+		// A disk_full 429 (#144) is not a rate refusal; it is counted
+		// apart from buffer_full and ingest_busy.
+		var r struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&r)
 		_, _ = io.Copy(io.Discard, resp.Body)
+		if r.Error.Code == "disk_full" {
+			phase.recordDiskFull()
+			totals.recordDiskFull()
+			break
+		}
 		phase.recordBackpressure()
 		totals.recordBackpressure()
 	default:
@@ -238,6 +252,7 @@ type stats struct {
 	accepted     atomic.Int64
 	skipped      atomic.Int64
 	backpressure atomic.Int64
+	diskFull     atomic.Int64
 	errors       atomic.Int64
 	requests     atomic.Int64
 	startNanos   atomic.Int64
@@ -255,6 +270,12 @@ func (s *stats) recordAccepted(n, skipped int) {
 
 func (s *stats) recordBackpressure() {
 	s.backpressure.Add(1)
+	s.requests.Add(1)
+	s.markStart()
+}
+
+func (s *stats) recordDiskFull() {
+	s.diskFull.Add(1)
 	s.requests.Add(1)
 	s.markStart()
 }
@@ -280,6 +301,7 @@ func (s *stats) report(w io.Writer, label string) {
 	accepted := s.accepted.Load()
 	skipped := s.skipped.Load()
 	backpressure := s.backpressure.Load()
+	diskFull := s.diskFull.Load()
 	errs := s.errors.Load()
 	reqs := s.requests.Load()
 
@@ -302,8 +324,8 @@ func (s *stats) report(w io.Writer, label string) {
 	p95 := pct(lats, 0.95)
 	p99 := pct(lats, 0.99)
 
-	fmt.Fprintf(w, "%s accepted=%d skipped=%d backpressure_429=%d errors=%d requests=%d rate_eps=%.1f p50=%s p95=%s p99=%s\n",
-		label, accepted, skipped, backpressure, errs, reqs, rate,
+	fmt.Fprintf(w, "%s accepted=%d skipped=%d backpressure_429=%d disk_full_429=%d errors=%d requests=%d rate_eps=%.1f p50=%s p95=%s p99=%s\n",
+		label, accepted, skipped, backpressure, diskFull, errs, reqs, rate,
 		p50, p95, p99,
 	)
 }

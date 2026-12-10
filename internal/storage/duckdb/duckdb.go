@@ -79,6 +79,9 @@ type Connection struct {
 	testCheckpoint atomic.Pointer[checkpointTestHooks]
 	// readRetries counts the reads Query discarded and ran again.
 	readRetries atomic.Int64
+	// loopTurns counts the checkpointer loop's turns, for tests that
+	// check it does not spin (#144).
+	loopTurns atomic.Int64
 	// rt is what Query needs to know about background checkpoints. It
 	// has its own lock, so a read never needs mu.
 	rt readTrack
@@ -886,7 +889,16 @@ func (c *Connection) attachLocked(ctx context.Context) error {
 	if c.opts.OnAttach != nil {
 		c.opts.OnAttach()
 	}
+	c.afterAttachLocked()
 	return nil
+}
+
+// afterAttachLocked restarts the checkpointer's work once the files are
+// attached again: the loop armed no retry while the connection was
+// broken (#144).
+func (c *Connection) afterAttachLocked() {
+	c.maybeStartLocked()
+	c.pokeLocked()
 }
 
 // newAppender opens an appender on catalog cat's events table, or the
@@ -1162,6 +1174,17 @@ func (c *Connection) Freeze(ctx context.Context) error {
 
 // Frozen reports whether Freeze has run.
 func (c *Connection) Frozen() bool { return c.frozen.Load() }
+
+// Thaw undoes Freeze, for a segment whose seal failed and that goes back
+// to taking writes (#144). A file that came due while the connection
+// was frozen is checkpointed at once.
+func (c *Connection) Thaw() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.frozen.Store(false)
+	c.maybeStartLocked()
+	c.pokeLocked()
+}
 
 // sealSliceBytes is about how much event text sealing sorts at once.
 // Small enough that a slice sorts in memory with room to spare inside

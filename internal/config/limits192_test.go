@@ -29,6 +29,7 @@ func TestLoad_ExpectedLoadEnv(t *testing.T) {
 		"LOGPOND_STORAGE_CHECKPOINT_THRESHOLD":      "20MB",
 		"LOGPOND_STORAGE_SEAL_CHECKPOINT_THRESHOLD": "40MB",
 		"LOGPOND_STORAGE_ACTIVE_ROW_GROUP_ROWS":     "6144",
+		"LOGPOND_STORAGE_DISK_RESERVE":              "5GB",
 	} {
 		t.Setenv(k, v)
 	}
@@ -36,7 +37,7 @@ func TestLoad_ExpectedLoadEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Storage{CheckpointThreshold: "20MB", SealCheckpointThreshold: "40MB", ActiveRowGroupRows: 6144}
+	want := Storage{CheckpointThreshold: "20MB", SealCheckpointThreshold: "40MB", ActiveRowGroupRows: 6144, DiskReserve: "5GB"}
 	if c.ExpectedLoad != (ExpectedLoad{"4KB", 5000}) || c.MemoryLimits.Seal != "256MB" || c.Storage != want {
 		t.Errorf("got %+v %+v %+v", c.ExpectedLoad, c.MemoryLimits, c.Storage)
 	}
@@ -58,6 +59,7 @@ func TestValidate_Limits(t *testing.T) {
 		{func(c *Config) { c.MemoryLimits.RingBuffer = "4000000TB" }, "memory_limits.ring_buffer: must be at most 1PiB"},
 		{func(c *Config) { c.MemoryLimits.IngestRequests = "1e30" }, "memory_limits.ingest_requests"},
 		{func(c *Config) { c.MemoryLimits.DuckDB = "2000TB" }, "memory_limits.duckdb: must be at most 1PiB"},
+		{func(c *Config) { c.Storage.DiskReserve = "plenty" }, "storage.disk_reserve"},
 		{func(c *Config) { c.Storage.ActiveRowGroupRows = 1024 }, "storage.active_row_group_rows"},
 		{func(c *Config) { c.Storage.ActiveRowGroupRows = 3000 }, "storage.active_row_group_rows"},
 		{func(c *Config) { c.Storage.ActiveRowGroupRows = 124928 }, "storage.active_row_group_rows"},

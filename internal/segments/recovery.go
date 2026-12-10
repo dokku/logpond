@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
@@ -20,9 +21,17 @@ import (
 type RecoverResult struct {
 	ActiveRegistered []string // active DuckDB files registered in catalog
 	SealedRegistered []string // sealed Parquet files registered in catalog
-	OrphansMoved     []string // active DuckDB ids superseded by a sealed Parquet
 	LostMarked       []string // catalog entries whose files vanished
-	LateSealed       []string // late ids sealed from an older Logpond's leftover B file (#204)
+	// Queued are the windows whose leftover files were queued for a copy
+	// check or a late seal, run after startup by the seal loop (#144).
+	Queued []string
+	// Tombstones are the windows whose interrupted removal was finished
+	// (or is retried, when it could not finish).
+	Tombstones []string
+	// Deferred is the number of catalog writes deferred for a full disk,
+	// and OpenPending the reopens; both are retried by the seal loop.
+	Deferred    int
+	OpenPending []string
 }
 
 // Recover scans the data directory and reconciles with the catalog per
@@ -30,21 +39,34 @@ type RecoverResult struct {
 // writes.
 //
 // An active segment is two files, <id>.duckdb (A) and <id>.duckdb.b (B),
-// each with its own WAL (#204). The steps, in order:
+// each with its own WAL (#204). Recovery opens no leftover file: it only
+// renames, registers and reopens, and queues the rest for the seal loop
+// (#144). The steps, in order:
 //
-//  1. A next to a sealed Parquet is orphaned with B and both WALs. A
-//     lone B whose window is no longer open (a sealed Parquet, a catalog
-//     row that is not active, or no row for a window that has ended) is
-//     what an older Logpond leaves after sealing A: it is reserved for
-//     a late seal (reserveLateB). Neither is reopened.
-//  2. Active files without a catalog row are registered.
-//  3. Sealed Parquets without a catalog row are registered, late ones
-//     included, before the late seals finish, so a late Parquet renamed
-//     into place before a crash is registered, not written again.
-//  4. Pending late seals finish (finishLateSeals).
-//  5. Catalog rows whose files vanished are marked lost.
-//  6. The remaining active segments are reopened; a missing A or B is
-//     created empty.
+//  1. Tombstones (<id>.duckdb.removing) are finished.
+//  2. A WAL left beside reserved late files is handled (renameStrayLate).
+//  3. Each id with A or B is classified by its row and Parquet: A next
+//     to the window's Parquet (any row state, or no row) is queued for a
+//     copy check against the Parquet, and an active row's Parquet is
+//     registered first; A next to an archived or rehydrated row is
+//     queued for a copy check against its row_count; A next to a sealed
+//     row with no Parquet, or a lost row, is queued for a late seal; a
+//     lone B that is a leftover (bIsLeftover) is queued for a late seal.
+//     Files next to a lost row whose window has not ended are the
+//     current hour's: the row is set active and they stay to be
+//     reopened. The rest stays.
+//  4. Active files and sealed Parquets without a row are registered.
+//  5. Reserved late files are queued for their late seal.
+//  6. Rows whose files vanished are marked lost; an active row whose id
+//     has a queued job or a deferred reopen counts as present.
+//  7. The remaining active segments are reopened; a missing A or B is
+//     created empty. A reopen that fails on a full disk is deferred.
+//  8. Lone WALs move to orphans/, and scratch (spill folders, partial
+//     Parquets) is removed.
+//
+// A catalog write that fails on a full disk is deferred rather than
+// stopping startup; while any is deferred the disk level is flood and
+// the seal pass retries them before it seals anything.
 func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 	var result RecoverResult
 
@@ -60,67 +82,107 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 	if err != nil {
 		return result, err
 	}
-	knownIDs, err := m.knownSegmentIDs(ctx)
+	rows, err := m.catalog.ListSegments(ctx)
 	if err != nil {
 		return result, err
+	}
+	knownIDs := make(map[string]string, len(rows))
+	rowByID := make(map[string]catalog.Segment, len(rows))
+	for _, r := range rows {
+		knownIDs[r.ID] = r.State
+		rowByID[r.ID] = r
 	}
 	pending, err := m.pendingLateFiles()
 	if err != nil {
 		return result, err
 	}
+
+	// 1. Tombstones.
+	tombs, err := scanIDs(m.activeDir, ".duckdb"+tombstoneSuffix, "", isSegmentID)
+	if err != nil {
+		return result, err
+	}
+	for id := range tombs {
+		m.finishTombstone(id, filepath.Join(m.activeDir, id+".duckdb"))
+		delete(activeFiles, id)
+		delete(activeB, id)
+		result.Tombstones = append(result.Tombstones, id)
+	}
+
+	// 2. A WAL beside reserved late files.
 	if err := m.renameStrayLate(pending, activeB, knownIDs, sealedFiles); err != nil {
 		return result, err
 	}
 
-	// Rule: both DuckDB and Parquet for same id → keep Parquet, archive
-	// the DuckDB files into /data/orphans/.
-	for id, ddPath := range activeFiles {
-		if _, ok := sealedFiles[id]; !ok {
-			continue
-		}
-		for _, p := range duckdb.FilePaths(ddPath) {
-			if _, err := os.Stat(p); err != nil {
-				continue
-			}
-			dest := filepath.Join(m.orphansDir, filepath.Base(p))
-			if err := os.Rename(p, dest); err != nil {
-				return result, fmt.Errorf("orphaning %s: %w", p, err)
-			}
-		}
-		result.OrphansMoved = append(result.OrphansMoved, id)
-		delete(activeFiles, id)
-		delete(activeB, id)
+	// 3. Classify.
+	ids := map[string]bool{}
+	for id := range activeFiles {
+		ids[id] = true
 	}
-
-	// Rule: B with no A is reopened while its window is open, and
-	// otherwise sealed late (#204).
 	for id := range activeB {
-		if _, ok := activeFiles[id]; ok {
-			continue
+		ids[id] = true
+	}
+	noRowInsert := map[string]bool{}
+	for id := range ids {
+		_, hasA := activeFiles[id]
+		parquet, hasP := sealedFiles[id]
+		row, hasRow := rowByID[id]
+		leave := func(j leftoverJob) {
+			delete(activeFiles, id)
+			delete(activeB, id)
+			m.enqueue(j)
+			result.Queued = append(result.Queued, id)
 		}
-		if !m.bIsLeftover(id, knownIDs, sealedFiles) {
-			activeFiles[id] = filepath.Join(m.activeDir, id+".duckdb")
-			continue
-		}
-		if knownIDs[id] == catalog.StateActive {
-			// The window's own Parquet is in place but its row still says
-			// active: register the Parquet first, so the window keeps it.
-			if err := m.markSealedFromDisk(ctx, id, sealedFiles[id]); err != nil {
-				return result, fmt.Errorf("registering %s's sealed parquet: %w", id, err)
+		registerParquet := func() error {
+			if !hasRow || row.State != catalog.StateActive || !hasP {
+				return nil
+			}
+			if err := m.markSealedFromDisk(ctx, id, parquet); err != nil {
+				if !diskspace.IsFull(err) {
+					return fmt.Errorf("registering %s's sealed parquet: %w", id, err)
+				}
+				m.deferAction(deferredAction{kind: deferMarkSealed, id: id, path: parquet}, err)
+				return nil
 			}
 			knownIDs[id] = catalog.StateSealed
+			return nil
 		}
-		lateID, err := m.reserveLateB(ctx, id, knownIDs, sealedFiles, pending)
-		if err != nil {
-			// Left under its own name, the next start tries again.
-			m.logger.Warn("recovery: sealing an open segment's second file late failed; leaving it for the next start",
-				"id", id, "path", filepath.Join(m.activeDir, id+".duckdb.b"), "err", err)
-			continue
+		switch {
+		case hasA && hasP:
+			if err := registerParquet(); err != nil {
+				return result, err
+			}
+			leave(leftoverJob{kind: jobCopyCheck, id: id, parquet: parquet})
+		case hasA && hasRow && (row.State == catalog.StateArchived || row.State == catalog.StateRehydrated):
+			leave(leftoverJob{kind: jobCopyCheck, id: id, rowCount: row.RowCount})
+		case hasRow && row.State == catalog.StateLost && !m.windowClosed(id):
+			// The window is still open, so its files are the current
+			// hour's, written after the row was marked lost: reopen them
+			// as active, as before #144, and never hand them to a job
+			// that a Flush for this hour could race (#219 review).
+			if err := m.catalog.UpdateSegmentState(ctx, id, catalog.StateActive); err != nil {
+				if !diskspace.IsFull(err) {
+					return result, fmt.Errorf("marking %s active again: %w", id, err)
+				}
+				m.deferAction(deferredAction{kind: deferMarkActive, id: id}, err)
+			}
+			knownIDs[id] = catalog.StateActive
+			activeFiles[id] = filepath.Join(m.activeDir, id+".duckdb")
+		case hasA && hasRow && (row.State == catalog.StateSealed || row.State == catalog.StateLost):
+			leave(leftoverJob{kind: jobLateSeal, id: id})
+		case !hasA:
+			if !m.bIsLeftover(id, knownIDs, sealedFiles) {
+				activeFiles[id] = filepath.Join(m.activeDir, id+".duckdb")
+				continue
+			}
+			if err := registerParquet(); err != nil {
+				return result, err
+			}
+			leave(leftoverJob{kind: jobLateSeal, id: id})
 		}
-		pending[lateID] = filepath.Join(m.activeDir, lateID+".duckdb.b")
 	}
 
-	// Rule: active DuckDB without entry → register as active.
+	// 4. Unknown actives and unknown sealed Parquets.
 	for id, ddPath := range activeFiles {
 		if _, ok := knownIDs[id]; ok {
 			continue
@@ -130,60 +192,92 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 			m.logger.Warn("recovery: ignoring file with unparseable id", "path", ddPath, "err", err)
 			continue
 		}
-		end := start.Add(m.window)
 		if err := m.catalog.InsertSegment(ctx, catalog.Segment{
 			ID:        id,
 			State:     catalog.StateActive,
 			TimeStart: start,
-			TimeEnd:   end,
+			TimeEnd:   start.Add(m.window),
 			LocalPath: sql.NullString{String: ddPath, Valid: true},
 			CreatedAt: m.now().UTC(),
 		}); err != nil {
-			return result, fmt.Errorf("registering recovered active %s: %w", id, err)
+			if !diskspace.IsFull(err) {
+				return result, fmt.Errorf("registering recovered active %s: %w", id, err)
+			}
+			m.deferAction(deferredAction{kind: deferInsertActive, id: id, path: ddPath}, err)
+			noRowInsert[id] = true
+		} else {
+			result.ActiveRegistered = append(result.ActiveRegistered, id)
 		}
-		result.ActiveRegistered = append(result.ActiveRegistered, id)
 		knownIDs[id] = catalog.StateActive
 	}
-
-	// Rule: sealed Parquet without entry → register as sealed.
 	for id, parquetPath := range sealedFiles {
 		if _, ok := knownIDs[id]; ok {
 			continue
 		}
 		if err := m.registerSealedFromDisk(ctx, id, parquetPath); err != nil {
-			return result, fmt.Errorf("registering recovered sealed %s: %w", id, err)
+			if !diskspace.IsFull(err) {
+				return result, fmt.Errorf("registering recovered sealed %s: %w", id, err)
+			}
+			m.deferAction(deferredAction{kind: deferRegisterSealed, id: id, path: parquetPath}, err)
+		} else {
+			result.SealedRegistered = append(result.SealedRegistered, id)
 		}
-		result.SealedRegistered = append(result.SealedRegistered, id)
 		knownIDs[id] = catalog.StateSealed
 	}
 
-	// Rule: a reserved late file is sealed into its own Parquet (#204).
-	late, err := m.finishLateSeals(ctx, pending, knownIDs, sealedFiles)
-	if err != nil {
-		return result, err
+	// 5. Reserved late files.
+	for lid, path := range pending {
+		window, _, _ := ParseLateID(lid)
+		m.enqueue(leftoverJob{kind: jobSealReserved, id: window, lid: lid, path: path})
+		result.Queued = append(result.Queued, lid)
 	}
-	result.LateSealed = late
 
-	// Rule: catalog entry without file → mark lost.
-	missing, err := m.findMissingFromDisk(ctx, activeFiles, sealedFiles)
+	// 6. Lost.
+	present := map[string]string{}
+	for id, p := range activeFiles {
+		present[id] = p
+	}
+	m.mu.Lock()
+	for id := range m.queued {
+		present[id] = ""
+	}
+	m.mu.Unlock()
+	missing, err := m.findMissingFromDisk(ctx, present, sealedFiles)
 	if err != nil {
 		return result, err
 	}
 	for _, id := range missing {
 		if err := m.catalog.UpdateSegmentState(ctx, id, catalog.StateLost); err != nil {
-			return result, fmt.Errorf("marking %s lost: %w", id, err)
+			if !diskspace.IsFull(err) {
+				return result, fmt.Errorf("marking %s lost: %w", id, err)
+			}
+			m.deferAction(deferredAction{kind: deferMarkLost, id: id}, err)
+			continue
 		}
 		result.LostMarked = append(result.LostMarked, id)
 	}
 
-	// Reopen surviving active segments so queries and the sealing loop can
-	// access their persisted events, including windows from before startup.
+	// 7. Reopen the rest.
 	for id := range activeFiles {
-		if _, err := m.openOrCreate(ctx, id); err != nil {
-			return result, fmt.Errorf("reopening recovered active %s: %w", id, err)
+		if _, err := m.open(ctx, id, !noRowInsert[id]); err != nil {
+			if !diskspace.IsFull(err) {
+				return result, fmt.Errorf("reopening recovered active %s: %w", id, err)
+			}
+			m.logger.Warn("recovery: reopening a segment failed on a full disk; it is reopened once space frees, and search reports it unavailable meanwhile",
+				"id", id, "err", err)
+			m.mu.Lock()
+			m.openPending[id] = true
+			m.mu.Unlock()
+			result.OpenPending = append(result.OpenPending, id)
 		}
 	}
 
+	// 8. Sweeps.
+	m.sweep()
+
+	m.mu.Lock()
+	result.Deferred = len(m.deferred)
+	m.mu.Unlock()
 	return result, nil
 }
 

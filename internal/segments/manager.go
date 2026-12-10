@@ -8,7 +8,6 @@ package segments
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/storage/duckdb"
@@ -63,6 +63,21 @@ type Options struct {
 	// every write past the WAL cap (#204). The manager also logs them.
 	// Nil records nothing.
 	CheckpointObserver duckdb.CheckpointObserver
+	// Disk, when set, guards the seals and recovery against a full disk
+	// (#144). Nil turns the checks off.
+	Disk *diskspace.Monitor
+	// RetentionPass runs one retention pass, for a seal short of disk
+	// (retention.Evaluator.RunScheduled). Nil skips it.
+	RetentionPass func(ctx context.Context) error
+	// DiskObserver, when set, counts delayed seals and unfinished
+	// removals.
+	DiskObserver DiskObserver
+}
+
+// DiskObserver receives the segment manager's disk events (#144).
+type DiskObserver interface {
+	ObserveSealDelayed(reason string)
+	ObserveRemovalsPending(n int)
 }
 
 // SealObserver receives one call per seal attempt. Kept as an
@@ -118,6 +133,40 @@ type Manager struct {
 	// writes, and openOrCreate refuses their ids (#208).
 	sealing map[string]*activeSegment
 	closing bool // set during Close to refuse new writes
+
+	// #144: the disk guard.
+	disk          *diskspace.Monitor
+	retentionPass func(context.Context) error
+	diskObs       DiskObserver
+	// holdMu serializes applying and releasing the checkpoint hold, so a
+	// segment opened during a hold is never left held. Taken after
+	// openMu, before mu.
+	holdMu sync.Mutex
+	// holdCount is the number of holds in effect (seals and queue jobs)
+	// and held the segments they apply to; guarded by mu.
+	holdCount int
+	held      map[*activeSegment]struct{}
+	// reopenPending holds segments whose seal failed and whose reopen
+	// failed; sealUnresolved (with unresolved) seals whose catalog write
+	// could not be confirmed; openPending ids whose reopen at startup
+	// failed on a full disk. No write or query path reads them.
+	reopenPending  map[string]*activeSegment
+	sealUnresolved map[string]*activeSegment
+	unresolved     map[string]unresolvedSeal
+	openPending    map[string]bool
+	// deferred are recovery actions that failed on a full disk.
+	deferred []deferredAction
+	backoff  map[string]*sealBackoff
+	delayed  map[string]time.Time // ids whose seal was delayed, and when it was last warned about
+	removals map[string]pendingRemoval
+	// queue is the leftover jobs; the seal loop runs them one at a time.
+	queue    []leftoverJob
+	queued   map[string]bool // window ids with a queued job
+	kick     chan struct{}
+	stopping bool // Close has begun stopping the queue; guarded by mu
+	jobMu    sync.Mutex
+	jobStop  context.CancelFunc
+	jobDone  chan struct{}
 }
 
 // errSealing is what writing to, or opening, a segment whose seal has
@@ -173,6 +222,20 @@ func New(opts Options) (*Manager, error) {
 		ckptObs:     opts.CheckpointObserver,
 		active:      map[string]*activeSegment{},
 		sealing:     map[string]*activeSegment{},
+
+		disk:           opts.Disk,
+		retentionPass:  opts.RetentionPass,
+		diskObs:        opts.DiskObserver,
+		held:           map[*activeSegment]struct{}{},
+		reopenPending:  map[string]*activeSegment{},
+		sealUnresolved: map[string]*activeSegment{},
+		unresolved:     map[string]unresolvedSeal{},
+		openPending:    map[string]bool{},
+		backoff:        map[string]*sealBackoff{},
+		delayed:        map[string]time.Time{},
+		removals:       map[string]pendingRemoval{},
+		queued:         map[string]bool{},
+		kick:           make(chan struct{}, 1),
 
 		holdThreshold:   sealCheckpointThreshold,
 		rowGroupSize:    opts.RowGroupSize,
@@ -421,6 +484,15 @@ func annotateLate(ev ingest.Event, intended string) ingest.Event {
 // with errSealing (#208). Flush calls it for the current window only,
 // Recover before writes start.
 func (m *Manager) openOrCreate(ctx context.Context, id string) (*activeSegment, error) {
+	return m.open(ctx, id, true)
+}
+
+// open is openOrCreate; withRow false skips ensureCatalogRow, for
+// recovery's reopen of an active file whose row insert is deferred.
+// An id whose reopen at startup was deferred for a full disk
+// (m.openPending) is taken over here: on success it moves to m.active,
+// on failure it stays and the caller gets ErrSegmentUnavailable (#144).
+func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSegment, error) {
 	if s, found, err := m.lookupOpen(id); found {
 		return s, err
 	}
@@ -431,6 +503,15 @@ func (m *Manager) openOrCreate(ctx context.Context, id string) (*activeSegment, 
 	defer m.openMu.Unlock()
 	if s, found, err := m.lookupOpen(id); found {
 		return s, err
+	}
+	m.mu.Lock()
+	pending := m.openPending[id]
+	queued := m.queued[id]
+	m.mu.Unlock()
+	if queued {
+		// A leftover job owns this window's files; opening them would
+		// put a live connection under its fold and rename (#219 review).
+		return nil, fmt.Errorf("opening segment %s: %w", id, errQueued)
 	}
 
 	start, err := ParseSegmentID(id)
@@ -452,18 +533,25 @@ func (m *Manager) openOrCreate(ctx context.Context, id string) (*activeSegment, 
 		openOpts.BeforeCheckpoint = func(string) { hook(id) }
 	}
 	openOpts.Observer = &segmentCheckpointObserver{id: id, logger: m.logger, next: m.ckptObs}
-	conn, err := duckdb.OpenWith(ctx, path, openOpts)
+	conn, err := m.openFile(ctx, path, openOpts)
 	if err != nil {
+		if pending {
+			return nil, fmt.Errorf("opening active segment %s: %w: %w", id, ErrSegmentUnavailable, err)
+		}
 		return nil, fmt.Errorf("opening active segment %s: %w", id, err)
 	}
 
 	seg := &activeSegment{id: id, timeStart: start, timeEnd: end, conn: conn}
 
-	if err := m.ensureCatalogRow(ctx, id, start, end, path); err != nil {
-		_ = conn.Close()
-		return nil, err
+	if withRow {
+		if err := m.ensureCatalogRow(ctx, id, start, end, path); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
 	}
 
+	m.holdMu.Lock()
+	defer m.holdMu.Unlock()
 	m.mu.Lock()
 	if m.closing {
 		m.mu.Unlock()
@@ -471,8 +559,23 @@ func (m *Manager) openOrCreate(ctx context.Context, id string) (*activeSegment, 
 		return nil, errors.New("manager is closing")
 	}
 	m.active[id] = seg
+	delete(m.openPending, id)
 	m.mu.Unlock()
+	m.holdNew(ctx, seg)
+	if pending {
+		m.logger.Info("reopened a segment whose reopen was deferred for a full disk; it is searchable again", "id", id)
+	}
 	return seg, nil
+}
+
+// openFile opens a segment's files; tests replace it.
+func (m *Manager) openFile(ctx context.Context, path string, opts duckdb.OpenOptions) (*duckdb.Connection, error) {
+	if m.hooks.openFile != nil {
+		if err := m.hooks.openFile(path); err != nil {
+			return nil, err
+		}
+	}
+	return duckdb.OpenWith(ctx, path, opts)
 }
 
 // lookupOpen reports whether openOrCreate is done with id without
@@ -524,14 +627,29 @@ func ParseSegmentID(id string) (time.Time, error) {
 // Close flushes any open segments and closes their DuckDB connections.
 // It does not seal them — the sealing loop owns sealing. Used during
 // orderly shutdown so the next start can recover.
+//
+// A queue job in progress is cancelled first, and Close waits for it
+// and its checkpoint hold for at most jobCloseWait (#144). Segments in
+// m.reopenPending and m.sealUnresolved are closed too; a segment that is
+// sealing is left to its seal, which closes it.
 func (m *Manager) Close() error {
+	m.stopJobs()
 	m.mu.Lock()
 	m.closing = true
 	segs := make([]*activeSegment, 0, len(m.active))
 	for _, s := range m.active {
 		segs = append(segs, s)
 	}
+	for _, s := range m.reopenPending {
+		segs = append(segs, s)
+	}
+	for _, s := range m.sealUnresolved {
+		segs = append(segs, s)
+	}
 	m.active = map[string]*activeSegment{}
+	m.reopenPending = map[string]*activeSegment{}
+	m.sealUnresolved = map[string]*activeSegment{}
+	m.unresolved = map[string]unresolvedSeal{}
 	m.mu.Unlock()
 	m.shrinkWG.Wait()
 
@@ -552,28 +670,119 @@ func (m *Manager) Close() error {
 // Each segment's DuckDB pool keeps three connections for readers next
 // to the writer's and the checkpointer's, so concurrent reader queries
 // don't wait on either.
+//
+// A segment that is open but cannot be read on a full disk (its reopen
+// failed, or its connection is broken) returns an error wrapping
+// ErrSegmentUnavailable; callers skip it and report it (#144).
 func (m *Manager) QueryActive(ctx context.Context, id, sqlText string, args ...any) (*sql.Rows, bool, error) {
 	m.mu.Lock()
 	seg, ok := m.active[id]
+	_, reopening := m.reopenPending[id]
+	unavailable := reopening || m.openPending[id]
 	m.mu.Unlock()
+	if unavailable {
+		return nil, true, fmt.Errorf("querying active segment %s: %w", id, ErrSegmentUnavailable)
+	}
 	if !ok {
 		return nil, false, nil
 	}
+	if seg.conn.Broken() {
+		return nil, true, fmt.Errorf("querying active segment %s: %w", id, ErrSegmentUnavailable)
+	}
 	rows, err := seg.conn.Query(ctx, sqlText, args...)
 	if err != nil {
+		if seg.conn.Broken() {
+			return nil, true, fmt.Errorf("querying active segment %s: %w: %w", id, ErrSegmentUnavailable, err)
+		}
 		return nil, true, fmt.Errorf("querying active segment %s: %w", id, err)
 	}
 	return rows, true, nil
+}
+
+// ErrSegmentUnavailable is what QueryActive returns for an open segment
+// that cannot be read until free space lets it reopen (#144).
+var ErrSegmentUnavailable = diskspace.ErrSegmentUnavailable
+
+// UnavailableIDs lists the open segments that cannot be read now: their
+// reopen failed or was deferred, or their connection is broken.
+func (m *Manager) UnavailableIDs() []string {
+	m.mu.Lock()
+	var out []string
+	for id := range m.reopenPending {
+		out = append(out, id)
+	}
+	for id := range m.openPending {
+		out = append(out, id)
+	}
+	segs := make([]*activeSegment, 0, len(m.active))
+	for _, s := range m.active {
+		segs = append(segs, s)
+	}
+	m.mu.Unlock()
+	for _, s := range segs {
+		if s.conn.Broken() {
+			out = append(out, s.id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Kick asks the seal loop for a pass now, and lets segments whose seal
+// failed for lack of disk be retried at once: the monitor calls it when
+// free space comes back. It only signals; the seal loop runs the pass.
+func (m *Manager) Kick() {
+	m.mu.Lock()
+	for _, b := range m.backoff {
+		if b.disk {
+			b.until = time.Time{}
+		}
+	}
+	m.mu.Unlock()
+	select {
+	case m.kick <- struct{}{}:
+	default:
+	}
+}
+
+// DiskState is what the disk monitor reads (diskspace.Segments).
+func (m *Manager) DiskState() diskspace.SegmentState {
+	now := m.now().UTC()
+	cur := m.SegmentID(now)
+	m.mu.Lock()
+	segs := make([]*activeSegment, 0, len(m.active))
+	for _, s := range m.active {
+		segs = append(segs, s)
+	}
+	deferred := len(m.deferred) + len(m.openPending)
+	m.mu.Unlock()
+	st := diskspace.SegmentState{Files: make(map[string]int64, len(segs)), Open: len(segs), Deferred: deferred}
+	for _, s := range segs {
+		fb := s.conn.FileBytes()
+		st.Files[s.id] = fb.Files
+		switch {
+		case s.id == cur:
+			st.Current = fb.Total()
+			st.Elapsed = now.Sub(s.timeStart)
+		case !s.timeEnd.After(now):
+			st.Pending = max(st.Pending, fb.Total())
+		}
+	}
+	return st
 }
 
 // SealableNow returns the active segments whose window closed at least
 // sealGrace ago, oldest-first.
 func (m *Manager) SealableNow() []string {
 	cutoff := m.now().UTC().Add(-m.sealGrace)
+	now := m.now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := []string{}
 	for id, s := range m.active {
+		if b := m.backoff[id]; b != nil && now.Before(b.until) {
+			continue
+		}
 		if !s.timeEnd.After(cutoff) {
 			out = append(out, id)
 		}
@@ -584,160 +793,31 @@ func (m *Manager) SealableNow() []string {
 
 // SealOnce processes every currently-sealable segment serially. Returns
 // the ids that sealed successfully before any error.
+//
+// A pass first resolves seals whose catalog write could not be
+// confirmed, retries failed reopens, unfinished removals and recovery
+// actions deferred for a full disk, and seals nothing while any of
+// those remain (#144). A seal delayed for lack of disk ends the pass.
 func (m *Manager) SealOnce(ctx context.Context) ([]string, error) {
+	m.resolveSeals(ctx)
+	m.retryReopens(ctx)
+	m.retryRemovals()
+	if !m.retryDeferred(ctx) {
+		return nil, nil
+	}
 	ids := m.SealableNow()
 	var sealed []string
 	for _, id := range ids {
 		if err := m.sealOne(ctx, id); err != nil {
+			if errors.Is(err, errSealDelayed) {
+				return sealed, nil
+			}
 			m.logger.Error("sealing segment failed", "id", id, "err", err)
 			return sealed, err
 		}
 		sealed = append(sealed, id)
 	}
 	return sealed, nil
-}
-
-func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
-	// The segment moves to the sealing set and is frozen before anything
-	// reads it, so the count, the export and the catalog row all see the
-	// same rows, and a late event that races the seal start is written
-	// to the current segment instead (#208).
-	m.mu.Lock()
-	seg, ok := m.active[id]
-	if ok {
-		delete(m.active, id)
-		m.sealing[id] = seg
-	}
-	m.mu.Unlock()
-	if !ok {
-		return nil
-	}
-	start := time.Now()
-	// tr times the steps below in soaksample builds (#129) and does
-	// nothing otherwise.
-	tr := newSealTrace(m.logger, id)
-	defer func() {
-		tr.step("close")
-		_ = seg.conn.Close()
-		m.mu.Lock()
-		delete(m.sealing, id)
-		m.mu.Unlock()
-		tr.done(err)
-		if m.sealObs != nil {
-			m.sealObs.ObserveSeal(err == nil, time.Since(start))
-		}
-	}()
-
-	tr.step("freeze")
-	if err := seg.conn.Freeze(ctx); err != nil {
-		return err
-	}
-
-	tr.step("rows")
-	rows, err := seg.conn.RowCount(ctx)
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		m.removeActiveFiles(id, seg.conn.Path())
-		if err := m.catalog.DeleteSegment(ctx, id); err != nil {
-			return fmt.Errorf("deleting empty segment %s: %w", id, err)
-		}
-		m.logger.Info("sealed empty segment", "id", id)
-		return nil
-	}
-	tr.step("time_range")
-	timeStart, timeEnd, _, err := seg.conn.TimeRange(ctx)
-	if err != nil {
-		return err
-	}
-	tr.step("sources")
-	sources, err := seg.conn.SourceNames(ctx)
-	if err != nil {
-		return err
-	}
-
-	tmpPath := filepath.Join(m.tmpDir, "segment-"+id+".parquet.tmp")
-	finalPath := filepath.Join(m.sealedDir, "segment-"+id+".parquet")
-	_ = os.Remove(tmpPath)
-
-	tr.step("hold_checkpoints")
-	defer m.holdCheckpoints(ctx)()
-	promoted := m.promoted.Snapshot().Fields()
-	limit := m.sealLimitFor()
-	if limit != "" {
-		if err := seg.conn.SetMemoryLimit(ctx, limit); err != nil {
-			return err
-		}
-	}
-	tr.step("export")
-	err = seg.conn.ExportParquet(ctx, tmpPath, promoted...)
-	if err != nil && limit != "" && m.retryAtOpenLimit(limit) && duckdb.IsOutOfMemory(err) {
-		// Very wide events (several KB each) can need more than the
-		// seal limit; seal them under the segment's own limit instead.
-		m.logger.Warn("sealing segment ran out of memory, retrying at the configured limit",
-			"id", id, "seal_limit", limit, "limit", m.memoryLimit, "err", err)
-		if m.memoryLimit != "" {
-			if err := seg.conn.SetMemoryLimit(ctx, m.memoryLimit); err != nil {
-				return err
-			}
-		} else if err := seg.conn.ResetMemoryLimit(ctx); err != nil {
-			return err
-		}
-		_ = os.Remove(tmpPath)
-		err = seg.conn.ExportParquet(ctx, tmpPath, promoted...)
-	}
-	if m.hooks.afterExport != nil {
-		m.hooks.afterExport(id)
-	}
-	if err != nil {
-		return err
-	}
-	tr.step("hash")
-	sum, sz, err := hashAndSize(tmpPath)
-	if err != nil {
-		return err
-	}
-	tr.step("fsync")
-	if err := fsyncFile(tmpPath); err != nil {
-		return fmt.Errorf("fsync %s: %w", tmpPath, err)
-	}
-	tr.step("rename")
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		return fmt.Errorf("renaming %s -> %s: %w", tmpPath, finalPath, err)
-	}
-	if err := fsyncDir(m.sealedDir); err != nil {
-		return fmt.Errorf("fsync sealedDir: %w", err)
-	}
-
-	tr.step("catalog")
-	sourcesJSON, err := json.Marshal(sources)
-	if err != nil {
-		return fmt.Errorf("encoding source_names: %w", err)
-	}
-	if err := m.catalog.MarkSegmentSealed(ctx, id, catalog.SealedSegmentUpdate{
-		RowCount:       rows,
-		SizeBytes:      sz,
-		SizeCompressed: sz,
-		LocalPath:      finalPath,
-		ParquetSHA256:  sum,
-		SourceNames:    string(sourcesJSON),
-		TimeStart:      timeStart,
-		TimeEnd:        timeEnd,
-	}); err != nil {
-		return err
-	}
-
-	tr.step("remove")
-	m.removeActiveFiles(id, seg.conn.Path())
-	m.logger.Info("sealed segment",
-		"id", id,
-		"rows", rows,
-		"bytes", sz,
-		"path", finalPath,
-		"duration", time.Since(start),
-	)
-	return nil
 }
 
 // sealCheckpointThreshold is the WAL size at which the open segments
@@ -761,7 +841,35 @@ const sealCheckpointThreshold = "32MB"
 // well over PRD §8.2's 256MB. Segments whose window has closed
 // (shrinkClosed) already run under the seal limit and keep it. Failures
 // are logged and otherwise ignored.
+//
+// The hold is manager state (#144): a count of the holds in effect and
+// the set of segments held. The first hold holds every open segment; a
+// segment opened while a hold is in effect is held as it opens; one that
+// leaves m.active leaves the set; the last release restores the set.
+// Queue jobs hold too, so a segment opened during a long late seal runs
+// at the capped limit beside it.
 func (m *Manager) holdCheckpoints(ctx context.Context) func() {
+	m.holdMu.Lock()
+	m.mu.Lock()
+	m.holdCount++
+	var segs []*activeSegment
+	if m.holdCount == 1 {
+		for _, s := range m.active {
+			m.held[s] = struct{}{}
+			segs = append(segs, s)
+		}
+	}
+	m.mu.Unlock()
+	for _, s := range segs {
+		m.applyHold(ctx, s)
+	}
+	m.holdMu.Unlock()
+	var once sync.Once
+	return func() { once.Do(m.releaseHold) }
+}
+
+// holdLimit is the memory limit held segments run under, "" for none.
+func (m *Manager) holdLimit() string {
 	limit := m.capLimit()
 	if m.holdMemory != "" {
 		limit = m.holdMemory
@@ -769,47 +877,75 @@ func (m *Manager) holdCheckpoints(ctx context.Context) func() {
 			limit = ""
 		}
 	}
-	m.mu.Lock()
-	segs := make([]*activeSegment, 0, len(m.active))
-	var capped []*activeSegment
-	for _, s := range m.active {
-		segs = append(segs, s)
-		if limit != "" && limit != m.memoryLimit && !s.shrunk {
-			capped = append(capped, s)
-		}
+	return limit
+}
+
+// applyHold holds one segment: the seal checkpoint threshold, and the
+// capped memory limit unless its window has closed (it keeps its own).
+func (m *Manager) applyHold(ctx context.Context, s *activeSegment) {
+	if err := s.conn.SetCheckpointThreshold(ctx, m.holdThreshold); err != nil {
+		m.logger.Warn("holding checkpoints during a seal", "id", s.id, "err", err)
 	}
-	m.mu.Unlock()
-	for _, s := range segs {
-		if err := s.conn.SetCheckpointThreshold(ctx, m.holdThreshold); err != nil {
-			m.logger.Warn("holding checkpoints during a seal", "id", s.id, "err", err)
-		}
-	}
-	for _, s := range capped {
+	limit := m.holdLimit()
+	if limit != "" && limit != m.memoryLimit && !m.isShrunk(s) {
 		if err := s.conn.SetMemoryLimit(ctx, limit); err != nil {
 			m.logger.Warn("capping an open segment's memory during a seal", "id", s.id, "err", err)
 		}
 	}
-	return func() {
-		ctx := context.Background()
-		for _, s := range segs {
-			if err := s.conn.SetCheckpointThreshold(ctx, ""); err != nil {
-				m.logger.Debug("restoring checkpoints after a seal", "id", s.id, "err", err)
-			}
+}
+
+// holdNew holds a segment opened while a hold is in effect. It runs
+// with holdMu held, after the segment is in m.active.
+func (m *Manager) holdNew(ctx context.Context, s *activeSegment) {
+	m.mu.Lock()
+	holding := m.holdCount > 0
+	if holding {
+		m.held[s] = struct{}{}
+	}
+	m.mu.Unlock()
+	if holding {
+		m.applyHold(ctx, s)
+	}
+}
+
+// releaseHold ends one hold; the last restores every held segment that
+// is still open. Once Close has begun it restores nothing, since the
+// segments are being closed.
+func (m *Manager) releaseHold() {
+	m.holdMu.Lock()
+	defer m.holdMu.Unlock()
+	m.mu.Lock()
+	m.holdCount--
+	if m.holdCount > 0 || m.closing {
+		m.mu.Unlock()
+		return
+	}
+	var segs []*activeSegment
+	for s := range m.held {
+		if m.active[s.id] == s {
+			segs = append(segs, s)
 		}
-		for _, s := range capped {
-			if m.isShrunk(s) {
-				continue
-			}
-			if err := m.restoreMemoryLimit(ctx, s); err != nil {
-				m.logger.Warn("restoring an open segment's memory limit after a seal", "id", s.id, "err", err)
-				continue
-			}
-			// The window may have closed while the limit was restored;
-			// shrinkClosed's limit wins.
-			if m.isShrunk(s) {
-				if err := s.conn.SetMemoryLimit(ctx, m.capLimit()); err != nil {
-					m.logger.Warn("restoring a closed segment's memory limit after a seal", "id", s.id, "err", err)
-				}
+	}
+	m.held = map[*activeSegment]struct{}{}
+	m.mu.Unlock()
+	ctx := context.Background()
+	limit := m.holdLimit()
+	for _, s := range segs {
+		if err := s.conn.SetCheckpointThreshold(ctx, ""); err != nil {
+			m.logger.Debug("restoring checkpoints after a seal", "id", s.id, "err", err)
+		}
+		if limit == "" || limit == m.memoryLimit || m.isShrunk(s) {
+			continue
+		}
+		if err := m.restoreMemoryLimit(ctx, s); err != nil {
+			m.logger.Warn("restoring an open segment's memory limit after a seal", "id", s.id, "err", err)
+			continue
+		}
+		// The window may have closed while the limit was restored;
+		// shrinkClosed's limit wins.
+		if m.isShrunk(s) {
+			if err := s.conn.SetMemoryLimit(ctx, m.capLimit()); err != nil {
+				m.logger.Warn("restoring a closed segment's memory limit after a seal", "id", s.id, "err", err)
 			}
 		}
 	}
@@ -903,33 +1039,16 @@ func (m *Manager) RunSealLoop(ctx context.Context, interval time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if _, err := m.SealOnce(ctx); err != nil {
-				m.logger.Warn("sealing pass failed", "err", err)
-			}
+		case <-m.kick:
 		}
-	}
-}
-
-// removeActiveFiles removes a sealed segment's database files and WALs:
-// B's WAL, B, A's WAL, then A (#204). B goes first, so a crash part way
-// leaves A, or A and B, next to the Parquet, never B alone, which
-// recovery reads as an older Logpond's leftover (see Recover).
-func (m *Manager) removeActiveFiles(id, path string) {
-	for _, p := range sealRemovalOrder(path) {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			m.logger.Warn("removing sealed duckdb file", "id", id, "path", p, "err", err)
+		if ctx.Err() != nil {
+			return
 		}
+		if _, err := m.SealOnce(ctx); err != nil {
+			m.logger.Warn("sealing pass failed", "err", err)
+		}
+		m.RunQueueOnce(ctx)
 	}
-}
-
-// sealRemovalOrder is the order a sealed segment's files go in: B's
-// WAL, B, A's WAL, A. A crash part way leaves A, or A and its WAL, which
-// recovery treats as an orphan next to the Parquet; B is never left
-// alone next to it, which recovery would read as a downgrade's leftover
-// and seal again as a late Parquet (#204).
-func sealRemovalOrder(path string) []string {
-	p := duckdb.FilePaths(path)
-	return []string{p[3], p[2], p[1], p[0]}
 }
 
 // segmentCheckpointObserver logs an open segment's background

@@ -87,3 +87,18 @@ func SetHeldReadWarnAfter(d time.Duration) func() {
 	heldReadWarnAfter = d
 	return func() { heldReadWarnAfter = old }
 }
+
+// LoopTurns is how many turns c's checkpointer loop has made.
+func LoopTurns(c *Connection) int64 { return c.loopTurns.Load() }
+
+// SetBrokenForTest marks c broken, as a reopen that failed to attach
+// leaves it, without closing its handles; the test must not write or
+// read meanwhile. Clearing it runs what a successful attach runs next.
+func SetBrokenForTest(c *Connection, broken bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.broken = broken
+	if !broken {
+		c.afterAttachLocked()
+	}
+}

@@ -27,6 +27,7 @@ type histogramResponse struct {
 	Buckets    []histogramBucketDTO `json:"buckets"`
 	Total      int64                `json:"total"`
 	DurationMs int64                `json:"duration_ms"`
+	Warnings   []warningDTO         `json:"warnings,omitempty"`
 }
 
 type histogramBucketDTO struct {
@@ -73,6 +74,7 @@ func (s *Server) handleQueryHistogram(w http.ResponseWriter, r *http.Request) {
 		Buckets:    make([]histogramBucketDTO, len(res.Buckets)),
 		Total:      res.Total,
 		DurationMs: res.DurationMs,
+		Warnings:   unavailableWarnings(res.Unavailable),
 	}
 	for i, b := range res.Buckets {
 		out.Buckets[i] = histogramBucketDTO{Start: b.Start, End: b.End, Count: b.Count}

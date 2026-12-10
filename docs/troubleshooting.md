@@ -10,12 +10,13 @@ For the underlying mechanics see the linked topic pages. For metrics names and w
 
 Logpond's in-memory ingest buffer is full and the segment writer cannot drain it fast enough (error code `buffer_full`), or the requests already being read hold as much body memory as `memory_limits.ingest_requests` allows (error code `ingest_busy`). The response includes `Retry-After: 1`, and Vector (or any well-behaved client) retries automatically. Brief 429s during a burst are normal and not a cause for alarm.
 
+A `429` with error code `disk_full` and `Retry-After: 30` is a different case: free disk space is at the reserve. See [`429 disk_full` from `/ingest/<source>`](#429-disk_full-from-ingestsource). `logpond_ingest_refused_total{reason}` counts each kind.
+
 If 429s are sustained, check:
 
 - `logpond_ring_buffer_fill_ratio`. Anything above 0.5 sustained means the writer is the bottleneck.
 - `logpond_ingest_inflight_bytes`. Close to `memory_limits.ingest_requests` means many large requests arrive at once.
 - `logpond_segment_flush_duration_seconds` p95. Rising values point at slow disk.
-- `df -h` on the data directory. DuckDB blocks when the volume is full.
 - `logpond_segment_flush_duration_seconds_count{result="error"}` and the log line `storing events failed; holding them for a retry`. When a write to the active segment fails, Logpond keeps the events, refuses new ones with `buffer_full` and retries with a growing wait, up to 30 seconds. Very large events (around 100KB or more) can make DuckDB run out of memory at the derived `memory_limits.duckdb`; the log then also shows `checkpointing segment failed; its rows stay in the WAL`.
 
 Tunables that help:
@@ -25,6 +26,23 @@ Tunables that help:
 - Raise `memory_limits.ring_buffer` above its derived value if the host has spare RAM. Bigger buffer absorbs longer bursts. The limit is in bytes, so large events (tens of KB or more) fill it in far fewer events than small ones.
 - Raise `memory_limits.ingest_requests` above its derived value if the 429s are `ingest_busy` and the host has spare RAM, typically with large events or large batches from many senders at once.
 - Lower `segments.flush_interval` from `1s` if the disk is fast - smaller, more frequent writes can reduce contention. On slow disks, do the opposite.
+
+### `429 disk_full` from `/ingest/<source>`
+
+Free disk space is below the [reserve](configuration.md#free-disk-space), so Logpond paused ingest before the disk filled. The log says `free disk space is at the reserve; ingest, rehydrate and import are refused`, `logpond_disk_level` is 3, and `/healthz` returns `503` with `disk full: ingest paused`. Rehydrate and import are refused the same way. Events accepted before the pause are kept in memory and stored once space frees; senders retry after `Retry-After: 30`. Do not restart: a restart loses the events held in memory.
+
+Free space, from the quickest to the slowest:
+
+1. Set or lower `retention.max_size` and reload with `POST /api/admin/reload`, then run retention now with `POST /api/admin/retention/run` and the body `{"dry_run": false}` (`true` previews it). See [Disk filling up](#disk-filling-up).
+2. Archive sealed segments, or delete rehydrated ones from the Admin view.
+3. Clear `orphans/` under `data_dir`. Each file there is a whole active segment file Logpond could not place; check what it holds first with the `duckdb` CLI, `SELECT count(*), min(timestamp), max(timestamp) FROM events` (`logpond read` reads only Parquet).
+4. Free space used by other apps on the host.
+
+Ingest resumes on its own once free space is back above the reserve plus half of it (at least 512MiB), and delayed seals run at once. If a restart cannot be avoided, wait until `logpond_ring_buffer_fill_ratio` is 0 and no `storing events failed; holding them for a retry` line has appeared since the last `stored held events after retrying`.
+
+### `recovery deferred: disk full` from `/healthz`
+
+Logpond started on a full disk and could not write to its catalog, so it put those writes off: the log says `recovery: a catalog write failed on a full disk; it is retried once space frees, and ingest is paused meanwhile`. Ingest is paused until they are done. Free space as for [`429 disk_full`](#429-disk_full-from-ingestsource); Logpond finishes the writes (`recovery: finished a catalog write deferred for a full disk`) and resumes on its own. Do not restart.
 
 ### `415 Unsupported Media Type`
 
@@ -49,6 +67,10 @@ The endpoint returns `{"accepted": N, "skipped": 0}` but the UI shows nothing in
 Live tail watches the ingest path; queries scan stored segments. If live tail works and queries do not, the difference is usually the time range or the predicate. Widen the time range; try `service:*` to remove all field predicates and check whether events exist at all.
 
 If they do exist but a specific filter excludes them, run `POST /api/parse-query` with your query string to see how it parsed. The output often reveals an unexpected interpretation (a free-text term where you meant a predicate, for example).
+
+### Search warns that an open hour is unavailable while the disk is full
+
+An open segment's database had to be reopened (after a failed seal, or at startup) and the reopen failed on the full disk, so search cannot read it. Its rows are safe in its files. Search, the histogram and the count return everything else, with a `segment_unavailable` warning naming the segment; the Search view shows a banner, and an export skips it with an `X-Logpond-Warning` header. Saved-query [alerts](alerts.md) skip their check while it lasts, so they neither fire nor resolve on a partial count. Once space frees, Logpond reopens it (`reopened a segment whose reopen was deferred for a full disk; it is searchable again`) and searches include it again. Free space as for [`429 disk_full`](#429-disk_full-from-ingestsource).
 
 ### Query latency spikes after a seal
 
@@ -151,13 +173,31 @@ When a checkpoint fails, Logpond closes the segment's database and opens it agai
 
 ### Stopping takes longer
 
-Stopping Logpond waits for a running background checkpoint, which DuckDB cannot interrupt, before it closes the segment files. Give the container up to 60 seconds to stop, so it is not killed mid-checkpoint: `docker stop -t 60`, `stop_grace_period: 60s` in Compose, or `dokku ps:set logpond stop-timeout-seconds 60`. A container killed earlier loses nothing that was written, since the WAL is replayed on the next start, but that start takes longer.
+Stopping Logpond waits for a running background checkpoint, which DuckDB cannot interrupt, before it closes the segment files. It also waits up to 20 seconds for a background job of startup recovery (a late seal, or a check of leftover files), then for one checkpoint of each open segment, and for reads still holding a segment's database. So a stop can take 20 seconds plus one checkpoint per open segment plus those reads. Give the container up to 60 seconds to stop, so it is not killed mid-checkpoint: `docker stop -t 60`, `stop_grace_period: 60s` in Compose, or `dokku ps:set logpond stop-timeout-seconds 60`. A container killed earlier loses nothing that was written, since the WAL is replayed on the next start, but that start takes longer.
 
 ### Late Parquet files after a downgrade
 
 A Logpond from before the two-file segments reads only `<id>.duckdb`. After a downgrade it does not search the rows in an open segment's second file, `<id>.duckdb.b`, and if it seals that segment it leaves the second file behind. The next start of a newer Logpond seals that file into its own Parquet, `segments/sealed/segment-<id>-late-<n>.parquet`, with each row marked `attributes.logpond_late:true` and `attributes.logpond_intended_segment:"<id>"`. It shows in the Segments view as segment `<id>-late-<n>`, and its rows are found by their event time as usual. To avoid the gap in searches, let the open segments seal before you downgrade.
 
 If that file cannot be sealed (it is damaged, or the disk is full), Logpond logs `sealing an open segment's second file late failed; leaving it for the next start` with the file's path, leaves the file where it is and starts anyway. The next start tries again. To give up on those rows, stop Logpond and move the file out of `segments/active/`.
+
+### `sealing delayed: not enough free disk`
+
+A closed segment's seal does not fit in free space beside the reserve. A seal needs about three times the segment's file size while it runs (the sort's spill and the Parquet file). Logpond ran one retention pass, which did not free enough, and left the segment open and searchable; it tries again on every seal pass and at once when space frees. `logpond_segment_seals_delayed_total{reason="disk"}` counts each delay and `logpond_disk_level` is 2. Ingest continues, but the open segments keep growing, and after a few windows of delayed seals free space reaches the reserve and ingest pauses. Free space as for [`429 disk_full`](#429-disk_full-from-ingestsource); retention never deletes beyond your policy to make room.
+
+The earlier warning `free disk space is short of the open window's projected seal; free space or set retention.max_size` (`logpond_disk_level` 1) means the open segment, at the size it is heading for, will not fit its seal at the end of the window.
+
+### `could not finish removing a sealed segment's files`
+
+After a seal, Logpond removes the segment's files, and one of them could not go. The warning names the file and the error, usually a permission or I/O problem; it repeats at most every 10 minutes, and `logpond_segment_removals_pending` is above 0. The files keep their disk space until they go. Fix the file's permissions or the volume, and Logpond finishes the removal on its next seal pass. Its rows are already in the Parquet; the leftover is marked so a restart never seals it again.
+
+### Files in `orphans/`
+
+At startup Logpond moves into `data_dir/orphans/` the files it cannot place: an active segment's files whose rows do not match the window's Parquet, and a WAL (`*.duckdb.wal` or `*.duckdb.b.wal`) with no database file next to it (`recovery: moved a WAL with no database file to orphans/; it may hold rows`). They are kept since they can hold rows. When a file of the same name is already there, the new one gets a timestamp suffix, so nothing in `orphans/` is overwritten. Check them with the `duckdb` CLI before you delete them.
+
+### Restoring `segments/active/` from a backup
+
+Files restored into `segments/active/` for a window that is already archived or rehydrated are counted against the window's row count at startup. When they match, they are copies and are removed. When they do not, they are sealed into a late Parquet (`segment-<id>-late-<n>.parquet`), marked `attributes.logpond_late:true` with the window as `attributes.logpond_intended_segment`. If the backup was an older copy of the window, its rows are then in search twice: once from the window and once from the late Parquet. The late seal runs in the background after startup, so a large one can take a while, and it waits for free space like a seal. Startup itself never waits for it.
 
 ## Disk filling up
 

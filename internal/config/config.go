@@ -95,6 +95,9 @@ type Storage struct {
 	CheckpointThreshold     string `yaml:"checkpoint_threshold" reloadable:"false"`
 	SealCheckpointThreshold string `yaml:"seal_checkpoint_threshold" reloadable:"false"`
 	ActiveRowGroupRows      int    `yaml:"active_row_group_rows" reloadable:"false"`
+	// DiskReserve is the free space ingest stops at (#144); "" or 0 is
+	// derived from the expected load and ingest's observed write rate.
+	DiskReserve string `yaml:"disk_reserve" reloadable:"false"`
 }
 
 // Limits on expected_load (#192). An event can't be larger than the
@@ -795,6 +798,7 @@ func (c *Config) validateLimits() []string {
 		{"memory_limits.ingest_requests", c.MemoryLimits.IngestRequests, ParseSize},
 		{"storage.checkpoint_threshold", c.Storage.CheckpointThreshold, ParseSize},
 		{"storage.seal_checkpoint_threshold", c.Storage.SealCheckpointThreshold, ParseSize},
+		{"storage.disk_reserve", c.Storage.DiskReserve, ParseSize},
 	} {
 		n, err := f.parse(f.value)
 		switch {

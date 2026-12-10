@@ -323,7 +323,9 @@ func TestManager_ConcurrentOpenOpensOnce(t *testing.T) {
 	if n := opens.Load(); n != 1 {
 		t.Errorf("the segment's file was opened %d times, want 1", n)
 	}
-	rows, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT count(*) FROM events")
+	// At 14:30 the 14:00 window is the current one in this test.
+	const currentID = "202605121400"
+	rows, open, err := mgr.QueryActive(ctx, currentID, "SELECT count(*) FROM events")
 	if err != nil || !open {
 		t.Fatalf("querying segment: open=%v err=%v", open, err)
 	}

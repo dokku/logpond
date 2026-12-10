@@ -165,11 +165,15 @@ func TestConnection_InsertsRaceExport(t *testing.T) {
 				prefix string
 				err    error
 			}
-			results := make(chan result, 1000)
+			// The loop is capped, so a regression that stops ExportParquet
+			// freezing fails below instead of hanging until go test's
+			// timeout.
+			const maxBatches = 2000
+			results := make(chan result, maxBatches)
 			started := make(chan struct{})
 			go func() {
 				defer close(results)
-				for b := 0; ; b++ {
+				for b := 0; b < maxBatches; b++ {
 					if b == iter {
 						close(started)
 					}
@@ -187,15 +191,20 @@ func TestConnection_InsertsRaceExport(t *testing.T) {
 				t.Fatalf("export: %v", err)
 			}
 			want := map[string]int{"seed": 10}
+			frozen := false
 			for r := range results {
 				switch {
 				case r.err == nil:
 					want[r.prefix] = 4
 				case errors.Is(r.err, duckdb.ErrFrozen):
 					want[r.prefix] = 0
+					frozen = true
 				default:
 					t.Fatalf("insert %s: %v", r.prefix, r.err)
 				}
+			}
+			if !frozen {
+				t.Fatalf("no insert returned ErrFrozen in %d batches after the export", maxBatches)
 			}
 			rows, err := c.DB().QueryContext(ctx, "SELECT split_part(raw, '-', 1), count(*) FROM read_parquet(?) GROUP BY 1", out)
 			if err != nil {

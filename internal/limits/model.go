@@ -94,6 +94,11 @@ func (t FitTerms) N(b float64) float64 {
 	return math.Max(t.NFloor, t.NConst+t.NSlope*b)
 }
 
+// ActiveBytesPerByte is α at event size size: the active file's bytes
+// per incoming byte (§8.6.2). The disk reserve and the seal's projected
+// need use it (#144).
+func (t FitTerms) ActiveBytesPerByte(size float64) float64 { return t.alpha(size) }
+
 // alpha interpolates α on log size, held flat outside the points.
 func (t FitTerms) alpha(size float64) float64 {
 	pts := t.Alpha

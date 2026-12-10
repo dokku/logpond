@@ -162,6 +162,16 @@ func (m *Manager) bIsLeftover(id string, known, sealed map[string]string) bool {
 	return start.Add(m.window).Before(cutoff)
 }
 
+// windowClosed reports whether window id has ended. Flush opens only
+// the current window, so only an open window's files can be raced.
+func (m *Manager) windowClosed(id string) bool {
+	start, err := ParseSegmentID(id)
+	if err != nil {
+		return true
+	}
+	return !start.Add(m.window).After(m.now())
+}
+
 // markSealedFromDisk marks an active catalog row sealed from the Parquet
 // file at path.
 func (m *Manager) markSealedFromDisk(ctx context.Context, id, path string) error {
@@ -199,16 +209,28 @@ func (m *Manager) markSealedFromDisk(ctx context.Context, id, path string) error
 	})
 }
 
-// reserveLateB folds window id's leftover B file and renames it to its
-// late id, the lowest number no catalog row, sealed Parquet or reserved
-// file uses yet. It returns the late id.
-func (m *Manager) reserveLateB(ctx context.Context, id string, known, sealed, pending map[string]string) (string, error) {
-	bPath := filepath.Join(m.activeDir, id+".duckdb.b")
-	if err := duckdb.FoldWAL(ctx, bPath); err != nil {
+// reserveLateFile folds the leftover file at path, window id's A or B,
+// and renames it to its late id, the lowest number no catalog row,
+// sealed Parquet or reserved file uses yet. It returns the late id. The
+// reserved name ends in .duckdb.b whichever file it was; the suffix is
+// only a name. The fold runs in a private instance that spills to
+// segments/tmp/<id>.fold.spill (#144).
+func (m *Manager) reserveLateFile(ctx context.Context, id, path string, known, sealed, pending map[string]string) (string, error) {
+	o := m.privateOptions(id+".fold", 0)
+	defer func() { _ = os.RemoveAll(o.TempDir) }()
+	if m.hooks.fold != nil {
+		m.hooks.fold(path)
+	}
+	if err := duckdb.FoldWALWith(ctx, path, o); err != nil {
 		return "", err
 	}
-	if _, err := os.Stat(bPath + ".wal"); err == nil {
-		return "", fmt.Errorf("a WAL is still next to %s after folding it", bPath)
+	if _, err := os.Stat(path + ".wal"); err == nil {
+		return "", fmt.Errorf("a WAL is still next to %s after folding it", path)
+	}
+	// A fold cannot be interrupted; once Close has stopped waiting for
+	// it, nothing more is renamed (#144).
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	n := 1
 	for {
@@ -224,67 +246,41 @@ func (m *Manager) reserveLateB(ctx context.Context, id string, known, sealed, pe
 	}
 	lid := lateID(id, n)
 	dest := filepath.Join(m.activeDir, lid+".duckdb.b")
-	if err := os.Rename(bPath, dest); err != nil {
-		return "", fmt.Errorf("reserving %s as %s: %w", bPath, dest, err)
+	if err := os.Rename(path, dest); err != nil {
+		return "", fmt.Errorf("reserving %s as %s: %w", path, dest, err)
 	}
 	if err := fsyncDir(m.activeDir); err != nil {
 		return "", err
 	}
-	m.logger.Warn("recovery: found an open segment's second file next to its sealed window; sealing it late",
-		"id", id, "late_id", lid)
+	m.logger.Warn("recovery: sealing a leftover file of a window that is no longer open late",
+		"id", id, "path", path, "late_id", lid)
 	return lid, nil
-}
-
-// finishLateSeals seals each reserved late file into its own Parquet,
-// registers it and removes the file. A file whose late id the catalog
-// already has (a crash after the Parquet was in place) is only removed.
-// A late seal that fails is logged and skipped, and its file left in
-// place, so the next start tries again; startup goes on.
-func (m *Manager) finishLateSeals(ctx context.Context, pending, known, sealed map[string]string) ([]string, error) {
-	lids := make([]string, 0, len(pending))
-	for lid := range pending {
-		lids = append(lids, lid)
-	}
-	sort.Strings(lids)
-	var done []string
-	for _, lid := range lids {
-		path := pending[lid]
-		if _, ok := known[lid]; ok {
-			m.removeLateFile(lid, path)
-			continue
-		}
-		ok, err := m.sealLate(ctx, lid, path)
-		if err != nil {
-			m.logger.Warn("recovery: sealing an open segment's second file late failed; leaving it for the next start",
-				"late_id", lid, "path", path, "err", err)
-			continue
-		}
-		if ok {
-			known[lid] = catalog.StateSealed
-			sealed[lid] = filepath.Join(m.sealedDir, "segment-"+lid+".parquet")
-			done = append(done, lid)
-		}
-		m.removeLateFile(lid, path)
-	}
-	return done, nil
 }
 
 // sealLate exports the reserved late file at path to its Parquet and
 // registers it sealed. It reports false for a file with no rows, which
 // writes nothing.
-func (m *Manager) sealLate(ctx context.Context, lid, path string) (bool, error) {
+//
+// It runs in a private instance set up by o: its spill folder, a cap on
+// it, and the seal memory limit (#144). Whenever it fails, the partial
+// Parquet and the spill folder are removed.
+func (m *Manager) sealLate(ctx context.Context, lid, path string, o duckdb.PrivateOptions) (ok bool, err error) {
 	window, _, _ := ParseLateID(lid)
+	tmpPath := filepath.Join(m.tmpDir, "segment-"+lid+".parquet.tmp")
+	finalPath := filepath.Join(m.sealedDir, "segment-"+lid+".parquet")
+	_ = os.Remove(tmpPath)
+	defer func() {
+		_ = os.RemoveAll(o.TempDir)
+		if err != nil {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 	if _, err := os.Stat(path + ".wal"); err == nil {
-		if err := duckdb.FoldWAL(ctx, path); err != nil {
+		if err := duckdb.FoldWALWith(ctx, path, o); err != nil {
 			return false, err
 		}
 	}
-	tmpPath := filepath.Join(m.tmpDir, "segment-"+lid+".parquet.tmp")
-	finalPath := filepath.Join(m.sealedDir, "segment-"+lid+".parquet")
-	spill := filepath.Join(m.tmpDir, lid+".spill")
-	_ = os.Remove(tmpPath)
-	defer func() { _ = os.RemoveAll(spill) }()
-	res, err := duckdb.ExportLateParquet(ctx, path, tmpPath, window, spill, m.memoryLimit, m.promoted.Snapshot().Fields()...)
+	res, err := duckdb.ExportLateParquet(ctx, path, tmpPath, window, o, m.promoted.Snapshot().Fields()...)
 	if err != nil {
 		return false, err
 	}
@@ -298,18 +294,24 @@ func (m *Manager) sealLate(ctx context.Context, lid, path string) (bool, error) 
 	if err := fsyncFile(tmpPath); err != nil {
 		return false, fmt.Errorf("fsync %s: %w", tmpPath, err)
 	}
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		return false, fmt.Errorf("renaming %s -> %s: %w", tmpPath, finalPath, err)
-	}
-	if err := fsyncDir(m.sealedDir); err != nil {
-		return false, fmt.Errorf("fsync sealedDir: %w", err)
-	}
 	sourcesJSON, err := json.Marshal(res.Sources)
 	if err != nil {
 		return false, err
 	}
+	// No rename or catalog write once Close has cancelled the job; the
+	// partial Parquet is removed and the next start seals it again.
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := os.Rename(tmpPath, finalPath); err != nil {
+		return false, fmt.Errorf("renaming %s -> %s: %w", tmpPath, finalPath, err)
+	}
+	if err := fsyncDir(m.sealedDir); err != nil {
+		_ = os.Remove(finalPath)
+		return false, fmt.Errorf("fsync sealedDir: %w", err)
+	}
 	now := m.now().UTC()
-	if err := m.catalog.InsertSegment(ctx, catalog.Segment{
+	if err := m.catalog.InsertSegment(context.WithoutCancel(ctx), catalog.Segment{
 		ID:             lid,
 		State:          catalog.StateSealed,
 		TimeStart:      res.TimeStart,
@@ -323,9 +325,10 @@ func (m *Manager) sealLate(ctx context.Context, lid, path string) (bool, error) 
 		CreatedAt:      now,
 		SealedAt:       sql.NullTime{Time: now, Valid: true},
 	}); err != nil {
+		// The next start registers the Parquet as an unknown sealed one.
 		return false, err
 	}
-	m.logger.Info("sealed a leftover second file late", "id", window, "late_id", lid, "rows", res.Rows, "path", finalPath)
+	m.logger.Info("sealed a leftover file late", "id", window, "late_id", lid, "rows", res.Rows, "path", finalPath)
 	return true, nil
 }
 
