@@ -190,20 +190,19 @@ func (e *Extractor) resolveLevel(obj map[string]any) (norm, path string, ok bool
 	return "", "", false, "", ""
 }
 
+// levelMap holds the level words and the syslog severities (RFC 5424
+// section 6.2.1, where 0 is the most severe) that normalize to the four
+// canonical levels. Integers outside 0-7 miss the table and are kept in
+// logpond_level_unrecognized.
 var levelMap = map[string]string{
 	"trace":       "debug",
 	"debug":       "debug",
 	"dbg":         "debug",
-	"0":           "debug",
-	"1":           "debug",
 	"info":        "info",
 	"information": "info",
 	"notice":      "info",
-	"2":           "info",
-	"3":           "info",
 	"warn":        "warn",
 	"warning":     "warn",
-	"4":           "warn",
 	"error":       "error",
 	"err":         "error",
 	"critical":    "error",
@@ -212,9 +211,14 @@ var levelMap = map[string]string{
 	"emerg":       "error",
 	"alert":       "error",
 	"panic":       "error",
-	"5":           "error",
-	"6":           "error",
-	"7":           "error",
+	"0":           "error", // emergency
+	"1":           "error", // alert
+	"2":           "error", // critical
+	"3":           "error", // error
+	"4":           "warn",  // warning
+	"5":           "info",  // notice
+	"6":           "info",  // informational
+	"7":           "debug", // debug
 }
 
 // normalizeLevelString maps a raw level token to one of the four

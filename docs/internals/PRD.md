@@ -91,7 +91,7 @@ They are familiar with Datadog's log explorer UI (or willing to learn a similar 
 
 - A candidate "resolves" if the path returns a non-null scalar or — for `timestamp` only — a string parseable as RFC 3339 or a number interpretable as a Unix timestamp.
 - For `timestamp`: candidates returning arrays, objects, or unparseable values are skipped. If all fail, the service uses **ingest time** and sets `attributes.logpond_timestamp_fallback = true`.
-- For `level`: candidates returning strings are normalized. Candidates returning numbers are interpreted as syslog severity levels (0–7 mapped to the four normalized values). If all fail, level is set to `info` and `attributes.logpond_level_fallback = true` is set.
+- For `level`: candidates returning strings are normalized. Candidates returning integers are interpreted as syslog severity levels (0–7 mapped to the four normalized values, see the table below); fractional numbers do not resolve. If all fail, level is set to `info` and `attributes.logpond_level_fallback = true` is set.
 - For `message`: candidates may return any scalar; non-string values are stringified.
 - For `service` and `host`: candidates must return strings; other types skipped. If all fail, the column is left null.
 
@@ -99,13 +99,13 @@ They are familiar with Datadog's log explorer UI (or willing to learn a similar 
 
 | Input (case-insensitive)                              | Normalized |
 | ----------------------------------------------------- | ---------- |
-| `trace`, `debug`, `dbg`, `0`, `1`                     | `debug`    |
-| `info`, `information`, `notice`, `2`, `3`             | `info`     |
+| `trace`, `debug`, `dbg`, `7`                          | `debug`    |
+| `info`, `information`, `notice`, `5`, `6`             | `info`     |
 | `warn`, `warning`, `4`                                | `warn`     |
-| `error`, `err`, `critical`, `crit`, `fatal`, `emerg`, `alert`, `panic`, `5`, `6`, `7` | `error` |
+| `error`, `err`, `critical`, `crit`, `fatal`, `emerg`, `alert`, `panic`, `0`, `1`, `2`, `3` | `error` |
 | (anything else)                                       | `info`, with `attributes.logpond_level_unrecognized = "<original>"` |
 
-The original value is preserved in `attributes.logpond_level_original` when normalization changed it.
+The digits are syslog severities (RFC 5424, 0 is the most severe): 0–3 (emergency, alert, critical, error) are `error`, 4 (warning) is `warn`, 5–6 (notice, informational) are `info`, and 7 (debug) is `debug`. They match whether sent as a JSON number or a string. Integers outside 0–7 fall to the (anything else) row. The original value is preserved in `attributes.logpond_level_original` when normalization changed it.
 
 > **⚖ Trade-off.** Collapsing severities makes filtering simple at the cost of losing gradations. The escape hatch is `attributes.logpond_level_original` for users who need the original.
 
