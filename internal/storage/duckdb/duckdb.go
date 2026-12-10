@@ -616,7 +616,8 @@ func (h *heldReads) describe(gen uint64) []string {
 	return out
 }
 
-// waitReopen waits for a reopen in progress.
+// waitReopen waits for a reopen in progress, or pauses briefly after
+// one that failed.
 func (c *Connection) waitReopen(ctx context.Context) error {
 	c.mu.Lock()
 	if c.closed {
@@ -624,13 +625,30 @@ func (c *Connection) waitReopen(ctx context.Context) error {
 		return errClosed
 	}
 	if !c.ck.stopping {
+		broken := c.broken
 		c.mu.Unlock()
-		return nil
+		if !broken {
+			return nil
+		}
+		// The last reopen failed; the next write tries again. A short
+		// pause gives it the chance before the read does.
+		t := time.NewTimer(failedReopenPause)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	ch := c.ck.stopDone
 	c.mu.Unlock()
 	return c.waitStop(ctx, ch)
 }
+
+// failedReopenPause is how long a read waits before it reads again after
+// a reopen that failed.
+const failedReopenPause = 100 * time.Millisecond
 
 // DB exposes the underlying *sql.DB for ad-hoc queries (sealing reads
 // row counts, tests issue SELECTs). Do not close it directly — use

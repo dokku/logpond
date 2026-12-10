@@ -2,7 +2,9 @@ package query_test
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
+	"math/rand"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -171,56 +173,81 @@ func TestStream_PagesAnActiveSegmentInExactOrder(t *testing.T) {
 	}
 }
 
-// Exporting an active segment of 32KB events holds about a page of rows
-// in memory, not the whole export (PR review round 3, finding 2).
+// randomText is n bytes of text DuckDB cannot compress.
+func randomText(r *rand.Rand, n int) string {
+	b := make([]byte, n*3/4+3)
+	_, _ = r.Read(b)
+	return base64.RawStdEncoding.EncodeToString(b)[:n]
+}
+
+// Exporting an active segment of incompressible events, at the default
+// 128MB limit, neither runs DuckDB out of memory nor holds more than
+// about a page of rows in Go memory (PR review rounds 3 and 4): sorting
+// whole rows through the keyed view did run out, which compressible
+// filler hid.
 func TestStream_ActiveSegmentMemoryIsAPage(t *testing.T) {
 	if testing.Short() {
-		t.Skip("writes about 40MB")
+		t.Skip("writes up to 400MB")
 	}
-	ctx := context.Background()
-	cat, mgr := newPagingManager(t, 64<<20)
-	half := strings.Repeat("y", 16<<10)
-	const total = 1200
-	for b := 0; b < total; b += 100 {
-		evs := pagingEvents(b, 100, "")
-		for i := range evs {
-			evs[i].Message = half + evs[i].Message
-			evs[i].Raw = half
-		}
-		if err := mgr.Flush(ctx, evs); err != nil {
-			t.Fatal(err)
-		}
+	cases := []struct {
+		name   string
+		total  int
+		size   int
+		bound  int64
+		export int
+	}{
+		// 1,200 rows are about 38MB of text; a page of 256 about 8MB.
+		{"1200x32KB", 1200, 32 << 10, 20 << 20, 1200},
+		// The export stops at the row cap, 10,001 rows of 200,000.
+		{"200000x2KB", 200000, 2 << 10, 20 << 20, query.ExportMaxRows + 1},
 	}
-	exec := query.NewExecutor(cat, mgr, nil)
-	req := query.Request{
-		From: time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC), To: time.Date(2026, 5, 12, 15, 0, 0, 0, time.UTC),
-		MaxTimeRange: 24 * time.Hour, Limit: query.ExportMaxRows + 1,
-	}
-	heap := func() uint64 {
-		runtime.GC()
-		var ms runtime.MemStats
-		runtime.ReadMemStats(&ms)
-		return ms.HeapAlloc
-	}
-	base := heap()
-	var peak uint64
-	n := 0
-	if _, err := exec.Stream(ctx, req, query.StreamAll, func(query.ResultEvent) error {
-		n++
-		if n%100 == 0 {
-			if h := heap(); h > peak {
-				peak = h
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			cat, mgr := newPagingManager(t, 0)
+			r := rand.New(rand.NewSource(1))
+			const batch = 500
+			for b := 0; b < tc.total; b += batch {
+				evs := pagingEvents(b, min(batch, tc.total-b), "")
+				for i := range evs {
+					evs[i].Message = randomText(r, tc.size/2) + evs[i].Message
+					evs[i].Raw = randomText(r, tc.size/2)
+				}
+				if err := mgr.Flush(ctx, evs); err != nil {
+					t.Fatal(err)
+				}
 			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if n != total {
-		t.Fatalf("exported %d rows, want %d", n, total)
-	}
-	// All 1,200 rows are about 38MB of text; a page of 256 is about 8MB.
-	if grew := int64(peak) - int64(base); grew > 20<<20 {
-		t.Errorf("export held %dMB while it wrote rows, want under 20MB", grew>>20)
+			exec := query.NewExecutor(cat, mgr, nil)
+			req := query.Request{
+				From: time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC), To: time.Date(2026, 5, 12, 15, 0, 0, 0, time.UTC),
+				MaxTimeRange: 24 * time.Hour, Limit: query.ExportMaxRows + 1,
+			}
+			heap := func() uint64 {
+				runtime.GC()
+				var ms runtime.MemStats
+				runtime.ReadMemStats(&ms)
+				return ms.HeapAlloc
+			}
+			base := heap()
+			var peak uint64
+			n := 0
+			if _, err := exec.Stream(ctx, req, query.StreamAll, func(query.ResultEvent) error {
+				n++
+				if n%100 == 0 {
+					if h := heap(); h > peak {
+						peak = h
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if n != tc.export {
+				t.Fatalf("exported %d rows, want %d", n, tc.export)
+			}
+			if grew := int64(peak) - int64(base); grew > tc.bound {
+				t.Errorf("export held %dMB while it wrote rows, want under %dMB", grew>>20, tc.bound>>20)
+			}
+		})
 	}
 }

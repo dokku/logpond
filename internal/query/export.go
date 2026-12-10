@@ -189,14 +189,17 @@ var activeExportPage = 256
 // (duckdb.KeyedEventsView), a total order, so the export comes out in
 // exactly the order one query would give, with no row twice or missed,
 // while the segment takes writes.
+//
+// Each page takes two queries. The first picks the page's rows by their
+// keys alone: sorting whole rows through the keyed view carries every
+// column into the sort and runs out of memory at 128MB on segments of
+// incompressible events. The second fetches those rows from each file
+// by rowid, and they are put in the first query's order here. A rowid
+// never changes while the segment is open, so the fetch is exact.
 func (e *Executor) streamActive(ctx context.Context, s catalog.Segment, w *segmentWhere, sortKeys []SortKey, limit int, cols StreamColumns, fn func(ResultEvent) error) (int, error) {
 	where, err := w.forLayout(nil)
 	if err != nil {
 		return 0, err
-	}
-	columns := selectColumns
-	if cols == StreamAttributes {
-		columns = `"timestamp", ` + attributesColumn
 	}
 	keys := append(append([]SortKey(nil), sortKeys...),
 		SortKey{Field: duckdb.KeyFileColumn, Order: "asc"},
@@ -226,7 +229,7 @@ func (e *Executor) streamActive(ctx context.Context, s catalog.Segment, w *segme
 			conds = append(conds, cond)
 			args = append(args, kargs...)
 		}
-		sqlText := "SELECT " + columns + ", " + strings.Join(keyCols, ", ") + " FROM " + duckdb.KeyedEventsView
+		sqlText := "SELECT " + strings.Join(keyCols, ", ") + " FROM " + duckdb.KeyedEventsView
 		if len(conds) > 0 {
 			sqlText += " WHERE " + strings.Join(conds, " AND ")
 		}
@@ -239,10 +242,14 @@ func (e *Executor) streamActive(ctx context.Context, s catalog.Segment, w *segme
 			if n == 0 {
 				return 0, nil
 			}
-			return n, fmt.Errorf("segment %s: sealed during the export; export again", s.ID)
+			return n, errSealedDuringExport(s.ID)
 		}
-		evs, lastKeys, err := scanPage(rows, s.ID, cols, len(keys))
+		pageKeys, err := scanKeys(rows, s.ID, len(keys))
 		_ = rows.Close()
+		if err != nil {
+			return n, err
+		}
+		evs, err := e.fetchActiveRows(ctx, s.ID, cols, pageKeys)
 		if err != nil {
 			return n, err
 		}
@@ -252,12 +259,125 @@ func (e *Executor) streamActive(ctx context.Context, s catalog.Segment, w *segme
 			}
 			n++
 		}
-		if len(evs) < page {
+		if len(pageKeys) < page {
 			break
 		}
-		last = lastKeys
+		last = pageKeys[len(pageKeys)-1]
 	}
 	return n, nil
+}
+
+// errSealedDuringExport is the error of an export whose active segment
+// started sealing after its first page. Its rows are not readable until
+// the seal ends, so the export is failed rather than ended short.
+func errSealedDuringExport(id string) error {
+	return fmt.Errorf("segment %s started sealing during the export; retry the export once the seal has finished", id)
+}
+
+// scanKeys reads the key values of one page's rows: the sort keys, then
+// the file and the rowid.
+func scanKeys(rows *sql.Rows, segmentID string, nKeys int) ([][]any, error) {
+	var out [][]any
+	for rows.Next() {
+		k := make([]any, nKeys)
+		dest := make([]any, nKeys)
+		for i := range k {
+			dest[i] = &k[i]
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return nil, fmt.Errorf("segment %s: scan: %w", segmentID, err)
+		}
+		out = append(out, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("segment %s: %w", segmentID, err)
+	}
+	return out, nil
+}
+
+// fetchActiveRows reads the rows whose keys are pageKeys (the file and
+// rowid are the last two values of each) from the segment's files, and
+// returns them in pageKeys' order.
+func (e *Executor) fetchActiveRows(ctx context.Context, segmentID string, cols StreamColumns, pageKeys [][]any) ([]ResultEvent, error) {
+	columns := selectColumns
+	if cols == StreamAttributes {
+		columns = `"timestamp", ` + attributesColumn
+	}
+	type rowKey struct{ file, row int64 }
+	keyOf := func(k []any) (rowKey, error) {
+		f, ok1 := asInt64(k[len(k)-2])
+		r, ok2 := asInt64(k[len(k)-1])
+		if !ok1 || !ok2 {
+			return rowKey{}, fmt.Errorf("segment %s: unexpected row key %v", segmentID, k[len(k)-2:])
+		}
+		return rowKey{f, r}, nil
+	}
+	ids := [2][]any{}
+	order := make([]rowKey, len(pageKeys))
+	for i, k := range pageKeys {
+		rk, err := keyOf(k)
+		if err != nil {
+			return nil, err
+		}
+		if rk.file != 0 && rk.file != 1 {
+			return nil, fmt.Errorf("segment %s: unexpected file %d", segmentID, rk.file)
+		}
+		order[i] = rk
+		ids[rk.file] = append(ids[rk.file], rk.row)
+	}
+	got := make(map[rowKey]ResultEvent, len(pageKeys))
+	cats := [2]string{duckdb.CatalogA, duckdb.CatalogB}
+	for f, list := range ids {
+		if len(list) == 0 {
+			continue
+		}
+		marks := strings.TrimSuffix(strings.Repeat("?, ", len(list)), ", ")
+		sqlText := "SELECT " + columns + ", rowid FROM " + quoteIdent(cats[f]) + ".main.events WHERE rowid IN (" + marks + ")"
+		rows, open, err := e.active.QueryActive(ctx, segmentID, sqlText, list...)
+		if err != nil {
+			return nil, fmt.Errorf("segment %s: %w", segmentID, err)
+		}
+		if !open {
+			return nil, errSealedDuringExport(segmentID)
+		}
+		err = scanRows(rows, segmentID, cols, func(ev ResultEvent, rowid int64) {
+			got[rowKey{int64(f), rowid}] = ev
+		})
+		_ = rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := make([]ResultEvent, 0, len(order))
+	for _, rk := range order {
+		ev, ok := got[rk]
+		if !ok {
+			return nil, fmt.Errorf("segment %s: row %d of file %d went missing during the export", segmentID, rk.row, rk.file)
+		}
+		out = append(out, ev)
+	}
+	return out, nil
+}
+
+// asInt64 converts an integer DuckDB returned into an int64.
+func asInt64(v any) (int64, bool) {
+	switch x := v.(type) {
+	case int64:
+		return x, true
+	case int32:
+		return int64(x), true
+	case int16:
+		return int64(x), true
+	case int8:
+		return int64(x), true
+	case int:
+		return int64(x), true
+	case uint32:
+		return int64(x), true
+	case uint64:
+		return int64(x), true
+	}
+	return 0, false
 }
 
 // keysetAfter is the condition that a row comes after the row whose
@@ -292,23 +412,19 @@ func keysetAfter(keys []SortKey, last []any) (string, []any) {
 	return "(" + strings.Join(ors, " OR ") + ")", args
 }
 
-// scanPage reads one page of streamActive: the events, and the key
-// values of the last row, the nKeys columns after the event's.
-func scanPage(rows *sql.Rows, segmentID string, cols StreamColumns, nKeys int) ([]ResultEvent, []any, error) {
-	var evs []ResultEvent
-	keys := make([]any, nKeys)
+// scanRows hands each row of a fetch by rowid to fn, with its rowid,
+// the column after the event's.
+func scanRows(rows *sql.Rows, segmentID string, cols StreamColumns, fn func(ResultEvent, int64)) error {
 	for rows.Next() {
 		var ev ResultEvent
 		var attrs, raw sql.NullString
-		dest := []any{&ev.Timestamp, &attrs}
+		var rowid int64
+		dest := []any{&ev.Timestamp, &attrs, &rowid}
 		if cols != StreamAttributes {
-			dest = []any{&ev.Timestamp, &ev.Service, &ev.Level, &ev.Message, &ev.Host, &ev.Source, &attrs, &raw}
-		}
-		for i := range keys {
-			dest = append(dest, &keys[i])
+			dest = []any{&ev.Timestamp, &ev.Service, &ev.Level, &ev.Message, &ev.Host, &ev.Source, &attrs, &raw, &rowid}
 		}
 		if err := rows.Scan(dest...); err != nil {
-			return nil, nil, fmt.Errorf("segment %s: scan: %w", segmentID, err)
+			return fmt.Errorf("segment %s: scan: %w", segmentID, err)
 		}
 		ev.Attributes = "{}"
 		if attrs.Valid {
@@ -317,10 +433,10 @@ func scanPage(rows *sql.Rows, segmentID string, cols StreamColumns, nKeys int) (
 		ev.Raw = raw.String
 		ev.SegmentID = segmentID
 		ev.Timestamp = ev.Timestamp.UTC()
-		evs = append(evs, ev)
+		fn(ev, rowid)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("segment %s: %w", segmentID, err)
+		return fmt.Errorf("segment %s: %w", segmentID, err)
 	}
-	return evs, keys, nil
+	return nil
 }
