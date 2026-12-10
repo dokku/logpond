@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/dokku/logpond/internal/alerts"
@@ -28,6 +29,7 @@ import (
 	"github.com/dokku/logpond/internal/metrics"
 	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/query"
+	"github.com/dokku/logpond/internal/rehydration"
 	"github.com/dokku/logpond/internal/retention"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -59,7 +61,7 @@ type Server struct {
 	maxTimeRange    time.Duration
 	facetSampleSize int
 	dataDir         string
-	rehydrationTTL  time.Duration
+	rehydrationDays atomic.Int64 // #156: rehydration.ttl_days, reloadable
 	fanout          *ingest.Fanout
 	liveTail        http.Handler
 	healthCheck     func(ctx context.Context) error
@@ -183,7 +185,6 @@ func New(opts Options) *Server {
 		maxTimeRange:    opts.MaxTimeRange,
 		facetSampleSize: opts.FacetSampleSize,
 		dataDir:         opts.DataDir,
-		rehydrationTTL:  opts.RehydrationTTL,
 		fanout:          opts.Fanout,
 		liveTail:        opts.LiveTail,
 		healthCheck:     opts.HealthCheck,
@@ -202,6 +203,7 @@ func New(opts Options) *Server {
 	if s.auditReader == nil {
 		s.auditReader = opts.Catalog
 	}
+	s.SetRehydrationTTLDays(int(opts.RehydrationTTL / rehydration.Day))
 
 	r.Get("/healthz", s.handleHealthz)
 	if opts.Metrics != nil && opts.Metrics.Registry != nil {
@@ -237,6 +239,16 @@ func New(opts Options) *Server {
 
 	return s
 }
+
+// SetRehydrationTTLDays sets the default time limit for rehydrated and
+// imported segments (rehydration.ttl_days). It is applied at startup and
+// after every reload; 0 or below means 7 (#156).
+func (s *Server) SetRehydrationTTLDays(days int) {
+	s.rehydrationDays.Store(int64(rehydration.DefaultDays(days)))
+}
+
+// RehydrationTTLDays is the current default time limit, in days.
+func (s *Server) RehydrationTTLDays() int { return int(s.rehydrationDays.Load()) }
 
 // Handler returns the http.Handler. Use this to mount the server in
 // an http.Server.

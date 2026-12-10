@@ -126,6 +126,13 @@ type Rehydration struct {
 	TTLDays int `yaml:"ttl_days" reloadable:"true"`
 }
 
+// MaxRehydrationTTLDays is the longest time limit, in days, a rehydrated
+// segment can have (#156): the cap on rehydration.ttl_days, on ttl_days
+// and extend_days in the API, and on how far away an extended limit can
+// be. internal/rehydration defines its MaxTTLDays from this; it lives
+// here because config must not import rehydration.
+const MaxRehydrationTTLDays = 365
+
 type Archive struct {
 	Backend string `yaml:"backend" reloadable:"false"`
 	S3      S3     `yaml:"s3"`
@@ -532,6 +539,9 @@ func (c *Config) Validate() error {
 		if _, err := ParseSize(c.Retention.MaxSize); err != nil {
 			errs = append(errs, fmt.Sprintf("retention.max_size: invalid size %q", c.Retention.MaxSize))
 		}
+	}
+	if c.Rehydration.TTLDays > MaxRehydrationTTLDays {
+		errs = append(errs, fmt.Sprintf("rehydration.ttl_days: must be at most %d; got %d", MaxRehydrationTTLDays, c.Rehydration.TTLDays))
 	}
 	if _, err := ParseSize(c.MemoryLimits.DuckDB); err != nil {
 		errs = append(errs, fmt.Sprintf("memory_limits.duckdb: invalid size %q", c.MemoryLimits.DuckDB))

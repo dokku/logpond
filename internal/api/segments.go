@@ -155,6 +155,9 @@ type segmentView struct {
 	ArchivedAt     *string  `json:"archived_at"`
 	RehydratedAt   *string  `json:"rehydrated_at"`
 	EvictAfter     *string  `json:"evict_after"`
+	// Persistent is true for a rehydrated segment kept until removed
+	// (no evict_after) (#156).
+	Persistent bool `json:"persistent"`
 }
 
 func viewSegment(s catalog.Segment) segmentView {
@@ -209,5 +212,6 @@ func viewSegment(s catalog.Segment) segmentView {
 		t := s.EvictAfter.Time.UTC().Format(time.RFC3339)
 		v.EvictAfter = &t
 	}
+	v.Persistent = s.State == catalog.StateRehydrated && s.LocalPath.Valid && !s.EvictAfter.Valid
 	return v
 }

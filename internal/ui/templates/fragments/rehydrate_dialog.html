@@ -1,0 +1,41 @@
+{{define "fragments/rehydrate_dialog.html" -}}
+{{- /* #156: the rehydrate dialog (design A). One copy per page: the
+       Segments tab opens it in rehydrate or extend mode, the Search
+       banner in span mode, with a rehydrate156-open event. Dates are
+       UTC. The choices come from rehydration.Presets, so the configured
+       default is marked; static/js/156-rehydrate-ttl.js does the rest. */ -}}
+<div class="modal-overlay rh156-overlay" x-data="rehydrate156Dialog()" x-show="isOpen" x-cloak
+  data-default-days="{{.DefaultDays}}" data-max-days="{{.MaxDays}}" data-backend="{{.Backend}}"
+  x-on:rehydrate156-open.window="openWith($event.detail)" x-on:click.self="close()"
+  x-on:keydown.escape.stop="close()" x-on:keydown.tab="trap($event)">
+  <div class="modal rh156-dialog" role="dialog" aria-modal="true" aria-labelledby="rh156-title" x-ref="dialog">
+    <h3 id="rh156-title"><span x-text="mode === 'extend' ? 'Extend' : 'Rehydrate'">Rehydrate</span>
+      <code x-show="mode !== 'span'" x-text="id"></code><span x-show="mode === 'span'" x-text="label"></span></h3>
+    <form x-on:submit.prevent="submit()" novalidate>
+      <p class="muted rh156-line" x-show="mode === 'extend'" x-text="currentLine()"></p>
+      <fieldset class="rh156-choices">
+        <legend x-text="mode === 'extend' ? 'Add' : 'Keep it for'">Keep it for</legend>
+        {{- range .Presets}}
+        <label class="rh156-choice">
+          <input type="radio" name="rh156-keep" value="{{.Value}}" x-model="choice"
+            data-days="{{.Days}}"{{if .Persistent}} data-persistent="true"{{end}}{{if .Default}} data-default="true"{{end}}
+            {{- if not .Persistent}} :disabled="tooFar({{.Days}})" :aria-describedby="tooFar({{.Days}}) ? 'rh156-hint-{{.Value}}' : null"{{end}}>
+          <span x-text="choiceLabel('{{.Value}}')">{{if .Persistent}}Until removed{{else}}{{.Days}} days{{end}}</span>
+          {{- if not .Persistent}}
+          <span class="muted rh156-hint" id="rh156-hint-{{.Value}}" x-show="tooFar({{.Days}})">More than 365 days away</span>
+          {{- end}}
+        </label>
+        {{- end}}
+      </fieldset>
+      <p class="muted rh156-line" x-show="mode === 'extend' && allTooFar()">Already kept close to the 365-day maximum.</p>
+      <p class="muted rh156-line" x-show="mode !== 'extend'" x-text="downloadLine()"></p>
+      <p class="sq-error" role="alert" x-show="error" x-text="error"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn" x-on:click="close()">Cancel</button>
+        <button type="submit" class="btn btn-primary" :disabled="saving || !choice"
+          x-text="mode === 'extend' ? 'Extend' : 'Rehydrate'">Rehydrate</button>
+      </div>
+    </form>
+  </div>
+</div>
+{{- end}}

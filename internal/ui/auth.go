@@ -100,6 +100,7 @@ func (s *Server) buildAuthView(r *http.Request) authView {
 // newPageData is the shared top-level data of a full page.
 func (s *Server) newPageData(r *http.Request, title, view string) pageData {
 	d := pageData{Title: title, View: view, Archive: s.archiveInfo, Auth: s.buildAuthView(r)}
+	d.Rehydrate156 = s.rehydrateDialog(view, d.Auth.IsAdmin)
 	if d.Auth.SignedIn || !d.Auth.Enabled {
 		d.AlertsFiring = s.countTriggeredAlerts(r)
 	}

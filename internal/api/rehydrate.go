@@ -19,7 +19,8 @@ import (
 	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/jobs"
-	"github.com/dokku/logpond/internal/segments"
+	"github.com/dokku/logpond/internal/rehydration"
+	"github.com/dokku/logpond/internal/segmentlock"
 )
 
 type rehydrateRequest struct {
@@ -75,6 +76,20 @@ func (s *Server) handleRehydrate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	keep, err := rehydration.ParseKeep(req.TTLDays, req.Persistent, s.RehydrationTTLDays())
+	if err != nil {
+		writeRehydrationError(w, err)
+		return
+	}
+	details := keep.Details()
+	if id := strings.TrimSpace(req.SegmentID); id != "" {
+		audit.Annotate(r.Context(), "", audit.Target{Type: "segment", ID: id, Name: id}, nil)
+	}
+	if req.TimeRange != nil {
+		details["time_range"] = map[string]any{"from": req.TimeRange.From.UTC().Format(time.RFC3339), "to": req.TimeRange.To.UTC().Format(time.RFC3339)}
+	}
+	audit.Annotate(r.Context(), "", audit.Target{}, details)
+
 	segs, err := s.selectRehydrateCandidates(r.Context(), req)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
@@ -85,24 +100,22 @@ func (s *Server) handleRehydrate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ttl := s.rehydrationTTL
-	if req.TTLDays > 0 {
-		ttl = time.Duration(req.TTLDays) * 24 * time.Hour
-	}
-	persistent := req.Persistent
+	persistent := keep.Persistent
+	ttl := time.Duration(keep.Days) * rehydration.Day
 
 	totalBytes := int64(0)
 	for _, seg := range segs {
 		totalBytes += seg.SizeBytes
 	}
+	audit.Annotate(r.Context(), "", audit.Target{}, map[string]any{"segment_count": len(segs)})
 
 	jobID, err := s.jobs.Run(r.Context(), jobs.CreatePayload{
 		Type:       jobs.TypeRehydrate,
-		Payload:    map[string]any{"segments": segIDs(segs), "ttl_seconds": int(ttl.Seconds()), "persistent": persistent},
+		Payload:    map[string]any{"segments": segIDs(segs), "ttl_days": keep.Days, "ttl_seconds": int(ttl.Seconds()), "persistent": persistent},
 		TotalItems: len(segs),
 		TotalBytes: totalBytes,
 	}, func(ctx context.Context, id string) error {
-		return s.runRehydrateJob(ctx, id, segs, ttl, persistent)
+		return s.runRehydrateJob(ctx, id, segs, keep)
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
@@ -177,16 +190,14 @@ func estimateRehydrateSeconds(totalBytes int64) int {
 	return int(secs)
 }
 
-func (s *Server) runRehydrateJob(ctx context.Context, jobID string, segs []catalog.Segment, ttl time.Duration, persistent bool) error {
+// runRehydrateJob runs rehydration.Settle for every segment, re-reading
+// each one when the job reaches it (#156): a segment already rehydrated
+// by then only has its limit lengthened, and two jobs never download the
+// same segment at once.
+func (s *Server) runRehydrateJob(ctx context.Context, jobID string, segs []catalog.Segment, keep rehydration.Keep) error {
 	rehydratedDir := filepath.Join(s.dataDir, "rehydrated")
 	if err := os.MkdirAll(rehydratedDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir %s: %w", rehydratedDir, err)
-	}
-
-	var evict *time.Time
-	if !persistent {
-		t := time.Now().UTC().Add(ttl)
-		evict = &t
 	}
 
 	var stdoutAcc, stderrAcc string
@@ -196,63 +207,55 @@ func (s *Server) runRehydrateJob(ctx context.Context, jobID string, segs []catal
 		}
 		_ = s.jobs.AttachScriptOutput(ctx, jobID, stdoutAcc, stderrAcc)
 	}
+	retrieve := func(ctx context.Context, seg catalog.Segment) (catalog.RehydrateUpdate, error) {
+		res, err := s.archiveBackend.Retrieve(ctx, buildSegmentRef(seg), rehydratedDir)
+		stdoutAcc = appendSegmentBlock(stdoutAcc, seg.ID, res.Stdout)
+		stderrAcc = appendSegmentBlock(stderrAcc, seg.ID, res.Stderr)
+		if err != nil {
+			if errors.Is(err, archive.ErrUnsupported) {
+				return catalog.RehydrateUpdate{}, fmt.Errorf("rehydrate_unsupported")
+			}
+			return catalog.RehydrateUpdate{}, fmt.Errorf("segment %s: %w", seg.ID, err)
+		}
+		return rehydrateUpdateFrom(res), nil
+	}
+	opts := rehydration.SettleOptions{Logger: s.logger}
+	if s.executor != nil {
+		opts.Busy = s.executor.IsSegmentBusy
+	}
 
 	for i, seg := range segs {
 		if err := ctx.Err(); err != nil {
 			flushOutput()
 			return err
 		}
-
-		// Already-local: TTL bump only.
-		if seg.State == catalog.StateRehydrated && seg.LocalPath.Valid && fileExists(seg.LocalPath.String) {
-			if !persistent {
-				if err := s.catalog.SetEvictAfter(ctx, seg.ID, evict); err != nil {
-					flushOutput()
-					return fmt.Errorf("segment %s evict_after: %w", seg.ID, err)
-				}
-			} else {
-				if err := s.catalog.SetEvictAfter(ctx, seg.ID, nil); err != nil {
-					flushOutput()
-					return fmt.Errorf("segment %s clear evict_after: %w", seg.ID, err)
-				}
-			}
-			_ = s.jobs.UpdateProgress(ctx, jobID, jobs.Progress{Completed: i + 1, Total: len(segs)})
-			continue
-		}
-
-		ref := buildSegmentRef(seg)
-		res, err := s.archiveBackend.Retrieve(ctx, ref, rehydratedDir)
-		stdoutAcc = appendSegmentBlock(stdoutAcc, seg.ID, res.Stdout)
-		stderrAcc = appendSegmentBlock(stderrAcc, seg.ID, res.Stderr)
-		if err != nil {
+		if _, err := rehydration.Settle(ctx, s.catalog, seg.ID, keep, retrieve, opts); err != nil {
 			flushOutput()
-			if errors.Is(err, archive.ErrUnsupported) {
-				return fmt.Errorf("rehydrate_unsupported")
-			}
-			return fmt.Errorf("segment %s: %w", seg.ID, err)
-		}
-		sourcesJSON := ""
-		if len(res.Manifest.SourceNames) > 0 {
-			if buf, err := json.Marshal(res.Manifest.SourceNames); err == nil {
-				sourcesJSON = string(buf)
-			}
-		}
-		if err := s.catalog.MarkSegmentRehydrated(ctx, seg.ID, catalog.RehydrateUpdate{
-			LocalPath:      res.ParquetPath,
-			RowCount:       res.Manifest.RowCount,
-			SizeBytes:      res.Manifest.SizeBytes,
-			SizeCompressed: res.Manifest.SizeCompressed,
-			ParquetSHA256:  res.Manifest.ParquetSHA256,
-			SourceNames:    sourcesJSON,
-			EvictAfter:     evict,
-		}); err != nil {
-			flushOutput()
-			return fmt.Errorf("segment %s catalog update: %w", seg.ID, err)
+			return err
 		}
 		_ = s.jobs.UpdateProgress(ctx, jobID, jobs.Progress{Completed: i + 1, Total: len(segs)})
 	}
 	flushOutput()
 	return nil
+}
+
+// rehydrateUpdateFrom turns a retrieve result into the catalog fields of
+// the downloaded copy.
+func rehydrateUpdateFrom(res archive.RetrieveResult) catalog.RehydrateUpdate {
+	sourcesJSON := ""
+	if len(res.Manifest.SourceNames) > 0 {
+		if buf, err := json.Marshal(res.Manifest.SourceNames); err == nil {
+			sourcesJSON = string(buf)
+		}
+	}
+	return catalog.RehydrateUpdate{
+		LocalPath:      res.ParquetPath,
+		RowCount:       res.Manifest.RowCount,
+		SizeBytes:      res.Manifest.SizeBytes,
+		SizeCompressed: res.Manifest.SizeCompressed,
+		ParquetSHA256:  res.Manifest.ParquetSHA256,
+		SourceNames:    sourcesJSON,
+	}
 }
 
 func buildSegmentRef(seg catalog.Segment) archive.SegmentRef {
@@ -277,14 +280,6 @@ func nullString(n sql.NullString) string {
 		return ""
 	}
 	return n.String
-}
-
-func fileExists(path string) bool {
-	if path == "" {
-		return false
-	}
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 // handleDeleteRehydrated removes a rehydrated segment from local disk
@@ -312,33 +307,27 @@ func (s *Server) handleDeleteRehydrated(w http.ResponseWriter, r *http.Request) 
 			"segment has an in-flight query", nil)
 		return
 	}
-	if err := evictRehydratedSegment(r.Context(), s.catalog, seg); err != nil {
+	// A rehydrate job or the evictor holds the segment.
+	unlock, ok := segmentlock.TryLock(id)
+	if !ok {
+		writeError(w, http.StatusConflict, "segment_busy", "segment is busy", nil)
+		return
+	}
+	defer unlock()
+	// Re-read under the lock: the evictor or a rehydrate may have
+	// changed the row since the first read.
+	seg, err = s.catalog.GetSegment(r.Context(), id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		return
+	}
+	if err != nil || seg.State != catalog.StateRehydrated {
+		writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("segment %s is not rehydrated", id), nil)
+		return
+	}
+	if err := rehydration.Evict(r.Context(), s.catalog, seg); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// evictRehydratedSegment is the shared eviction body used by the DELETE
-// handler and the TTL eviction loop. Removes the local file (and the
-// matching manifest), then clears the catalog's local_path / evict_after
-// and transitions state back to archived when an archive copy still
-// exists, or to lost when no archive ref is recorded.
-func evictRehydratedSegment(ctx context.Context, cat *catalog.Catalog, seg catalog.Segment) error {
-	if seg.LocalPath.Valid && seg.LocalPath.String != "" {
-		if err := os.Remove(seg.LocalPath.String); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("removing %s: %w", seg.LocalPath.String, err)
-		}
-		manifestPath := filepath.Join(filepath.Dir(seg.LocalPath.String), segments.ManifestFilename(seg.ID))
-		if err := os.Remove(manifestPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("removing %s: %w", manifestPath, err)
-		}
-	}
-	hasArchive := (seg.S3URL.Valid && seg.S3URL.String != "") ||
-		(seg.ArchiveRef.Valid && seg.ArchiveRef.String != "")
-	next := catalog.StateArchived
-	if !hasArchive {
-		next = catalog.StateLost
-	}
-	return cat.ClearLocalFile(ctx, seg.ID, next)
 }

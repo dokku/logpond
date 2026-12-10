@@ -268,3 +268,11 @@ test("a viewer can't promote fields", async ({ browser }) => {
   expect(res.status()).toBe(403);
   await ctx.close();
 });
+
+// #156: changing a rehydrated segment's time limit is admin-only.
+test("a viewer can't extend a rehydrated segment", async ({ browser }) => {
+  const ctx = await browser.newContext({ baseURL: AUTH_URL, extraHTTPHeaders: { "X-Forwarded-User": `rh156-${RUN}` } });
+  const res = await ctx.request.patch("/api/rehydrated/any", { data: { extend_days: 7 } });
+  expect(res.status()).toBe(403);
+  await ctx.close();
+});

@@ -16,9 +16,12 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/archive"
+	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/jobs"
+	"github.com/dokku/logpond/internal/rehydration"
+	"github.com/dokku/logpond/internal/segmentlock"
 	"github.com/dokku/logpond/internal/segments"
 	"github.com/go-chi/chi/v5"
 )
@@ -183,6 +186,31 @@ func (s *Server) buildSegmentsTable(r *http.Request, state string, offset, limit
 }
 
 func toSegmentRow(seg catalog.Segment) segmentRowView {
+	return toSegmentRowAt(seg, time.Now().UTC())
+}
+
+// segmentLimit shapes a rehydrated segment's time limit caption (#156).
+func segmentLimit(seg catalog.Segment, now time.Time) *segmentLimitView {
+	if seg.State != catalog.StateRehydrated || !seg.LocalPath.Valid {
+		return nil
+	}
+	if !seg.EvictAfter.Valid {
+		return &segmentLimitView{Persistent: true}
+	}
+	t := seg.EvictAfter.Time.UTC()
+	layout := "Jan 2, 15:04"
+	if t.Year() != now.UTC().Year() {
+		layout = "Jan 2, 2006, 15:04"
+	}
+	return &segmentLimitView{
+		Expired: !t.After(now),
+		ISO:     t.Format(time.RFC3339),
+		Label:   t.Format(layout),
+		Title:   t.Format("2006-01-02 15:04:05") + " UTC",
+	}
+}
+
+func toSegmentRowAt(seg catalog.Segment, now time.Time) segmentRowView {
 	row := segmentRowView{
 		ID:          seg.ID,
 		State:       seg.State,
@@ -195,6 +223,7 @@ func toSegmentRow(seg catalog.Segment) segmentRowView {
 		SizeDisplay: humanBytes(seg.SizeBytes),
 	}
 	row.TimeRange = fmt.Sprintf("%s–%s", row.TimeStart, row.TimeEnd)
+	row.Limit = segmentLimit(seg, now)
 	if names := decodeSourceList(seg.SourceNames); len(names) > 0 {
 		row.Sources = names
 	}
@@ -258,6 +287,7 @@ func (s *Server) handleAdminRetentionRun(w http.ResponseWriter, r *http.Request)
 			Reason:    a.Reason,
 			Executed:  a.Executed,
 			Error:     a.Error,
+			Skipped:   a.Skipped,
 		})
 	}
 	s.saveRetentionResult(view)
@@ -471,6 +501,7 @@ func (s *Server) handleAdminSegmentArchive(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleAdminSegmentRehydrate(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	audit.Annotate(r.Context(), "rehydrate.start", audit.Target{Type: "segment", ID: id, Name: id}, nil)
 	if s.archiveBackend == nil || !s.archiveBackend.Capabilities().Retrieve {
 		http.Error(w, "retrieve unsupported", http.StatusServiceUnavailable)
 		return
@@ -492,10 +523,25 @@ func (s *Server) handleAdminSegmentRehydrate(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "segment has no archive copy", http.StatusConflict)
 		return
 	}
+	// #156: only an archived segment with no local file is rehydrated
+	// here; a rehydrated one is changed with Extend, so a stale page
+	// can't shorten or un-pin it.
+	if seg.State != catalog.StateArchived || seg.LocalPath.Valid {
+		http.Error(w, "segment is already rehydrated; use Extend", http.StatusConflict)
+		return
+	}
+	keep, err := rehydration.ParseKeepForm(r.FormValue("keep"), s.RehydrationTTLDays())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	audit.Annotate(r.Context(), "", audit.Target{}, keep.Details())
 	jobID, err := s.jobs.Run(r.Context(), jobs.CreatePayload{
-		Type: jobs.TypeRehydrate, Payload: map[string]any{"segments": []string{id}}, TotalItems: 1, TotalBytes: seg.SizeBytes,
+		Type:       jobs.TypeRehydrate,
+		Payload:    map[string]any{"segments": []string{id}, "ttl_days": keep.Days, "persistent": keep.Persistent},
+		TotalItems: 1, TotalBytes: seg.SizeBytes,
 	}, func(ctx context.Context, jid string) error {
-		return s.runSegmentRehydrate(ctx, jid, seg)
+		return s.runSegmentRehydrate(ctx, jid, seg, keep)
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -508,6 +554,7 @@ func (s *Server) handleAdminSegmentRehydrate(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleAdminRehydratedDelete(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	audit.Annotate(r.Context(), "rehydrated.delete", audit.Target{Type: "segment", ID: id, Name: id}, nil)
 	if s.catalog == nil {
 		http.Error(w, "catalog not configured", http.StatusInternalServerError)
 		return
@@ -529,7 +576,25 @@ func (s *Server) handleAdminRehydratedDelete(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "segment busy", http.StatusConflict)
 		return
 	}
-	if err := evictRehydratedHelper(r.Context(), s.catalog, seg); err != nil {
+	// A rehydrate job or the evictor holds the segment.
+	unlock, ok := segmentlock.TryLock(id)
+	if !ok {
+		http.Error(w, "segment is busy", http.StatusConflict)
+		return
+	}
+	defer unlock()
+	// Re-read under the lock: the evictor or a rehydrate may have
+	// changed the row since the first read.
+	seg, err = s.catalog.GetSegment(r.Context(), id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err != nil || seg.State != catalog.StateRehydrated {
+		http.Error(w, "segment is not rehydrated", http.StatusConflict)
+		return
+	}
+	if err := rehydration.Evict(r.Context(), s.catalog, seg); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -582,6 +647,11 @@ func (s *Server) handleAdminJob(w http.ResponseWriter, r *http.Request) {
 	// table reflects the new state without a full page reload.
 	if row.Done && segID != "" && s.catalog != nil {
 		if seg, err := s.catalog.GetSegment(r.Context(), segID); err == nil {
+			// The poll targets the action cell; a whole row swapped in
+			// there would nest a <tr> with a duplicate id (#156), so
+			// retarget the row itself.
+			w.Header().Set("HX-Retarget", "#segment-"+segID)
+			w.Header().Set("HX-Reswap", "outerHTML")
 			s.renderHTML(w, "fragments/admin_segment_row.html", toSegmentRow(seg), http.StatusOK)
 			return
 		}
@@ -681,7 +751,7 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 	importPersistent := persistent || manifest.Persistent
 	var evict *time.Time
 	if !importPersistent {
-		t := time.Now().UTC().Add(s.rehydrationTTL)
+		t := time.Now().UTC().Add(time.Duration(s.RehydrationTTLDays()) * rehydration.Day)
 		evict = &t
 	}
 	sourcesJSON := ""
@@ -737,28 +807,6 @@ func saveFormFile(r *http.Request, name, dst string) error {
 	return out.Close()
 }
 
-// evictRehydratedHelper duplicates the body of api.evictRehydratedSegment
-// so the UI package doesn't import api. The two paths share semantics by
-// targeting the same catalog primitive.
-func evictRehydratedHelper(ctx context.Context, cat *catalog.Catalog, seg catalog.Segment) error {
-	if seg.LocalPath.Valid && seg.LocalPath.String != "" {
-		if err := os.Remove(seg.LocalPath.String); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("removing %s: %w", seg.LocalPath.String, err)
-		}
-		manifestPath := filepath.Join(filepath.Dir(seg.LocalPath.String), segments.ManifestFilename(seg.ID))
-		if err := os.Remove(manifestPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("removing %s: %w", manifestPath, err)
-		}
-	}
-	hasArchive := (seg.S3URL.Valid && seg.S3URL.String != "") ||
-		(seg.ArchiveRef.Valid && seg.ArchiveRef.String != "")
-	next := catalog.StateArchived
-	if !hasArchive {
-		next = catalog.StateLost
-	}
-	return cat.ClearLocalFile(ctx, seg.ID, next)
-}
-
 // runSegmentArchive performs the single-segment archive flow on the
 // admin path. It mirrors api.runArchiveJob but accepts a single segment
 // so we don't need to expose api's internals here.
@@ -795,47 +843,55 @@ func (s *Server) runSegmentArchive(ctx context.Context, jobID string, seg catalo
 	return s.jobs.UpdateProgress(ctx, jobID, jobs.Progress{Completed: 1, Total: 1})
 }
 
-func (s *Server) runSegmentRehydrate(ctx context.Context, jobID string, seg catalog.Segment) error {
+// runSegmentRehydrate rehydrates one segment through
+// rehydration.Settle (#156), so a segment someone else rehydrated in the
+// meantime only has its limit lengthened.
+func (s *Server) runSegmentRehydrate(ctx context.Context, jobID string, seg catalog.Segment, keep rehydration.Keep) error {
 	rehydratedDir := filepath.Join(s.dataDir, "rehydrated")
 	if err := os.MkdirAll(rehydratedDir, 0o755); err != nil {
 		return err
 	}
-	parquetSHA := ""
-	if seg.ParquetSHA256.Valid {
-		parquetSHA = seg.ParquetSHA256.String
-	}
-	ref := archive.SegmentRef{
-		ID:            seg.ID,
-		TimeStart:     seg.TimeStart,
-		TimeEnd:       seg.TimeEnd,
-		RowCount:      seg.RowCount,
-		SizeBytes:     seg.SizeBytes,
-		ParquetSHA256: parquetSHA,
-		SourceNames:   decodeSourceList(seg.SourceNames),
-	}
-	res, err := s.archiveBackend.Retrieve(ctx, ref, rehydratedDir)
-	if res.Stdout != "" || res.Stderr != "" {
-		_ = s.jobs.AttachScriptOutput(ctx, jobID, res.Stdout, res.Stderr)
-	}
-	if err != nil {
-		return err
-	}
-	evict := time.Now().UTC().Add(s.rehydrationTTL)
-	sourcesJSON := ""
-	if len(res.Manifest.SourceNames) > 0 {
-		if buf, err := json.Marshal(res.Manifest.SourceNames); err == nil {
-			sourcesJSON = string(buf)
+	retrieve := func(ctx context.Context, cur catalog.Segment) (catalog.RehydrateUpdate, error) {
+		parquetSHA := ""
+		if cur.ParquetSHA256.Valid {
+			parquetSHA = cur.ParquetSHA256.String
 		}
+		ref := archive.SegmentRef{
+			ID:            cur.ID,
+			TimeStart:     cur.TimeStart,
+			TimeEnd:       cur.TimeEnd,
+			RowCount:      cur.RowCount,
+			SizeBytes:     cur.SizeBytes,
+			ParquetSHA256: parquetSHA,
+			SourceNames:   decodeSourceList(cur.SourceNames),
+		}
+		res, err := s.archiveBackend.Retrieve(ctx, ref, rehydratedDir)
+		if res.Stdout != "" || res.Stderr != "" {
+			_ = s.jobs.AttachScriptOutput(ctx, jobID, res.Stdout, res.Stderr)
+		}
+		if err != nil {
+			return catalog.RehydrateUpdate{}, err
+		}
+		sourcesJSON := ""
+		if len(res.Manifest.SourceNames) > 0 {
+			if buf, err := json.Marshal(res.Manifest.SourceNames); err == nil {
+				sourcesJSON = string(buf)
+			}
+		}
+		return catalog.RehydrateUpdate{
+			LocalPath:      res.ParquetPath,
+			RowCount:       res.Manifest.RowCount,
+			SizeBytes:      res.Manifest.SizeBytes,
+			SizeCompressed: res.Manifest.SizeCompressed,
+			ParquetSHA256:  res.Manifest.ParquetSHA256,
+			SourceNames:    sourcesJSON,
+		}, nil
 	}
-	if err := s.catalog.MarkSegmentRehydrated(ctx, seg.ID, catalog.RehydrateUpdate{
-		LocalPath:      res.ParquetPath,
-		RowCount:       res.Manifest.RowCount,
-		SizeBytes:      res.Manifest.SizeBytes,
-		SizeCompressed: res.Manifest.SizeCompressed,
-		ParquetSHA256:  res.Manifest.ParquetSHA256,
-		SourceNames:    sourcesJSON,
-		EvictAfter:     &evict,
-	}); err != nil {
+	opts := rehydration.SettleOptions{Logger: s.logger}
+	if s.executor != nil {
+		opts.Busy = s.executor.IsSegmentBusy
+	}
+	if _, err := rehydration.Settle(ctx, s.catalog, seg.ID, keep, retrieve, opts); err != nil {
 		return err
 	}
 	return s.jobs.UpdateProgress(ctx, jobID, jobs.Progress{Completed: 1, Total: 1, BytesDone: seg.SizeBytes, BytesTotal: seg.SizeBytes})

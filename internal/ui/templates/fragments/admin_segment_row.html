@@ -1,7 +1,16 @@
 {{define "fragments/admin_segment_row.html" -}}
-<tr id="segment-{{.ID}}">
+<tr id="segment-{{.ID}}" data-rh156-id="{{.ID}}" data-rh156-size="{{.SizeDisplay}}"{{with .Limit}}{{if .ISO}} data-rh156-evict-after="{{.ISO}}"{{end}}{{end}}>
   <td><code>{{.ID}}</code></td>
-  <td><span class="state-badge state-{{.State}}">{{.StateLabel}}</span></td>
+  <td><span class="state-badge state-{{.State}}">{{.StateLabel}}</span>
+    {{- with .Limit}}
+    {{- /* #156: the rehydrated segment's time limit, in UTC. */}}
+    <span class="rh156-limit muted">
+      {{- if .Persistent}}kept until removed
+      {{- else if .Expired}}expired, evicting soon
+      {{- else}}until <time datetime="{{.ISO}}" title="{{.Title}}">{{.Label}}</time>{{end -}}
+    </span>
+    {{- end}}
+  </td>
   <td>{{.TimeRange}}{{if .IsCurrent}} <span class="muted">(current)</span>{{end}}</td>
   <td>{{.RowsDisplay}}</td>
   <td>{{.SizeDisplay}}</td>
@@ -11,10 +20,13 @@
         hx-post="/ui/admin/segments/{{.ID}}/archive"
         hx-target="closest td" hx-swap="innerHTML">Archive</button>
     {{else if eq .Action.Kind "rehydrate"}}
-      <button type="button" class="btn"
-        hx-post="/ui/admin/segments/{{.ID}}/rehydrate"
-        hx-target="closest td" hx-swap="innerHTML">Rehydrate</button>
+      <button type="button" class="btn" data-rh156-open="rehydrate"
+        aria-label="Rehydrate {{.ID}}" aria-haspopup="dialog">Rehydrate</button>
     {{else if eq .Action.Kind "evict"}}
+      {{- if and .Limit (not .Limit.Persistent)}}
+      <button type="button" class="btn" data-rh156-open="extend"
+        aria-label="Extend {{.ID}}" aria-haspopup="dialog">Extend</button>
+      {{- end}}
       <button type="button" class="btn btn-danger"
         hx-delete="/ui/admin/rehydrated/{{.ID}}"
         hx-target="#segment-{{.ID}}" hx-swap="outerHTML"

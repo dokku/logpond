@@ -6,12 +6,14 @@
        adds done and failed. #123: a neutral panel with an info icon;
        the unsupported state (rh39-warn) swaps in the warning icon.
        The icons are decorative, the text carries the meaning. #157:
-       only admins get the button; viewers are told to ask one. */ -}}
+       only admins get the button; viewers are told to ask one. #156: the
+       button opens the rehydrate dialog to choose a time limit. */ -}}
 {{with .Rehydrate -}}
 <section class="rh39{{if eq .State "unsupported"}} rh39-warn{{end}}" aria-label="Archived time range"
   x-data="rehydrate39" :class="{ 'rh39-warn': state === 'unsupported' }"
   data-state="{{.State}}" data-from="{{.From}}" data-to="{{.To}}"
-  data-job="{{.JobID}}" data-done="{{.Completed}}" data-total="{{.Total}}">
+  data-job="{{.JobID}}" data-done="{{.Completed}}" data-total="{{.Total}}"
+  data-span="{{.Span}}" data-size="{{.Size}}">
   <span class="rh39-icon rh39-icon-info">{{icon "info"}}</span>
   <span class="rh39-icon rh39-icon-warn">{{icon "triangle-alert"}}</span>
   <div class="rh39-body">
@@ -19,7 +21,7 @@
     {{- if $.IsAdmin}}
     <span class="rh39-msg">{{.Headline}}</span>
     <button type="button" class="btn" title="{{.Segments}} segments, {{.SpanISO}}"
-      x-on:click="start()" :disabled="busy">Rehydrate {{.Span}} ({{.Size}})</button>
+      x-on:click="choose($event)" :disabled="busy" aria-haspopup="dialog">Rehydrate {{.Span}} ({{.Size}})</button>
     {{- else}}
     <span class="rh39-msg">{{.Headline}} Ask an admin to rehydrate this range.</span>
     {{- end}}

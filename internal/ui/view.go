@@ -26,6 +26,9 @@ type pageData struct {
 	// AlertsFiring is the number of triggered alerts, shown on the
 	// masthead's Alerts link.
 	AlertsFiring int
+	// Rehydrate156 is the rehydrate dialog's data for admins on the
+	// Search and Admin views (#156); nil otherwise.
+	Rehydrate156 *rehydrateDialogView
 }
 
 // searchPage is the body of the Search view.
@@ -83,6 +86,8 @@ type retentionActionView struct {
 	Reason    string
 	Executed  bool
 	Error     string
+	// Skipped is why the run left the action for the next one (#156).
+	Skipped string
 }
 
 // archiveView combines static config-derived data and live probe state
@@ -202,8 +207,22 @@ type segmentRowView struct {
 	Sources     []string
 	IsCurrent   bool
 
+	// Limit is a rehydrated segment's time limit (#156); nil otherwise.
+	Limit *segmentLimitView
+
 	// Action shapes the per-row affordance the template renders.
 	Action segmentActionView
+}
+
+// segmentLimitView is the caption under a rehydrated segment's state
+// badge (#156): "until Dec 16, 09:12", "kept until removed" or
+// "expired, evicting soon". Times are UTC like the rest of the table.
+type segmentLimitView struct {
+	Persistent bool
+	Expired    bool
+	ISO        string // RFC3339 evict_after, for <time datetime> and the dialog
+	Label      string // "Dec 16, 09:12", with the year when it isn't this year
+	Title      string // full timestamp with "UTC"
 }
 
 type segmentActionView struct {

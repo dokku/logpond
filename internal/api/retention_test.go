@@ -19,6 +19,7 @@ import (
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/metrics"
 	"github.com/dokku/logpond/internal/retention"
+	"github.com/dokku/logpond/internal/segmentlock"
 )
 
 func newRetentionTestServer(t *testing.T) (*Server, *catalog.Catalog) {
@@ -125,4 +126,35 @@ func TestRetentionRun_ServiceUnavailableWhenDisabled(t *testing.T) {
 		t.Fatalf("status: %d", rr.Code)
 	}
 	mustErrorCode(t, rr, "retention_unavailable")
+}
+
+// #156: a segment a rehydrate job holds is skipped, and the response
+// says so on the action.
+func TestRetentionRun_SkipsSegmentBeingRehydrated(t *testing.T) {
+	srv, cat := newRetentionTestServer(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "segment.parquet")
+	if err := os.WriteFile(file, []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 5, 9, 12, 0, 0, 0, time.UTC)
+	if err := cat.InsertSegment(context.Background(), catalog.Segment{
+		ID: "held", State: catalog.StateSealed, TimeStart: start, TimeEnd: start.Add(time.Hour),
+		RowCount: 10, SizeBytes: 1024, CreatedAt: start,
+		LocalPath: sql.NullString{String: file, Valid: true},
+		SealedAt:  sql.NullTime{Time: start.Add(time.Hour), Valid: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	unlock, _ := segmentlock.Lock(context.Background(), "held")
+	defer unlock()
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/retention/run", strings.NewReader(`{}`))
+	srv.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"skipped":"segment is being rehydrated"`) {
+		t.Fatalf("run = %d %s", rr.Code, rr.Body)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("held segment's file removed: %v", err)
+	}
 }

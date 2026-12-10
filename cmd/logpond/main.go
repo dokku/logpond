@@ -38,6 +38,7 @@ import (
 	"github.com/dokku/logpond/internal/metrics"
 	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/query"
+	"github.com/dokku/logpond/internal/rehydration"
 	"github.com/dokku/logpond/internal/retention"
 	"github.com/dokku/logpond/internal/segments"
 	"github.com/dokku/logpond/internal/ui"
@@ -283,10 +284,7 @@ func run() error {
 		return fmt.Errorf("configuring alerts: %w", err)
 	}
 
-	rehydrationTTL := time.Duration(cfg.Rehydration.TTLDays) * 24 * time.Hour
-	if rehydrationTTL <= 0 {
-		rehydrationTTL = 7 * 24 * time.Hour
-	}
+	rehydrationTTL := time.Duration(rehydration.DefaultDays(cfg.Rehydration.TTLDays)) * rehydration.Day
 
 	reloader := newReloader(configPath, cfg, facetRegistry, logger)
 	reloader.promotions = promotions
@@ -305,7 +303,7 @@ func run() error {
 		return nil
 	}
 
-	srv, _, err := newRouter(routerDeps{API: api.Options{
+	srv, uiSrv, err := newRouter(routerDeps{API: api.Options{
 		Logger:          logger,
 		Buffer:          buf,
 		Inflight:        inflight,
@@ -362,11 +360,12 @@ func run() error {
 		return err
 	}
 	reloader.tokenSink = srv.SetIngestTokens
+	watcherTTLDays := wireRehydrationTTL(reloader, srv, uiSrv)
 
 	importWatcher := api.NewImportWatcher(api.ImportWatcherOptions{
 		DataDir: cfg.DataDir,
 		Catalog: cat,
-		TTL:     rehydrationTTL,
+		TTLDays: watcherTTLDays,
 		Logger:  logger,
 		Audit:   recorder,
 	})
@@ -726,6 +725,14 @@ func (r *liveTailRef) clientCount() int {
 	return r.s.ClientCount()
 }
 
+// wireRehydrationTTL connects rehydration.ttl_days reloads (#156) to the
+// API and UI servers, and returns the getter the import watcher reads
+// the current value through.
+func wireRehydrationTTL(r *reloader, apiSrv *api.Server, uiSrv *ui.Server) func() int {
+	r.rehydrationSinks = []func(int){apiSrv.SetRehydrationTTLDays, uiSrv.SetRehydrationTTLDays}
+	return apiSrv.RehydrationTTLDays
+}
+
 // reloader implements PRD §13.20's POST /api/admin/reload as well as
 // the SIGHUP handler (PRD §7.11.2, §8.4). Only fields tagged
 // reloadable:"true" are allowed to differ; non-reloadable diffs cause
@@ -742,6 +749,9 @@ type reloader struct {
 	// audit gets the new audit.retention and records SIGHUP reloads
 	// (#157).
 	audit *audit.Recorder
+	// rehydrationSinks get the new default rehydration time limit in
+	// days (#156).
+	rehydrationSinks []func(int)
 }
 
 func newReloader(path string, current *config.Config, fr *facets.Registry, logger *slog.Logger) *reloader {
@@ -825,6 +835,9 @@ func (r *reloader) Reload(ctx context.Context) ([]string, error) {
 		r.promotions.Apply(next.Promoted())
 	}
 	r.audit.SetRetention(next.Audit.RetentionDuration())
+	for _, set := range r.rehydrationSinks {
+		set(rehydration.DefaultDays(next.Rehydration.TTLDays))
+	}
 	r.logger.Info("config reload applied", "changed_fields", changed)
 	r.current = next
 	return changed, nil

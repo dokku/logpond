@@ -15,6 +15,7 @@ import (
 
 	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/rehydration"
 	"github.com/dokku/logpond/internal/segments"
 )
 
@@ -142,7 +143,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	importPersistent := persistent || manifest.Persistent
 	var evict *time.Time
 	if !importPersistent {
-		t := time.Now().UTC().Add(s.rehydrationTTL)
+		t := time.Now().UTC().Add(time.Duration(s.RehydrationTTLDays()) * rehydration.Day)
 		evict = &t
 	}
 
@@ -247,6 +248,7 @@ type ImportWatcher struct {
 	dataDir string
 	catalog *catalog.Catalog
 	ttl     time.Duration
+	ttlDays func() int
 	logger  interface{ Warn(msg string, args ...any) }
 	audit   *audit.Recorder
 }
@@ -256,6 +258,10 @@ type ImportWatcherOptions struct {
 	DataDir string
 	Catalog *catalog.Catalog
 	TTL     time.Duration
+	// TTLDays, when set, is read on every import so a reload of
+	// rehydration.ttl_days reaches the watcher (#156); it takes
+	// precedence over TTL.
+	TTLDays func() int
 	Logger  interface{ Warn(msg string, args ...any) }
 	// Audit records each import as a system event (#157). Nil records
 	// nothing.
@@ -268,6 +274,7 @@ func NewImportWatcher(opts ImportWatcherOptions) *ImportWatcher {
 		dataDir: opts.DataDir,
 		catalog: opts.Catalog,
 		ttl:     opts.TTL,
+		ttlDays: opts.TTLDays,
 		logger:  opts.Logger,
 		audit:   opts.Audit,
 	}
@@ -367,7 +374,11 @@ func (w *ImportWatcher) processOne(ctx context.Context, importDir, stem string) 
 
 	var evict *time.Time
 	if !manifest.Persistent {
-		t := time.Now().UTC().Add(w.ttl)
+		ttl := w.ttl
+		if w.ttlDays != nil {
+			ttl = time.Duration(w.ttlDays()) * rehydration.Day
+		}
+		t := time.Now().UTC().Add(ttl)
 		evict = &t
 	}
 	sourcesJSON := ""

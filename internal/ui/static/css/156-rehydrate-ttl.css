@@ -1,0 +1,17 @@
+/* Rehydration time limits (#156): the limit caption under a rehydrated
+   segment's state badge, and the rehydrate and Extend dialog. */
+.rh156-limit { display: block; margin-top: 2px; font-size: var(--logpond-text-xs); white-space: nowrap; }
+.rh156-limit time { font-family: inherit; font-size: inherit; }
+.view-admin td.actions .btn + .btn { margin-left: var(--size-px-1); }
+
+.rh156-dialog { width: 440px; }
+.rh156-dialog h3 code { font-size: 0.9em; }
+.rh156-line { margin: 0 0 var(--size-px-2); font-size: var(--logpond-text-sm); }
+.rh156-choices { border: none; margin: 0 0 var(--size-px-2); padding: 0; display: flex; flex-direction: column; gap: var(--size-px-1); }
+.rh156-choices legend { padding: 0; margin-bottom: var(--size-px-1); font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-muted); }
+.modal label.rh156-choice {
+  flex-direction: row; align-items: center; flex-wrap: wrap; gap: var(--size-px-2);
+  font-size: var(--logpond-text-sm); font-weight: 400; letter-spacing: normal; text-transform: none; color: var(--text-body);
+}
+.modal label.rh156-choice:has(input:disabled) { color: var(--text-muted); }
+.rh156-hint { margin-left: auto; font-size: var(--logpond-text-xs); }

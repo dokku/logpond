@@ -49,6 +49,7 @@ var adminRoutes = map[string]bool{
 	"POST /api/archive":           true,
 	"POST /api/rehydrate":         true,
 	"DELETE /api/rehydrated/{id}": true,
+	"PATCH /api/rehydrated/{id}":  true,
 	"POST /api/import":            true,
 	"GET /api/jobs/{id}":          true,
 	"GET /api/segments":           true,

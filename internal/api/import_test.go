@@ -300,11 +300,14 @@ func TestImportWatcher_HappyPath(t *testing.T) {
 		t.Fatalf("write ready: %v", err)
 	}
 
+	// #156: the watcher reads the reloadable default on every import.
 	w := NewImportWatcher(ImportWatcherOptions{
 		DataDir: dataDir,
 		Catalog: cat,
 		TTL:     7 * 24 * time.Hour,
+		TTLDays: func() int { return 3 },
 	})
+	before := time.Now().UTC()
 	if err := w.Sweep(context.Background()); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -314,6 +317,9 @@ func TestImportWatcher_HappyPath(t *testing.T) {
 	}
 	if seg.State != catalog.StateRehydrated {
 		t.Fatalf("state: %s", seg.State)
+	}
+	if want := before.Add(72 * time.Hour); !seg.EvictAfter.Valid || seg.EvictAfter.Time.Before(want) || seg.EvictAfter.Time.After(want.Add(time.Minute)) {
+		t.Fatalf("evict_after %v, want about %v", seg.EvictAfter, want)
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, "import", "imported", id, stem+".ready")); err != nil {
 		t.Fatalf("ready not moved to imported/: %v", err)
