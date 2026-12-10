@@ -6,7 +6,7 @@ You do not need to run the soak to use Logpond. This page is for releases - cutt
 
 ## Prerequisites
 
-- A 2 GB / 1-vCPU host with at least 50 GB of free disk. With the standard 1KB events, the active segment grows to about 3.3 GB by the end of its hour plus up to about 1 GB of temporary files while it seals. Sealed segments took about 120 MB per hour (2.9 GB per day) in the first 1KB soak, so seven days needed about 25 GB before retention kicks in, but that soak repeated the same filler in every event, as `-fixed-filler` does now, so its sealed figures are a lower bound: with loadgen's random filler, or real logs, expect sealed segments to be larger. A full hour written with loadgen's default random filler measured 5.4 GB active and 2.3 GB sealed, which needs far more disk than 50 GB over seven days.
+- A 2 GB / 1-vCPU host with at least 50 GB of free disk. With the standard 1KB events, the active segment grows to about 3.3 GB by the end of its hour plus up to about 1 GB of temporary files while it seals. Sealed segments took about 120 MB per hour (2.9 GB per day) in the first 1KB soak, so seven days needed about 25 GB before retention kicks in, but that soak repeated the same filler in every event, as `-fixed-filler` does now, so its sealed figures are a lower bound: with loadgen's random filler, or real logs, expect sealed segments to be larger. A full hour written with loadgen's default random filler measured 5.4 GB active and 2.3 GB sealed, which needs far more disk than 50 GB over seven days. Size the volume for random filler: with `retention.max_age` at 24h, a 1KB soak at 1,000 events per second needs about 77 GB (a day of sealed segments, about 58 GB, plus about 19 GB for the active, closed and spilling segments; see the PRD, §8.6.2). The 50 GB figure assumes fixed filler.
 - Logpond deployed and reachable from the load generator. See [Dokku Deployment](dokku-deployment.md) for the standard setup.
 - An archive backend configured (S3 or script). The soak validates the full retention -> archive -> rehydrate cycle, not just ingest. With `archive.backend: none` the run still works but skips the archive path.
 - `retention.max_age` set to 24h or shorter, so the retention cycle exercises archive plus delete during the run rather than only at the end.
@@ -339,3 +339,29 @@ If the run fails before 168 hours:
 2. Stop the load generator and let Logpond drain. The buffer and flush should complete within a minute.
 3. File the regression with the metrics window attached.
 4. Do not retry the soak on the same host until the cause is understood. Unbounded growth or correctness bugs will repeat.
+
+## Reading a soak against the scaling model
+
+The PRD's §8.6 estimates every budget for 500B to 32KB events at 1,000 to 10,000 events a second, and says which combinations a 1-CPU, 2GB host carries. A soak at any size and rate checks those estimates. Read it in this order.
+
+1. **Find the row.** Take the event size from loadgen's `-event-bytes` and the rate from `-rate`, and find that row in §8.6.4. For a size or rate between rows, use the formulas in §8.6.2. The table assumes random filler; with `-fixed-filler`, use the fixed-filler disk figures and the fixed-filler seal constant (0.04ms per KiB) instead.
+2. **Check the host.** The estimates are for one vCPU of the `s-2vcpu-4gb` soak droplets in the standard container. On another host, run the 1KB standard soak there too, compare its full-hour seal with the 1KB row, and scale the seal times and CPU by that factor. Memory and disk do not need scaling.
+3. **Check the hard budgets first.** Every accepted event is stored: after loadgen stops, restart Logpond gracefully and compare the stored count (`/api/query/histogram` over the run) with loadgen's accepted count. The target rate is accepted with no `429`s: loadgen's `429s` stays at 0 and its rate at the target. A run that misses either fails, whatever the rest shows, and on a row marked unsupported that is the expected result.
+4. **Use the accepted rate.** If the run accepted less than the target, put the accepted rate into the formulas before comparing the other budgets; otherwise every estimate is too high. For a seal, the work `W_s` comes from the rows in the sealed window and ingest's share `u_i` from the rate accepted during the seal. For example, #171's full hours held about 2.92M 4KB events, so `W_s` is about 818 CPU-seconds, and it accepted 685 events a second during the seals, so `u_i` is 0.53; the estimate is 818 / (1 − 0.53) = 1,743s against 1,694-1,842s measured. Using 685/s for both would give 690 CPU-seconds and 1,472s.
+5. **Compare each budget with its estimate:**
+
+| Budget | Where the soak's figure comes from |
+| --- | --- |
+| Resident memory, median and p95 outside seals | `soak-analyze.py`, outside the seal windows |
+| Resident memory, peak | `soak-analyze.py`, the largest peak between samples during a full-hour seal |
+| Seal duration | the `sealed segment` line for each full hour, not the first partial window |
+| CPU, steady and during seals | `soak-monitor.sh`'s container CPU, median outside and during the seals |
+| Disk writes | `soak-monitor.sh`'s volume write rate, median over whole hours, divided by the incoming MB/s |
+| Ingest p99 | loadgen's final p99 |
+| Disk per hour | the active segment's size at the end of its hour, the most seal spill, and the Parquet file's size |
+| Query latency | `querybench` against at least a day of data at the soak's rate |
+
+6. **Decide.** A figure within the estimate plus 25% agrees with the model. A figure further over means the model or the code is wrong: correct the constant in §8.6 and say why in the ticket's notes, or file a fix ticket under #137 if the code is at fault. A figure far under means a constant is too cautious and can be tightened the same way. Where the model gives a range (the seal constant, the row-group rewrites above 4KB, query latency), note where in the range the soak fell.
+7. **Mark the cell.** In §8.6.4, change the row's source to measured, naming the issue and the budgets it measured.
+
+The first 1KB soak under #193 also settles four budgets the model predicts the standard soak misses but nobody has measured: CPU under 10% of a core between seals, CPU under 50% of a core during a seal, disk writes under 5MB/s, and the 1h query under 500ms at full volume. Run it with `soak-monitor.sh` beside it for the container's CPU and the volume's write rate, and run `querybench` once a full day at 1,000 events a second has built up. Record all four, whether they pass or not; the decision on each follows the measurement.
