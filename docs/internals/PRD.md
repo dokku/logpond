@@ -629,6 +629,8 @@ With sign-in on (§7.14) there are also a sign-in page (`/login`), an Account pa
 
 **Manual override.** `POST /api/admin/retention/run` with optional dry-run.
 
+**Reload.** All four `retention.*` keys reload (#207). Each pass works from one snapshot of the policy, so a running pass keeps the old values and the next pass that starts uses the new ones. After a change of `evaluation_interval`, or a policy set or cleared, the next scheduled pass runs one new interval after the reload, or right after a running pass that outlasts that. A reload never runs a pass itself.
+
 ### 7.9 Archival
 
 Two mutually exclusive backends, set via `archive.backend` (`s3`, `script`, or `none`).
@@ -639,6 +641,7 @@ Two mutually exclusive backends, set via `archive.backend` (`s3`, `script`, or `
 - Archive operations run automatically (from retention) or manually.
 - Failed archives leave the segment in `sealed` state for retry.
 - The catalog tracks archive state via `s3_url` (S3 backend) or `archive_ref` (script backend), with `archived_at` set on success.
+- A reload that changes the active backend's settings (`archive.s3.*` or `archive.script.*`) builds a new backend and swaps it in; one that cannot be built fails the reload and keeps the old one (#207). Each archive, rehydrate or verify job and each retention pass uses the backend current when it started, to its end. A rebuilt script backend is probed in the background after the swap; until then its modes read as available and are learned lazily from exit 64.
 
 #### 7.9.2 S3 backend
 
@@ -702,7 +705,7 @@ These follow `sysexits.h` conventions.
 
 **Timeout.** Default 600s. SIGTERM, then SIGKILL after 30s grace.
 
-**Concurrency.** One invocation at a time globally.
+**Concurrency.** One invocation at a time globally, across every script backend a reload builds (#207). A caller waiting for its turn gives up when its context ends.
 
 **Archive ref.** Script's final stdout line prefixed `LOGPOND_ARCHIVE_REF=` is stored in `archive_ref`; opaque to the service, shown in admin UI.
 
@@ -2114,13 +2117,17 @@ An optional `alert` object (the §13.29.2 body) saves the query's alert in the s
 
 ### 13.20 `POST /api/admin/reload`
 
-**Request.** Empty or `{"dry_run": true}`.
+**Request.** Empty or `{"dry_run": true}`. A dry run validates the file, refuses non-reloadable changes, builds a changed archive backend without probing it, and applies nothing (#207).
 
 **Response: 200 OK.**
 
 ```json
 { "reloaded": true, "changed_fields": ["retention.max_age", "facets.custom"], "warnings": [] }
 ```
+
+A dry run returns `{"reloaded": false, "dry_run": true, ...}`; its warnings omit facet warnings.
+
+**Response: 400.** `bad_request` for a body that is not valid JSON.
 
 **Response: 422.** `field_not_reloadable`.
 

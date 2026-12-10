@@ -47,12 +47,15 @@ type rehydrateResponse struct {
 func (s *Server) handleRehydrate(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	audit.Annotate(r.Context(), "rehydrate.start", audit.Target{Type: "segment"}, nil)
-	if s.archiveBackend == nil || s.archiveBackend.Capabilities().Name == "none" {
+	// The job keeps the backend resolved here, even if a reload swaps it
+	// while the job runs (#207).
+	backend := archive.Resolve(s.archiveBackend)
+	if backend == nil || backend.Capabilities().Name == "none" {
 		writeError(w, http.StatusNotImplemented, "rehydrate_unsupported",
 			"archive backend is set to 'none'", nil)
 		return
 	}
-	caps := s.archiveBackend.Capabilities()
+	caps := backend.Capabilities()
 	if !caps.Retrieve {
 		writeError(w, http.StatusNotImplemented, "rehydrate_unsupported",
 			"backend does not support retrieve", nil)
@@ -115,7 +118,7 @@ func (s *Server) handleRehydrate(w http.ResponseWriter, r *http.Request) {
 		TotalItems: len(segs),
 		TotalBytes: totalBytes,
 	}, func(ctx context.Context, id string) error {
-		return s.runRehydrateJob(ctx, id, segs, keep)
+		return s.runRehydrateJob(ctx, backend, id, segs, keep)
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
@@ -194,7 +197,7 @@ func estimateRehydrateSeconds(totalBytes int64) int {
 // each one when the job reaches it (#156): a segment already rehydrated
 // by then only has its limit lengthened, and two jobs never download the
 // same segment at once.
-func (s *Server) runRehydrateJob(ctx context.Context, jobID string, segs []catalog.Segment, keep rehydration.Keep) error {
+func (s *Server) runRehydrateJob(ctx context.Context, backend archive.Backend, jobID string, segs []catalog.Segment, keep rehydration.Keep) error {
 	rehydratedDir := filepath.Join(s.dataDir, "rehydrated")
 	if err := os.MkdirAll(rehydratedDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir %s: %w", rehydratedDir, err)
@@ -208,7 +211,7 @@ func (s *Server) runRehydrateJob(ctx context.Context, jobID string, segs []catal
 		_ = s.jobs.AttachScriptOutput(ctx, jobID, stdoutAcc, stderrAcc)
 	}
 	retrieve := func(ctx context.Context, seg catalog.Segment) (catalog.RehydrateUpdate, error) {
-		res, err := s.archiveBackend.Retrieve(ctx, buildSegmentRef(seg), rehydratedDir)
+		res, err := backend.Retrieve(ctx, buildSegmentRef(seg), rehydratedDir)
 		stdoutAcc = appendSegmentBlock(stdoutAcc, seg.ID, res.Stdout)
 		stderrAcc = appendSegmentBlock(stderrAcc, seg.ID, res.Stderr)
 		if err != nil {

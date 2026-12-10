@@ -19,6 +19,7 @@ First release candidate. The 16-phase implementation plan has landed in tree; th
 
 - Numeric levels now follow syslog severity, where `0` is the most severe: `0`-`3` are `error`, `4` is `warn`, `5`-`6` are `info` and `7` is `debug`. Up to v0.1.4 they mapped the other way round, so a journald `PRIORITY` of `6` was stored as `error`. Levels already stored from numbers are not rewritten; `attributes.logpond_level_original` still holds the number (#195).
 - A late event for a window that was starting to seal could be answered 202 and never stored, or its segment opened a second time and sealed twice. A segment now takes no writes once its seal starts, and such events are stored in the current segment marked `logpond_late`, like events for an already-sealed window (#208).
+- A config reload listed `retention.*`, `archive.s3.*` and `archive.script.*` changes in `changed_fields` but kept running with the old values until a restart. A reload now applies them: retention from its next pass, and the archive settings to jobs started after the reload. `POST /api/admin/reload` also honours `{"dry_run": true}`, which it used to ignore and reload for real (#207).
 
 ### Operator tooling new in Phase 16
 

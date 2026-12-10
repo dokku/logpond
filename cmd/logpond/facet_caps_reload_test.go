@@ -48,7 +48,7 @@ func TestReload_BuiltinFacetCaps(t *testing.T) {
 	}
 
 	promote154WriteConfig(t, path, dir, "facets:\n  builtin:\n    level:\n      cap: 10\n")
-	if _, _, err := r.Reload(ctx); err != nil {
+	if _, _, err := r.Reload(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	if d := level(); d.CardinalityCap != 10 || !d.Conflict() {
@@ -56,7 +56,7 @@ func TestReload_BuiltinFacetCaps(t *testing.T) {
 	}
 
 	promote154WriteConfig(t, path, dir, "")
-	if _, _, err := r.Reload(ctx); err != nil {
+	if _, _, err := r.Reload(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	if d := level(); d.CardinalityCap != 25 || d.CapSource != facets.CapSourceUI {
@@ -64,7 +64,7 @@ func TestReload_BuiltinFacetCaps(t *testing.T) {
 	}
 
 	promote154WriteConfig(t, path, dir, "facets:\n  builtin:\n    service:\n      cap: 5000\n")
-	if _, _, err := r.Reload(ctx); err != nil {
+	if _, _, err := r.Reload(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	if d, _ := reg.Get("service"); d.CardinalityCap != 1000 {

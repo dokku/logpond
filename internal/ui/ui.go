@@ -53,11 +53,12 @@ type Server struct {
 	// reloadable (#156). Read it through RehydrationTTLDays.
 	rehydrationDays atomic.Int64
 
-	// archiveInfo is rendered into the top bar status pill. The string
-	// is set at startup; live status (last-success time) is out of scope
-	// for v1.
-	archiveInfo   ArchiveInfo
-	retentionInfo RetentionInfo
+	// archiveInfo is rendered into the top bar status pill and the
+	// archive pane; retentionInfo is the policy summary. Both are set at
+	// startup and replaced on reload (#207); read them through
+	// ArchiveInfo and RetentionInfo, once per render.
+	archiveInfo   atomic.Pointer[ArchiveInfo]
+	retentionInfo atomic.Pointer[RetentionInfo]
 
 	// adminState carries the most-recent retention/verify/test results
 	// so the admin view can re-render them after a partial-page refresh.
@@ -120,7 +121,7 @@ type Options struct {
 }
 
 // RetentionInfo carries the retention policy summary the admin view
-// renders. Populated from config at startup; not live state.
+// renders. Set from config at startup and on each reload (#207).
 type RetentionInfo struct {
 	MaxAge              string
 	MaxSize             string
@@ -169,12 +170,36 @@ func New(opts Options) (*Server, error) {
 		maxTimeRange:    opts.MaxTimeRange,
 		facetSampleSize: opts.FacetSampleSize,
 		dataDir:         opts.DataDir,
-		archiveInfo:     opts.Archive,
-		retentionInfo:   opts.RetentionInfo,
 	}
 	srv.SetRehydrationTTLDays(int(opts.RehydrationTTL / rehydration.Day))
+	srv.SetArchiveInfo(opts.Archive)
+	srv.SetRetentionInfo(opts.RetentionInfo)
 	opts.Auth.SetForbiddenRenderer(srv.renderForbidden)
 	return srv, nil
+}
+
+// SetRetentionInfo replaces the retention policy summary (#207). The
+// config reloader calls it.
+func (s *Server) SetRetentionInfo(info RetentionInfo) { s.retentionInfo.Store(&info) }
+
+// RetentionInfo is the current retention policy summary.
+func (s *Server) RetentionInfo() RetentionInfo {
+	if p := s.retentionInfo.Load(); p != nil {
+		return *p
+	}
+	return RetentionInfo{}
+}
+
+// SetArchiveInfo replaces the archive backend summary (#207). The config
+// reloader calls it when it rebuilds the backend.
+func (s *Server) SetArchiveInfo(info ArchiveInfo) { s.archiveInfo.Store(&info) }
+
+// ArchiveInfo is the current archive backend summary.
+func (s *Server) ArchiveInfo() ArchiveInfo {
+	if p := s.archiveInfo.Load(); p != nil {
+		return *p
+	}
+	return ArchiveInfo{}
 }
 
 // SetRehydrationTTLDays sets the default rehydration time limit in days

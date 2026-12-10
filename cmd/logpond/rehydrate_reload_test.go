@@ -49,19 +49,19 @@ func TestReload_RehydrationTTLDays(t *testing.T) {
 	check(14)
 
 	promote154WriteConfig(t, path, dir, "rehydration:\n  ttl_days: 30\n")
-	if _, _, err := r.Reload(context.Background()); err != nil {
+	if _, _, err := r.Reload(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
 	check(30)
 
 	promote154WriteConfig(t, path, dir, "rehydration:\n  ttl_days: 0\n")
-	if _, _, err := r.Reload(context.Background()); err != nil {
+	if _, _, err := r.Reload(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
 	check(7)
 
 	promote154WriteConfig(t, path, dir, "rehydration:\n  ttl_days: 366\n")
-	if _, _, err := r.Reload(context.Background()); err == nil || !strings.Contains(err.Error(), "at most 365") {
+	if _, _, err := r.Reload(context.Background(), false); err == nil || !strings.Contains(err.Error(), "at most 365") {
 		t.Fatalf("reload to 366: %v", err)
 	}
 	check(7)

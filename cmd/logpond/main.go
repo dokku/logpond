@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -241,10 +243,18 @@ func run() error {
 		logger.Warn("facet registry warning", "msg", warn)
 	}
 
-	archiveBackend, err := buildArchiveBackend(ctx, cfg, logger, metrics.ScriptInvocationObserver{M: m})
+	// #207: one script lock for every script backend, including the ones
+	// a reload builds, and a live holder a reload can swap.
+	scriptLock := archive.NewInvocationLock()
+	scriptObserver := metrics.ScriptInvocationObserver{M: m}
+	builtBackend, err := buildArchiveBackend(ctx, cfg, logger, scriptObserver, scriptLock)
 	if err != nil {
 		return fmt.Errorf("configuring archive backend: %w", err)
 	}
+	if err := probeScriptAtStartup(ctx, cfg, builtBackend, logger); err != nil {
+		return fmt.Errorf("configuring archive backend: %w", err)
+	}
+	archiveBackend := archive.NewLive(builtBackend)
 
 	// #157: the audit log and sign-in. The reader is a read-only handle
 	// for audit log reads, so a slow search never holds the write
@@ -270,7 +280,7 @@ func run() error {
 	}
 	warnAuth(cfg, logger)
 
-	retentionEval, retentionInterval, err := buildRetention(cfg, cat, archiveBackend, recorder, logger)
+	retentionEval, err := buildRetention(cfg, cat, archiveBackend, recorder, logger)
 	if err != nil {
 		return fmt.Errorf("configuring retention: %w", err)
 	}
@@ -293,6 +303,7 @@ func run() error {
 	reloader.limits = lim
 	reloader.detectHost = limits.DetectHost
 	reloader.metrics = m
+	reloader.runCtx = ctx
 
 	healthCheck := func(ctx context.Context) error {
 		if cat == nil {
@@ -350,21 +361,19 @@ func run() error {
 		FacetSampleSize: cfg.Facets.SegmentSampleSize,
 		DataDir:         cfg.DataDir,
 		RehydrationTTL:  rehydrationTTL,
-		Archive:         describeArchive(cfg, archiveBackend),
-		RetentionInfo: ui.RetentionInfo{
-			MaxAge:              cfg.Retention.MaxAge,
-			MaxSize:             cfg.Retention.MaxSize,
-			ArchiveBeforeDelete: cfg.Retention.ArchiveBeforeDelete,
-		},
-		Auth:        authSvc,
-		Audit:       recorder,
-		AuditReader: auditReader,
+		Archive:         describeArchive(cfg, builtBackend),
+		RetentionInfo:   retentionInfo(cfg),
+		Auth:            authSvc,
+		Audit:           recorder,
+		AuditReader:     auditReader,
 	}})
 	if err != nil {
 		return err
 	}
 	reloader.tokenSink = srv.SetIngestTokens
 	watcherTTLDays := wireRehydrationTTL(reloader, srv, uiSrv)
+	wireRetention(reloader, retentionEval, uiSrv)
+	wireArchive(reloader, archiveBackend, scriptLock, scriptObserver, uiSrv)
 
 	importWatcher := api.NewImportWatcher(api.ImportWatcherOptions{
 		DataDir: cfg.DataDir,
@@ -416,7 +425,7 @@ func run() error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		retentionEval.RunLoop(ctx, retentionInterval)
+		retentionEval.RunLoop(ctx)
 	}()
 
 	wg.Add(1)
@@ -497,6 +506,7 @@ func run() error {
 	case err := <-httpErr:
 		cancel()
 		wg.Wait()
+		reloader.probes.Wait()
 		return fmt.Errorf("http server: %w", err)
 	}
 
@@ -512,6 +522,9 @@ func run() error {
 		logger.Warn("http shutdown", "err", err)
 	}
 	wg.Wait()
+	// A script probe started by a reload (#207) ends with the run
+	// context; wait for its script to stop before returning.
+	reloader.probes.Wait()
 	return nil
 }
 
@@ -563,58 +576,147 @@ func buildAlerts(cfg *config.Config, cat *catalog.Catalog, executor *query.Execu
 	}), nil
 }
 
-// buildRetention parses the retention block in cfg and returns a
-// ready-to-run evaluator alongside the desired loop interval. An empty
-// policy still yields a valid Evaluator; RunLoop blocks until ctx ends
-// without doing any work in that case.
-func buildRetention(cfg *config.Config, cat *catalog.Catalog, backend archive.Backend, recorder *audit.Recorder, logger *slog.Logger) (*retention.Evaluator, time.Duration, error) {
-	var maxAge time.Duration
+// retentionPolicy parses the retention block in cfg (#207: at startup
+// and on every reload).
+func retentionPolicy(cfg *config.Config) (retention.Policy, error) {
+	var p retention.Policy
 	if cfg.Retention.MaxAge != "" {
 		d, err := config.ParseDuration(cfg.Retention.MaxAge)
 		if err != nil {
-			return nil, 0, fmt.Errorf("parsing retention.max_age: %w", err)
+			return p, fmt.Errorf("parsing retention.max_age: %w", err)
 		}
-		maxAge = d
+		p.MaxAge = d
 	}
-	var maxSize int64
 	if cfg.Retention.MaxSize != "" {
 		n, err := config.ParseSize(cfg.Retention.MaxSize)
 		if err != nil {
-			return nil, 0, fmt.Errorf("parsing retention.max_size: %w", err)
+			return p, fmt.Errorf("parsing retention.max_size: %w", err)
 		}
-		maxSize = n
+		p.MaxSize = n
 	}
-	interval := retention.DefaultEvaluationInterval
+	p.Interval = retention.DefaultEvaluationInterval
 	if cfg.Retention.EvaluationInterval != "" {
 		d, err := config.ParseDuration(cfg.Retention.EvaluationInterval)
 		if err != nil {
-			return nil, 0, fmt.Errorf("parsing retention.evaluation_interval: %w", err)
+			return p, fmt.Errorf("parsing retention.evaluation_interval: %w", err)
 		}
 		if d > 0 {
-			interval = d
+			p.Interval = d
 		}
 	}
+	p.ArchiveBeforeDelete = cfg.Retention.ArchiveBeforeDelete
+	return p, nil
+}
+
+// buildRetention parses the retention block in cfg and returns a
+// ready-to-run evaluator. An empty policy still yields a valid
+// Evaluator; RunLoop waits for a policy (set by a reload) in that case.
+func buildRetention(cfg *config.Config, cat *catalog.Catalog, backend archive.Backend, recorder *audit.Recorder, logger *slog.Logger) (*retention.Evaluator, error) {
+	p, err := retentionPolicy(cfg)
+	if err != nil {
+		return nil, err
+	}
 	backendActive := backend != nil && backend.Capabilities().Name != "none"
-	eval, err := retention.New(retention.Options{
+	return retention.New(retention.Options{
 		Catalog:             cat,
-		MaxAge:              maxAge,
-		MaxSize:             maxSize,
-		ArchiveBeforeDelete: cfg.Retention.ArchiveBeforeDelete,
+		MaxAge:              p.MaxAge,
+		MaxSize:             p.MaxSize,
+		ArchiveBeforeDelete: p.ArchiveBeforeDelete,
+		EvaluationInterval:  p.Interval,
 		BackendActive:       backendActive,
 		Backend:             backend,
 		Logger:              logger,
 		Audit:               recorder,
 	})
-	if err != nil {
-		return nil, 0, err
+}
+
+// retentionInfo is the Admin view's summary of cfg's retention block.
+func retentionInfo(cfg *config.Config) ui.RetentionInfo {
+	return ui.RetentionInfo{
+		MaxAge:              cfg.Retention.MaxAge,
+		MaxSize:             cfg.Retention.MaxSize,
+		ArchiveBeforeDelete: cfg.Retention.ArchiveBeforeDelete,
 	}
-	return eval, interval, nil
+}
+
+// wireRetention connects retention.* reloads (#207) to the evaluator and
+// the Admin view.
+func wireRetention(r *reloader, eval *retention.Evaluator, uiSrv *ui.Server) {
+	r.retentionSinks = []func(retention.Policy, *config.Config){
+		func(p retention.Policy, _ *config.Config) { eval.SetPolicy(p) },
+		func(_ retention.Policy, cfg *config.Config) { uiSrv.SetRetentionInfo(retentionInfo(cfg)) },
+	}
+}
+
+// wireArchive lets reloads rebuild the archive backend (#207) with the
+// shared script lock and swap it into live.
+func wireArchive(r *reloader, live *archive.Live, lock *archive.InvocationLock, observer archive.InvocationObserver, uiSrv *ui.Server) {
+	r.archive = live
+	r.scriptLock = lock
+	r.archiveObserver = observer
+	r.archiveInfoSink = uiSrv.SetArchiveInfo
+}
+
+// scriptTimeout is archive.script.timeout, or the default.
+func scriptTimeout(cfg *config.Config) (time.Duration, error) {
+	timeout := archive.DefaultScriptTimeout
+	if cfg.Archive.Script.Timeout != "" {
+		d, err := config.ParseDuration(cfg.Archive.Script.Timeout)
+		if err != nil {
+			return 0, fmt.Errorf("parsing archive.script.timeout: %w", err)
+		}
+		if d > 0 {
+			timeout = d
+		}
+	}
+	return timeout, nil
+}
+
+// prober is the script backend's capability probe.
+type prober interface {
+	Probe(ctx context.Context) error
+}
+
+// probeScriptAtStartup probes a script backend before Logpond serves
+// requests, bounded by the script timeout plus 30s.
+func probeScriptAtStartup(ctx context.Context, cfg *config.Config, be archive.Backend, logger *slog.Logger) error {
+	if _, ok := be.(prober); !ok {
+		return nil
+	}
+	timeout, err := scriptTimeout(cfg)
+	if err != nil {
+		return err
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout+30*time.Second)
+	defer cancel()
+	probeScript(probeCtx, be, logger)
+	return nil
+}
+
+// probeScript runs a script backend's --probe and logs what it learned.
+// A probe whose context ends first changes nothing and says so.
+func probeScript(ctx context.Context, be archive.Backend, logger *slog.Logger) {
+	p, ok := be.(prober)
+	if !ok {
+		return
+	}
+	_ = p.Probe(ctx)
+	if ctx.Err() != nil {
+		logger.Info("archive: script probe cancelled")
+		return
+	}
+	d := be.CapabilityDetail()
+	logger.Info("archive: script probe finished", "archive", d.Archive, "retrieve", d.Retrieve, "verify", d.Verify)
 }
 
 // buildArchiveBackend instantiates the configured archive backend.
 // archive.backend=none returns a NoneBackend; s3 builds a real client
 // using the AWS SDK. The script backend is wired in Phase 9.
-func buildArchiveBackend(ctx context.Context, cfg *config.Config, logger *slog.Logger, observer archive.InvocationObserver) (archive.Backend, error) {
+//
+// A script backend shares lock with every other script backend (#207) and
+// is returned unprobed: building one makes no network call and runs no
+// script, so a reload can build one without side effects.
+func buildArchiveBackend(ctx context.Context, cfg *config.Config, logger *slog.Logger, observer archive.InvocationObserver, lock *archive.InvocationLock) (archive.Backend, error) {
 	switch cfg.Archive.Backend {
 	case "", "none":
 		return archive.NoneBackend{}, nil
@@ -647,34 +749,20 @@ func buildArchiveBackend(ctx context.Context, cfg *config.Config, logger *slog.L
 		if cfg.Archive.Script.Path == "" {
 			return nil, fmt.Errorf("archive.script.path is required when archive.backend=script")
 		}
-		timeout := archive.DefaultScriptTimeout
-		if cfg.Archive.Script.Timeout != "" {
-			d, err := config.ParseDuration(cfg.Archive.Script.Timeout)
-			if err != nil {
-				return nil, fmt.Errorf("parsing archive.script.timeout: %w", err)
-			}
-			if d > 0 {
-				timeout = d
-			}
-		}
-		workDir := filepath.Join(cfg.DataDir, "script-work")
-		be, err := archive.NewScriptBackend(archive.ScriptOptions{
-			Path:     cfg.Archive.Script.Path,
-			Timeout:  timeout,
-			Env:      cfg.Archive.Script.Env,
-			WorkDir:  workDir,
-			Logger:   logger,
-			Observer: observer,
-		})
+		timeout, err := scriptTimeout(cfg)
 		if err != nil {
 			return nil, err
 		}
-		probeCtx, cancel := context.WithTimeout(ctx, timeout+30*time.Second)
-		defer cancel()
-		if err := be.Probe(probeCtx); err != nil {
-			logger.Warn("archive: script probe failed; continuing with defaults", "err", err)
-		}
-		return be, nil
+		workDir := filepath.Join(cfg.DataDir, "script-work")
+		return archive.NewScriptBackend(archive.ScriptOptions{
+			Path:           cfg.Archive.Script.Path,
+			Timeout:        timeout,
+			Env:            cfg.Archive.Script.Env,
+			WorkDir:        workDir,
+			Logger:         logger,
+			Observer:       observer,
+			InvocationLock: lock,
+		})
 	default:
 		return nil, fmt.Errorf("unsupported archive backend %q", cfg.Archive.Backend)
 	}
@@ -764,6 +852,22 @@ type reloader struct {
 	metrics    *metrics.Metrics
 	// recordAudit replaces audit.Record when set (tests).
 	recordAudit func(context.Context, audit.Event)
+
+	// retentionSinks get the new retention policy (#207).
+	retentionSinks []func(retention.Policy, *config.Config)
+	// archive is swapped when a reload changes the active backend's
+	// settings (#207); nil skips the rebuild.
+	archive         *archive.Live
+	archiveObserver archive.InvocationObserver
+	scriptLock      *archive.InvocationLock
+	archiveInfoSink func(ui.ArchiveInfo)
+	// runCtx is the process's run context: a reload's background script
+	// probe runs on it, not on the request's context.
+	runCtx context.Context
+	// probeCancel cancels the running background probe, if any; probes
+	// counts them so shutdown can wait.
+	probeCancel context.CancelFunc
+	probes      sync.WaitGroup
 }
 
 func newReloader(path string, current *config.Config, fr *facets.Registry, logger *slog.Logger) *reloader {
@@ -772,8 +876,13 @@ func newReloader(path string, current *config.Config, fr *facets.Registry, logge
 
 type reloadResponse struct {
 	Reloaded      bool     `json:"reloaded"`
+	DryRun        bool     `json:"dry_run,omitempty"`
 	ChangedFields []string `json:"changed_fields"`
 	Warnings      []string `json:"warnings"`
+}
+
+type reloadRequest struct {
+	DryRun bool `json:"dry_run"`
 }
 
 type reloadErrResponse struct {
@@ -788,10 +897,33 @@ type reloadErrBody struct {
 
 // HandleReload is bound to POST /api/admin/reload (§13.20). On success
 // returns 200 with the changed-fields list; on non-reloadable diff
-// returns 422 with code=field_not_reloadable.
+// returns 422 with code=field_not_reloadable. A body of
+// {"dry_run": true} validates and reports without applying (#207).
 func (r *reloader) HandleReload(w http.ResponseWriter, req *http.Request) {
-	changed, warnings, err := r.Reload(req.Context())
 	w.Header().Set("Content-Type", "application/json")
+	var body reloadRequest
+	var badBody string
+	raw, err := io.ReadAll(io.LimitReader(req.Body, 1<<20))
+	if err != nil {
+		badBody = "reading body: " + err.Error()
+	} else if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			badBody = "invalid JSON: " + err.Error()
+		}
+	}
+	if badBody != "" {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(reloadErrResponse{Error: reloadErrBody{
+			Code:    "bad_request",
+			Message: badBody,
+		}})
+		return
+	}
+	if body.DryRun {
+		// Before Reload, so a dry run that fails is marked too.
+		audit.Annotate(req.Context(), "", audit.Target{}, map[string]any{"dry_run": true})
+	}
+	changed, warnings, err := r.Reload(req.Context(), body.DryRun)
 	if err != nil {
 		if viol, ok := err.(*reloadViolation); ok {
 			w.WriteHeader(http.StatusUnprocessableEntity)
@@ -811,7 +943,8 @@ func (r *reloader) HandleReload(w http.ResponseWriter, req *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(reloadResponse{
-		Reloaded:      true,
+		Reloaded:      !body.DryRun,
+		DryRun:        body.DryRun,
 		ChangedFields: changed,
 		Warnings:      warnings,
 	})
@@ -823,22 +956,49 @@ func (r *reloader) HandleReload(w http.ResponseWriter, req *http.Request) {
 // other reloadable values are accepted and recorded but applied lazily
 // the next time their reader looks them up. It also checks the limits
 // against the host as detected now (#192) and returns the warnings.
-func (r *reloader) Reload(ctx context.Context) ([]string, []string, error) {
+//
+// #207: every step that can fail runs before anything is applied, so a
+// failed reload leaves the old config in force. The retention policy and,
+// when its settings changed, a rebuilt archive backend are applied too. A
+// dry run stops after the checks and applies nothing.
+func (r *reloader) Reload(ctx context.Context, dryRun bool) ([]string, []string, error) {
+	changed, warnings, startProbe, err := r.reload(ctx, dryRun)
+	if startProbe != nil {
+		go startProbe()
+	}
+	return changed, warnings, err
+}
+
+func (r *reloader) reload(ctx context.Context, dryRun bool) ([]string, []string, func(), error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	next, err := config.Load(r.path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	viol := r.current.Reloadable(next)
 	if len(viol) > 0 {
-		return nil, nil, &reloadViolation{fields: viol}
+		return nil, nil, nil, &reloadViolation{fields: viol}
 	}
 	changed := diffFieldNames(r.current, next)
+	policy, err := retentionPolicy(next)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var newBackend archive.Backend
+	if r.archive != nil && archiveSettingsChanged(r.current, next) {
+		newBackend, err = buildArchiveBackend(ctx, next, r.logger, r.archiveObserver, r.scriptLock)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("rebuilding archive backend: %w", err)
+		}
+	}
+	if dryRun {
+		return changed, r.limitWarnings(false), nil, nil
+	}
 	if r.facets != nil {
 		if err := r.facets.Load(ctx, next); err != nil {
-			return nil, nil, fmt.Errorf("reloading facets: %w", err)
+			return nil, nil, nil, fmt.Errorf("reloading facets: %w", err)
 		}
 		for _, warn := range r.facets.Warnings() {
 			r.logger.Warn("facet registry warning", "msg", warn)
@@ -854,29 +1014,97 @@ func (r *reloader) Reload(ctx context.Context) ([]string, []string, error) {
 	for _, set := range r.rehydrationSinks {
 		set(rehydration.DefaultDays(next.Rehydration.TTLDays))
 	}
-	warnings := r.recheckLimits()
+	var startProbe func()
+	if newBackend != nil {
+		r.archive.Store(newBackend)
+		if r.archiveInfoSink != nil {
+			r.archiveInfoSink(describeArchive(next, newBackend))
+		}
+		startProbe = r.prepareProbe(newBackend)
+		if startProbe != nil {
+			r.logger.Info("archive backend reloaded; probing the script in the background", "backend", next.Archive.Backend)
+		} else {
+			r.logger.Info("archive backend reloaded", "backend", next.Archive.Backend)
+		}
+	}
+	for _, set := range r.retentionSinks {
+		set(policy, next)
+	}
+	if !reflect.DeepEqual(r.current.Retention, next.Retention) {
+		r.logger.Info("retention policy reloaded",
+			"max_age", next.Retention.MaxAge,
+			"max_size", next.Retention.MaxSize,
+			"archive_before_delete", next.Retention.ArchiveBeforeDelete,
+			"evaluation_interval", policy.Interval.String())
+	}
+	warnings := r.limitWarnings(true)
 	r.logger.Info("config reload applied", "changed_fields", changed)
 	r.current = next
-	return changed, warnings, nil
+	return changed, warnings, startProbe, nil
 }
 
-// recheckLimits checks the startup limits against the host as detected
-// now, logs the result and returns the warnings (never nil).
-func (r *reloader) recheckLimits() []string {
+// archiveSettingsChanged reports whether the active archive backend's
+// own settings differ between cur and next (#207). archive.backend
+// itself needs a restart.
+func archiveSettingsChanged(cur, next *config.Config) bool {
+	switch next.Archive.Backend {
+	case "s3":
+		return !reflect.DeepEqual(cur.Archive.S3, next.Archive.S3)
+	case "script":
+		return !reflect.DeepEqual(cur.Archive.Script, next.Archive.Script)
+	}
+	return false
+}
+
+// prepareProbe, called with r.mu held after a rebuilt backend is swapped
+// in, cancels the probe of the backend it replaced and returns the
+// probe of the new one for the caller to start after unlocking, or nil
+// when there is nothing to probe or the run context has ended.
+func (r *reloader) prepareProbe(be archive.Backend) func() {
+	if r.probeCancel != nil {
+		r.probeCancel()
+		r.probeCancel = nil
+	}
+	if _, ok := be.(prober); !ok {
+		return nil
+	}
+	runCtx := r.runCtx
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
+	if runCtx.Err() != nil {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(runCtx)
+	r.probeCancel = cancel
+	r.probes.Add(1)
+	return func() {
+		defer r.probes.Done()
+		defer cancel()
+		probeScript(ctx, be, r.logger)
+	}
+}
+
+// limitWarnings checks the startup limits against the host as detected
+// now and returns the warnings (never nil). apply also logs them and
+// updates the host metrics; a dry run only returns them.
+func (r *reloader) limitWarnings(apply bool) []string {
 	warnings := []string{}
 	if r.detectHost == nil {
 		return warnings
 	}
 	host := r.detectHost()
-	if r.metrics != nil {
+	if apply && r.metrics != nil {
 		r.metrics.SetHost(host)
 	}
 	w, infos := limits.Recheck(r.limits, host)
-	for _, s := range infos {
-		r.logger.Info(s)
-	}
-	for _, s := range w {
-		r.logger.Warn(s)
+	if apply {
+		for _, s := range infos {
+			r.logger.Info(s)
+		}
+		for _, s := range w {
+			r.logger.Warn(s)
+		}
 	}
 	return append(warnings, w...)
 }
@@ -973,7 +1201,7 @@ func runGenToken(args []string) error {
 func (r *reloader) ReloadFromSignal(ctx context.Context) {
 	sys := audit.System
 	ev := audit.Event{Actor: &sys, Action: "config.reload", Request: "SIGHUP", Target: audit.Target{Type: "setting", Name: "config"}}
-	changed, warnings, err := r.Reload(ctx)
+	changed, warnings, err := r.Reload(ctx, false)
 	if err != nil {
 		r.logger.Warn("SIGHUP reload failed", "err", err)
 		ev.Outcome = audit.OutcomeFailure
