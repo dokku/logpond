@@ -1,6 +1,6 @@
 # #204 Ingest never waits on a checkpoint
 
-The soak in [204-soak-2kb-rerun.md](204-soak-2kb-rerun.md) (PR #213) is the measurement before this change: with 2KB events at 1,000/s, the open segment's checkpoints during a seal took 10-19s, the writer waited on each, and the 50MiB ring buffer (about 12s of 2KB events) filled and refused requests with `429 buffer_full`. This change takes checkpoints off the writer's path. The validation soak runs after it merges, and its figures go into PRD §8.2 and §8.6 and the 2KB section of `docs/soak-test.md` then.
+The soak in [204-soak-2kb-rerun.md](204-soak-2kb-rerun.md) (PR #213) is the measurement before this change: with 2KB events at 1,000/s, the open segment's checkpoints during a seal took 10-19s, the writer waited on each, and the 50MiB ring buffer (about 12s of 2KB events) filled and refused requests with `429 buffer_full`. This change takes checkpoints off the writer's path. The validation soak after it merged, in [204-validation-soak.md](204-validation-soak.md), refused no requests; its figures are in PRD §8.2 and §8.6 and the 2KB section of `docs/soak-test.md`.
 
 ## Why one file could not work
 
@@ -28,7 +28,7 @@ Experiments with DuckDB 1.4.1 through go-duckdb v2.4.3, about 2KB events and a 7
 
 ## Divergences from the plan
 
-- `SetMemoryLimit`, which #161's cap on open segments during a seal uses, is not routed through the checkpointer, so it can run beside a background checkpoint. It only sets DuckDB's `memory_limit` and does not evict; `ReleaseMemory`, which does evict, is routed. The validation soak runs seals beside checkpoints and shows whether that needs to change.
+- `SetMemoryLimit`, which #161's cap on open segments during a seal uses, is not routed through the checkpointer, so it can run beside a background checkpoint. It only sets DuckDB's `memory_limit` and does not evict; `ReleaseMemory`, which does evict, is routed. The validation soak ran 523 background checkpoints beside six seals with none failing, so it is left as it is.
 - The plan's troubleshooting item for the orphan check with both files is left to #144, which adds that check; no doc describes it today.
 - `docs/dokku-deployment.md` sets the 60-second stop timeout with `dokku ps:set logpond stop-timeout-seconds 60`, besides the troubleshooting and release notes the plan named.
 - `scripts/soak-analyze.py` prints the checkpoint failure and over-cap warnings with the seal lines, and summarises `checkpointed segment` durations when the log is at debug. The soak reads checkpoint durations from the `/metrics` scrape otherwise.
