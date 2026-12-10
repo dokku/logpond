@@ -464,6 +464,7 @@ func (s *Server) handleAdminSegments(w http.ResponseWriter, r *http.Request) {
 // segment, replacing the action cell with a polling indicator.
 func (s *Server) handleAdminSegmentArchive(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	audit.Annotate(r.Context(), "archive.run", audit.Target{Type: "segment", ID: id, Name: id}, nil)
 	if s.archiveBackend == nil || !s.archiveBackend.Capabilities().Archive {
 		http.Error(w, "archive backend unavailable", http.StatusServiceUnavailable)
 		return
