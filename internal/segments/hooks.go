@@ -9,6 +9,7 @@ type testHooks struct {
 	beforeOpen       func(id string)       // openOrCreate, before the file is opened
 	afterExport      func(id string)       // sealOne, after ExportParquet returns
 	beforeCheckpoint func(id string)       // just before each checkpoint of a segment's file
+	timeRange        func(id string) error // open, before the event times are read; an error fails the read (#210)
 
 	// #144: the seal's catalog calls. markSealed runs after
 	// MarkSegmentSealed, and its error replaces the call's; getSegment

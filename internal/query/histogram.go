@@ -100,7 +100,7 @@ func (e *Executor) histogram(ctx context.Context, req Request) (HistogramResult,
 		return HistogramResult{}, err
 	}
 
-	segs, err := e.cat.SegmentsInRange(ctx, from, to)
+	segs, err := e.segmentsFor(ctx, from, to)
 	if err != nil {
 		return HistogramResult{}, fmt.Errorf("listing segments: %w", err)
 	}
