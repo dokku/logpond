@@ -160,13 +160,23 @@ type Manager struct {
 	delayed  map[string]time.Time // ids whose seal was delayed, and when it was last warned about
 	removals map[string]pendingRemoval
 	// queue is the leftover jobs; the seal loop runs them one at a time.
-	queue    []leftoverJob
-	queued   map[string]bool // window ids with a queued job
-	kick     chan struct{}
-	stopping bool // Close has begun stopping the queue; guarded by mu
-	jobMu    sync.Mutex
-	jobStop  context.CancelFunc
-	jobDone  chan struct{}
+	queue []leftoverJob
+	// queued is the window ids with a queued or running job on the
+	// window's own files (a copy check or a late seal); open refuses
+	// them. refused records those refusals, for the warning (#221).
+	queued  map[string]bool
+	refused map[string]refusal
+	kick    chan struct{}
+	// queueKick wakes the seal loop to run the current window's job
+	// only, without a seal pass (#221).
+	queueKick chan struct{}
+	stopping  bool // Close has begun stopping the queue; guarded by mu
+	// jobStop and jobDone are the running job's, set under mu and jobMu
+	// when it starts and cleared when it ends, even after its ctx was
+	// cancelled; no job starts while they are set (#221).
+	jobMu   sync.Mutex
+	jobStop context.CancelFunc
+	jobDone chan struct{}
 }
 
 // errSealing is what writing to, or opening, a segment whose seal has
@@ -235,7 +245,9 @@ func New(opts Options) (*Manager, error) {
 		delayed:        map[string]time.Time{},
 		removals:       map[string]pendingRemoval{},
 		queued:         map[string]bool{},
+		refused:        map[string]refusal{},
 		kick:           make(chan struct{}, 1),
+		queueKick:      make(chan struct{}, 1),
 
 		holdThreshold:   sealCheckpointThreshold,
 		rowGroupSize:    opts.RowGroupSize,
@@ -511,6 +523,13 @@ func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSeg
 	if queued {
 		// A leftover job owns this window's files; opening them would
 		// put a live connection under its fold and rename (#219 review).
+		// Ingest waits for it, so the seal loop is woken to run it
+		// first (#221).
+		m.noteRefusal(id)
+		select {
+		case m.queueKick <- struct{}{}:
+		default:
+		}
 		return nil, fmt.Errorf("opening segment %s: %w", id, errQueued)
 	}
 
@@ -774,10 +793,15 @@ func (m *Manager) DiskState() diskspace.SegmentState {
 // SealableNow returns the active segments whose window closed at least
 // sealGrace ago, oldest-first.
 func (m *Manager) SealableNow() []string {
-	cutoff := m.now().UTC().Add(-m.sealGrace)
 	now := m.now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.sealableLocked(now)
+}
+
+// sealableLocked is SealableNow at now; m.mu is held.
+func (m *Manager) sealableLocked(now time.Time) []string {
+	cutoff := now.UTC().Add(-m.sealGrace)
 	out := []string{}
 	for id, s := range m.active {
 		if b := m.backoff[id]; b != nil && now.Before(b.until) {
@@ -798,6 +822,8 @@ func (m *Manager) SealableNow() []string {
 // confirmed, retries failed reopens, unfinished removals and recovery
 // actions deferred for a full disk, and seals nothing while any of
 // those remain (#144). A seal delayed for lack of disk ends the pass.
+// A current window's due leftover job runs before each seal, and the
+// pass stops when ctx is done (#221).
 func (m *Manager) SealOnce(ctx context.Context) ([]string, error) {
 	m.resolveSeals(ctx)
 	m.retryReopens(ctx)
@@ -808,6 +834,14 @@ func (m *Manager) SealOnce(ctx context.Context) ([]string, error) {
 	ids := m.SealableNow()
 	var sealed []string
 	for _, id := range ids {
+		// A current window's job goes before each seal: ingest waits
+		// for it, and a seal can take minutes. It runs here, on the seal
+		// loop, and not beside a seal, so two seal-sized DuckDB
+		// instances never run at once (#221).
+		m.runCurrentWindowJob(ctx)
+		if ctx.Err() != nil {
+			return sealed, nil
+		}
 		if err := m.sealOne(ctx, id); err != nil {
 			if errors.Is(err, errSealDelayed) {
 				return sealed, nil
@@ -1038,6 +1072,11 @@ func (m *Manager) RunSealLoop(ctx context.Context, interval time.Duration) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-m.queueKick:
+			// open refused the current window for a queued job: run
+			// only that job, with no seal or retention pass (#221).
+			m.runCurrentWindowJob(ctx)
+			continue
 		case <-t.C:
 		case <-m.kick:
 		}

@@ -58,7 +58,8 @@ type RecoverResult struct {
 //  4. Active files and sealed Parquets without a row are registered.
 //  5. Reserved late files are queued for their late seal.
 //  6. Rows whose files vanished are marked lost; an active row whose id
-//     has a queued job or a deferred reopen counts as present.
+//     has a queued job, a reserved late file or a deferred reopen
+//     counts as present.
 //  7. The remaining active segments are reopened; a missing A or B is
 //     created empty. A reopen that fails on a full disk is deferred.
 //  8. Lone WALs move to orphans/, and scratch (spill folders, partial
@@ -242,6 +243,15 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 		present[id] = ""
 	}
 	m.mu.Unlock()
+	// A window whose only file is a reserved late file is present too;
+	// its late seal does not mark it queued (#221).
+	for lid := range pending {
+		if window, _, ok := ParseLateID(lid); ok {
+			if _, ok := present[window]; !ok {
+				present[window] = ""
+			}
+		}
+	}
 	missing, err := m.findMissingFromDisk(ctx, present, sealedFiles)
 	if err != nil {
 		return result, err

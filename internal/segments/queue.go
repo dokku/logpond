@@ -61,9 +61,26 @@ type leftoverJob struct {
 	notBefore time.Time
 }
 
+// ownsWindowFiles reports whether a job of kind k works on its window's
+// own files (A and B), so that the window must not be opened while it
+// is queued or runs. A jobSealReserved works on its reserved late file,
+// a different path, and does not block the window (#221).
+func ownsWindowFiles(k jobKind) bool { return k == jobCopyCheck || k == jobLateSeal }
+
 // errQueued refuses to open a window whose files a leftover job owns.
-// The Flush is retried; the job runs at the next seal pass.
+// The Flush is retried; the refusal wakes the seal loop, which runs a
+// current window's job ahead of the others (#221).
 var errQueued = errors.New("its leftover files are queued for recovery")
+
+// refusalWarnAfter is how long open keeps refusing a window with a
+// queued job before it warns (#221).
+const refusalWarnAfter = 30 * time.Second
+
+// refusal is open's record of refusing a window with a queued job: when
+// the refusals started and when they were last warned about.
+type refusal struct {
+	since, warned time.Time
+}
 
 // errJobDelayed is a job that did not start for lack of disk.
 var errJobDelayed = errors.New("leftover job delayed: not enough free disk")
@@ -79,7 +96,9 @@ func (m *Manager) enqueue(j leftoverJob) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.queue = append(m.queue, j)
-	m.queued[j.id] = true
+	if ownsWindowFiles(j.kind) {
+		m.queued[j.id] = true
+	}
 }
 
 // QueueLen is the number of queued leftover jobs.
@@ -90,56 +109,33 @@ func (m *Manager) QueueLen() int {
 }
 
 // RunQueueOnce runs at most one queued job: not while Close has begun,
-// recovery actions are deferred, or a closed window is sealable or
-// delayed (the seal pass finishes it first). It reports whether a job
-// ran.
+// recovery actions are deferred, a job is still running, or a closed
+// window is sealable or delayed (the seal pass finishes it first). A
+// due job for the current window's own files goes first and does not
+// wait for closed windows, since ingest is refused until it runs
+// (#221). It reports whether a job ran.
 func (m *Manager) RunQueueOnce(ctx context.Context) bool {
-	return m.runQueueOnce(ctx, true)
+	return m.runQueueOnce(ctx, true, false)
+}
+
+// runCurrentWindowJob runs the current window's due job, if there is
+// one, ahead of everything else; the seal loop calls it when open
+// refuses the window, and SealOnce between seals (#221).
+func (m *Manager) runCurrentWindowJob(ctx context.Context) bool {
+	return m.runQueueOnce(ctx, true, true)
 }
 
 // runQueueOnce is RunQueueOnce; behind false skips the wait for closed
-// windows, for tests.
-func (m *Manager) runQueueOnce(ctx context.Context, behind bool) bool {
+// windows, for tests, and currentOnly runs only the current window's
+// job.
+func (m *Manager) runQueueOnce(ctx context.Context, behind, currentOnly bool) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	m.mu.Lock()
-	if m.closing || m.stopping || len(m.queue) == 0 || len(m.deferred) > 0 || len(m.openPending) > 0 || (behind && len(m.delayed) > 0) {
-		m.mu.Unlock()
+	j, jctx, cancel, done, ok := m.takeJob(ctx, behind, currentOnly)
+	if !ok {
 		return false
 	}
-	m.mu.Unlock()
-	if behind && len(m.SealableNow()) > 0 {
-		return false
-	}
-	now := m.now()
-	m.mu.Lock()
-	idx := -1
-	for i, j := range m.queue {
-		if !now.Before(j.notBefore) {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		m.mu.Unlock()
-		return false
-	}
-	// Close may have begun since the first check; a job started now
-	// would not be waited for (#219 review).
-	if m.closing || m.stopping {
-		m.mu.Unlock()
-		return false
-	}
-	j := m.queue[idx]
-	m.queue = append(m.queue[:idx:idx], m.queue[idx+1:]...)
-	jctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	m.jobMu.Lock()
-	m.jobStop, m.jobDone = cancel, done
-	m.jobMu.Unlock()
-	m.mu.Unlock()
-
 	// The job runs in its own goroutine so the seal loop returns on
 	// shutdown while an uninterruptible fold goes on; Close then waits
 	// for it at most jobCloseWait (#219 review).
@@ -166,8 +162,97 @@ func (m *Manager) runQueueOnce(ctx context.Context, behind bool) bool {
 	return true
 }
 
+// takeJob picks the next job and takes it off the queue, setting
+// jobStop and jobDone, all under m.mu, so Close (which sets stopping
+// under m.mu first) either sees the job or stops it from starting.
+func (m *Manager) takeJob(ctx context.Context, behind, currentOnly bool) (leftoverJob, context.Context, context.CancelFunc, chan struct{}, bool) {
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closing || m.stopping || len(m.queue) == 0 || len(m.deferred) > 0 || len(m.openPending) > 0 {
+		return leftoverJob{}, nil, nil, nil, false
+	}
+	idx := m.pickJobLocked(now, true)
+	if idx < 0 {
+		if currentOnly || (behind && (len(m.delayed) > 0 || len(m.sealableLocked(now)) > 0)) {
+			return leftoverJob{}, nil, nil, nil, false
+		}
+		idx = m.pickJobLocked(now, false)
+	}
+	if idx < 0 {
+		return leftoverJob{}, nil, nil, nil, false
+	}
+	m.jobMu.Lock()
+	defer m.jobMu.Unlock()
+	// One job at a time: a job abandoned by a cancelled ctx keeps
+	// jobDone set until it ends, and a second job would overwrite it, so
+	// Close would wait for the second only (#221).
+	if m.jobDone != nil {
+		return leftoverJob{}, nil, nil, nil, false
+	}
+	j := m.queue[idx]
+	m.queue = append(m.queue[:idx:idx], m.queue[idx+1:]...)
+	jctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	m.jobStop, m.jobDone = cancel, done
+	return j, jctx, cancel, done, true
+}
+
+// pickJobLocked returns the index of the first due job or, with
+// current, of the current window's due job on its own files; -1 when
+// there is none. m.mu is held.
+func (m *Manager) pickJobLocked(now time.Time, current bool) int {
+	cur := m.SegmentID(now)
+	for i, j := range m.queue {
+		if now.Before(j.notBefore) {
+			continue
+		}
+		if !current || (j.id == cur && ownsWindowFiles(j.kind)) {
+			return i
+		}
+	}
+	return -1
+}
+
+// noteRefusal records that open refused window id for a queued job, and
+// warns once the refusals have gone on for refusalWarnAfter, then at
+// most every delayWarnEvery. Ingest waits meanwhile (#221).
+func (m *Manager) noteRefusal(id string) {
+	now := m.now()
+	m.mu.Lock()
+	r, ok := m.refused[id]
+	if !ok || now.Before(r.since) || now.Before(r.warned) {
+		// A clock that went backwards starts the count again.
+		r = refusal{since: now}
+	}
+	waited := now.Sub(r.since)
+	warn := waited >= refusalWarnAfter && (r.warned.IsZero() || now.Sub(r.warned) >= delayWarnEvery)
+	if warn {
+		r.warned = now
+	}
+	m.refused[id] = r
+	job, retryIn := "running", time.Duration(0)
+	for _, q := range m.queue {
+		if q.id == id && ownsWindowFiles(q.kind) {
+			job = q.kind.String()
+			retryIn = max(0, q.notBefore.Sub(now))
+			break
+		}
+	}
+	m.mu.Unlock()
+	if !warn {
+		return
+	}
+	args := []any{"id", id, "job", job, "waited", waited}
+	if retryIn > 0 {
+		args = append(args, "retry_in", retryIn)
+	}
+	m.logger.Warn("ingest waiting: the current window's leftover files are queued for recovery", args...)
+}
+
 // finishJob puts a failed or delayed job back with its back-off, and
-// otherwise clears its window from m.queued once no job for it remains.
+// otherwise clears its window from m.queued (and its refusals) once no
+// job on the window's own files remains.
 func (m *Manager) finishJob(j leftoverJob, err error) {
 	if err != nil {
 		if errors.Is(err, errJobDelayed) {
@@ -187,12 +272,13 @@ func (m *Manager) finishJob(j leftoverJob, err error) {
 	m.mu.Lock()
 	still := false
 	for _, q := range m.queue {
-		if q.id == j.id {
+		if q.id == j.id && ownsWindowFiles(q.kind) {
 			still = true
 		}
 	}
 	if !still {
 		delete(m.queued, j.id)
+		delete(m.refused, j.id)
 	}
 	m.mu.Unlock()
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -32,6 +33,7 @@ type diskEnv struct {
 	mon      *diskspace.Monitor
 	retained atomic.Int32
 	obs      *diskObs
+	logger   *slog.Logger // nil: the default; set before restart
 }
 
 type diskObs struct {
@@ -75,7 +77,7 @@ func (e *diskEnv) newManager(t *testing.T) *segments.Manager {
 	t.Helper()
 	m, err := segments.New(segments.Options{
 		DataDir: e.dir, Window: time.Hour, SealGrace: time.Second, MemoryLimit: "128MB",
-		Catalog: e.cat, Now: e.clock.Now, Disk: e.mon, DiskObserver: e.obs,
+		Catalog: e.cat, Now: e.clock.Now, Disk: e.mon, DiskObserver: e.obs, Logger: e.logger,
 		RetentionPass: func(context.Context) error { e.retained.Add(1); return nil },
 	})
 	if err != nil {
