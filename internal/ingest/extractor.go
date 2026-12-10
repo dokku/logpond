@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dokku/logpond/internal/fieldpath"
 )
 
 // SourceSpec describes how a single ingest source maps raw JSON fields
@@ -24,11 +26,42 @@ type Extractor struct {
 	// Now returns the ingest-time timestamp. Override in tests for
 	// deterministic fallbacks.
 	Now func() time.Time
+
+	// paths holds Source.Extract parsed once by NewExtractor. It is
+	// written before the Extractor is shared and only read afterwards.
+	// An Extractor built as a struct literal leaves it nil and parses
+	// its candidates on every call instead, so it never writes shared
+	// state either.
+	paths map[string][]fieldpath.Path
 }
 
 // NewExtractor returns an Extractor configured for source.
 func NewExtractor(source SourceSpec) *Extractor {
-	return &Extractor{Source: source, Now: time.Now}
+	paths := make(map[string][]fieldpath.Path, len(source.Extract))
+	for field, candidates := range source.Extract {
+		paths[field] = parseCandidates(candidates)
+	}
+	return &Extractor{Source: source, Now: time.Now, paths: paths}
+}
+
+// parseCandidates parses each candidate path, dropping any that do not
+// parse; config validation rejects those before an Extractor is built.
+func parseCandidates(candidates []string) []fieldpath.Path {
+	out := make([]fieldpath.Path, 0, len(candidates))
+	for _, c := range candidates {
+		if p, err := fieldpath.Parse(c); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// candidates returns the parsed candidate paths for field.
+func (e *Extractor) candidates(field string) []fieldpath.Path {
+	if e.paths != nil {
+		return e.paths[field]
+	}
+	return parseCandidates(e.Source.Extract[field])
 }
 
 // ErrInvalidJSON signals that the input was not a JSON object. The
@@ -53,7 +86,9 @@ func (e *Extractor) Extract(line []byte) (Event, error) {
 	}
 
 	// Clone obj into a mutable attributes map. Extracted fields are
-	// removed from it before attaching to the Event.
+	// removed from it before attaching to the Event. The clone is
+	// shallow: removing a nested key also removes it from obj, so a
+	// later field whose candidate is the same nested key misses it.
 	attrs := make(map[string]any, len(obj))
 	for k, v := range obj {
 		attrs[k] = v
@@ -112,8 +147,8 @@ func (e *Extractor) now() time.Time {
 	return time.Now()
 }
 
-func (e *Extractor) resolveTimestamp(obj map[string]any) (time.Time, string, bool) {
-	for _, path := range e.Source.Extract["timestamp"] {
+func (e *Extractor) resolveTimestamp(obj map[string]any) (time.Time, fieldpath.Path, bool) {
+	for _, path := range e.candidates("timestamp") {
 		v, ok := lookup(obj, path)
 		if !ok || v == nil {
 			continue
@@ -122,7 +157,7 @@ func (e *Extractor) resolveTimestamp(obj map[string]any) (time.Time, string, boo
 			return t, path, true
 		}
 	}
-	return time.Time{}, "", false
+	return time.Time{}, nil, false
 }
 
 // coerceTimestamp accepts an RFC 3339 string, a Unix-seconds number, or
@@ -165,8 +200,8 @@ func unixToTime(n int64) time.Time {
 	return time.Unix(n, 0).UTC()
 }
 
-func (e *Extractor) resolveLevel(obj map[string]any) (norm, path string, ok bool, original, unrecognized string) {
-	for _, p := range e.Source.Extract["level"] {
+func (e *Extractor) resolveLevel(obj map[string]any) (norm string, path fieldpath.Path, ok bool, original, unrecognized string) {
+	for _, p := range e.candidates("level") {
 		v, found := lookup(obj, p)
 		if !found || v == nil {
 			continue
@@ -187,7 +222,7 @@ func (e *Extractor) resolveLevel(obj map[string]any) (norm, path string, ok bool
 			continue
 		}
 	}
-	return "", "", false, "", ""
+	return "", nil, false, "", ""
 }
 
 // levelMap holds the level words and the syslog severities (RFC 5424
@@ -237,8 +272,8 @@ func normalizeLevelString(raw string) (norm, original, unrecognized string) {
 	return "info", "", trimmed
 }
 
-func (e *Extractor) resolveMessage(obj map[string]any) (string, string, bool) {
-	for _, p := range e.Source.Extract["message"] {
+func (e *Extractor) resolveMessage(obj map[string]any) (string, fieldpath.Path, bool) {
+	for _, p := range e.candidates("message") {
 		v, ok := lookup(obj, p)
 		if !ok || v == nil {
 			continue
@@ -259,11 +294,11 @@ func (e *Extractor) resolveMessage(obj map[string]any) (string, string, bool) {
 			}
 		}
 	}
-	return "", "", false
+	return "", nil, false
 }
 
-func (e *Extractor) resolveString(obj map[string]any, field string) (string, string, bool) {
-	for _, p := range e.Source.Extract[field] {
+func (e *Extractor) resolveString(obj map[string]any, field string) (string, fieldpath.Path, bool) {
+	for _, p := range e.candidates(field) {
 		v, ok := lookup(obj, p)
 		if !ok || v == nil {
 			continue
@@ -272,27 +307,29 @@ func (e *Extractor) resolveString(obj map[string]any, field string) (string, str
 			return s, p, true
 		}
 	}
-	return "", "", false
+	return "", nil, false
 }
 
-// lookup resolves a dotted JSON path against an object. Numeric segments
-// index into arrays.
-func lookup(obj map[string]any, path string) (any, bool) {
-	if path == "" {
+// lookup resolves a parsed path against an object. Bare segments of
+// digits index into arrays; quoted segments are always object keys.
+func lookup(obj map[string]any, path fieldpath.Path) (any, bool) {
+	if len(path) == 0 {
 		return nil, false
 	}
-	parts := strings.Split(path, ".")
 	var cur any = obj
-	for _, part := range parts {
+	for _, seg := range path {
 		switch x := cur.(type) {
 		case map[string]any:
-			next, ok := x[part]
+			next, ok := x[seg.Key]
 			if !ok {
 				return nil, false
 			}
 			cur = next
 		case []any:
-			i, err := strconv.Atoi(part)
+			if seg.Quoted {
+				return nil, false
+			}
+			i, err := strconv.Atoi(seg.Key)
 			if err != nil || i < 0 || i >= len(x) {
 				return nil, false
 			}
@@ -307,27 +344,26 @@ func lookup(obj map[string]any, path string) (any, bool) {
 // removePath deletes the leaf reachable via path from the attributes
 // map. Intermediate empty maps are left in place; the extractor's job
 // is to avoid duplicating an extracted scalar, not to garbage-collect
-// the user's object structure.
-func removePath(attrs map[string]any, path string) {
-	parts := strings.Split(path, ".")
-	if len(parts) == 1 {
-		delete(attrs, parts[0])
+// the user's object structure. It does not walk into arrays, so a leaf
+// reached through an array index stays in the attributes.
+func removePath(attrs map[string]any, path fieldpath.Path) {
+	if len(path) == 0 {
 		return
 	}
 	cur := any(attrs)
-	for _, part := range parts[:len(parts)-1] {
+	for _, seg := range path[:len(path)-1] {
 		m, ok := cur.(map[string]any)
 		if !ok {
 			return
 		}
-		next, ok := m[part]
+		next, ok := m[seg.Key]
 		if !ok {
 			return
 		}
 		cur = next
 	}
 	if m, ok := cur.(map[string]any); ok {
-		delete(m, parts[len(parts)-1])
+		delete(m, path[len(path)-1].Key)
 	}
 }
 

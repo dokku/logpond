@@ -15,7 +15,7 @@ sources:
       timestamp: [timestamp, ts, "@timestamp"]
       level: [level, severity]
       message: [message, msg]
-      service: [service, app, "label.com.dokku.app-name"]
+      service: [service, app, 'label."com.dokku.app-name"']
       host: [host, hostname]
 ```
 
@@ -29,7 +29,7 @@ In JSON (`LOGPOND_SOURCES_JSON`):
       "timestamp": ["timestamp", "ts", "@timestamp"],
       "level":     ["level", "severity"],
       "message":   ["message", "msg"],
-      "service":   ["service", "app", "label.com.dokku.app-name"],
+      "service":   ["service", "app", "label.\"com.dokku.app-name\""],
       "host":      ["host", "hostname"]
     }
   }
@@ -64,6 +64,31 @@ The core fields are:
 | `host`      | The host that emitted the event.                                                       |
 
 Anything that is not pulled into a core field stays on the row as part of the JSON-encoded `attributes` column. The original full line is preserved verbatim in the `raw` column, so no data is lost even if your extraction map drops a field.
+
+### Paths
+
+Each candidate is a path into the event. Dots separate the levels: `meta.level` reads `{"meta": {"level": "warn"}}`. A bare segment made of digits indexes into an array when the value there is an array (and is a plain key otherwise), so `items.0.id` reads the `id` of the first element of `items`.
+
+When a key itself contains dots, such as a Docker label (`com.dokku.app-name`) or a Kubernetes label (`app.kubernetes.io/name`), wrap that segment in double quotes. The quotes keep the dots inside the key:
+
+| Path                                         | Reads                                                     |
+| -------------------------------------------- | --------------------------------------------------------- |
+| `"app.kubernetes.io/name"`                   | `{"app.kubernetes.io/name": "checkout"}`                  |
+| `label."com.dokku.app-name"`                 | `{"label": {"com.dokku.app-name": "myapp"}}`              |
+| `kubernetes.labels."app.kubernetes.io/name"` | `{"kubernetes": {"labels": {"app.kubernetes.io/name": "checkout"}}}` |
+
+Quotes only count at the start of a segment; a `"` anywhere else is part of the key. Inside a quoted segment, write a literal `"` as `\"` and a literal `\` as `\\`. A quoted segment is always a key, even when it is made of digits. To match an empty key, write `""` (`a."".b`).
+
+Because the quotes are part of the path, they have to survive your config format:
+
+- **YAML**: wrap the whole path in single quotes, `'label."com.dokku.app-name"'` and `'"app.kubernetes.io/name"'`. Do not write `"app.kubernetes.io/name"` with YAML double quotes: YAML removes them, the path arrives as `app.kubernetes.io/name`, which means `app` then `kubernetes` then `io/name`, and it silently never matches.
+- **JSON** (`LOGPOND_SOURCES_JSON`): escape the quotes, `"label.\"com.dokku.app-name\""`. In a shell, put the whole JSON value in single quotes.
+
+Logpond checks every path when it loads the config, at startup and on reload. An empty path, an empty segment (`a..b`, `.a`, `a.`), an unclosed quote, an escape other than `\"` and `\\`, or text right after a closing quote is an error that names the source's index, the field and the path, and where the problem is, for example:
+
+```
+sources[0].extract.service[0]: path `label."com.dokku`: unterminated quoted segment starting at byte 7
+```
 
 ## Field-by-field rules
 
@@ -137,11 +162,13 @@ Dokku's Vector sink ships events with this top-level shape:
   "container_name": "web.1.abc123",
   "container_id":   "f1d2...",
   "image":          "dokku/myapp:latest",
-  "label.com.dokku.app-name": "myapp"
+  "label": {
+    "com.dokku.app-name": "myapp"
+  }
 }
 ```
 
-The Dokku app name lives at `label.com.dokku.app-name`, so the source mapping pulls it into `service` and the `service` facet then becomes "filter by Dokku app":
+The Dokku app name lives in the `label` object under the key `com.dokku.app-name`, which contains dots, so the path quotes it: `label."com.dokku.app-name"`. The source mapping pulls it into `service` and the `service` facet then becomes "filter by Dokku app":
 
 ```yaml
 sources:
@@ -149,7 +176,7 @@ sources:
     extract:
       timestamp: [timestamp]
       message: [message]
-      service: ["label.com.dokku.app-name"]
+      service: ['label."com.dokku.app-name"']
       host: [host]
 ```
 

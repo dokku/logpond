@@ -62,7 +62,7 @@ $DOKKU config:set --no-restart "$APP" \
   LOGPOND_ARCHIVE_S3_REGION=us-east-1 \
   LOGPOND_ARCHIVE_S3_ACCESS_KEY_ID="$MINIO_ACCESS_KEY" \
   LOGPOND_ARCHIVE_S3_SECRET_ACCESS_KEY="$MINIO_SECRET_KEY" \
-  LOGPOND_SOURCES_JSON='[{"name":"dokku","extract":{"timestamp":["timestamp"],"message":["message"],"service":["label.com.dokku.app-name"],"host":["host"]}},{"name":"default","extract":{"timestamp":["timestamp","ts"],"message":["message","msg"],"level":["level","severity"],"service":["service","app"],"host":["host","hostname"]}}]'
+  LOGPOND_SOURCES_JSON='[{"name":"dokku","extract":{"timestamp":["timestamp"],"message":["message"],"service":["label.\"com.dokku.app-name\""],"host":["host"]}},{"name":"default","extract":{"timestamp":["timestamp","ts"],"message":["message","msg"],"level":["level","severity"],"service":["service","app"],"host":["host","hostname"]}}]'
 
 log "Deploying $APP from image $IMAGE"
 $DOKKU git:from-image "$APP" "$IMAGE"

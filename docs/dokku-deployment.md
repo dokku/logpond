@@ -15,10 +15,10 @@ When Dokku's Vector sink is active, every container's log line becomes one JSON 
 | `container_id`              | Docker container ID                                          |
 | `image`                     | Image name                                                   |
 | `host`                      | The Dokku host's hostname                                    |
-| `label.com.dokku.app-name`  | The Dokku app name (for example `myapp`)                     |
+| `label`                     | Docker labels, keyed by label name. The `com.dokku.app-name` key holds the Dokku app name (for example `myapp`) |
 | `timestamp`                 | Time Docker received the log line                            |
 
-Knowing the field names matters because Logpond extracts the Dokku **app name** out of `label.com.dokku.app-name` and puts it on the row as `service`. That is what makes the sidebar's `service` facet read "filter by Dokku app."
+Knowing the field names matters because Logpond extracts the Dokku **app name** out of the `label` object's `com.dokku.app-name` key, with the path `label."com.dokku.app-name"`, and puts it on the row as `service`. The quotes keep the dots inside the label key (see [Paths](sources-and-extraction.md#paths)). That is what makes the sidebar's `service` facet read "filter by Dokku app." If Dokku is set to ship the app name under a label alias instead, use `label."<alias>"`.
 
 ## 1. Deploy Logpond as a Dokku app
 
@@ -51,11 +51,11 @@ dokku config:set logpond \
   LOGPOND_ARCHIVE_S3_REGION=auto \
   LOGPOND_ARCHIVE_S3_ACCESS_KEY_ID=... \
   LOGPOND_ARCHIVE_S3_SECRET_ACCESS_KEY=... \
-  LOGPOND_SOURCES_JSON='[{"name":"dokku","extract":{"timestamp":["timestamp"],"message":["message"],"service":["label.com.dokku.app-name"],"host":["host"]}}]' \
+  LOGPOND_SOURCES_JSON='[{"name":"dokku","extract":{"timestamp":["timestamp"],"message":["message"],"service":["label.\"com.dokku.app-name\""],"host":["host"]}}]' \
   LOGPOND_FACETS_JSON='[{"name":"container","field":"attributes.container_name","display_label":"Container","cardinality_cap":50}]'
 ```
 
-`LOGPOND_SOURCES_JSON` defines one source named `dokku` whose extractor maps `label.com.dokku.app-name` to the `service` field, which is what surfaces app names in the facet sidebar. The `LOGPOND_FACETS_JSON` line adds a custom facet so you can also filter by container.
+`LOGPOND_SOURCES_JSON` defines one source named `dokku` whose extractor maps `label."com.dokku.app-name"` to the `service` field (the quotes are escaped as `\"` inside the JSON), which is what surfaces app names in the facet sidebar. The `LOGPOND_FACETS_JSON` line adds a custom facet so you can also filter by container.
 
 For a script archive backend instead of S3:
 
