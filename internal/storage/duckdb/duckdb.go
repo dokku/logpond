@@ -244,6 +244,20 @@ func schemaFor(cat string) string {
 var eventsViewSQL = fmt.Sprintf(`CREATE OR REPLACE VIEW memory.main.events AS SELECT * FROM %s.main.events UNION ALL SELECT * FROM %s.main.events`,
 	quoteIdent(CatalogA), quoteIdent(CatalogB))
 
+// KeyedEventsView is a view of an active segment's events with two more
+// columns, KeyFileColumn and KeyRowColumn, which tell every row apart:
+// the file it is in and its rowid there. Rows are only ever appended to
+// an active segment, so a row keeps its key while the segment is open.
+// Export pages through it in a total order (#204).
+const (
+	KeyedEventsView = "events_keyed"
+	KeyFileColumn   = "lp_file"
+	KeyRowColumn    = "lp_row"
+)
+
+var keyedEventsViewSQL = fmt.Sprintf(`CREATE OR REPLACE VIEW memory.main.%s AS SELECT *, 0 AS %s, rowid AS %s FROM %s.main.events UNION ALL SELECT *, 1, rowid FROM %s.main.events`,
+	KeyedEventsView, KeyFileColumn, KeyRowColumn, quoteIdent(CatalogA), quoteIdent(CatalogB))
+
 func openDB(ctx context.Context, path string, memoryLimit string, rowGroupSize int) (handles, error) {
 	// The connector runs this for every new connection; the database,
 	// and so the attached file, is shared by all of them. Connections are
@@ -331,6 +345,9 @@ func openDB(ctx context.Context, path string, memoryLimit string, rowGroupSize i
 	if _, err := conn.ExecContext(ctx, eventsViewSQL); err != nil {
 		return fail(fmt.Errorf("creating events view: %w", err))
 	}
+	if _, err := conn.ExecContext(ctx, keyedEventsViewSQL); err != nil {
+		return fail(fmt.Errorf("creating keyed events view: %w", err))
+	}
 	if h.ckptConn, err = db.Conn(ctx); err != nil {
 		return fail(fmt.Errorf("acquiring checkpoint conn: %w", err))
 	}
@@ -352,7 +369,10 @@ func (c *Connection) Path() string { return c.path }
 //
 // The rows hold a connection to the instance until they are closed, and
 // a reopen waits for that before it opens the files again, so close
-// them promptly: copy what a slow consumer needs first.
+// them promptly: copy what a slow consumer needs first. While it holds
+// them, a caller must never write to this connection or call Query on
+// it again: a reopen starting in between would wait for the rows, and
+// the write or read would wait for the reopen, forever.
 func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	if c.path == "" {
 		return c.DB().QueryContext(ctx, query, args...)
@@ -368,7 +388,10 @@ func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql
 			}
 			return nil, werr
 		}
-		retry := torn || (err != nil && (IsInvalidated(err) || regen))
+		// A read that starts while a reopen waits for the old instance, or
+		// replays the WALs, finds the closed handle: it waits for the
+		// reopen and reads again, as one beside it does.
+		retry := torn || (err != nil && (IsInvalidated(err) || regen || isClosedDB(err) || c.reopening()))
 		if !retry {
 			if rows != nil {
 				c.held.add(heldRead{rows: rows, query: query, started: started, gen: gen})
@@ -393,6 +416,21 @@ func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql
 
 // maxReadAttempts bounds how often Query reads again.
 const maxReadAttempts = 4
+
+// isClosedDB reports whether err came from a sql.DB or connection that
+// was closed, as a reopen closes the old one.
+func isClosedDB(err error) bool {
+	return errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn) ||
+		strings.Contains(err.Error(), "sql: database is closed")
+}
+
+// reopening reports whether a reopen is in progress, or the last one
+// failed, so the handles are closed.
+func (c *Connection) reopening() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed && (c.ck.stopping || c.broken)
+}
 
 // errTornRead is Query's error when every attempt ran beside a
 // checkpoint that failed.

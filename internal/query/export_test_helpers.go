@@ -7,3 +7,11 @@ package query
 func (e *Executor) AcquireForTest(id string) func() {
 	return e.acquireSegment(id)
 }
+
+// SetActiveExportPageForTest sets how many rows one page of an active
+// segment's export reads, and returns a function that restores it.
+func SetActiveExportPageForTest(n int) func() {
+	old := activeExportPage
+	activeExportPage = n
+	return func() { activeExportPage = old }
+}

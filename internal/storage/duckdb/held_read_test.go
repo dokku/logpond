@@ -30,6 +30,8 @@ func TestTwoFiles_ReopenWaitsForAHeldRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Closed on failure too, or the cleanup's Close would wait for it.
+	t.Cleanup(func() { _ = held.Close() })
 	var failed atomic.Bool
 	duckdb.SetCheckpointTestHooks(c, func(string) error {
 		if failed.CompareAndSwap(false, true) {
@@ -73,6 +75,69 @@ func TestTwoFiles_ReopenWaitsForAHeldRead(t *testing.T) {
 	}
 }
 
+// A read that starts while a reopen waits for a held read waits for the
+// reopen and reads every row, rather than failing on the closed handle
+// (PR review round 3, finding 1).
+func TestQuery_ReadDuringAReopenWaitsForIt(t *testing.T) {
+	defer duckdb.SetHeldReadWarnAfter(50 * time.Millisecond)()
+	ctx := context.Background()
+	c, _, rec := openTwoFile(t, nil, nil)
+	mustInsert(t, c, wide("one", 10, 0))
+	held, err := c.Query(ctx, "SELECT count(*) FROM events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Closed on failure too, or the cleanup's Close would wait for it.
+	t.Cleanup(func() { _ = held.Close() })
+	var failed atomic.Bool
+	duckdb.SetCheckpointTestHooks(c, func(string) error {
+		if failed.CompareAndSwap(false, true) {
+			return errors.New("database has been invalidated because of a previous fatal error")
+		}
+		return nil
+	}, nil)
+	mustInsert(t, c, batchOverThreshold("two"))
+	// The reopen is waiting once it reports the held read.
+	deadline := time.Now().Add(10 * time.Second)
+	for len(rec.heldReports()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the reopen never waited for the held read")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	type result struct {
+		n   int64
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		var n int64
+		rows, err := c.Query(ctx, "SELECT count(*) FROM events")
+		if err == nil {
+			if rows.Next() {
+				err = rows.Scan(&n)
+			}
+			_ = rows.Close()
+		}
+		ch <- result{n, err}
+	}()
+	select {
+	case r := <-ch:
+		t.Fatalf("a read during the reopen returned %d, %v; want it to wait", r.n, r.err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	_ = held.Close()
+	select {
+	case r := <-ch:
+		if r.err != nil || r.n != 610 {
+			t.Errorf("read during the reopen = %d, %v; want 610", r.n, r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read did not return after the reopen")
+	}
+}
+
 // Close waits, with no bound, for a read still holding the instance,
 // so the files can be removed once it returns.
 func TestTwoFiles_CloseWaitsForAHeldRead(t *testing.T) {
@@ -84,6 +149,8 @@ func TestTwoFiles_CloseWaitsForAHeldRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Closed on failure too, or the cleanup's Close would wait for it.
+	t.Cleanup(func() { _ = held.Close() })
 	ch, ok := returnsWithin(c.Close, 300*time.Millisecond)
 	if ok {
 		t.Fatal("Close returned while a read held the instance")
