@@ -34,9 +34,22 @@ type Options struct {
 	Window      time.Duration
 	SealGrace   time.Duration // how long after window close before sealing eligible
 	MemoryLimit string        // DuckDB memory_limit pragma value
-	Catalog     *catalog.Catalog
-	Logger      *slog.Logger
-	Now         func() time.Time // injectable clock for tests
+	// SealMemoryLimit is the DuckDB memory_limit a segment seals under
+	// (#192). "" keeps the rule before #192: MemoryLimit, or
+	// duckdb.SealMemoryLimit when that is lower.
+	SealMemoryLimit string
+	// RowGroupSize is the active files' row group size in rows; 0 is
+	// duckdb.ActiveRowGroupSize.
+	RowGroupSize int
+	// CheckpointBytes is the WAL size at which an open segment
+	// checkpoints; 0 is duckdb.DefaultCheckpointBytes.
+	CheckpointBytes int64
+	// SealCheckpointBytes is the WAL size at which the open segments
+	// checkpoint while another seals; 0 is sealCheckpointThreshold.
+	SealCheckpointBytes int64
+	Catalog             *catalog.Catalog
+	Logger              *slog.Logger
+	Now                 func() time.Time // injectable clock for tests
 	// Promoted holds the attribute fields sealing writes as columns
 	// (PRD §7.2). Each seal reads the list current at that moment, so a
 	// config reload applies from the next seal on. Nil promotes nothing.
@@ -62,11 +75,15 @@ type Manager struct {
 	window      time.Duration
 	sealGrace   time.Duration
 	memoryLimit string
-	catalog     *catalog.Catalog
-	logger      *slog.Logger
-	now         func() time.Time
-	promoted    *promote.Set
-	sealObs     SealObserver
+	// sealLimit is Options.SealMemoryLimit; see sealLimitFor.
+	sealLimit       string
+	rowGroupSize    int
+	checkpointBytes int64
+	catalog         *catalog.Catalog
+	logger          *slog.Logger
+	now             func() time.Time
+	promoted        *promote.Set
+	sealObs         SealObserver
 
 	// holdThreshold and holdMemory are what holdCheckpoints sets on the
 	// open segments during a seal: sealCheckpointThreshold, and the seal
@@ -119,6 +136,7 @@ func New(opts Options) (*Manager, error) {
 		window:      opts.Window,
 		sealGrace:   opts.SealGrace,
 		memoryLimit: opts.MemoryLimit,
+		sealLimit:   opts.SealMemoryLimit,
 		catalog:     opts.Catalog,
 		logger:      opts.Logger,
 		now:         opts.Now,
@@ -126,7 +144,12 @@ func New(opts Options) (*Manager, error) {
 		sealObs:     opts.SealObserver,
 		active:      map[string]*activeSegment{},
 
-		holdThreshold: sealCheckpointThreshold,
+		holdThreshold:   sealCheckpointThreshold,
+		rowGroupSize:    opts.RowGroupSize,
+		checkpointBytes: opts.CheckpointBytes,
+	}
+	if opts.SealCheckpointBytes > 0 {
+		m.holdThreshold = fmt.Sprintf("%dB", opts.SealCheckpointBytes)
 	}
 	soakHoldOverrides(m)
 
@@ -270,7 +293,7 @@ func (m *Manager) insert(ctx context.Context, id string, rows []ingest.Event) er
 // late events and the seal need. A failure is logged and leaves the
 // segment as it was.
 func (m *Manager) shrinkClosed(ctx context.Context) {
-	limit := sealMemoryLimit(m.memoryLimit)
+	limit := m.capLimit()
 	if limit == "" {
 		return
 	}
@@ -334,7 +357,11 @@ func (m *Manager) openOrCreate(ctx context.Context, id string) (*activeSegment, 
 	end := start.Add(m.window)
 
 	path := filepath.Join(m.activeDir, id+".duckdb")
-	conn, err := duckdb.Open(ctx, path, m.memoryLimit)
+	conn, err := duckdb.OpenWith(ctx, path, duckdb.OpenOptions{
+		MemoryLimit:     m.memoryLimit,
+		RowGroupSize:    m.rowGroupSize,
+		CheckpointBytes: m.checkpointBytes,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("opening active segment %s: %w", id, err)
 	}
@@ -513,7 +540,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	tr.step("hold_checkpoints")
 	defer m.holdCheckpoints(ctx)()
 	promoted := m.promoted.Snapshot().Fields()
-	limit := sealMemoryLimit(m.memoryLimit)
+	limit := m.sealLimitFor()
 	if limit != "" {
 		if err := seg.conn.SetMemoryLimit(ctx, limit); err != nil {
 			return err
@@ -521,7 +548,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	}
 	tr.step("export")
 	err = seg.conn.ExportParquet(ctx, tmpPath, promoted...)
-	if err != nil && limit != "" && limit != m.memoryLimit && duckdb.IsOutOfMemory(err) {
+	if err != nil && limit != "" && m.retryAtOpenLimit(limit) && duckdb.IsOutOfMemory(err) {
 		// Very wide events (several KB each) can need more than the
 		// seal limit; seal them under the segment's own limit instead.
 		m.logger.Warn("sealing segment ran out of memory, retrying at the configured limit",
@@ -610,7 +637,7 @@ const sealCheckpointThreshold = "32MB"
 // (shrinkClosed) already run under the seal limit and keep it. Failures
 // are logged and otherwise ignored.
 func (m *Manager) holdCheckpoints(ctx context.Context) func() {
-	limit := sealMemoryLimit(m.memoryLimit)
+	limit := m.capLimit()
 	if m.holdMemory != "" {
 		limit = m.holdMemory
 		if limit == "off" {
@@ -622,7 +649,7 @@ func (m *Manager) holdCheckpoints(ctx context.Context) func() {
 	var capped []*activeSegment
 	for _, s := range m.active {
 		segs = append(segs, s)
-		if limit != "" && !s.shrunk {
+		if limit != "" && limit != m.memoryLimit && !s.shrunk {
 			capped = append(capped, s)
 		}
 	}
@@ -655,7 +682,7 @@ func (m *Manager) holdCheckpoints(ctx context.Context) func() {
 			// The window may have closed while the limit was restored;
 			// shrinkClosed's limit wins.
 			if m.isShrunk(s) {
-				if err := s.conn.SetMemoryLimit(ctx, sealMemoryLimit(m.memoryLimit)); err != nil {
+				if err := s.conn.SetMemoryLimit(ctx, m.capLimit()); err != nil {
 					m.logger.Warn("restoring a closed segment's memory limit after a seal", "id", s.id, "err", err)
 				}
 			}
@@ -676,6 +703,47 @@ func (m *Manager) restoreMemoryLimit(ctx context.Context, s *activeSegment) erro
 		return s.conn.SetMemoryLimit(ctx, m.memoryLimit)
 	}
 	return s.conn.ResetMemoryLimit(ctx)
+}
+
+// sealLimitFor is the memory limit a segment seals under: the
+// derived or explicit seal limit (#192), or sealMemoryLimit's rule when
+// none is set.
+func (m *Manager) sealLimitFor() string {
+	if m.sealLimit != "" {
+		return m.sealLimit
+	}
+	return sealMemoryLimit(m.memoryLimit)
+}
+
+// capLimit is the limit open segments run under during a seal and
+// after their window closes: the lower of the open and seal limits
+// (#192). With large events the seal limit is the higher one, and the
+// open segments keep their own limit.
+func (m *Manager) capLimit() string {
+	seal := m.sealLimitFor()
+	if m.sealLimit == "" || m.memoryLimit == "" || seal == "" {
+		return seal
+	}
+	open, err1 := config.ParseDuckDBSize(m.memoryLimit)
+	sb, err2 := config.ParseDuckDBSize(seal)
+	if err1 != nil || err2 != nil || open > sb {
+		return seal
+	}
+	return m.memoryLimit
+}
+
+// retryAtOpenLimit reports whether a seal that ran out of memory under
+// limit is retried under the open limit: only when that is higher.
+func (m *Manager) retryAtOpenLimit(limit string) bool {
+	if limit == m.memoryLimit {
+		return false
+	}
+	if m.sealLimit == "" || m.memoryLimit == "" {
+		return true
+	}
+	open, err1 := config.ParseDuckDBSize(m.memoryLimit)
+	sb, err2 := config.ParseDuckDBSize(limit)
+	return err1 != nil || err2 != nil || open > sb
 }
 
 // sealMemoryLimit is the memory limit a segment seals under: the

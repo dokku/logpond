@@ -52,6 +52,34 @@ type Connection struct {
 	broken          bool   // the last reopen failed; db and conn are closed
 	memoryLimit     string // the memory_limit in effect, reapplied on reopen
 	checkpointBytes int64  // WAL size at which CheckpointIfDue checkpoints
+	// opts are the options the file was opened with. A reopen attaches
+	// it with the same row group size (#192).
+	opts OpenOptions
+}
+
+// OpenOptions configures OpenWith. Zero values mean the package
+// defaults, today's constants.
+type OpenOptions struct {
+	// MemoryLimit is DuckDB's memory_limit; "" leaves DuckDB's default.
+	MemoryLimit string
+	// RowGroupSize is the ROW_GROUP_SIZE a database file is attached
+	// with; 0 means ActiveRowGroupSize. DuckDB requires a multiple of
+	// 2,048.
+	RowGroupSize int
+	// CheckpointBytes is the WAL size at which CheckpointIfDue
+	// checkpoints, and the value SetCheckpointThreshold("") restores;
+	// 0 means DefaultCheckpointBytes.
+	CheckpointBytes int64
+}
+
+func (o OpenOptions) withDefaults() OpenOptions {
+	if o.RowGroupSize <= 0 {
+		o.RowGroupSize = ActiveRowGroupSize
+	}
+	if o.CheckpointBytes <= 0 {
+		o.CheckpointBytes = DefaultCheckpointBytes
+	}
+	return o
 }
 
 // DefaultCheckpointBytes is the WAL size at which CheckpointIfDue
@@ -68,8 +96,10 @@ const DefaultCheckpointBytes = 16 << 20
 // itself (CheckpointIfDue) and reopens the file when one fails.
 const disabledCheckpointThreshold = "1TB"
 
-// ActiveRowGroupSize is the row group size of an active segment's
-// database file, in rows (#116). DuckDB's default is 122,880 rows, over
+// ActiveRowGroupSize is the default row group size of an active
+// segment's database file, in rows (#116); #192 derives it from the
+// expected event size (internal/limits), and this is its value up to
+// 1KB events. DuckDB's default is 122,880 rows, over
 // 60MB of log events, and every checkpoint that adds rows to the last,
 // partly filled row group reads that whole row group back into memory
 // to compress it again. At 1,000 events a second the row group fills
@@ -90,6 +120,7 @@ const attachedName = "segment"
 // opens an in-memory database.
 //
 // A database file is attached with ActiveRowGroupSize rows per row group
+// (OpenWith sets another size)
 // and made every connection's default catalog, so statements need no
 // catalog prefix. The row group size is an ATTACH option, not a
 // setting, which is why the file is attached to an in-memory database
@@ -107,14 +138,21 @@ const attachedName = "segment"
 // A database file never checkpoints on its own (see
 // disabledCheckpointThreshold); the writer calls CheckpointIfDue.
 func Open(ctx context.Context, path string, memoryLimit string) (*Connection, error) {
-	db, conn, err := openDB(ctx, path, memoryLimit)
+	return OpenWith(ctx, path, OpenOptions{MemoryLimit: memoryLimit})
+}
+
+// OpenWith is Open with a row group size and checkpoint threshold
+// (#192). The options are kept for reopens.
+func OpenWith(ctx context.Context, path string, opts OpenOptions) (*Connection, error) {
+	opts = opts.withDefaults()
+	db, conn, err := openDB(ctx, path, opts.MemoryLimit, opts.RowGroupSize)
 	if err != nil {
 		return nil, err
 	}
-	return &Connection{path: path, db: db, conn: conn, memoryLimit: memoryLimit, checkpointBytes: DefaultCheckpointBytes}, nil
+	return &Connection{path: path, db: db, conn: conn, memoryLimit: opts.MemoryLimit, checkpointBytes: opts.CheckpointBytes, opts: opts}, nil
 }
 
-func openDB(ctx context.Context, path string, memoryLimit string) (*sql.DB, *sql.Conn, error) {
+func openDB(ctx context.Context, path string, memoryLimit string, rowGroupSize int) (*sql.DB, *sql.Conn, error) {
 	// The connector runs this for every new connection; the database,
 	// and so the attached file, is shared by all of them. Connections are
 	// also opened long after Open returns, so they do not use its ctx.
@@ -134,7 +172,7 @@ func openDB(ctx context.Context, path string, memoryLimit string) (*sql.DB, *sql
 					return
 				}
 				_, attachErr = execer.ExecContext(ctx, fmt.Sprintf("ATTACH %s AS %s (ROW_GROUP_SIZE %d)",
-					quoteString(path), quoteIdent(attachedName), ActiveRowGroupSize), nil)
+					quoteString(path), quoteIdent(attachedName), rowGroupSize), nil)
 			})
 			if attachErr != nil {
 				return attachErr
@@ -346,7 +384,7 @@ func (c *Connection) reopenLocked(ctx context.Context) error {
 	if c.db != nil {
 		_ = c.db.Close()
 	}
-	db, conn, err := openDB(ctx, c.path, c.memoryLimit)
+	db, conn, err := openDB(ctx, c.path, c.memoryLimit, c.opts.withDefaults().RowGroupSize)
 	if err != nil {
 		c.broken = true
 		return fmt.Errorf("reopening %s: %w", c.path, err)
@@ -502,12 +540,12 @@ func (c *Connection) ReleaseMemory(ctx context.Context, limit string) error {
 }
 
 // SetCheckpointThreshold sets the WAL size at which CheckpointIfDue
-// checkpoints, as a size such as "256MB"; "" restores
-// DefaultCheckpointBytes. The segment manager raises it on the active
+// checkpoints, as a size such as "256MB"; "" restores the threshold the
+// connection was opened with (OpenOptions.CheckpointBytes). The segment manager raises it on the active
 // segments while another segment seals, so their checkpoints wait until
 // the seal's memory is free (#116).
 func (c *Connection) SetCheckpointThreshold(_ context.Context, threshold string) error {
-	n := int64(DefaultCheckpointBytes)
+	n := c.opts.withDefaults().CheckpointBytes
 	if threshold != "" {
 		var err error
 		if n, err = config.ParseSize(threshold); err != nil {

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/dokku/logpond/internal/alerts"
+	"github.com/dokku/logpond/internal/limits"
 )
 
 // metricNameRE matches a Logpond metric name in prose, PromQL or a
@@ -43,6 +44,8 @@ func exposedLogpondMetrics(t *testing.T) map[string]string {
 	m.Segments.WithLabelValues("sealed")
 	m.DiskBytes.WithLabelValues("sealed")
 	m.Facets.WithLabelValues("builtin", "")
+	// #192: the limits and the host, set at startup.
+	m.SetLimits(limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{}, limits.GoMem{}, limits.Host{MemoryBytes: 2 << 30, CPUs: 1}, limits.Stopgap))
 
 	rr := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))

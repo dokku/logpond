@@ -6,8 +6,10 @@
 //
 // Every line is built the way cmd/loadgen builds it and goes through the
 // same Extractor and DuckDB appender as the ingest path, into a file
-// opened with duckdb.Open, so the rows, row groups and file format match
-// what Logpond writes:
+// opened with duckdb.OpenWith at the row group size Logpond derives for
+// lines of this size (#192), so the rows, row groups and file format
+// match what Logpond writes with expected_load.event_size set to the
+// line size:
 //
 //	soakseg -out /mnt/prebuilt -message-bytes 32768 -rate 1000 -span 1h
 //
@@ -33,6 +35,7 @@ import (
 
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/segments"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
@@ -58,6 +61,9 @@ type options struct {
 	Source       string
 	Seed         uint64
 	MemoryLimit  string
+	// RowGroupRows is the file's row group size; 0 derives it from the
+	// whole line's size, as Logpond does from expected_load.event_size.
+	RowGroupRows int
 	Method       string
 	Threads      int
 	Logger       *slog.Logger
@@ -111,7 +117,7 @@ FROM (
     hash(r.i, 3) % 10000 AS uid, hash(r.i, 4) % 5000 AS dur
   FROM range(?, ?) r(i) JOIN temp.fillers f ON f.k = hash(r.i, 5) % ?
 )`
-	const chunk = duckdb.ActiveRowGroupSize
+	chunk := int64(rowGroupRows(opts))
 	began := time.Now()
 	var written int64
 	for written < total {
@@ -143,6 +149,7 @@ func main() {
 	flag.StringVar(&opts.Source, "source", "default", "source name stored on every row")
 	flag.Uint64Var(&opts.Seed, "seed", 42, "RNG seed")
 	flag.StringVar(&opts.MemoryLimit, "memory-limit", "1GB", "DuckDB memory_limit while writing")
+	flag.IntVar(&opts.RowGroupRows, "row-group-rows", 0, "rows per row group (0: what Logpond derives for lines of this size)")
 	flag.StringVar(&opts.Method, "method", "sql", "sql: INSERT ... SELECT, a few times faster; appender: every line through the ingest Extractor and appender")
 	flag.IntVar(&opts.Threads, "threads", 0, "DuckDB threads for -method sql (0: all cores)")
 	flag.Parse()
@@ -203,7 +210,9 @@ func run(ctx context.Context, opts options) (string, int64, error) {
 		return "", 0, fmt.Errorf("%s already exists", path)
 	}
 
-	conn, err := duckdb.Open(ctx, path, opts.MemoryLimit)
+	rows := rowGroupRows(opts)
+	opts.Logger.Info("writing segment", "path", path, "row_group_rows", rows)
+	conn, err := duckdb.OpenWith(ctx, path, duckdb.OpenOptions{MemoryLimit: opts.MemoryLimit, RowGroupSize: rows})
 	if err != nil {
 		return "", 0, err
 	}
@@ -281,6 +290,17 @@ type generator struct {
 	pool     []byte
 	size     int
 	buf      []byte
+}
+
+// rowGroupRows is opts.RowGroupRows, or the row group Logpond derives
+// for events the size of a whole generated line (PRD §8.6.3): the
+// filler plus the JSON and message around it.
+func rowGroupRows(opts options) int {
+	if opts.RowGroupRows > 0 {
+		return opts.RowGroupRows
+	}
+	gen := newGenerator(opts.Seed, opts.MessageBytes, opts.Services, opts.Filler)
+	return limits.RowGroupRows(int64(len(gen.line(time.Unix(0, 0).UTC(), 1))))
 }
 
 func newGenerator(seed uint64, msgBytes, nServices int, mode string) *generator {

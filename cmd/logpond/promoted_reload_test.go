@@ -94,7 +94,7 @@ func TestReload_KeepsUIPromotions(t *testing.T) {
 
 	// Config takes the UI field over: config wins.
 	promote154WriteConfig(t, path, filepath.Dir(path), "promoted_attributes:\n  - field: attributes.Region\n    type: number\n")
-	if _, err := r.Reload(context.Background()); err != nil {
+	if _, _, err := r.Reload(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if f, ok := set.Snapshot().Lookup("attributes.Region"); !ok || f.Type != promote.TypeNumber {
@@ -124,7 +124,7 @@ func TestReload_RacesWithAPIWrites(t *testing.T) {
 			r.mu.Lock()
 			promote154WriteConfig(t, path, filepath.Dir(path), configs[i%2])
 			r.mu.Unlock()
-			if _, err := r.Reload(context.Background()); err != nil {
+			if _, _, err := r.Reload(context.Background()); err != nil {
 				t.Error(err)
 				return
 			}
@@ -143,7 +143,7 @@ func TestReload_RacesWithAPIWrites(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
-	if _, err := r.Reload(context.Background()); err != nil {
+	if _, _, err := r.Reload(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := cat.ListPromotedAttributes(context.Background())

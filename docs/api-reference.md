@@ -701,6 +701,8 @@ Apply hot-reloadable config changes.
 { "reloaded": true, "changed_fields": ["retention.max_age", "facets.custom"], "warnings": [] }
 ```
 
+`warnings` lists what the expected load would warn about on the host as detected at the reload (memory and CPUs are read again), and a "restart to apply" line when that host would give different ring buffer, in-flight or `GOMEMLIMIT` values and something no longer fits. A reload never changes those limits; see [Configuration](configuration.md#reloading-config-without-a-restart).
+
 **Errors:** `422 field_not_reloadable` when the new config changes a key that requires a restart.
 
 ## `POST /api/admin/retention/run`

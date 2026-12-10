@@ -16,12 +16,14 @@ If 429s are sustained, check:
 - `logpond_ingest_inflight_bytes`. Close to `memory_limits.ingest_requests` means many large requests arrive at once.
 - `logpond_segment_flush_duration_seconds` p95. Rising values point at slow disk.
 - `df -h` on the data directory. DuckDB blocks when the volume is full.
-- `logpond_segment_flush_duration_seconds_count{result="error"}` and the log line `storing events failed; holding them for a retry`. When a write to the active segment fails, Logpond keeps the events, refuses new ones with `buffer_full` and retries with a growing wait, up to 30 seconds. Very large events (around 100KB or more) can make DuckDB run out of memory at the default `memory_limits.duckdb`; the log then also shows `checkpointing segment failed; its rows stay in the WAL`.
+- `logpond_segment_flush_duration_seconds_count{result="error"}` and the log line `storing events failed; holding them for a retry`. When a write to the active segment fails, Logpond keeps the events, refuses new ones with `buffer_full` and retries with a growing wait, up to 30 seconds. Very large events (around 100KB or more) can make DuckDB run out of memory at the derived `memory_limits.duckdb`; the log then also shows `checkpointing segment failed; its rows stay in the WAL`.
 
 Tunables that help:
 
-- Raise `memory_limits.ring_buffer` from `50MB` if the host has spare RAM. Bigger buffer absorbs longer bursts. The limit is in bytes, so large events (tens of KB or more) fill it in far fewer events than small ones.
-- Raise `memory_limits.ingest_requests` from `32MB` if the 429s are `ingest_busy` and the host has spare RAM, typically with large events or large batches from many senders at once.
+- Check the startup log for `expected load does not fit this host`. It names the CPUs and memory your `expected_load` needs; sustained 429s are expected until the host has them.
+- Set `expected_load` to your real event size and rate, so the ring buffer, in-flight limit and checkpoints are sized for it (see [Sizing for your event size and rate](configuration.md#sizing-for-your-event-size-and-rate)).
+- Raise `memory_limits.ring_buffer` above its derived value if the host has spare RAM. Bigger buffer absorbs longer bursts. The limit is in bytes, so large events (tens of KB or more) fill it in far fewer events than small ones.
+- Raise `memory_limits.ingest_requests` above its derived value if the 429s are `ingest_busy` and the host has spare RAM, typically with large events or large batches from many senders at once.
 - Lower `segments.flush_interval` from `1s` if the disk is fast - smaller, more frequent writes can reduce contention. On slow disks, do the opposite.
 
 ### `415 Unsupported Media Type`
@@ -139,7 +141,8 @@ The global subscriber cap is hit. The default is 20 concurrent live-tail subscri
 The watchdog drops the oldest live-tail subscriber when in-use memory stays above 95 % of `GOMEMLIMIT` for 30 seconds. If subscribers vanish without explanation, check:
 
 - `logpond_memory_inuse_bytes` over time.
-- The current `GOMEMLIMIT` value (default 240 MiB; lower in `dokku config:set` if your host has less to give).
+- The current `GOMEMLIMIT` value, `logpond_limit_bytes{limit="go_memory"}`. When the environment does not set it, Logpond derives it from `expected_load` (240MiB at the defaults) and caps it at 90% of the host's memory; set it with `dokku config:set` to replace the derived value.
+- Warnings at startup or in a reload's `warnings`: `expected load does not fit this host` names what the load needs, and a `GOMEMLIMIT` warning means the ring buffer and in-flight limits were lowered to fit inside it.
 - The metrics in [Metrics and Health](metrics-and-health.md) for what is using the memory.
 
 The watchdog never sheds ingest or query work; only live-tail subscribers. So if every subscriber is being shed, something else (a huge query, a sealing segment) is using the memory and tightening the live-tail max-clients is not the fix.

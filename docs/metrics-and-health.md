@@ -101,6 +101,10 @@ The standard Go process collector ships with `process_resident_memory_bytes`, `p
 | Metric                          | What it tells you                                                       |
 | ------------------------------- | ----------------------------------------------------------------------- |
 | `logpond_memory_inuse_bytes`    | Gauge, Go runtime in-use memory (heap, stacks and runtime structures). Compared against `GOMEMLIMIT`. Memory DuckDB allocates outside the Go heap is not included; `process_resident_memory_bytes` covers both. |
+| `logpond_limit_bytes{limit,source}` | Gauge, bytes. The internal limits in effect: `duckdb_open`, `duckdb_seal`, `ring_buffer`, `ingest_requests`, `checkpoint`, `checkpoint_during_seal` and `go_memory`. `source` is `derived` (from `expected_load`), `explicit` (set in the config, or `GOMEMLIMIT` set in the environment) or `capped` (derived, then lowered to fit the host's memory or `GOMEMLIMIT`). `go_memory` is absent with `GOMEMLIMIT=off`. See [Sizing for your event size and rate](configuration.md#sizing-for-your-event-size-and-rate). |
+| `logpond_active_row_group_rows{source}` | Gauge, rows per row group in the open segment's file, `derived` or `explicit`. |
+| `logpond_host_memory_bytes`     | Gauge, the memory Logpond has: the container's cgroup limit, or the machine's memory. Read at startup and again on every reload; absent when unknown. |
+| `logpond_host_cpus`             | Gauge, the CPUs Logpond has: the container's cgroup CPU quota, or the machine's CPUs. Read at startup and again on every reload. |
 
 ### Sign-in and audit log
 
@@ -112,7 +116,7 @@ The standard Go process collector ships with `process_resident_memory_bytes`, `p
 
 ## The memory watchdog
 
-Logpond runs with `GOMEMLIMIT=240MiB` by default (the budget that fits within the 256 MB peak the resource budget allows for). A goroutine watches `logpond_memory_inuse_bytes`. When the value stays above **95 %** of `GOMEMLIMIT` for **30 seconds**, the watchdog sheds the oldest live-tail subscriber. The shed continues every 10 seconds as long as the threshold holds.
+When the `GOMEMLIMIT` environment variable is not set, Logpond sets it from the expected load: 240MiB at the default 1KB and 1,000 events a second, more for larger loads, and at most 90% of the host's memory (see [Sizing for your event size and rate](configuration.md#sizing-for-your-event-size-and-rate)). `logpond_limit_bytes{limit="go_memory"}` shows the value in effect. A goroutine watches `logpond_memory_inuse_bytes`. When the value stays above **95 %** of `GOMEMLIMIT` for **30 seconds**, the watchdog sheds the oldest live-tail subscriber. The shed continues every 10 seconds as long as the threshold holds.
 
 This is shedding, not crashing. The dropped client gets close code `1011` (server error) and reconnects on its own. The reason for choosing live-tail subscribers first is that each one holds memory for buffered events; ingest and query share the same pools and shedding them would lose data or break in-flight queries.
 
@@ -120,7 +124,7 @@ If you find the watchdog firing routinely:
 
 - Lower `live_tail.max_clients` so you cap exposure before the watchdog has to step in.
 - Tighten the live-tail filters - busy unfiltered subscriptions are the usual culprit.
-- Raise `GOMEMLIMIT` if the host genuinely has more memory to give. Set the environment variable on the container; nothing in Logpond's YAML config controls it.
+- Raise `GOMEMLIMIT` if the host genuinely has more memory to give: set `expected_load` to match your traffic, or set the environment variable on the container, which replaces the derived value. `GOMEMLIMIT=off` turns the watchdog off.
 
 ## What to scrape and alert on
 

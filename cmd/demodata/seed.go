@@ -13,6 +13,7 @@ import (
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/segments"
 )
@@ -113,16 +114,23 @@ func runSeed(ctx context.Context, opts seedOptions) (seedResult, error) {
 	clock := &seedClock{}
 	clock.Set(segments.WindowStart(from, window))
 
-	mgr, err := segments.New(segments.Options{
-		DataDir:     cfg.DataDir,
-		Window:      window,
-		SealGrace:   grace,
-		MemoryLimit: cfg.MemoryLimits.DuckDB,
-		Catalog:     cat,
-		Logger:      opts.Logger,
-		Now:         clock.Now,
-		Promoted:    promote.NewSet(cfg.Promoted()),
-	})
+	// The limits a server with this config would use, without the
+	// host cap (#192).
+	load, overrides, err := limits.FromConfig(cfg)
+	if err != nil {
+		return res, fmt.Errorf("deriving limits: %w", err)
+	}
+	segOpts := segments.Options{
+		DataDir:   cfg.DataDir,
+		Window:    window,
+		SealGrace: grace,
+		Catalog:   cat,
+		Logger:    opts.Logger,
+		Now:       clock.Now,
+		Promoted:  promote.NewSet(cfg.Promoted()),
+	}
+	segOpts.ApplyLimits(limits.Derive(load, overrides, limits.GoMem{}, limits.Host{}, limits.Stopgap))
+	mgr, err := segments.New(segOpts)
 	if err != nil {
 		return res, fmt.Errorf("starting segment manager: %w", err)
 	}
