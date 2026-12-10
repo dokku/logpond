@@ -22,40 +22,99 @@ type RecoverResult struct {
 	SealedRegistered []string // sealed Parquet files registered in catalog
 	OrphansMoved     []string // active DuckDB ids superseded by a sealed Parquet
 	LostMarked       []string // catalog entries whose files vanished
+	LateSealed       []string // late ids sealed from an older Logpond's leftover B file (#204)
 }
 
 // Recover scans the data directory and reconciles with the catalog per
 // PRD §7.2's "Crash recovery" rules. Call before starting to accept
 // writes.
+//
+// An active segment is two files, <id>.duckdb (A) and <id>.duckdb.b (B),
+// each with its own WAL (#204). The steps, in order:
+//
+//  1. A next to a sealed Parquet is orphaned with B and both WALs. A
+//     lone B whose window is no longer open (a sealed Parquet, a catalog
+//     row that is not active, or no row for a window that has ended) is
+//     what an older Logpond leaves after sealing A: it is reserved for
+//     a late seal (reserveLateB). Neither is reopened.
+//  2. Active files without a catalog row are registered.
+//  3. Sealed Parquets without a catalog row are registered, late ones
+//     included, before the late seals finish, so a late Parquet renamed
+//     into place before a crash is registered, not written again.
+//  4. Pending late seals finish (finishLateSeals).
+//  5. Catalog rows whose files vanished are marked lost.
+//  6. The remaining active segments are reopened; a missing A or B is
+//     created empty.
 func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 	var result RecoverResult
 
-	activeFiles, err := scanIDs(m.activeDir, ".duckdb", "")
+	activeFiles, err := scanIDs(m.activeDir, ".duckdb", "", isSegmentID)
 	if err != nil {
 		return result, err
 	}
-	sealedFiles, err := scanIDs(m.sealedDir, ".parquet", "segment-")
+	activeB, err := scanIDs(m.activeDir, ".duckdb.b", "", isSegmentID)
 	if err != nil {
+		return result, err
+	}
+	sealedFiles, err := scanIDs(m.sealedDir, ".parquet", "segment-", isSealedID)
+	if err != nil {
+		return result, err
+	}
+	knownIDs, err := m.knownSegmentIDs(ctx)
+	if err != nil {
+		return result, err
+	}
+	pending, err := m.pendingLateFiles()
+	if err != nil {
+		return result, err
+	}
+	if err := m.renameStrayLate(pending, activeB); err != nil {
 		return result, err
 	}
 
 	// Rule: both DuckDB and Parquet for same id → keep Parquet, archive
-	// the DuckDB into /data/orphans/.
+	// the DuckDB files into /data/orphans/.
 	for id, ddPath := range activeFiles {
 		if _, ok := sealedFiles[id]; !ok {
 			continue
 		}
-		dest := filepath.Join(m.orphansDir, filepath.Base(ddPath))
-		if err := os.Rename(ddPath, dest); err != nil {
-			return result, fmt.Errorf("orphaning %s: %w", ddPath, err)
+		for _, p := range duckdb.FilePaths(ddPath) {
+			if _, err := os.Stat(p); err != nil {
+				continue
+			}
+			dest := filepath.Join(m.orphansDir, filepath.Base(p))
+			if err := os.Rename(p, dest); err != nil {
+				return result, fmt.Errorf("orphaning %s: %w", p, err)
+			}
 		}
 		result.OrphansMoved = append(result.OrphansMoved, id)
 		delete(activeFiles, id)
+		delete(activeB, id)
 	}
 
-	knownIDs, err := m.knownSegmentIDs(ctx)
-	if err != nil {
-		return result, err
+	// Rule: B with no A is reopened while its window is open, and
+	// otherwise sealed late (#204).
+	for id := range activeB {
+		if _, ok := activeFiles[id]; ok {
+			continue
+		}
+		if !m.bIsLeftover(id, knownIDs, sealedFiles) {
+			activeFiles[id] = filepath.Join(m.activeDir, id+".duckdb")
+			continue
+		}
+		if knownIDs[id] == catalog.StateActive {
+			// The window's own Parquet is in place but its row still says
+			// active: register the Parquet first, so the window keeps it.
+			if err := m.markSealedFromDisk(ctx, id, sealedFiles[id]); err != nil {
+				return result, fmt.Errorf("registering %s's sealed parquet: %w", id, err)
+			}
+			knownIDs[id] = catalog.StateSealed
+		}
+		lateID, err := m.reserveLateB(ctx, id, knownIDs, sealedFiles, pending)
+		if err != nil {
+			return result, err
+		}
+		pending[lateID] = filepath.Join(m.activeDir, lateID+".duckdb.b")
 	}
 
 	// Rule: active DuckDB without entry → register as active.
@@ -94,6 +153,13 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 		result.SealedRegistered = append(result.SealedRegistered, id)
 		knownIDs[id] = catalog.StateSealed
 	}
+
+	// Rule: a reserved late file is sealed into its own Parquet (#204).
+	late, err := m.finishLateSeals(ctx, pending, knownIDs, sealedFiles)
+	if err != nil {
+		return result, err
+	}
+	result.LateSealed = late
 
 	// Rule: catalog entry without file → mark lost.
 	missing, err := m.findMissingFromDisk(ctx, activeFiles, sealedFiles)
@@ -160,7 +226,7 @@ func (m *Manager) registerSealedFromDisk(ctx context.Context, id, path string) e
 	if err != nil {
 		return err
 	}
-	start, err := ParseSegmentID(id)
+	start, err := ParseSealedID(id)
 	if err != nil {
 		return err
 	}
@@ -195,7 +261,9 @@ func (m *Manager) registerSealedFromDisk(ctx context.Context, id, path string) e
 	return nil
 }
 
-func scanIDs(dir, ext, prefix string) (map[string]string, error) {
+// scanIDs maps the id of each file in dir named prefix + id + ext to its
+// path, for the ids valid accepts.
+func scanIDs(dir, ext, prefix string, valid func(string) bool) (map[string]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -214,7 +282,7 @@ func scanIDs(dir, ext, prefix string) (map[string]string, error) {
 		}
 		id := strings.TrimSuffix(name, ext)
 		id = strings.TrimPrefix(id, prefix)
-		if _, err := ParseSegmentID(id); err != nil {
+		if !valid(id) {
 			continue
 		}
 		out[id] = filepath.Join(dir, name)

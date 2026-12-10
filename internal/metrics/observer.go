@@ -70,6 +70,48 @@ func (o FlushObserver) ObserveFlush(ok bool, duration time.Duration) {
 	o.M.SegmentFlushDuration.WithLabelValues(result).Observe(duration.Seconds())
 }
 
+// Result label values for logpond_segment_checkpoint_duration_seconds.
+const (
+	CheckpointResultOK    = "ok"
+	CheckpointResultError = "error"
+)
+
+// CheckpointObserver is the metrics-side glue for the background
+// checkpoints of open segments (#204); it implements
+// duckdb.CheckpointObserver.
+type CheckpointObserver struct {
+	M *Metrics
+}
+
+// ObserveCheckpoint records one checkpoint's duration under its result.
+func (o CheckpointObserver) ObserveCheckpoint(_ string, _ int64, d time.Duration, err error) {
+	if o.M == nil {
+		return
+	}
+	result := CheckpointResultOK
+	if err != nil {
+		result = CheckpointResultError
+	}
+	o.M.SegmentCheckpointDuration.WithLabelValues(result).Observe(d.Seconds())
+}
+
+// ObserveCheckpointWait counts a write that waited at the WAL cap.
+func (o CheckpointObserver) ObserveCheckpointWait(d time.Duration) {
+	if o.M == nil {
+		return
+	}
+	o.M.SegmentCheckpointWaits.Inc()
+	o.M.SegmentCheckpointWaitSeconds.Add(d.Seconds())
+}
+
+// ObserveOverCap counts a write past the WAL cap.
+func (o CheckpointObserver) ObserveOverCap(string, int64, bool, error) {
+	if o.M == nil {
+		return
+	}
+	o.M.SegmentCheckpointOverCap.Inc()
+}
+
 // ObserveIngestRequest records one POST /ingest/:source request's
 // duration under its HTTP status code.
 func (m *Metrics) ObserveIngestRequest(code int, duration time.Duration) {

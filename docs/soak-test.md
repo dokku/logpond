@@ -155,6 +155,8 @@ Scrape Logpond's `/metrics` endpoint on a 15-second interval and watch these aga
 | `logpond_ring_buffer_fill_ratio`                              | < 0.5 in steady state               |
 | `logpond_memory_inuse_bytes`                                  | < 256 MB                            |
 | `logpond_segment_seal_duration_seconds{result="ok"}` p95      | < 30 s                              |
+| `logpond_segment_checkpoint_duration_seconds` p95             | well under 12 s, the ring buffer's time at 2KB |
+| `logpond_segment_checkpoint_waits_total`, `logpond_segment_checkpoint_over_cap_writes_total` | flat (writes never waited on a checkpoint) |
 | `logpond_archive_script_invocations_total{mode="archive",exit="0"}` | climbs with each retention pass (script backend) |
 | `process_resident_memory_bytes`                               | < 256 MB                            |
 | `rate(process_cpu_seconds_total[5m])`                         | < 0.10 (10 % of one core)           |
@@ -277,7 +279,7 @@ loadgen counts `429`s without saying which limit refused them. To split `buffer_
 
 ### Watching the host
 
-The soak sampler only sees the process. `scripts/soak-monitor.sh` samples the rest on the Logpond droplet every few seconds: the container's CPU and memory from its cgroup, the volume's read and write rates, the network interface's rates, free disk, the size of the active segments, the sealed segments and the seal's spill files, and Logpond's ingest, 429, ring buffer and in-flight metrics. Run it next to the container and summarise it with the log:
+The soak sampler only sees the process. `scripts/soak-monitor.sh` samples the rest on the Logpond droplet every few seconds: the container's CPU and memory from its cgroup, the volume's read and write rates, the network interface's rates, free disk, the size of the active segments (both files of each and their WALs), the sealed segments and the spill files (the seal's, and an open segment's while one of its files waits for a checkpoint), and Logpond's ingest, 429, ring buffer and in-flight metrics. Run it next to the container and summarise it with the log:
 
 ```bash
 scripts/soak-monitor.sh -u http://localhost:8080 /mnt/logpond-32kb-a-data sda eth1 >monitor.tsv &

@@ -1,0 +1,680 @@
+package duckdb
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/dokku/logpond/internal/ingest"
+)
+
+// Background checkpoints (#204).
+//
+// A DuckDB checkpoint blocks every write transaction to the database it
+// checkpoints, and at 2KB events during a seal one took 10-19s, longer
+// than the ring buffer holds (#213). So a file-backed Connection holds
+// two database files in one instance, and the writer and the
+// checkpointer never use the same one: after a commit makes the file
+// writes go to (cur) due, writes switch to the other file and the
+// checkpointer goroutine checkpoints the old one on its own connection.
+//
+// The state below is guarded by Connection.mu. An operation is a
+// checkpoint or a memory release run by the checkpointer: op names the
+// file, and done is non-nil from the moment one is signalled until it
+// ends, when it is closed. Nothing ever waits on done, or on stopDone,
+// while holding mu, and the checkpointer takes mu only before and after
+// its statements, so waiting for one can't deadlock.
+//
+// The rules that keep one database file from being open in two
+// instances: a reopen or Close sets stopping, which starts no new
+// operation, waits outside mu for a running one to end, and only then
+// closes the instance. database/sql's DB.Close does not wait for a
+// statement running on another connection, so without the wait a reopen
+// would attach the files while the old instance still checkpoints them.
+type checkpointState struct {
+	cur     int           // the file writes go to: 0 is A, 1 is B
+	op      int           // the file the operation in progress is on
+	running bool          // the operation has started (not only been signalled)
+	done    chan struct{} // non-nil while an operation is signalled or running
+	gen     uint64        // bumped by every reopen
+
+	stopping bool          // a reopen or Close waits for the checkpointer
+	stopDone chan struct{} // closed when that reopen or Close ends
+
+	retryAt  [2]time.Time     // a failed file's next checkpoint, at the earliest
+	backoff  [2]time.Duration // a failed file's current backoff
+	lastErr  [2]error         // a file's last checkpoint error, nil after a success
+	overCap  [2]bool          // the file's WAL was past the cap at its last write
+	lastWarn [2]time.Time     // the last over-cap warning per file
+
+	wake     chan struct{}    // signals the checkpointer; buffered
+	reqs     chan *pendingReq // ReleaseMemory and CheckpointIfDue requests
+	quit     chan struct{}    // closed by Close
+	loopDone chan struct{}    // closed when the checkpointer goroutine exits
+}
+
+// checkpointTestHooks are the seams tests use inside a background
+// checkpoint.
+type checkpointTestHooks struct {
+	fail  func(file string) error // an error fails the checkpoint without running it
+	after func(file string)       // runs once the checkpoint has returned
+}
+
+// CheckpointObserver is told about background checkpoints. Kept as an
+// interface so this package doesn't import Prometheus.
+type CheckpointObserver interface {
+	// ObserveCheckpoint reports one checkpoint of file (a catalog name),
+	// the WAL size it started from, how long it took and its error.
+	ObserveCheckpoint(file string, walBytes int64, d time.Duration, err error)
+	// ObserveCheckpointWait reports a write that waited d for a
+	// checkpoint because the file it writes to passed the WAL cap.
+	ObserveCheckpointWait(d time.Duration)
+	// ObserveOverCap reports a write committed to file while its WAL was
+	// past the cap. warn is set when the file first crosses the cap and
+	// then at most once a minute; lastErr is the last checkpoint error.
+	ObserveOverCap(file string, walBytes int64, warn bool, lastErr error)
+}
+
+// walCapFactor times the checkpoint threshold is the WAL cap: past it a
+// write waits, for a bounded time, for the other file's checkpoint to
+// end.
+const walCapFactor = 4
+
+// maxCapWait bounds how long one write waits for a checkpoint at the
+// WAL cap. A variable so tests can shorten it.
+var maxCapWait = 30 * time.Second
+
+// The backoff before a failed file's checkpoint is retried.
+const (
+	minCheckpointBackoff = time.Second
+	maxCheckpointBackoff = 30 * time.Second
+)
+
+// overCapWarnEvery is how often a file that stays past the cap is
+// warned about again.
+const overCapWarnEvery = time.Minute
+
+func (c *Connection) startCheckpointer() {
+	c.ck.op = -1
+	c.ck.wake = make(chan struct{}, 1)
+	c.ck.reqs = make(chan *pendingReq)
+	c.ck.quit = make(chan struct{})
+	c.ck.loopDone = make(chan struct{})
+	go c.runCheckpointer()
+}
+
+func (c *Connection) runCheckpointer() {
+	defer close(c.ck.loopDone)
+	retry := time.NewTimer(time.Hour)
+	retry.Stop()
+	defer retry.Stop()
+	for {
+		select {
+		case <-c.ck.quit:
+			return
+		case <-c.ck.wake:
+			_ = c.runOp()
+		case <-retry.C:
+			c.mu.Lock()
+			c.maybeStartLocked()
+			c.mu.Unlock()
+		case r := <-c.ck.reqs:
+			r.result <- c.runRequest(r)
+		}
+		if d, ok := c.nextRetry(); ok {
+			retry.Reset(d)
+		} else {
+			retry.Stop()
+		}
+	}
+}
+
+// nextRetry is how long until a failed file that is due can be retried.
+func (c *Connection) nextRetry() (time.Duration, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	var best time.Duration
+	found := false
+	for f := 0; f < 2; f++ {
+		if c.ck.lastErr[f] == nil || c.walBytes(f) < c.checkpointBytes {
+			continue
+		}
+		d := c.ck.retryAt[f].Sub(now)
+		if d < 0 {
+			d = 0
+		}
+		if !found || d < best {
+			best, found = d, true
+		}
+	}
+	return best, found
+}
+
+// signalLocked starts an operation on file f and wakes the checkpointer.
+func (c *Connection) signalLocked(f int) {
+	c.ck.op = f
+	c.ck.done = make(chan struct{})
+	c.ck.running = false
+	select {
+	case c.ck.wake <- struct{}{}:
+	default:
+	}
+}
+
+// finishOpLocked ends the operation in progress, waking its waiters.
+func (c *Connection) finishOpLocked() {
+	if c.ck.done != nil {
+		close(c.ck.done)
+		c.ck.done = nil
+	}
+	c.ck.running = false
+	c.ck.op = -1
+}
+
+// settleOpLocked drops an operation that was signalled but has not
+// started, and returns the done channel of one that is running, for
+// Freeze, a reopen and Close to wait on outside mu.
+func (c *Connection) settleOpLocked() chan struct{} {
+	if c.ck.done == nil {
+		return nil
+	}
+	if c.ck.running {
+		return c.ck.done
+	}
+	c.finishOpLocked()
+	return nil
+}
+
+// dueLocked reports whether file f's WAL has reached the threshold and
+// it is not waiting out a backoff.
+func (c *Connection) dueLocked(f int, now time.Time) bool {
+	return c.walBytes(f) >= c.checkpointBytes && !now.Before(c.ck.retryAt[f])
+}
+
+// maybeStartLocked signals a checkpoint when a file is due and nothing
+// else is in progress. When the file writes go to is due, writes switch
+// to the other one first.
+func (c *Connection) maybeStartLocked() {
+	if c.path == "" || c.ck.done != nil || c.ck.stopping || c.closed || c.broken || c.frozen.Load() {
+		return
+	}
+	now := time.Now()
+	cur := c.ck.cur
+	if c.dueLocked(cur, now) {
+		c.ck.cur = 1 - cur
+		c.signalLocked(cur)
+		return
+	}
+	if c.dueLocked(1-cur, now) {
+		c.signalLocked(1 - cur)
+	}
+}
+
+// runOp runs the signalled checkpoint, if there is one, on the
+// checkpointer's goroutine. A checkpoint that invalidates the database
+// reopens it, once per generation.
+func (c *Connection) runOp() error {
+	c.mu.Lock()
+	if c.ck.done == nil || c.ck.running {
+		c.mu.Unlock()
+		return nil
+	}
+	if c.frozen.Load() || c.ck.stopping || c.closed || c.broken {
+		c.finishOpLocked()
+		c.mu.Unlock()
+		return nil
+	}
+	f := c.ck.op
+	c.ck.running = true
+	gen, conn := c.ck.gen, c.ckptConn
+	wal := c.walBytes(f)
+	c.mu.Unlock()
+
+	d, err := c.checkpointFile(conn, f)
+
+	c.mu.Lock()
+	c.recordLocked(f, gen, err)
+	c.finishOpLocked()
+	if !IsInvalidated(err) {
+		c.maybeStartLocked()
+	}
+	c.mu.Unlock()
+	c.observeCheckpoint(f, wal, d, err)
+	if IsInvalidated(err) {
+		if rerr := c.reopen(context.Background(), gen); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}
+	return err
+}
+
+// checkpointFile checkpoints file f on conn, the checkpointer's own
+// connection. The statement is never cancelled: a cancelled checkpoint
+// runs to the end anyway and only reports "Interrupted" (#204).
+func (c *Connection) checkpointFile(conn *sql.Conn, f int) (time.Duration, error) {
+	if hook := c.opts.BeforeCheckpoint; hook != nil {
+		hook(catalogs[f])
+	}
+	start := time.Now()
+	var err error
+	th := c.testCheckpoint.Load()
+	if th != nil && th.fail != nil {
+		err = th.fail(catalogs[f])
+	}
+	if err == nil {
+		_, err = conn.ExecContext(context.Background(), "CHECKPOINT "+quoteIdent(catalogs[f]))
+	}
+	if th != nil && th.after != nil {
+		th.after(catalogs[f])
+	}
+	d := time.Since(start)
+	if err != nil {
+		return d, fmt.Errorf("checkpointing %s: %w", catalogs[f], err)
+	}
+	return d, nil
+}
+
+// recordLocked keeps a checkpoint's result for the backoff and the
+// over-cap warnings, unless the database was reopened meanwhile.
+func (c *Connection) recordLocked(f int, gen uint64, err error) {
+	if c.ck.gen != gen {
+		return
+	}
+	if err == nil {
+		c.ck.lastErr[f] = nil
+		c.ck.backoff[f] = 0
+		c.ck.retryAt[f] = time.Time{}
+		return
+	}
+	c.ck.lastErr[f] = err
+	switch {
+	case c.ck.backoff[f] == 0:
+		c.ck.backoff[f] = minCheckpointBackoff
+	case c.ck.backoff[f] < maxCheckpointBackoff:
+		c.ck.backoff[f] *= 2
+		if c.ck.backoff[f] > maxCheckpointBackoff {
+			c.ck.backoff[f] = maxCheckpointBackoff
+		}
+	}
+	c.ck.retryAt[f] = time.Now().Add(c.ck.backoff[f])
+}
+
+func (c *Connection) observeCheckpoint(f int, wal int64, d time.Duration, err error) {
+	if c.opts.Observer != nil {
+		c.opts.Observer.ObserveCheckpoint(catalogs[f], wal, d, err)
+	}
+}
+
+// insertFile is InsertBatch on a file-backed connection: the batch is
+// committed to the file writes go to, and a checkpoint that becomes due
+// is signalled to the checkpointer. The writer never waits for a
+// checkpoint except at the WAL cap, and then only while one of the other
+// file is in progress, for at most maxCapWait in all; past that, or
+// while checkpoints are failing, it writes past the cap (#204). Every
+// wait ends by checking the connection's state again from the top.
+func (c *Connection) insertFile(ctx context.Context, events []ingest.Event) error {
+	var waited time.Duration
+	for {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return errClosed
+		}
+		if c.frozen.Load() {
+			c.mu.Unlock()
+			return ErrFrozen
+		}
+		if c.ck.stopping {
+			ch := c.ck.stopDone
+			c.mu.Unlock()
+			if err := c.waitStop(ctx, ch); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := c.ensureOpenLocked(ctx); err != nil {
+			c.mu.Unlock()
+			return err
+		}
+		f := c.ck.cur
+		capBytes := walCapFactor * c.checkpointBytes
+		wal := c.walBytes(f)
+		if wal >= capBytes && c.ck.done != nil && c.ck.op != f && waited < maxCapWait {
+			ch := c.ck.done
+			c.mu.Unlock()
+			start := time.Now()
+			t := time.NewTimer(maxCapWait - waited)
+			select {
+			case <-ch:
+			case <-t.C:
+			case <-ctx.Done():
+				t.Stop()
+				return ctx.Err()
+			}
+			t.Stop()
+			d := time.Since(start)
+			waited += d
+			if c.opts.Observer != nil {
+				c.opts.Observer.ObserveCheckpointWait(d)
+			}
+			continue
+		}
+		over := wal >= capBytes
+		if err := c.insertLocked(ctx, events, catalogs[f]); err != nil {
+			if IsInvalidated(err) {
+				gen := c.ck.gen
+				c.mu.Unlock()
+				if rerr := c.reopen(ctx, gen); rerr != nil {
+					return errors.Join(err, rerr)
+				}
+				return err
+			}
+			c.mu.Unlock()
+			return err
+		}
+		var warn bool
+		var lastErr error
+		if over {
+			now := time.Now()
+			if !c.ck.overCap[f] || now.Sub(c.ck.lastWarn[f]) >= overCapWarnEvery {
+				warn = true
+				c.ck.lastWarn[f] = now
+			}
+			lastErr = c.ck.lastErr[f]
+			if lastErr == nil {
+				lastErr = c.ck.lastErr[1-f]
+			}
+		}
+		c.ck.overCap[f] = over
+		c.maybeStartLocked()
+		c.mu.Unlock()
+		if over && c.opts.Observer != nil {
+			c.opts.Observer.ObserveOverCap(catalogs[f], wal, warn, lastErr)
+		}
+		return nil
+	}
+}
+
+// waitStop waits for a reopen or Close to end, or for Close to start.
+func (c *Connection) waitStop(ctx context.Context, ch chan struct{}) error {
+	select {
+	case <-ch:
+		return nil
+	case <-c.ck.quit:
+		return errClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// reopen closes the database and opens its files again, unless the
+// generation gen has already been reopened. It first sets stopping and
+// waits, outside mu, for an operation in progress, so the old instance
+// never runs next to the new one (#204).
+func (c *Connection) reopen(ctx context.Context, gen uint64) error {
+	for {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return errClosed
+		}
+		if c.ck.gen != gen {
+			c.mu.Unlock()
+			return nil
+		}
+		if c.ck.stopping {
+			ch := c.ck.stopDone
+			c.mu.Unlock()
+			if err := c.waitStop(context.Background(), ch); err != nil {
+				return err
+			}
+			continue
+		}
+		break
+	}
+	c.ck.stopping = true
+	stopDone := make(chan struct{})
+	c.ck.stopDone = stopDone
+	wait := c.settleOpLocked()
+	c.mu.Unlock()
+	if wait != nil {
+		<-wait
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	err := c.reopenLocked(ctx)
+	c.ck.stopping = false
+	close(stopDone)
+	c.maybeStartLocked()
+	return err
+}
+
+// closeFile is Close on a file-backed connection: it stops the
+// checkpointer, waits for an operation in progress, closes the
+// database, and then wakes everything waiting on the connection, which
+// finds it closed.
+func (c *Connection) closeFile() error {
+	for {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return nil
+		}
+		if c.ck.stopping {
+			ch := c.ck.stopDone
+			c.mu.Unlock()
+			<-ch
+			continue
+		}
+		break
+	}
+	c.ck.stopping = true
+	stopDone := make(chan struct{})
+	c.ck.stopDone = stopDone
+	wait := c.settleOpLocked()
+	close(c.ck.quit)
+	c.mu.Unlock()
+	if wait != nil {
+		<-wait
+	}
+	<-c.ck.loopDone
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	err := c.closeHandlesLocked()
+	close(stopDone)
+	return err
+}
+
+// Requests the checkpointer runs for other callers.
+type reqKind int
+
+const (
+	reqCheckpoint reqKind = iota
+	reqRelease
+	reqCheckpointAll
+)
+
+// CheckpointAll checkpoints both files now, whether due or not, on the
+// checkpointer. Tests use it to put every row in its file. Checkpointing
+// the file writes go to fails while a write transaction is open on it,
+// so it is meant for a connection that takes no writes meanwhile.
+func (c *Connection) CheckpointAll(ctx context.Context) error {
+	if c.path == "" {
+		return nil
+	}
+	_, err := c.request(ctx, opRequest{kind: reqCheckpointAll})
+	return err
+}
+
+type opRequest struct {
+	kind  reqKind
+	limit string // reqRelease's memory limit
+}
+
+type pendingReq struct {
+	opRequest
+	result chan reqResult
+}
+
+type reqResult struct {
+	ran bool
+	err error
+}
+
+// request runs r on the checkpointer and waits for its result.
+func (c *Connection) request(ctx context.Context, r opRequest) (bool, error) {
+	if c.frozen.Load() {
+		if r.kind == reqRelease {
+			return false, ErrFrozen
+		}
+		return false, nil
+	}
+	p := &pendingReq{opRequest: r, result: make(chan reqResult, 1)}
+	select {
+	case c.ck.reqs <- p:
+	case <-c.ck.quit:
+		return false, errClosed
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	select {
+	case res := <-p.result:
+		return res.ran, res.err
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+// claimLocked takes mu with no operation signalled, running any that a
+// writer signalled first. It returns with mu held.
+func (c *Connection) claimLocked() {
+	for {
+		c.mu.Lock()
+		if c.ck.done == nil {
+			return
+		}
+		c.mu.Unlock()
+		_ = c.runOp()
+	}
+}
+
+// requestStateLocked is the error a request returns on a connection
+// that is closing, reopening or frozen, nil when it can run.
+func (c *Connection) requestStateLocked(r *pendingReq) (bool, error) {
+	if c.closed || c.ck.stopping {
+		return true, errClosed
+	}
+	if c.frozen.Load() {
+		if r.kind == reqRelease {
+			return true, ErrFrozen
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func (c *Connection) runRequest(r *pendingReq) reqResult {
+	c.claimLocked()
+	if stop, err := c.requestStateLocked(r); stop {
+		c.mu.Unlock()
+		return reqResult{err: err}
+	}
+	if err := c.ensureOpenLocked(context.Background()); err != nil {
+		c.mu.Unlock()
+		return reqResult{err: err}
+	}
+	if r.kind == reqCheckpointAll {
+		c.mu.Unlock()
+		var errs []error
+		for f := 0; f < 2; f++ {
+			c.claimLocked()
+			if stop, err := c.requestStateLocked(r); stop {
+				c.mu.Unlock()
+				return reqResult{ran: f > 0, err: err}
+			}
+			c.signalLocked(f)
+			c.mu.Unlock()
+			if err := c.runOp(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		return reqResult{ran: true, err: errors.Join(errs...)}
+	}
+	if r.kind == reqCheckpoint {
+		cur := c.ck.cur
+		switch {
+		case c.walBytes(cur) >= c.checkpointBytes:
+			c.ck.cur = 1 - cur
+			c.signalLocked(cur)
+		case c.walBytes(1-cur) >= c.checkpointBytes:
+			c.signalLocked(1 - cur)
+		default:
+			c.mu.Unlock()
+			return reqResult{}
+		}
+		c.mu.Unlock()
+		return reqResult{ran: true, err: c.runOp()}
+	}
+	return c.runRelease(r)
+}
+
+// runRelease is ReleaseMemory on the checkpointer, called with mu held
+// and no operation in progress. It checkpoints the file writes do not
+// go to, switches writes to it and checkpoints the other, then, under
+// mu and only if the connection is still not frozen, evicts the cached
+// blocks and sets the limit. The release is one operation from start to
+// end, so no other checkpoint starts beside it.
+func (c *Connection) runRelease(r *pendingReq) reqResult {
+	f := 1 - c.ck.cur
+	c.signalLocked(f)
+	c.ck.running = true
+	gen, conn := c.ck.gen, c.ckptConn
+	c.mu.Unlock()
+	for step := 0; step < 2; step++ {
+		file := f
+		wal := c.walBytes(file)
+		d, err := c.checkpointFile(conn, file)
+		c.mu.Lock()
+		c.recordLocked(file, gen, err)
+		if err != nil {
+			c.finishOpLocked()
+			if !IsInvalidated(err) {
+				c.maybeStartLocked()
+			}
+			c.mu.Unlock()
+			c.observeCheckpoint(file, wal, d, err)
+			if IsInvalidated(err) {
+				if rerr := c.reopen(context.Background(), gen); rerr != nil {
+					err = errors.Join(err, rerr)
+				}
+			}
+			return reqResult{ran: true, err: err}
+		}
+		if step == 0 {
+			// Writes go to the file just checkpointed while the other one
+			// is checkpointed.
+			old := c.ck.cur
+			c.ck.cur = file
+			c.ck.op = old
+			f = old
+		}
+		c.mu.Unlock()
+		c.observeCheckpoint(file, wal, d, nil)
+	}
+	// Freeze, a reopen or Close may have come in while the checkpoints
+	// ran; the eviction runs only on a connection that takes writes.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if stop, err := c.requestStateLocked(r); stop {
+		c.finishOpLocked()
+		return reqResult{ran: true, err: err}
+	}
+	err := c.evictLocked(context.Background(), r.limit)
+	c.finishOpLocked()
+	c.maybeStartLocked()
+	return reqResult{ran: true, err: err}
+}

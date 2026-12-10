@@ -30,6 +30,8 @@ func TestManager_ShrinksClosedSegment(t *testing.T) {
 		if err := mgr.Flush(ctx, []ingest.Event{ev}); err != nil {
 			t.Fatalf("flush: %v", err)
 		}
+		// shrinkClosed runs in the background since #204.
+		segments.WaitForShrink(mgr)
 	}
 	limit := func(id string) string {
 		t.Helper()

@@ -37,22 +37,33 @@ const SchemaSQL = `CREATE TABLE IF NOT EXISTS events (
     raw VARCHAR
 )`
 
-// Connection owns a single DuckDB database file and a cached sql.Conn
-// that writes go through. A write that leaves the database invalidated
-// (DuckDB's fatal errors, such as a failed checkpoint) reopens the file,
-// which replays its WAL, so the Connection stays usable (#165).
+// Connection owns an active segment's DuckDB database and a cached
+// sql.Conn that writes go through. A write that leaves the database
+// invalidated (DuckDB's fatal errors, such as a failed checkpoint)
+// reopens it, which replays its WALs, so the Connection stays usable
+// (#165).
+//
+// A file-backed Connection holds two database files, A at path and B at
+// path + ".b", attached to one DuckDB instance as catalogs "a" and "b"
+// (#204). Writes go to one of them while the other is checkpointed in
+// the background (see checkpointer.go), because a checkpoint blocks
+// every write to its own file. The view memory.main.events is the union
+// of both files' events tables, so reads name "events" as before. An
+// in-memory Connection (an empty path) has one plain events table and
+// no checkpointer.
 type Connection struct {
 	path string
 
-	hmu  sync.RWMutex // guards db and conn, which a reopen replaces
-	db   *sql.DB
-	conn *sql.Conn
+	hmu      sync.RWMutex // guards db, conn and ckptConn, which a reopen replaces
+	db       *sql.DB
+	conn     *sql.Conn
+	ckptConn *sql.Conn // the checkpointer's own connection; nil in memory
 
-	mu              sync.Mutex // serializes writes, checkpoints and reopens
+	mu              sync.Mutex // serializes writes, operation starts and reopens
 	closed          bool
 	broken          bool   // the last reopen failed; db and conn are closed
 	memoryLimit     string // the memory_limit in effect, reapplied on reopen
-	checkpointBytes int64  // WAL size at which CheckpointIfDue checkpoints
+	checkpointBytes int64  // WAL size at which a file is checkpointed
 	// opts are the options the file was opened with. A reopen attaches
 	// it with the same row group size (#192).
 	opts OpenOptions
@@ -63,6 +74,11 @@ type Connection struct {
 	// inTx, when set by a test, runs inside InsertBatch's transaction
 	// just before it commits.
 	inTx func()
+	// testCheckpoint, when set by a test, holds seams inside a
+	// background checkpoint (checkpointTestHooks).
+	testCheckpoint atomic.Pointer[checkpointTestHooks]
+
+	ck checkpointState // guarded by mu; see checkpointer.go
 }
 
 // OpenOptions configures OpenWith. Zero values mean the package
@@ -78,6 +94,17 @@ type OpenOptions struct {
 	// checkpoints, and the value SetCheckpointThreshold("") restores;
 	// 0 means DefaultCheckpointBytes.
 	CheckpointBytes int64
+	// Observer, when set, is told about each background checkpoint,
+	// each write that waited for one and each write past the WAL cap.
+	Observer CheckpointObserver
+	// BeforeCheckpoint, when set, runs just before each checkpoint of a
+	// database file, with the file's catalog name. Tests use it to hold
+	// a checkpoint open.
+	BeforeCheckpoint func(file string)
+	// OnAttach, when set, runs each time the files are attached, on
+	// open and on every reopen. Tests use it to check that no
+	// checkpoint of the previous instance is still running.
+	OnAttach func()
 }
 
 func (o OpenOptions) withDefaults() OpenOptions {
@@ -122,9 +149,31 @@ const disabledCheckpointThreshold = "1TB"
 // sealed Parquet files are not affected.
 const ActiveRowGroupSize = 16384
 
-// attachedName is the catalog name a file-backed Connection attaches its
-// database file under.
-const attachedName = "segment"
+// CatalogA and CatalogB are the catalog names a file-backed Connection
+// attaches its two database files under (#204): A, the file at path,
+// and B, the file at path + ".b". Statements that write to a file name
+// its catalog (INSERT INTO a.events); reads use the events view.
+const (
+	CatalogA = "a"
+	CatalogB = "b"
+)
+
+var catalogs = [2]string{CatalogA, CatalogB}
+
+// FilePaths returns the paths of an active segment's database files and
+// their WALs: A, A's WAL, B and B's WAL, in that order. The spill folder,
+// path + ".tmp", is not included.
+func FilePaths(path string) []string {
+	return []string{path, path + ".wal", path + ".b", path + ".b.wal"}
+}
+
+// dbFile is the path of database file f (0 is A, 1 is B).
+func dbFile(path string, f int) string {
+	if f == 0 {
+		return path
+	}
+	return path + ".b"
+}
 
 // Open opens or creates a DuckDB database at path, applies the memory
 // limit (PRD §7.11.1 default 128MB), and ensures the events table
@@ -157,14 +206,37 @@ func Open(ctx context.Context, path string, memoryLimit string) (*Connection, er
 // (#192). The options are kept for reopens.
 func OpenWith(ctx context.Context, path string, opts OpenOptions) (*Connection, error) {
 	opts = opts.withDefaults()
-	db, conn, err := openDB(ctx, path, opts.MemoryLimit, opts.RowGroupSize)
+	h, err := openDB(ctx, path, opts.MemoryLimit, opts.RowGroupSize)
 	if err != nil {
 		return nil, err
 	}
-	return &Connection{path: path, db: db, conn: conn, memoryLimit: opts.MemoryLimit, checkpointBytes: opts.CheckpointBytes, opts: opts}, nil
+	c := &Connection{path: path, db: h.db, conn: h.conn, ckptConn: h.ckptConn, memoryLimit: opts.MemoryLimit, checkpointBytes: opts.CheckpointBytes, opts: opts}
+	if path != "" {
+		if opts.OnAttach != nil {
+			opts.OnAttach()
+		}
+		c.startCheckpointer()
+	}
+	return c, nil
 }
 
-func openDB(ctx context.Context, path string, memoryLimit string, rowGroupSize int) (*sql.DB, *sql.Conn, error) {
+// handles are what openDB opens.
+type handles struct {
+	db       *sql.DB
+	conn     *sql.Conn
+	ckptConn *sql.Conn
+}
+
+// schemaFor is SchemaSQL creating the events table in catalog cat.
+func schemaFor(cat string) string {
+	return strings.Replace(SchemaSQL, "CREATE TABLE IF NOT EXISTS events", "CREATE TABLE IF NOT EXISTS "+quoteIdent(cat)+".main.events", 1)
+}
+
+// eventsViewSQL makes events the union of both files' tables.
+var eventsViewSQL = fmt.Sprintf(`CREATE OR REPLACE VIEW memory.main.events AS SELECT * FROM %s.main.events UNION ALL SELECT * FROM %s.main.events`,
+	quoteIdent(CatalogA), quoteIdent(CatalogB))
+
+func openDB(ctx context.Context, path string, memoryLimit string, rowGroupSize int) (handles, error) {
 	// The connector runs this for every new connection; the database,
 	// and so the attached file, is shared by all of them. Connections are
 	// also opened long after Open returns, so they do not use its ctx.
@@ -183,13 +255,19 @@ func openDB(ctx context.Context, path string, memoryLimit string, rowGroupSize i
 				if _, attachErr = execer.ExecContext(ctx, "SET checkpoint_threshold="+quoteString(disabledCheckpointThreshold), nil); attachErr != nil {
 					return
 				}
-				_, attachErr = execer.ExecContext(ctx, fmt.Sprintf("ATTACH %s AS %s (ROW_GROUP_SIZE %d)",
-					quoteString(path), quoteIdent(attachedName), rowGroupSize), nil)
+				for f, cat := range catalogs {
+					if _, attachErr = execer.ExecContext(ctx, fmt.Sprintf("ATTACH %s AS %s (ROW_GROUP_SIZE %d)",
+						quoteString(dbFile(path, f)), quoteIdent(cat), rowGroupSize), nil); attachErr != nil {
+						return
+					}
+				}
 			})
 			if attachErr != nil {
 				return attachErr
 			}
-			if _, err := execer.ExecContext(ctx, "USE "+quoteIdent(attachedName), nil); err != nil {
+			// The events view lives in the in-memory catalog, which is
+			// every connection's default.
+			if _, err := execer.ExecContext(ctx, "USE memory", nil); err != nil {
 				return err
 			}
 		}
@@ -200,28 +278,55 @@ func openDB(ctx context.Context, path string, memoryLimit string, rowGroupSize i
 		return err
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("opening duckdb %s: %w", path, err)
+		return handles{}, fmt.Errorf("opening duckdb %s: %w", path, err)
 	}
 	db := sql.OpenDB(connector)
-	// Writes hold one sql.Conn for the lifetime of the segment; allow a
-	// small pool so reader queries (counts, sealing exports) can run
-	// alongside it without deadlocking on the writer's conn.
-	db.SetMaxOpenConns(4)
+	// Writes hold one sql.Conn for the lifetime of the segment, and a
+	// file-backed segment's checkpointer holds another (#204); the rest
+	// of the pool, three connections either way, is for reader queries
+	// (counts, searches, sealing exports), so they never wait on the
+	// writer's conn and never starve a checkpoint of one.
+	if path != "" {
+		db.SetMaxOpenConns(5)
+	} else {
+		db.SetMaxOpenConns(4)
+	}
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return nil, nil, fmt.Errorf("pinging duckdb %s: %w", path, err)
+		return handles{}, fmt.Errorf("pinging duckdb %s: %w", path, err)
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		_ = db.Close()
-		return nil, nil, fmt.Errorf("acquiring duckdb conn: %w", err)
+		return handles{}, fmt.Errorf("acquiring duckdb conn: %w", err)
 	}
-	if _, err := conn.ExecContext(ctx, SchemaSQL); err != nil {
+	h := handles{db: db, conn: conn}
+	fail := func(err error) (handles, error) {
+		if h.ckptConn != nil {
+			_ = h.ckptConn.Close()
+		}
 		_ = conn.Close()
 		_ = db.Close()
-		return nil, nil, fmt.Errorf("creating events table: %w", err)
+		return handles{}, err
 	}
-	return db, conn, nil
+	if path == "" {
+		if _, err := conn.ExecContext(ctx, SchemaSQL); err != nil {
+			return fail(fmt.Errorf("creating events table: %w", err))
+		}
+		return h, nil
+	}
+	for _, cat := range catalogs {
+		if _, err := conn.ExecContext(ctx, schemaFor(cat)); err != nil {
+			return fail(fmt.Errorf("creating events table in %s: %w", cat, err))
+		}
+	}
+	if _, err := conn.ExecContext(ctx, eventsViewSQL); err != nil {
+		return fail(fmt.Errorf("creating events view: %w", err))
+	}
+	if h.ckptConn, err = db.Conn(ctx); err != nil {
+		return fail(fmt.Errorf("acquiring checkpoint conn: %w", err))
+	}
+	return h, nil
 }
 
 // Path returns the database file path.
@@ -251,6 +356,10 @@ func (c *Connection) Conn() *sql.Conn {
 // none is, so the caller can retry the whole batch without duplicating
 // rows (#165). An error that invalidated the database reopens it first,
 // so a retry can succeed.
+//
+// On a file-backed connection the batch goes to the file writes are
+// routed to, and a checkpoint that becomes due runs in the background
+// (#204); see insertFile.
 func (c *Connection) InsertBatch(ctx context.Context, events []ingest.Event) error {
 	if len(events) == 0 {
 		return nil
@@ -260,6 +369,9 @@ func (c *Connection) InsertBatch(ctx context.Context, events []ingest.Event) err
 	if c.frozen.Load() {
 		return ErrFrozen
 	}
+	if c.path != "" {
+		return c.insertFile(ctx, events)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.frozen.Load() {
@@ -268,13 +380,12 @@ func (c *Connection) InsertBatch(ctx context.Context, events []ingest.Event) err
 	if err := c.ensureOpenLocked(ctx); err != nil {
 		return err
 	}
-	if err := c.insertLocked(ctx, events); err != nil {
-		return c.recoverLocked(ctx, err)
-	}
-	return nil
+	return c.insertLocked(ctx, events, "")
 }
 
-func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event) error {
+// insertLocked writes events in one transaction into catalog cat's
+// events table, or the default catalog's when cat is "".
+func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event, cat string) error {
 	if _, err := c.conn.ExecContext(ctx, "BEGIN TRANSACTION"); err != nil {
 		return fmt.Errorf("beginning transaction: %w", err)
 	}
@@ -284,7 +395,7 @@ func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event) er
 		_, _ = c.conn.ExecContext(context.Background(), "ROLLBACK")
 		return err
 	}
-	appender, err := c.newAppender()
+	appender, err := c.newAppender(cat)
 	if err != nil {
 		return rollback(err)
 	}
@@ -322,34 +433,29 @@ func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event) er
 	return nil
 }
 
-// CheckpointIfDue checkpoints the database once its WAL has grown past
+// CheckpointIfDue checkpoints a database file whose WAL has grown past
 // the checkpoint threshold (DefaultCheckpointBytes, or what
 // SetCheckpointThreshold set), and reports whether it tried. A
 // checkpoint that fails invalidates the database; its committed rows are
 // still in the WAL, and the database is reopened, which replays it. A
 // frozen connection (Freeze) never checkpoints here.
+//
+// Open segments are checkpointed in the background (#204); this runs a
+// due checkpoint now, on the checkpointer, and waits for it. Tests and
+// callers that need a checkpoint at a known point use it.
 func (c *Connection) CheckpointIfDue(ctx context.Context) (bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed || c.frozen.Load() || c.path == "" || c.walBytes() < c.checkpointBytes {
+	if c.path == "" {
 		return false, nil
 	}
-	if err := c.ensureOpenLocked(ctx); err != nil {
-		return true, err
-	}
-	return true, c.checkpointLocked(ctx)
+	return c.request(ctx, opRequest{kind: reqCheckpoint})
 }
 
-func (c *Connection) checkpointLocked(ctx context.Context) error {
-	if _, err := c.conn.ExecContext(ctx, "CHECKPOINT"); err != nil {
-		return c.recoverLocked(ctx, fmt.Errorf("checkpointing: %w", err))
+// walBytes is the size of database file f's WAL, 0 when it has none.
+func (c *Connection) walBytes(f int) int64 {
+	if c.path == "" {
+		return 0
 	}
-	return nil
-}
-
-// walBytes is the size of the database's WAL file, 0 when it has none.
-func (c *Connection) walBytes() int64 {
-	st, err := os.Stat(c.path + ".wal")
+	st, err := os.Stat(dbFile(c.path, f) + ".wal")
 	if err != nil {
 		return 0
 	}
@@ -370,22 +476,14 @@ func IsInvalidated(err error) bool {
 	return strings.Contains(err.Error(), "database has been invalidated")
 }
 
-// recoverLocked reopens the database when err invalidated it and
-// returns err, joined with the reopen's error if that failed too.
-func (c *Connection) recoverLocked(ctx context.Context, err error) error {
-	if c.path == "" || !IsInvalidated(err) {
-		return err
-	}
-	if rerr := c.reopenLocked(ctx); rerr != nil {
-		return errors.Join(err, rerr)
-	}
-	return err
-}
+// errClosed is what a closed connection returns.
+var errClosed = errors.New("connection is closed")
 
-// ensureOpenLocked reopens a database whose last reopen failed.
+// ensureOpenLocked reopens a database whose last reopen failed. No
+// checkpoint runs on a broken database, so the reopen can run under mu.
 func (c *Connection) ensureOpenLocked(ctx context.Context) error {
 	if c.closed {
-		return errors.New("connection is closed")
+		return errClosed
 	}
 	if !c.broken {
 		return nil
@@ -393,38 +491,58 @@ func (c *Connection) ensureOpenLocked(ctx context.Context) error {
 	return c.reopenLocked(ctx)
 }
 
-// reopenLocked closes the database and opens its file again under the
-// memory limit in effect. Opening replays the WAL, so every committed
+// reopenLocked closes the database and opens its files again under the
+// memory limit in effect. Opening replays the WALs, so every committed
 // row is back. Queries running on the old handle fail, and DB and Conn
 // wait for the reopen rather than return a handle that is going away.
-// If the file does not open, the closed handles stay in place, so
+// If the files do not open, the closed handles stay in place, so
 // callers get errors rather than nil, and the next write tries again.
+//
+// The caller holds mu, and no background operation is running: reopen
+// waits for one first (#204), since closing the sql.DB does not wait for
+// a statement in progress on another connection, and the old instance
+// would still be writing the files when the new one attaches them.
 func (c *Connection) reopenLocked(ctx context.Context) error {
 	c.hmu.Lock()
 	defer c.hmu.Unlock()
+	if c.ckptConn != nil {
+		_ = c.ckptConn.Close()
+	}
 	if c.conn != nil {
 		_ = c.conn.Close()
 	}
 	if c.db != nil {
 		_ = c.db.Close()
 	}
-	db, conn, err := openDB(ctx, c.path, c.memoryLimit, c.opts.withDefaults().RowGroupSize)
+	c.ck.gen++
+	h, err := openDB(ctx, c.path, c.memoryLimit, c.opts.withDefaults().RowGroupSize)
 	if err != nil {
 		c.broken = true
 		return fmt.Errorf("reopening %s: %w", c.path, err)
 	}
-	c.db, c.conn, c.broken = db, conn, false
+	c.db, c.conn, c.ckptConn, c.broken = h.db, h.conn, h.ckptConn, false
+	if c.opts.OnAttach != nil {
+		c.opts.OnAttach()
+	}
 	return nil
 }
 
-func (c *Connection) newAppender() (*duckdbdriver.Appender, error) {
+// newAppender opens an appender on catalog cat's events table, or the
+// default catalog's when cat is "".
+func (c *Connection) newAppender(cat string) (*duckdbdriver.Appender, error) {
 	var appender *duckdbdriver.Appender
 	err := c.conn.Raw(func(driverConn any) error {
 		dc, ok := driverConn.(driver.Conn)
 		if !ok {
 			return fmt.Errorf("driver connection does not implement driver.Conn (got %T)", driverConn)
 		}
-		a, err := duckdbdriver.NewAppenderFromConn(dc, "", "events")
+		var a *duckdbdriver.Appender
+		var err error
+		if cat == "" {
+			a, err = duckdbdriver.NewAppenderFromConn(dc, "", "events")
+		} else {
+			a, err = duckdbdriver.NewAppender(dc, cat, "main", "events")
+		}
 		if err != nil {
 			return err
 		}
@@ -547,7 +665,19 @@ func (c *Connection) MemoryLimit() string {
 //
 // On a frozen connection it does nothing and returns ErrFrozen: the
 // seal sets its own limit, and 1MB would fail its export.
+//
+// On a file-backed connection the release runs on the checkpointer
+// (#204): it checkpoints each file in turn while writes go to the other,
+// and evicts under mu only once no checkpoint runs, so late events never
+// wait for its checkpoints and no checkpoint runs under the 1MB limit.
 func (c *Connection) ReleaseMemory(ctx context.Context, limit string) error {
+	if c.frozen.Load() {
+		return ErrFrozen
+	}
+	if c.path != "" {
+		_, err := c.request(ctx, opRequest{kind: reqRelease, limit: limit})
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.frozen.Load() {
@@ -556,9 +686,12 @@ func (c *Connection) ReleaseMemory(ctx context.Context, limit string) error {
 	if err := c.ensureOpenLocked(ctx); err != nil {
 		return err
 	}
-	if err := c.checkpointLocked(ctx); err != nil {
-		return err
-	}
+	return c.evictLocked(ctx, limit)
+}
+
+// evictLocked drops the blocks the buffer manager caches and sets the
+// memory limit to limit.
+func (c *Connection) evictLocked(ctx context.Context, limit string) error {
 	if _, err := c.conn.ExecContext(ctx, "SET memory_limit='1MB'"); err != nil {
 		return fmt.Errorf("evicting cached blocks: %w", err)
 	}
@@ -628,14 +761,23 @@ func (c *Connection) ResetMemoryLimit(ctx context.Context) error {
 // without it they could run inside an insert's transaction, or have its
 // rollback undo the export's statements.
 //
+// On a file-backed connection Freeze also waits for a background
+// checkpoint or memory release in progress, and none starts while the
+// connection is frozen (#204), so the seal never runs next to one.
+//
 // Freeze is idempotent and fails only on a closed connection.
 func (c *Connection) Freeze(_ context.Context) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.closed {
-		return errors.New("connection is closed")
+		c.mu.Unlock()
+		return errClosed
 	}
 	c.frozen.Store(true)
+	wait := c.settleOpLocked()
+	c.mu.Unlock()
+	if wait != nil {
+		<-wait
+	}
 	return nil
 }
 
@@ -801,15 +943,34 @@ func sliceFilter(bounds []time.Time, i int) (string, []any) {
 }
 
 // Close releases the cached connection and database handle. DuckDB
-// checkpoints the file as it closes; when that fails, the rows stay in
-// the WAL and the next Open replays them.
+// checkpoints the files as it closes; when that fails, the rows stay in
+// the WALs and the next Open replays them.
+//
+// On a file-backed connection Close first stops the checkpointer and
+// waits for a checkpoint in progress to finish (#204); it does not
+// interrupt one, since a cancelled checkpoint still runs to the end.
+// Writers and reopens waiting on the connection then return an error.
 func (c *Connection) Close() error {
+	if c.path != "" {
+		return c.closeFile()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closed = true
+	return c.closeHandlesLocked()
+}
+
+// closeHandlesLocked closes the cached connections and the database.
+func (c *Connection) closeHandlesLocked() error {
 	c.hmu.Lock()
 	defer c.hmu.Unlock()
 	var firstErr error
+	if c.ckptConn != nil {
+		if err := c.ckptConn.Close(); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("closing duckdb checkpoint conn: %w", err)
+		}
+		c.ckptConn = nil
+	}
 	if c.conn != nil {
 		if err := c.conn.Close(); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("closing duckdb conn: %w", err)

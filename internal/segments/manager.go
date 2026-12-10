@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
@@ -57,6 +58,11 @@ type Options struct {
 	// SealObserver, when set, is told how long each seal took and
 	// whether it succeeded. Nil records nothing.
 	SealObserver SealObserver
+	// CheckpointObserver, when set, is told about every background
+	// checkpoint of an open segment, every write that waited for one and
+	// every write past the WAL cap (#204). The manager also logs them.
+	// Nil records nothing.
+	CheckpointObserver duckdb.CheckpointObserver
 }
 
 // SealObserver receives one call per seal attempt. Kept as an
@@ -84,6 +90,12 @@ type Manager struct {
 	now             func() time.Time
 	promoted        *promote.Set
 	sealObs         SealObserver
+	ckptObs         duckdb.CheckpointObserver
+
+	// shrinking is set while a shrinkClosed pass runs in the background,
+	// so Flush starts at most one; shrinkWG lets Close wait for it.
+	shrinking atomic.Bool
+	shrinkWG  sync.WaitGroup
 
 	// holdThreshold and holdMemory are what holdCheckpoints sets on the
 	// open segments during a seal: sealCheckpointThreshold, and the seal
@@ -158,6 +170,7 @@ func New(opts Options) (*Manager, error) {
 		now:         opts.Now,
 		promoted:    opts.Promoted,
 		sealObs:     opts.SealObserver,
+		ckptObs:     opts.CheckpointObserver,
 		active:      map[string]*activeSegment{},
 		sealing:     map[string]*activeSegment{},
 
@@ -220,9 +233,8 @@ func (e *FlushError) Unwrap() error { return e.Err }
 // A segment whose seal has started takes no writes: its share of the
 // flush is written to the current segment as late events instead
 // (#208). On error it returns a *FlushError naming the events that were
-// and were not stored. After a segment's write it checkpoints the
-// segment once its WAL is due; a failed checkpoint is logged and loses
-// nothing, since the rows stay in the WAL.
+// and were not stored. A segment's checkpoints run in the background
+// (#204), so a flush never waits for one.
 func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 	if len(events) == 0 {
 		return nil
@@ -284,16 +296,15 @@ func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 		}
 		stored = append(stored, g.orig...)
 	}
-	m.shrinkClosed(ctx)
+	m.startShrinkClosed(ctx)
 	if firstErr != nil {
 		return &FlushError{Stored: stored, Unstored: unstored, Err: firstErr}
 	}
 	return nil
 }
 
-// insert writes one segment's share of a flush and checkpoints the
-// segment if its WAL is due. A segment whose seal has started returns
-// errSealing.
+// insert writes one segment's share of a flush. A segment whose seal
+// has started returns errSealing.
 func (m *Manager) insert(ctx context.Context, seg *activeSegment, rows []ingest.Event) error {
 	if m.hooks.beforeInsert != nil {
 		if err := m.hooks.beforeInsert(seg.id); err != nil {
@@ -306,14 +317,33 @@ func (m *Manager) insert(ctx context.Context, seg *activeSegment, rows []ingest.
 		}
 		return fmt.Errorf("writing %d events to segment %s: %w", len(rows), seg.id, err)
 	}
-	start := time.Now()
-	if ran, err := seg.conn.CheckpointIfDue(ctx); err != nil {
-		m.logger.Warn("checkpointing segment failed; its rows stay in the WAL",
-			"id", seg.id, "duration", time.Since(start), "reopened", duckdb.IsInvalidated(err), "err", err)
-	} else if ran {
-		m.logger.Debug("checkpointed segment", "id", seg.id, "duration", time.Since(start))
-	}
 	return nil
+}
+
+// startShrinkClosed runs shrinkClosed in the background, unless a pass
+// is already running, so a flush never waits for a closed segment's
+// checkpoints (#204).
+func (m *Manager) startShrinkClosed(ctx context.Context) {
+	if !m.shrinking.CompareAndSwap(false, true) {
+		return
+	}
+	// Close waits for the pass; it is not started once Close has begun.
+	m.mu.Lock()
+	if m.closing {
+		m.mu.Unlock()
+		m.shrinking.Store(false)
+		return
+	}
+	m.shrinkWG.Add(1)
+	m.mu.Unlock()
+	// The flush's time decides which windows have closed, so the pass
+	// does not read the clock after Flush has returned.
+	now := m.now().UTC()
+	go func() {
+		defer m.shrinkWG.Done()
+		defer m.shrinking.Store(false)
+		m.shrinkClosed(context.WithoutCancel(ctx), now)
+	}()
 }
 
 // shrinkClosed releases the memory of segments whose window has closed
@@ -324,13 +354,12 @@ func (m *Manager) insert(ctx context.Context, seg *activeSegment, rows []ingest.
 // 1,000 events a second). Each one is shrunk once: checkpointed, emptied
 // of cached blocks, and capped at the seal limit, so it only takes what
 // late events and the seal need. A failure is logged and leaves the
-// segment as it was.
-func (m *Manager) shrinkClosed(ctx context.Context) {
+// segment as it was. now is the flush's time.
+func (m *Manager) shrinkClosed(ctx context.Context, now time.Time) {
 	limit := m.capLimit()
 	if limit == "" {
 		return
 	}
-	now := m.now().UTC()
 	var segs []*activeSegment
 	m.mu.Lock()
 	for _, s := range m.active {
@@ -414,11 +443,16 @@ func (m *Manager) openOrCreate(ctx context.Context, id string) (*activeSegment, 
 	if m.hooks.beforeOpen != nil {
 		m.hooks.beforeOpen(id)
 	}
-	conn, err := duckdb.OpenWith(ctx, path, duckdb.OpenOptions{
+	openOpts := duckdb.OpenOptions{
 		MemoryLimit:     m.memoryLimit,
 		RowGroupSize:    m.rowGroupSize,
 		CheckpointBytes: m.checkpointBytes,
-	})
+	}
+	if hook := m.hooks.beforeCheckpoint; hook != nil {
+		openOpts.BeforeCheckpoint = func(string) { hook(id) }
+	}
+	openOpts.Observer = &segmentCheckpointObserver{id: id, logger: m.logger, next: m.ckptObs}
+	conn, err := duckdb.OpenWith(ctx, path, openOpts)
 	if err != nil {
 		return nil, fmt.Errorf("opening active segment %s: %w", id, err)
 	}
@@ -499,6 +533,7 @@ func (m *Manager) Close() error {
 	}
 	m.active = map[string]*activeSegment{}
 	m.mu.Unlock()
+	m.shrinkWG.Wait()
 
 	var firstErr error
 	for _, s := range segs {
@@ -514,8 +549,9 @@ func (m *Manager) Close() error {
 // segment is not currently open as active — callers fall back to a
 // catalog-based lookup in that case (it may have just sealed).
 //
-// The manager keeps DuckDB MaxOpenConns at 4, so concurrent reader
-// queries don't deadlock the appender's held connection.
+// Each segment's DuckDB pool keeps three connections for readers next
+// to the writer's and the checkpointer's, so concurrent reader queries
+// don't wait on either.
 func (m *Manager) QueryActive(ctx context.Context, id, sqlText string, args ...any) (*sql.Rows, bool, error) {
 	m.mu.Lock()
 	seg, ok := m.active[id]
@@ -603,7 +639,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 		return err
 	}
 	if rows == 0 {
-		_ = os.Remove(seg.conn.Path())
+		m.removeActiveFiles(id, seg.conn.Path())
 		if err := m.catalog.DeleteSegment(ctx, id); err != nil {
 			return fmt.Errorf("deleting empty segment %s: %w", id, err)
 		}
@@ -693,9 +729,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	}
 
 	tr.step("remove")
-	if err := os.Remove(seg.conn.Path()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		m.logger.Warn("removing sealed duckdb file", "id", id, "err", err)
-	}
+	m.removeActiveFiles(id, seg.conn.Path())
 	m.logger.Info("sealed segment",
 		"id", id,
 		"rows", rows,
@@ -873,5 +907,55 @@ func (m *Manager) RunSealLoop(ctx context.Context, interval time.Duration) {
 				m.logger.Warn("sealing pass failed", "err", err)
 			}
 		}
+	}
+}
+
+// removeActiveFiles removes a sealed segment's database files and WALs:
+// B's WAL, B, A's WAL, then A (#204). B goes first, so a crash part way
+// leaves A, or A and B, next to the Parquet, never B alone, which
+// recovery reads as an older Logpond's leftover (see Recover).
+func (m *Manager) removeActiveFiles(id, path string) {
+	paths := duckdb.FilePaths(path)
+	for _, p := range []string{paths[3], paths[2], paths[1], paths[0]} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			m.logger.Warn("removing sealed duckdb file", "id", id, "path", p, "err", err)
+		}
+	}
+}
+
+// segmentCheckpointObserver logs an open segment's background
+// checkpoints and passes them on to the metrics (#204).
+type segmentCheckpointObserver struct {
+	id     string
+	logger *slog.Logger
+	next   duckdb.CheckpointObserver
+}
+
+func (o *segmentCheckpointObserver) ObserveCheckpoint(file string, walBytes int64, d time.Duration, err error) {
+	if err != nil {
+		o.logger.Warn("checkpointing segment failed; its rows stay in the WAL",
+			"id", o.id, "file", file, "wal_bytes", walBytes, "duration", d, "reopened", duckdb.IsInvalidated(err), "err", err)
+	} else {
+		o.logger.Debug("checkpointed segment", "id", o.id, "file", file, "wal_bytes", walBytes, "duration", d)
+	}
+	if o.next != nil {
+		o.next.ObserveCheckpoint(file, walBytes, d, err)
+	}
+}
+
+func (o *segmentCheckpointObserver) ObserveCheckpointWait(d time.Duration) {
+	o.logger.Debug("write waited for a checkpoint at the WAL cap", "id", o.id, "duration", d)
+	if o.next != nil {
+		o.next.ObserveCheckpointWait(d)
+	}
+}
+
+func (o *segmentCheckpointObserver) ObserveOverCap(file string, walBytes int64, warn bool, lastErr error) {
+	if warn {
+		o.logger.Warn("writing past the WAL cap; checkpoints are falling behind or failing",
+			"id", o.id, "file", file, "wal_bytes", walBytes, "last_checkpoint_err", lastErr)
+	}
+	if o.next != nil {
+		o.next.ObserveOverCap(file, walBytes, warn, lastErr)
 	}
 }

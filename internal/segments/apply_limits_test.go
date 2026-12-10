@@ -113,13 +113,16 @@ func TestApplyLimits4KB(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := seg.conn.DB().ExecContext(ctx, "CHECKPOINT"); err != nil {
+	if err := seg.conn.CheckpointAll(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var largest int64
 	err := seg.conn.DB().QueryRowContext(ctx, `SELECT max(c) FROM (
 		SELECT row_group_id, max(start + count) - min(start) AS c
-		FROM pragma_storage_info('events') WHERE column_name = 'timestamp' AND segment_type <> 'VALIDITY' GROUP BY row_group_id)`).Scan(&largest)
+		FROM pragma_storage_info('a.events') WHERE column_name = 'timestamp' AND segment_type <> 'VALIDITY' GROUP BY row_group_id
+		UNION ALL
+		SELECT row_group_id, max(start + count) - min(start) AS c
+		FROM pragma_storage_info('b.events') WHERE column_name = 'timestamp' AND segment_type <> 'VALIDITY' GROUP BY row_group_id)`).Scan(&largest)
 	if err != nil {
 		t.Fatal(err)
 	}

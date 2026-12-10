@@ -33,12 +33,15 @@ func insertRows(t *testing.T, c *Connection, from, n int) {
 func rowGroups(t *testing.T, c *Connection) (groups, largest, total int64) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := c.DB().ExecContext(ctx, "CHECKPOINT"); err != nil {
+	if err := c.CheckpointAll(ctx); err != nil {
 		t.Fatalf("checkpoint: %v", err)
 	}
 	err := c.DB().QueryRowContext(ctx, `SELECT count(*), max(c), sum(c) FROM (
 		SELECT row_group_id, max(start + count) - min(start) AS c
-		FROM pragma_storage_info('events') WHERE column_name = 'timestamp' AND segment_type <> 'VALIDITY' GROUP BY row_group_id)`).Scan(&groups, &largest, &total)
+		FROM pragma_storage_info('a.events') WHERE column_name = 'timestamp' AND segment_type <> 'VALIDITY' GROUP BY row_group_id
+		UNION ALL
+		SELECT row_group_id, max(start + count) - min(start) AS c
+		FROM pragma_storage_info('b.events') WHERE column_name = 'timestamp' AND segment_type <> 'VALIDITY' GROUP BY row_group_id)`).Scan(&groups, &largest, &total)
 	if err != nil {
 		t.Fatalf("storage info: %v", err)
 	}
@@ -59,10 +62,7 @@ func TestOpenWith_RowGroupSurvivesReopen(t *testing.T) {
 	}
 
 	// A reopen, as after a failed checkpoint, keeps the row group size.
-	c.mu.Lock()
-	err = c.reopenLocked(ctx)
-	c.mu.Unlock()
-	if err != nil {
+	if err := ReopenForTest(ctx, c); err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
 	insertRows(t, c, 3*4096+100, 3*4096)

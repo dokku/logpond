@@ -136,6 +136,23 @@ The global subscriber cap is hit. The default is 20 concurrent live-tail subscri
 
 `filter_required`: your subscription had no leaf predicates. Live tail rejects unfiltered streams because they would saturate the rate cap immediately. Send a subscription with at least one `field:value` predicate or a free-text term.
 
+## Active segments
+
+### Checkpoints falling behind
+
+Each open segment is two DuckDB files. Writes go to one while the other is checkpointed in the background, so ingest does not wait for checkpoints. It only waits when the file being written has grown to four times the checkpoint threshold before the other file's checkpoint has finished, and then for at most 30 seconds.
+
+- A rising `logpond_segment_checkpoint_waits_total` (and `logpond_segment_checkpoint_wait_seconds_total`) means checkpoints are not keeping up with ingest, usually because the CPU or the disk is busy, for example during a seal. Compare `logpond_segment_checkpoint_duration_seconds` with ingest's rate.
+- A rising `logpond_segment_checkpoint_over_cap_writes_total`, with the warning `writing past the WAL cap; checkpoints are falling behind or failing`, means writes went ahead past that size, because the wait ran out or checkpoints are failing. The warning carries the last checkpoint error. While checkpoints fail, the segment's WAL (`segments/active/<id>.duckdb.wal` or `<id>.duckdb.b.wal`) and its spill folder (`<id>.duckdb.tmp`) keep growing, so check free disk and the error. Nothing is lost: the rows are in the WAL, and the segment seals as usual.
+
+### Stopping takes longer
+
+Stopping Logpond waits for a running background checkpoint, which DuckDB cannot interrupt, before it closes the segment files. Give the container up to 60 seconds to stop, so it is not killed mid-checkpoint: `docker stop -t 60`, `stop_grace_period: 60s` in Compose, or `dokku ps:set logpond stop-timeout-seconds 60`. A container killed earlier loses nothing that was written, since the WAL is replayed on the next start, but that start takes longer.
+
+### Late Parquet files after a downgrade
+
+A Logpond from before the two-file segments reads only `<id>.duckdb`. After a downgrade it does not search the rows in an open segment's second file, `<id>.duckdb.b`, and if it seals that segment it leaves the second file behind. The next start of a newer Logpond seals that file into its own Parquet, `segments/sealed/segment-<id>-late-<n>.parquet`, with each row marked `attributes.logpond_late:true` and `attributes.logpond_intended_segment:"<id>"`. It shows in the Segments view as segment `<id>-late-<n>`, and its rows are found by their event time as usual. To avoid the gap in searches, let the open segments seal before you downgrade.
+
 ## Disk filling up
 
 Retention is what keeps the disk in check. If it is filling:
