@@ -3,7 +3,9 @@ package duckdb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/dokku/logpond/internal/promote"
@@ -15,9 +17,28 @@ import (
 // (#204). Recovery folds a leftover second file before renaming it, so
 // a rename never separates a file from its WAL.
 func FoldWAL(ctx context.Context, path string) error {
-	c, err := Open(ctx, "", "")
+	return FoldWALWith(ctx, path, PrivateOptions{})
+}
+
+// FoldWALWith is FoldWAL in a private instance set up by o (#144). A
+// fold does not stop when ctx is cancelled: DuckDB replays and
+// checkpoints to the end and then reports "Interrupted". A fold that
+// reports an error once ctx is done, with no WAL left next to the file,
+// finished and returns nil.
+func FoldWALWith(ctx context.Context, path string, o PrivateOptions) error {
+	err := foldWAL(ctx, path, o)
+	if err != nil && ctx.Err() != nil {
+		if _, serr := os.Stat(path + ".wal"); errors.Is(serr, os.ErrNotExist) {
+			return nil
+		}
+	}
+	return err
+}
+
+func foldWAL(ctx context.Context, path string, o PrivateOptions) error {
+	c, err := openPrivate(ctx, o)
 	if err != nil {
-		return fmt.Errorf("opening in-memory duckdb: %w", err)
+		return err
 	}
 	defer func() { _ = c.Close() }()
 	conn := c.Conn()
@@ -57,14 +78,15 @@ func LateAttributesSQL(intended string) string {
 // file outPath, with every row marked late for window intended
 // (LateAttributesSQL). The file is attached read-only, so it must hold
 // no WAL (FoldWAL). The rows are copied into a private in-memory
-// database that spills to tempDir and runs under memoryLimit ("" for
-// DuckDB's default), then exported like a seal (ExportParquet). A file
-// with no rows writes nothing and reports zero rows.
-func ExportLateParquet(ctx context.Context, path, outPath, intended, tempDir, memoryLimit string, promoted ...promote.Field) (LateExport, error) {
+// database set up by o (its spill folder, a cap on it, and its memory
+// limit; #144), then exported like a seal (ExportParquet). A file with
+// no rows writes nothing and reports zero rows. Cancelling ctx stops
+// the copy and the export within milliseconds.
+func ExportLateParquet(ctx context.Context, path, outPath, intended string, o PrivateOptions, promoted ...promote.Field) (LateExport, error) {
 	var out LateExport
-	c, err := Open(ctx, "", memoryLimit)
+	c, err := openPrivate(ctx, o)
 	if err != nil {
-		return out, fmt.Errorf("opening in-memory duckdb: %w", err)
+		return out, err
 	}
 	defer func() { _ = c.Close() }()
 	conn := c.Conn()
@@ -72,7 +94,6 @@ func ExportLateParquet(ctx context.Context, path, outPath, intended, tempDir, me
 		return LateExport{}, fmt.Errorf("sealing %s late: %w", path, err)
 	}
 	for _, stmt := range []string{
-		"SET temp_directory=" + quoteString(tempDir),
 		"ATTACH " + quoteString(path) + " AS late (READ_ONLY)",
 		`INSERT INTO events SELECT "timestamp", service, level, message, host, source, ` + LateAttributesSQL(intended) + `, raw FROM late.main.events`,
 		"DETACH late",

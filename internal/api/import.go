@@ -48,9 +48,26 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 
 	persistent := r.URL.Query().Get("persistent") == "true"
 
+	// #144: refused at the reserve, or when the upload would take free
+	// space below it plus the next seal's need, before any body is
+	// read. The body then stops if the disk fills while it is read.
+	upload, err := s.disk.AdmitUpload(r)
+	if err != nil {
+		writeDiskFull(w, err)
+		return
+	}
+	defer upload.Done()
+
 	// 32MB part buffer; the file streams to disk past that.
 	r.Body = http.MaxBytesReader(w, r.Body, importMaxBody)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+		if upload.IsDiskFull(err) {
+			writeDiskFull(w, err)
+			return
+		}
 		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", err.Error(), nil)
 		return
 	}
@@ -73,7 +90,11 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	parquetTmp := filepath.Join(stageDir, "parquet")
 	manifestTmp := filepath.Join(stageDir, "manifest.json")
 
-	if err := savePart(r, "parquet", parquetTmp); err != nil {
+	if err := savePart(r, "parquet", parquetTmp, s.disk.Writer); err != nil {
+		if upload.IsDiskFull(err) {
+			writeDiskFull(w, err)
+			return
+		}
 		writeError(w, http.StatusBadRequest, "bad_request", "parquet part: "+err.Error(), nil)
 		return
 	}
@@ -81,7 +102,11 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "parquet part: "+err.Error(), nil)
 		return
 	}
-	if err := savePart(r, "manifest", manifestTmp); err != nil {
+	if err := savePart(r, "manifest", manifestTmp, s.disk.Writer); err != nil {
+		if upload.IsDiskFull(err) {
+			writeDiskFull(w, err)
+			return
+		}
 		writeError(w, http.StatusBadRequest, "bad_request", "manifest part: "+err.Error(), nil)
 		return
 	}
@@ -221,7 +246,9 @@ func verifyParquetMagic(path string) error {
 	return nil
 }
 
-func savePart(r *http.Request, name, dst string) error {
+// savePart copies the form file name to dst through wrap, the disk
+// monitor's level-checking writer (#144).
+func savePart(r *http.Request, name, dst string, wrap func(io.Writer) io.Writer) error {
 	f, header, err := r.FormFile(name)
 	if err != nil {
 		return fmt.Errorf("missing %s part: %w", name, err)
@@ -232,7 +259,7 @@ func savePart(r *http.Request, name, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, f); err != nil {
+	if _, err := io.Copy(wrap(out), f); err != nil {
 		_ = out.Close()
 		return err
 	}

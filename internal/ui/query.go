@@ -116,10 +116,11 @@ func (s *Server) buildResultsView(resp query.Response, req query.Request) result
 	}
 	sidebar := toFacetViews(defs, resp.Facets)
 	out := resultsView{
-		Events:     events,
-		NextCursor: resp.NextCursor,
-		Stats:      resp.Stats,
-		Sidebar:    sidebar,
+		Events:      events,
+		NextCursor:  resp.NextCursor,
+		Stats:       resp.Stats,
+		Sidebar:     sidebar,
+		Unavailable: resp.Unavailable,
 	}
 	if resp.NextCursor != "" {
 		saved := savedFromRequest(req)

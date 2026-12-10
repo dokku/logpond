@@ -37,6 +37,9 @@ const (
 	// exportTruncatedHeader is "true" when the search matched more rows
 	// than the cap, "false" when the export holds every matching row.
 	exportTruncatedHeader = "X-Logpond-Export-Truncated"
+	// exportWarningHeader names the open segments an export skipped
+	// because they cannot be read while the disk is full (#144).
+	exportWarningHeader = "X-Logpond-Warning"
 	// exportRowCapHeader is the cap the export was cut at.
 	exportRowCapHeader = "X-Logpond-Export-Row-Cap"
 )
@@ -113,6 +116,12 @@ func (s *Server) handleQueryExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Open segments that cannot be read while the disk is full are
+	// skipped and named in a header; one that becomes unavailable during
+	// the export fails it (#144).
+	unavailable := s.executor.UnavailableNow()
+	r = r.WithContext(query.WithExportUnavailable(r.Context(), unavailable))
+
 	// Work out whether the cap cuts the export before writing anything,
 	// so request errors still get the §13.1 envelope and the truncation
 	// flag can go in a header. CSV needs a first pass anyway to collect
@@ -138,6 +147,9 @@ func (s *Server) handleQueryExport(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set(exportTruncatedHeader, strconv.FormatBool(truncated))
 	h.Set(exportRowCapHeader, strconv.Itoa(query.ExportMaxRows))
+	if len(unavailable) > 0 {
+		h.Set(exportWarningHeader, "segment_unavailable; segments="+strings.Join(unavailable, ","))
+	}
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, exportFilename(req.From, req.To, format)))

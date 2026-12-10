@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -237,9 +239,17 @@ func (e *Evaluator) count(ctx context.Context, a catalog.SavedQueryAlert, now ti
 	}
 	ctx, cancel := context.WithTimeout(ctx, e.opts.Interval)
 	defer cancel()
+	// An open segment that cannot be read while the disk is full is
+	// skipped by the count; a count missing it could resolve or fire the
+	// alert wrongly, so the evaluation fails instead and the alert keeps
+	// its state (#144).
+	ctx, unavailable := query.WithUnavailable(ctx)
 	n, exact, _, _, err := e.opts.Counter.Count(ctx, req, guard)
 	if err != nil {
 		return 0, false, err
+	}
+	if ids := unavailable.IDs(); len(ids) > 0 {
+		return 0, false, fmt.Errorf("segments unavailable while the disk is full: %s", strings.Join(ids, ", "))
 	}
 	if !exact {
 		// The count stopped at the guard: report the guard's floor, as

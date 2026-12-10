@@ -105,12 +105,18 @@ A segment that a rehydrate job is working on at that moment is left for the next
 
 The Retention policy section on the Admin view's Overview tab has a "Run now" button (real) and a "Dry run" button (predictive) that hit the same endpoint.
 
+Only one retention run happens at a time. A manual run that starts while a scheduled one is still going waits for it to finish.
+
+## When a seal is short of disk
+
+Before Logpond seals a closed segment it checks that the seal fits in free disk space beside the [reserve](configuration.md#free-disk-space). When it does not, it runs one retention pass at once, recorded in the audit log like a scheduled one, and checks again. If the seal still does not fit, it waits: the segment stays open and searchable, the log says `sealing delayed: not enough free disk`, and the seal is tried again on each seal pass. Retention never deletes beyond your policy to make room; free space yourself, or lower `max_size` and [reload](#reloading-retention-policy). See [troubleshooting](troubleshooting.md#sealing-delayed-not-enough-free-disk).
+
 ## Tuning to a small disk
 
 If you run on a 2 GB Dokku host and only have a few GB of disk to spare, the right pattern is:
 
 - Keep `max_age` modest (`7d` or `14d`).
-- Set `max_size` to about 60-70% of your free disk - leave headroom for the active segment, rehydration, and other Dokku apps' data.
+- Set `max_size` to about 60-70% of your free disk - leave headroom for the active segment, its seal (about three times the active segment's size while it runs), rehydration, and other Dokku apps' data.
 - Configure an archive backend so old data is not lost, just moved.
 - Set the segment window to `1h` (the default) so individual segments stay around 180 MB sealed.
 

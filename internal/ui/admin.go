@@ -18,6 +18,7 @@ import (
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/jobs"
 	"github.com/dokku/logpond/internal/rehydration"
@@ -630,14 +631,24 @@ func (s *Server) handleAdminSegmentRehydrate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	audit.Annotate(r.Context(), "", audit.Target{}, keep.Details())
+	// #144: refused when the download would take free space below the
+	// reserve plus the next seal's need.
+	ticket, err := s.disk.Admit(seg.SizeBytes, "rehydrate")
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusTooManyRequests)
+		return
+	}
 	jobID, err := s.jobs.Run(r.Context(), jobs.CreatePayload{
 		Type:       jobs.TypeRehydrate,
 		Payload:    map[string]any{"segments": []string{id}, "ttl_days": keep.Days, "persistent": keep.Persistent},
 		TotalItems: 1, TotalBytes: seg.SizeBytes,
 	}, func(ctx context.Context, jid string) error {
-		return s.runSegmentRehydrate(ctx, backend, jid, seg, keep)
+		ctx, done := ticket.Bind(ctx)
+		defer done()
+		return diskspace.Cause(ctx, s.runSegmentRehydrate(ctx, backend, jid, seg, keep))
 	})
 	if err != nil {
+		ticket.Release()
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -761,9 +772,25 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	persistent := r.URL.Query().Get("persistent") == "true"
+	// #144: refused at the reserve, or when the upload would take free
+	// space below it plus the next seal's need, before the body is read;
+	// the body stops if the disk fills while it is read.
+	upload, err := s.disk.AdmitUpload(r)
+	if err != nil {
+		view.Error = err.Error()
+		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
+		return
+	}
+	defer upload.Done()
 	r.Body = http.MaxBytesReader(w, r.Body, 5<<30)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
 		view.Error = err.Error()
+		if upload.IsDiskFull(err) {
+			view.Error = s.diskFullText("import")
+		}
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
@@ -783,13 +810,19 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 
 	parquetTmp := filepath.Join(stage, "parquet")
 	manifestTmp := filepath.Join(stage, "manifest.json")
-	if err := saveFormFile(r, "parquet", parquetTmp); err != nil {
+	if err := saveFormFile(r, "parquet", parquetTmp, s.disk.Writer); err != nil {
 		view.Error = "parquet: " + err.Error()
+		if upload.IsDiskFull(err) {
+			view.Error = s.diskFullText("import")
+		}
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
-	if err := saveFormFile(r, "manifest", manifestTmp); err != nil {
+	if err := saveFormFile(r, "manifest", manifestTmp, s.disk.Writer); err != nil {
 		view.Error = "manifest: " + err.Error()
+		if upload.IsDiskFull(err) {
+			view.Error = s.diskFullText("import")
+		}
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
@@ -884,7 +917,16 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 	s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 }
 
-func saveFormFile(r *http.Request, name, dst string) error {
+// diskFullText is the Admin view's text for a job stopped for a full
+// disk (#144).
+func (s *Server) diskFullText(what string) string {
+	snap := s.disk.Last()
+	return (&diskspace.RefusedError{Free: snap.Free, Reserved: snap.Reserved, What: what}).Error()
+}
+
+// saveFormFile copies the form file name to dst through wrap, the disk
+// monitor's level-checking writer (#144).
+func saveFormFile(r *http.Request, name, dst string, wrap func(io.Writer) io.Writer) error {
 	f, _, err := r.FormFile(name)
 	if err != nil {
 		return fmt.Errorf("missing %s part: %w", name, err)
@@ -894,7 +936,7 @@ func saveFormFile(r *http.Request, name, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, f); err != nil {
+	if _, err := io.Copy(wrap(out), f); err != nil {
 		_ = out.Close()
 		return err
 	}
@@ -981,7 +1023,7 @@ func (s *Server) runSegmentRehydrate(ctx context.Context, backend archive.Backen
 			SourceNames:    sourcesJSON,
 		}, nil
 	}
-	opts := rehydration.SettleOptions{Logger: s.logger}
+	opts := rehydration.SettleOptions{Logger: s.logger, Dir: rehydratedDir}
 	if s.executor != nil {
 		opts.Busy = s.executor.IsSegmentBusy
 	}

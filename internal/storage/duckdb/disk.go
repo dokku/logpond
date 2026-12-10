@@ -1,0 +1,214 @@
+package duckdb
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// What #144 (guard disk space) needs from an open segment's database:
+// its size on disk, a reopen that reports a broken result, a thaw, and a
+// cap on the spill folder.
+
+// SpillDir is the folder DuckDB spills an open segment at path to.
+func SpillDir(path string) string { return path + ".tmp" }
+
+// FileSizes is an open segment's size on disk: Files is its two database
+// files and their WALs (FilePaths), Spill the files in its spill folder.
+type FileSizes struct {
+	Files int64
+	Spill int64
+}
+
+// Total is Files plus Spill.
+func (s FileSizes) Total() int64 { return s.Files + s.Spill }
+
+// FileBytesAt measures the files of the segment at path, skipping the
+// ones that do not exist.
+func FileBytesAt(path string) FileSizes {
+	var out FileSizes
+	for _, p := range FilePaths(path) {
+		if st, err := os.Stat(p); err == nil {
+			out.Files += st.Size()
+		}
+	}
+	out.Spill = DirBytes(SpillDir(path))
+	return out
+}
+
+// DirBytes is the total size of the regular files under dir, 0 when it
+// does not exist.
+func DirBytes(dir string) int64 {
+	var n int64
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				n += info.Size()
+			}
+		}
+		return nil
+	})
+	return n
+}
+
+// FileBytes measures the connection's files (FileBytesAt). An in-memory
+// connection has none.
+func (c *Connection) FileBytes() FileSizes {
+	if c.path == "" {
+		return FileSizes{}
+	}
+	return FileBytesAt(c.path)
+}
+
+// ErrBroken is what Reopen returns when the files could not be attached
+// again: the connection's handles are closed until a later reopen, or
+// the next write, attaches them.
+var ErrBroken = errors.New("the database could not be reopened")
+
+// Reopen closes the database and opens its files again, replaying both
+// WALs, as a fatal error does (#204's reopen with the current
+// generation). It waits outside mu for a background operation in
+// progress and, with no time bound, for reads that still hold the old
+// instance. The new instance starts with DuckDB's defaults for every
+// setting made with SET alone (threads, preserve_insertion_order,
+// max_temp_directory_size) and without the old instance's TEMP tables;
+// the memory limit and the freeze are kept. The spill folder is removed
+// once the old instance is gone (#144).
+//
+// It returns an error wrapping ErrBroken when the connection is broken
+// afterwards, also when another reopen ran meanwhile and left it so.
+func (c *Connection) Reopen(ctx context.Context) error {
+	if c.path == "" {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.reopenLocked(ctx)
+	}
+	c.mu.Lock()
+	gen := c.ck.gen
+	c.mu.Unlock()
+	err := c.reopen(ctx, gen)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return errClosed
+	}
+	if c.broken {
+		if err == nil {
+			err = ErrBroken
+		} else if !errors.Is(err, ErrBroken) {
+			err = fmt.Errorf("%w: %w", ErrBroken, err)
+		}
+		return err
+	}
+	return err
+}
+
+// Broken reports whether the connection's handles are closed because a
+// reopen is in progress or failed.
+func (c *Connection) Broken() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed && (c.broken || c.ck.stopping)
+}
+
+// SetMaxTempDirectorySize caps how much the database may spill, for a
+// seal (#144). DuckDB's default is 90% of the free space. A reopen
+// starts the new instance without the cap.
+func (c *Connection) SetMaxTempDirectorySize(ctx context.Context, size string) error {
+	if err := c.lockSettled(ctx); err != nil {
+		return err
+	}
+	defer c.mu.Unlock()
+	if err := c.ensureOpenLocked(ctx); err != nil {
+		return err
+	}
+	if _, err := c.conn.ExecContext(ctx, "SET max_temp_directory_size="+quoteString(size)); err != nil {
+		return fmt.Errorf("setting max_temp_directory_size %s: %w", size, err)
+	}
+	return nil
+}
+
+// IsTempSpaceExhausted reports whether err is DuckDB refusing to spill
+// past max_temp_directory_size. DuckDB reports it as an out-of-memory
+// error whose message names the setting.
+func IsTempSpaceExhausted(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "max_temp_directory_size")
+}
+
+// PrivateOptions configure a private in-memory instance that reads a
+// segment file on its own (FoldWALWith, CountFiles, ExportLateParquet):
+// where it spills, how much, and its memory limit. Empty values leave
+// DuckDB's defaults, except TempDir, whose default would be a ".tmp"
+// folder in the working directory.
+type PrivateOptions struct {
+	TempDir              string
+	MaxTempDirectorySize string
+	MemoryLimit          string
+}
+
+func (o PrivateOptions) statements() []string {
+	var out []string
+	if o.TempDir != "" {
+		out = append(out, "SET temp_directory="+quoteString(o.TempDir))
+	}
+	if o.MaxTempDirectorySize != "" {
+		out = append(out, "SET max_temp_directory_size="+quoteString(o.MaxTempDirectorySize))
+	}
+	return out
+}
+
+// openPrivate opens an in-memory instance set up by o.
+func openPrivate(ctx context.Context, o PrivateOptions) (*Connection, error) {
+	c, err := Open(ctx, "", o.MemoryLimit)
+	if err != nil {
+		return nil, fmt.Errorf("opening in-memory duckdb: %w", err)
+	}
+	for _, stmt := range o.statements() {
+		if _, err := c.Conn().ExecContext(ctx, stmt); err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("%s: %w", stmt, err)
+		}
+	}
+	return c, nil
+}
+
+// CountFiles counts the events in each existing database file of paths,
+// attaching each read-only in a private instance: a read-only attach
+// replays a WAL in memory and leaves it on disk, creates no missing
+// file and starts no checkpointer (#144). A path that does not exist
+// counts 0.
+func CountFiles(ctx context.Context, paths []string, o PrivateOptions) ([]int64, error) {
+	out := make([]int64, len(paths))
+	c, err := openPrivate(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = c.Close() }()
+	conn := c.Conn()
+	for i, p := range paths {
+		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		alias := fmt.Sprintf("count%d", i)
+		if _, err := conn.ExecContext(ctx, "ATTACH "+quoteString(p)+" AS "+alias+" (READ_ONLY)"); err != nil {
+			return nil, fmt.Errorf("attaching %s: %w", p, err)
+		}
+		err := conn.QueryRowContext(ctx, "SELECT count(*) FROM "+alias+".main.events").Scan(&out[i])
+		_, _ = conn.ExecContext(ctx, "DETACH "+alias)
+		if err != nil {
+			return nil, fmt.Errorf("counting %s: %w", p, err)
+		}
+	}
+	return out, nil
+}

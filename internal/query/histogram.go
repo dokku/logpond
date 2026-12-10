@@ -60,6 +60,8 @@ type HistogramResult struct {
 	Buckets    []HistogramBucket
 	Total      int64
 	DurationMs int64
+	// Unavailable lists the open segments skipped (#144).
+	Unavailable []string
 }
 
 // Histogram counts matching events per bucket. The time range, filter
@@ -67,6 +69,13 @@ type HistogramResult struct {
 // buckets with no events are filled with zero counts. Sort, limit,
 // cursor and facets on the request are ignored.
 func (e *Executor) Histogram(ctx context.Context, req Request) (HistogramResult, error) {
+	ctx, un := WithUnavailable(ctx)
+	out, err := e.histogram(ctx, req)
+	out.Unavailable = un.IDs()
+	return out, err
+}
+
+func (e *Executor) histogram(ctx context.Context, req Request) (HistogramResult, error) {
 	start := time.Now()
 	if !req.To.After(req.From) {
 		return HistogramResult{}, ErrInvalidTimeRange
@@ -157,6 +166,9 @@ func (e *Executor) histogramSegment(ctx context.Context, s catalog.Segment, w *s
 			return err
 		}
 		r, open, err := e.active.QueryActive(ctx, s.ID, sqlFor("events", where), where.Args...)
+		if err != nil && skipUnavailable(ctx, s.ID, err) {
+			return nil
+		}
 		if err != nil || !open {
 			return err
 		}

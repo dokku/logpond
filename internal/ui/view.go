@@ -281,6 +281,9 @@ type resultsView struct {
 	// shown, for the export links (export.go).
 	Export    exportSearch
 	Rehydrate *rehydrateBannerView // #39, nil when the range is all local
+	// Unavailable lists the open segments the search skipped because
+	// they cannot be read while the disk is full (#144).
+	Unavailable []string
 	// IsAdmin is true when the viewer may use admin actions, such as
 	// the rehydrate banner's button (#157).
 	IsAdmin bool

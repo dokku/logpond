@@ -36,6 +36,28 @@ type queryResponse struct {
 	NextCursor string              `json:"next_cursor,omitempty"`
 	Stats      statsDTO            `json:"stats"`
 	Facets     map[string]facetDTO `json:"facets"`
+	Warnings   []warningDTO        `json:"warnings,omitempty"`
+}
+
+// warningDTO is a warning beside results that are otherwise complete:
+// segment_unavailable lists the open segments a query skipped because
+// they cannot be read while the disk is full (#144).
+type warningDTO struct {
+	Code     string   `json:"code"`
+	Message  string   `json:"message"`
+	Segments []string `json:"segments,omitempty"`
+}
+
+// unavailableWarnings is the warnings list for the skipped segments ids.
+func unavailableWarnings(ids []string) []warningDTO {
+	if len(ids) == 0 {
+		return nil
+	}
+	return []warningDTO{{
+		Code:     "segment_unavailable",
+		Message:  "some open segments cannot be read while the disk is full; their events are missing from these results until space frees",
+		Segments: ids,
+	}}
 }
 
 type facetDTO struct {
@@ -188,7 +210,8 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 			SegmentsRead: resp.Stats.SegmentsRead,
 			DurationMs:   resp.Stats.DurationMs,
 		},
-		Facets: map[string]facetDTO{},
+		Facets:   map[string]facetDTO{},
+		Warnings: unavailableWarnings(resp.Unavailable),
 	}
 	for _, ev := range resp.Events {
 		out.Events = append(out.Events, toEventDTO(ev))

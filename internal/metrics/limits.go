@@ -38,6 +38,11 @@ func newLimitMetrics(reg *prometheus.Registry) limitMetrics {
 // SetLimits publishes the limits in effect.
 func (m *Metrics) SetLimits(r limits.Result) {
 	m.LimitBytes.Reset()
+	if m.diskMetrics != nil {
+		m.reserveMu.Lock()
+		m.reserveSource = ""
+		m.reserveMu.Unlock()
+	}
 	for _, l := range []struct {
 		name string
 		l    limits.Limit

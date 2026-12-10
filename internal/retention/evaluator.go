@@ -175,6 +175,11 @@ type Evaluator struct {
 	// onScheduledPass, when set, is called as each scheduled pass
 	// starts (tests).
 	onScheduledPass func()
+
+	// runLock serialises every run: RunLoop's ticks, RunScheduled and
+	// the manual run (#144). It is a channel so a waiting run can give
+	// up when its context ends.
+	runLock chan struct{}
 }
 
 // snapshot is what one pass works from: the policy and the archive
@@ -199,7 +204,7 @@ func New(opts Options) (*Evaluator, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	e := &Evaluator{opts: opts, wake: make(chan struct{}, 1)}
+	e := &Evaluator{opts: opts, wake: make(chan struct{}, 1), runLock: make(chan struct{}, 1)}
 	e.state.Store(&policyState{
 		policy: Policy{
 			MaxAge:              opts.MaxAge,
@@ -264,10 +269,19 @@ func (e *Evaluator) Plan(ctx context.Context) (Result, error) {
 // Run plans and then executes the deletions. When dryRun is true, the
 // behaviour is equivalent to Plan. Actions that require archival
 // (`archive_then_delete`) are reported but not performed in Phase 7.
+//
+// Runs never overlap (#144): a run waits for the one in progress, and
+// gives up with ctx's error if ctx ends first.
 func (e *Evaluator) Run(ctx context.Context, dryRun bool) (Result, error) {
+	select {
+	case e.runLock <- struct{}{}:
+	case <-ctx.Done():
+		return Result{}, ctx.Err()
+	}
+	defer func() { <-e.runLock }()
 	// One snapshot per pass (#207): a reload during the pass applies to
-	// the next one. A lock that serialises runs belongs above this line,
-	// so a run that waited for it uses the policy current when it starts.
+	// the next one. It is taken after the lock, so a run that waited
+	// for it uses the policy current when it starts.
 	snap := e.take()
 	r, err := e.plan(ctx, snap)
 	if err != nil {
@@ -618,6 +632,21 @@ func (e *Evaluator) RunLoop(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// RunScheduled runs one pass as a scheduled tick does, audited as a
+// system event: what a seal short of disk runs before it is delayed
+// (#144). It does nothing when no policy is configured.
+func (e *Evaluator) RunScheduled(ctx context.Context) error {
+	if !e.Configured() {
+		return nil
+	}
+	res, err := e.Run(ctx, false)
+	if err != nil && ctx.Err() != nil {
+		return err
+	}
+	e.recordScheduled(context.WithoutCancel(ctx), res, err)
+	return err
 }
 
 // recordScheduled writes the audit entry for a scheduled run that

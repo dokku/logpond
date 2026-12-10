@@ -20,7 +20,7 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   }
   ```
 
-  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `internal_error`.
+  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `internal_error`.
 - **Redirects.** Trailing slashes redirect with `308`. Wrong method returns `405` with `Allow`.
 - **CORS.** `GET` and `OPTIONS` allow any origin. Mutations are same-origin only.
 - **Authentication.** With sign-in on (see [Authentication](authentication.md)), every route except `POST /ingest/:source_name` and `GET /healthz` needs a principal: a browser session cookie, a trusted proxy's user header, or `Authorization: Bearer lp_...`. A request with none gets `401 unauthorized`; one without the role gets `403 forbidden`; a read-only token on a write gets `403 forbidden`; a user who must change their password gets `403 password_change_required`; a cross-site browser write gets `403 cross_origin`. `GET /metrics` takes a token only. The roles:
@@ -55,7 +55,7 @@ Ingest a batch of NDJSON events from a producer (typically Vector).
 { "accepted": 2, "skipped": 0 }
 ```
 
-**Errors:** `401 unauthorized` (when the source has tokens configured and the request lacks a matching `Authorization: Bearer <token>`; response includes `WWW-Authenticate: Bearer`), `404 unknown_source`, `413 payload_too_large`, `415` (bad content type), `429 buffer_full` with `Retry-After: 1` when the request's events would take the ingest buffer over `memory_limits.ring_buffer`, and `429 ingest_busy` with `Retry-After: 1` when the decoded bodies of the requests already in flight leave no room for this one under `memory_limits.ingest_requests` (see [Configuration](configuration.md)). A body with a `Content-Length` and no encoding is refused before it is read; a gzip or chunked body, whose decoded size is not known up front, can also be refused part way through reading it. Either way nothing from the request is kept, so retry the whole request. A single request larger than `memory_limits.ingest_requests` is served when no other ingest request is in flight.
+**Errors:** `401 unauthorized` (when the source has tokens configured and the request lacks a matching `Authorization: Bearer <token>`; response includes `WWW-Authenticate: Bearer`), `404 unknown_source`, `413 payload_too_large`, `415` (bad content type), `429 buffer_full` with `Retry-After: 1` when the request's events would take the ingest buffer over `memory_limits.ring_buffer`, `429 ingest_busy` with `Retry-After: 1` when the decoded bodies of the requests already in flight leave no room for this one under `memory_limits.ingest_requests` (see [Configuration](configuration.md)), and `429 disk_full` with `Retry-After: 30` when free disk space is at the reserve (see [Free disk space](configuration.md#free-disk-space)). The token check comes first, so a request without a valid token gets `401`, not `disk_full`. A body with a `Content-Length` and no encoding is refused before it is read; a gzip or chunked body, whose decoded size is not known up front, can also be refused part way through reading it. Either way nothing from the request is kept, so retry the whole request. A single request larger than `memory_limits.ingest_requests` is served when no other ingest request is in flight.
 
 ## `POST /api/parse-query`
 
@@ -165,6 +165,22 @@ Execute a query across the time range. The body accepts one of three filter form
 }
 ```
 
+An open segment that cannot be read while the disk is full is skipped, and the response gets a `warnings` list naming it (the key is left out when there is nothing to warn about). The other segments' events are returned as usual:
+
+```json
+{
+  "warnings": [
+    {
+      "code": "segment_unavailable",
+      "message": "some open segments cannot be read while the disk is full; their events are missing from these results until space frees",
+      "segments": ["202605121300"]
+    }
+  ]
+}
+```
+
+`/api/query/count` and `/api/query/histogram` add the same `warnings`.
+
 **Errors:** `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large`, `400 filter_too_deep`, `410 cursor_invalidated`.
 
 ## `GET /api/query/export`
@@ -194,6 +210,8 @@ Content-Disposition: attachment; filename="logpond-20260512T100000Z-20260512T110
 X-Logpond-Export-Truncated: false
 X-Logpond-Export-Row-Cap: 10000
 ```
+
+An open segment that cannot be read while the disk is full when the export starts is skipped and named in a header, `X-Logpond-Warning: segment_unavailable; segments=202605121300`. One that becomes unreadable during the export fails it like any other read error.
 
 `X-Logpond-Export-Truncated` is `true` when the search matched more than 10,000 rows, so the file holds only the first 10,000 in sort order. It is worked out before the first row is sent. Rows ingested into the time range while the export runs can make an export that reported `false` stop at the cap; use a range that ends in the past for an exact export.
 
@@ -393,7 +411,7 @@ Pull archived segments back to local disk.
 
 Give exactly one of `time_range` or `segment_id`. `ttl_days` is how long to keep the segments, from 1 to 365 days; leave it out (or send `0`) for the configured default, `rehydration.ttl_days`. `persistent: true` keeps them until removed and can't be combined with `ttl_days`. A segment that is already rehydrated is never shortened: a longer limit lengthens it, a shorter one leaves it, and a segment kept until removed stays that way. A segment evicted before the job reaches it is downloaded again.
 
-**Errors:** `400 bad_request` (bad JSON, both `time_range` and `segment_id`, or `persistent: true` with `ttl_days`), `400 invalid_ttl_days` (`ttl_days` below 0 or above 365), `404 not_found` (no archived segments match), `501 rehydrate_unsupported` (when the configured backend cannot retrieve). A job that can't update a segment's limit after three tries because of concurrent changes fails with `concurrent_update`.
+**Errors:** `400 bad_request` (bad JSON, both `time_range` and `segment_id`, or `persistent: true` with `ttl_days`), `400 invalid_ttl_days` (`ttl_days` below 0 or above 365), `404 not_found` (no archived segments match), `429 disk_full` with `Retry-After: 30` (free disk space is at the reserve, or the segments' size would take it below the reserve plus the next seal's need; see [Free disk space](configuration.md#free-disk-space)), `501 rehydrate_unsupported` (when the configured backend cannot retrieve). A job that can't update a segment's limit after three tries because of concurrent changes fails with `concurrent_update`; one stopped because free disk space reached the reserve fails with `disk_full` and removes what it had downloaded of the segment it was on.
 
 ## `DELETE /api/rehydrated/:id`
 
@@ -437,7 +455,7 @@ Sideload a Parquet plus its manifest as a rehydrated segment.
 }
 ```
 
-**Errors:** `400 manifest_invalid`, `400 bad_request` (missing PAR1 header or SHA mismatch), `409` (segment ID already present), `413 payload_too_large`.
+**Errors:** `400 manifest_invalid`, `400 bad_request` (missing PAR1 header or SHA mismatch), `409` (segment ID already present), `413 payload_too_large`, `429 disk_full` with `Retry-After: 30` (free disk space is at the reserve, or the upload's `Content-Length` would take it below the reserve plus the next seal's need, checked before the body is read; or the disk reached the reserve while the body was read, in which case nothing is kept).
 
 ## `POST /api/saved-queries`
 
@@ -975,7 +993,7 @@ The same parameters as the list; the matching events as a CSV download, newest f
 
 ## `GET /healthz`
 
-Liveness probe. Returns `200` when the service is healthy and `503` with a `reason` when it is not.
+Liveness probe. Returns `200` when the service is healthy and `503` with a `reason` when it is not, such as `disk full: ingest paused (...)` or `recovery deferred: disk full`. See [Metrics and Health](metrics-and-health.md#healthz).
 
 ```json
 { "status": "ok", "uptime_seconds": 84221, "version": "1.0.0" }

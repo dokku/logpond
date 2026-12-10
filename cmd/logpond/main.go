@@ -170,6 +170,13 @@ func run() error {
 	if err := promotions.Load(ctx, cfg.Promoted()); err != nil {
 		return fmt.Errorf("loading promoted attributes: %w", err)
 	}
+	// #144: free disk space. The retention pass a delayed seal runs is
+	// set once retention is built, before the seal loop starts.
+	diskMon, err := buildDiskMonitor(cfg, lim, window, m, logger)
+	if err != nil {
+		return fmt.Errorf("configuring the disk monitor: %w", err)
+	}
+	var retentionEval *retention.Evaluator
 	segOpts := segments.Options{
 		DataDir:      cfg.DataDir,
 		Window:       window,
@@ -180,6 +187,14 @@ func run() error {
 		SealObserver: metrics.SealObserver{M: m},
 		// #204: background checkpoints of the open segments.
 		CheckpointObserver: metrics.CheckpointObserver{M: m},
+		Disk:               diskMon,
+		DiskObserver:       m,
+		RetentionPass: func(ctx context.Context) error {
+			if retentionEval == nil {
+				return nil
+			}
+			return retentionEval.RunScheduled(ctx)
+		},
 	}
 	segOpts.ApplyLimits(lim)
 	mgr, err := segments.New(segOpts)
@@ -192,6 +207,10 @@ func run() error {
 		}
 	}()
 
+	if diskMon != nil {
+		diskMon.SetSegments(mgr)
+	}
+
 	rec, err := mgr.Recover(ctx)
 	if err != nil {
 		return fmt.Errorf("recovering segments: %w", err)
@@ -199,8 +218,11 @@ func run() error {
 	logger.Info("segment recovery complete",
 		"active_registered", len(rec.ActiveRegistered),
 		"sealed_registered", len(rec.SealedRegistered),
-		"orphans_moved", len(rec.OrphansMoved),
 		"lost_marked", len(rec.LostMarked),
+		"queued", len(rec.Queued),
+		"tombstones", len(rec.Tombstones),
+		"deferred", rec.Deferred,
+		"open_pending", len(rec.OpenPending),
 	)
 
 	fanout := ingest.NewFanout()
@@ -282,7 +304,7 @@ func run() error {
 	}
 	warnAuth(cfg, logger)
 
-	retentionEval, err := buildRetention(cfg, cat, archiveBackend, recorder, logger)
+	retentionEval, err = buildRetention(cfg, cat, archiveBackend, recorder, logger)
 	if err != nil {
 		return fmt.Errorf("configuring retention: %w", err)
 	}
@@ -314,6 +336,10 @@ func run() error {
 		if err := cat.DB().PingContext(ctx); err != nil {
 			return fmt.Errorf("catalog unreachable: %w", err)
 		}
+		// A full disk first: held events then fill the buffer too.
+		if reason := diskMon.HealthReason(); reason != "" {
+			return errors.New(reason)
+		}
 		if buf != nil && buf.FillRatio() >= 1.0 {
 			return fmt.Errorf("ingest ring buffer full")
 		}
@@ -341,6 +367,7 @@ func run() error {
 		Fanout:          fanout,
 		LiveTail:        http.HandlerFunc(liveTail.Handle),
 		HealthCheck:     healthCheck,
+		Disk:            diskMon,
 		Reload:          reloader.HandleReload,
 		StartTime:       startTime,
 		Version:         version,
@@ -368,6 +395,7 @@ func run() error {
 		Auth:            authSvc,
 		Audit:           recorder,
 		AuditReader:     auditReader,
+		Disk:            diskMon,
 	}})
 	if err != nil {
 		return err
@@ -422,6 +450,17 @@ func run() error {
 		defer wg.Done()
 		mgr.RunSealLoop(ctx, sealInterval)
 	}()
+	if diskMon != nil {
+		// Free space coming back retries delayed seals and held events
+		// at once.
+		diskMon.OnSpaceFreed(mgr.Kick)
+		diskMon.OnSpaceFreed(flusher.Wake)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			diskMon.Run(ctx)
+		}()
+	}
 	startSoakSampler(ctx, mgr, logger)
 
 	wg.Add(1)

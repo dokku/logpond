@@ -277,6 +277,9 @@ type Flusher struct {
 	heldErr   error
 	backoff   time.Duration
 	nextRetry time.Time
+
+	// wake makes Run retry held events at once (Wake).
+	wake chan struct{}
 }
 
 // NewFlusher returns a Flusher that drains buf every interval (or
@@ -302,6 +305,17 @@ func NewFlusher(buf *Buffer, interval time.Duration, batch int, fn FlushFunc, lo
 	return &Flusher{
 		buf: buf, interval: interval, batch: batch, flush: fn, logger: logger,
 		minRetry: defaultMinRetry, maxRetry: defaultMaxRetry,
+		wake: make(chan struct{}, 1),
+	}
+}
+
+// Wake makes Run retry held events now instead of at the end of their
+// backoff, for when the cause of the failure has gone, such as free
+// disk space coming back (#144). It never blocks.
+func (f *Flusher) Wake() {
+	select {
+	case f.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -339,6 +353,13 @@ func (f *Flusher) Run(ctx context.Context) {
 		case <-retry:
 			if f.store(ctx, f.held) {
 				f.drainOnce(ctx)
+			}
+		case <-f.wake:
+			if len(f.held) > 0 {
+				f.backoff = 0
+				if f.store(ctx, f.held) {
+					f.drainOnce(ctx)
+				}
 			}
 		case <-t.C:
 			if len(f.held) == 0 {

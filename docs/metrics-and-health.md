@@ -19,7 +19,7 @@ Returns `200 OK` when the service is healthy:
 { "status": "ok", "uptime_seconds": 84221, "version": "1.0.0" }
 ```
 
-Returns `503` with a `reason` when the health probe fails. The probe fails when the catalog cannot be read, the data directory is unwritable, or a similar fatal-but-recoverable condition holds. A `503` from `/healthz` should take the instance out of rotation, not page someone immediately - retention and similar background work continues, and the service often recovers on the next cycle.
+Returns `503` with a `reason` when the health probe fails. The probe fails when the catalog cannot be read, the ingest buffer is full, free disk space is at the reserve (`disk full: ingest paused (<free> bytes free, <reserve> reserved)`, where `<reserve>` is the reserve), startup put off catalog writes on a full disk (`recovery deferred: disk full`), or a similar fatal-but-recoverable condition holds. See [Free disk space](configuration.md#free-disk-space). A `503` from `/healthz` should take the instance out of rotation, not page someone immediately - retention and similar background work continues, and the service often recovers on the next cycle.
 
 For Dokku's `CHECKS` health-check plugin, `/healthz` is the right URL.
 
@@ -50,6 +50,7 @@ The metrics divide cleanly into a few groups:
 | `logpond_ingest_request_duration_seconds{code}`  | Histogram per HTTP status code (`202`, `401`, `429`, ...). Watch the `202` p99 - the budget is under 50 ms sustained. |
 | `logpond_ring_buffer_fill_ratio`                 | Gauge, 0-1. Estimated bytes held by the ingest buffer against `memory_limits.ring_buffer`. Anything above ~0.5 sustained means the writer is not keeping up. |
 | `logpond_ingest_inflight_bytes`                  | Gauge, bytes. Decoded request bodies held by ingest requests that are still being read or extracted, against `memory_limits.ingest_requests`. Near the limit means requests are getting `429 ingest_busy`. |
+| `logpond_ingest_refused_total{reason}`           | Counter, ingest requests refused with `429`, by reason: `buffer_full` and `ingest_busy` (rate refusals) or `disk_full` (free disk space at the reserve). |
 
 ### Query
 
@@ -74,6 +75,21 @@ The metrics divide cleanly into a few groups:
 | `logpond_segment_checkpoint_wait_seconds_total` | Counter. Total time those writes waited. A write waits at most 30 s. |
 | `logpond_segment_checkpoint_over_cap_writes_total` | Counter. Writes that went ahead past that size, because the wait ran out or checkpoints are failing. Any increase means the disk cannot keep up with checkpoints; see [troubleshooting](troubleshooting.md#checkpoints-falling-behind). |
 | `logpond_segment_held_read_waits_total` | Counter. Reopens and closes of an active segment that waited more than 30 s for reads still holding its database, while writes to it waited. See [troubleshooting](troubleshooting.md#reads-holding-a-segments-database). |
+
+### Free disk space
+
+See [Free disk space](configuration.md#free-disk-space) for the reserve and the levels.
+
+| Metric                                        | What it tells you                                                            |
+| --------------------------------------------- | ---------------------------------------------------------------------------- |
+| `logpond_disk_free_bytes{dir}`                | Gauge, free bytes Logpond may use on the filesystem holding `dir`: `data`, and `active`, `tmp`, `sealed` or `upload_tmp` when on another filesystem. |
+| `logpond_disk_total_bytes{dir}`               | Gauge, the size of that filesystem. |
+| `logpond_disk_level`                          | Gauge: 0 `ok`, 1 `low`, 2 `seal_short`, 3 `flood` (ingest paused). |
+| `logpond_disk_watermark_bytes{watermark}`     | Gauge, free space thresholds: `seal` (the next pending seal's need plus the reserve) and `low` (the open window's projected seal need plus the reserve). |
+| `logpond_disk_reserved_bytes`                 | Gauge, bytes held for running rehydrates, imports, the running seal and recovery's background jobs. |
+| `logpond_ingest_disk_write_rate_bytes`        | Gauge, ingest's write rate into the open segments in bytes a second, as the reserve uses it: the highest one-minute rate in the last `segment_window`. |
+| `logpond_segment_seals_delayed_total{reason}` | Counter, seals not started for lack of free disk (`reason="disk"`). See [troubleshooting](troubleshooting.md#sealing-delayed-not-enough-free-disk). |
+| `logpond_segment_removals_pending`            | Gauge, sealed segments whose files could not all be removed yet; each holds its disk space until it goes. See [troubleshooting](troubleshooting.md#could-not-finish-removing-a-sealed-segments-files). |
 
 ### Archive
 
@@ -106,7 +122,7 @@ The standard Go process collector ships with `process_resident_memory_bytes`, `p
 | Metric                          | What it tells you                                                       |
 | ------------------------------- | ----------------------------------------------------------------------- |
 | `logpond_memory_inuse_bytes`    | Gauge, Go runtime in-use memory (heap, stacks and runtime structures). Compared against `GOMEMLIMIT`. Memory DuckDB allocates outside the Go heap is not included; `process_resident_memory_bytes` covers both. |
-| `logpond_limit_bytes{limit,source}` | Gauge, bytes. The internal limits in effect: `duckdb_open`, `duckdb_seal`, `ring_buffer`, `ingest_requests`, `checkpoint`, `checkpoint_during_seal` and `go_memory`. `source` is `derived` (from `expected_load`), `explicit` (set in the config, or `GOMEMLIMIT` set in the environment) or `capped` (derived, then lowered to fit the host's memory or `GOMEMLIMIT`). `go_memory` is absent with `GOMEMLIMIT=off`. See [Sizing for your event size and rate](configuration.md#sizing-for-your-event-size-and-rate). |
+| `logpond_limit_bytes{limit,source}` | Gauge, bytes. The internal limits in effect: `duckdb_open`, `duckdb_seal`, `ring_buffer`, `ingest_requests`, `checkpoint`, `checkpoint_during_seal`, `go_memory` and `disk_reserve`. `source` is `derived` (from `expected_load`), `explicit` (set in the config, or `GOMEMLIMIT` set in the environment) or `capped` (derived, then lowered to fit the host's memory or `GOMEMLIMIT`); `disk_reserve` can also be `observed`, when ingest's write rate sets it. `go_memory` is absent with `GOMEMLIMIT=off`. See [Sizing for your event size and rate](configuration.md#sizing-for-your-event-size-and-rate). |
 | `logpond_active_row_group_rows{source}` | Gauge, rows per row group in the open segment's file, `derived` or `explicit`. |
 | `logpond_host_memory_bytes`     | Gauge, the memory Logpond has: the container's cgroup limit, or the machine's memory. Read at startup and again on every reload; absent when unknown. |
 | `logpond_host_cpus`             | Gauge, the CPUs Logpond has: the container's cgroup CPU quota, or the machine's CPUs. Read at startup and again on every reload. |
@@ -156,6 +172,8 @@ Suggested alerts:
 - RSS above 240 MB for 10 minutes (the watchdog will already be active).
 - `logpond_segment_seal_duration_seconds` p95 above 30 s, or any `result="error"` observations.
 - Any increase in `logpond_segment_checkpoint_over_cap_writes_total` or `logpond_segment_held_read_waits_total`, or `logpond_segment_checkpoint_duration_seconds{result="error"}` observations.
+- `logpond_disk_level` at 1 or above for 10 minutes (free space is short of the next seal), and at 3 at all (ingest is paused).
+- Any increase in `logpond_segment_seals_delayed_total`, or `logpond_segment_removals_pending` above 0.
 - Archive script failure rate above zero (`sum(rate(logpond_archive_script_invocations_total{exit!~"0|64"}[10m])) > 0`).
 
 For full soak-test instrumentation see [Soak Test](soak-test.md).

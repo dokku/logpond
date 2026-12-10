@@ -119,7 +119,7 @@ The digits are syslog severities (RFC 5424, 0 is the most severe): 0–3 (emerge
 
 **Batch acceptance semantics.** 202 with `{"accepted": N, "skipped": M}`. Vector's disk buffer is the durability layer.
 
-**Backpressure.** Sustained backpressure → 429 with `Retry-After: 1`. Never silently dropped.
+**Backpressure.** Sustained backpressure → 429 with `Retry-After: 1`. Never silently dropped. When free disk space is at the reserve (§8.3), ingest answers `429 disk_full` with `Retry-After: 30`, checked after the token check (#144).
 
 #### 7.1.5 Authentication
 
@@ -161,7 +161,14 @@ This is a deliberate exception to §3.2's "auth is the reverse proxy's problem" 
 
 **Sealing.** A goroutine wakes every 60s (configurable) and seals segments whose window closed at least 60s ago. A segment takes no writes once its seal starts; late events for its window go to the current segment (#208). Sealing exports to Parquet (zstd-3), writes atomically (temp → fsync → rename), updates the catalog, deletes the source DuckDB file. Sealing runs under a 64MB DuckDB `memory_limit` (the configured limit when that is lower; a seal that runs out of memory is retried under the configured limit): it runs on one thread, sorts the window by timestamp one time slice at a time (spilling to disk), then streams the sorted rows to Parquet in row groups of at most 8MB. A segment drops to that limit, after a checkpoint that frees its cached blocks, at the first flush after its window closes. Active segment files use 16,384-row row groups, so a checkpoint never recompresses more than about 8MB of events, and the open segments hold their checkpoints until a seal ends (§8.2).
 
-**Crash recovery.** On startup, the service scans `/data/segments/` and reconciles with the catalog (active DuckDB without entry → register; sealed Parquet without entry → register; catalog entry without file → mark `lost`; both `{id}.duckdb` and Parquet for same ID → keep Parquet, archive both DuckDB files and their WALs to `/data/orphans/`; only `{id}.duckdb.b` next to a window that is sealed, archived, lost, or has no entry and has closed → seal it into a late Parquet).
+**Crash recovery.** On startup, the service scans `/data/segments/` and reconciles with the catalog (active DuckDB without entry → register; sealed Parquet without entry → register; catalog entry without file → mark `lost`; only `{id}.duckdb.b` next to a window that is sealed, archived, lost, or has no entry and has closed → seal it into a late Parquet). Since #144 startup never opens a leftover file and never fails on a full disk because of one:
+
+- A sealed segment's files are removed through a tombstone (`<id>.duckdb.removing`), renamed first and removed last, so a crash part way through leaves files the next start removes as copies.
+- Active files next to a local Parquet are counted (a read-only attach) in a background job: counts equal to both files' rows are copies and are removed; equal to the first file alone, the second is sealed late; otherwise every file goes to `/data/orphans/`.
+- Active files next to an `archived` or `rehydrated` window with no local Parquet are counted against the row's `row_count` (#214): equal is a copy and is removed; otherwise each file is sealed into its own late Parquet and never reopened. Next to a `lost` or `sealed` row with no Parquet they are sealed late.
+- A WAL with no database file goes to `/data/orphans/`; spill folders, `segments/tmp/*.parquet.tmp` and `*.spill` are removed.
+- A reopen of the open windows that fails on a full disk is deferred and search reports the segment unavailable; catalog writes that fail on a full disk are deferred, and ingest pauses until they are done.
+- The background jobs (counts, late seals) run one at a time after each seal pass, never while a closed window is waiting to seal.
 
 **Row schema.** Every segment uses this schema:
 
@@ -1013,6 +1020,7 @@ The 256MB budget above is for 1KB events. 4KB events have the memory budget in t
 - Vector's disk buffer is the durability source of truth.
 - Sealed segments written atomically (temp → fsync → rename → catalog → delete).
 - Catalog uses SQLite transactions; recovery reconciles catalog and filesystem on startup.
+- **Disk full (#144).** Logpond keeps a free-space reserve `F` = the larger of 1GiB and the ring buffer + 4 × the checkpoint threshold + each open segment's checkpoint-lag spill + 60s of ingest's write rate (the larger of the expected load's and the observed peak one-minute rate in the window), or `storage.disk_reserve`. Below `F` ingest, rehydrate and import are refused with `429 disk_full`, running rehydrates and imports stop and remove their partial files, `/healthz` returns 503, and accepted events are held and retried until space frees; released at `F + max(512MiB, F/2)`. A seal needs `3A + growth × T` (spill, Parquet and the open segment's growth while it runs) plus `F`; when that does not fit, one retention pass runs and the seal is delayed, the segment staying open and searchable. A failed seal puts the segment back after a reopen; an open segment that cannot be reopened on a full disk is skipped by search with a `segment_unavailable` warning. Logpond never deletes beyond the retention policy to make room. Startup on a full disk defers its failing writes instead of failing.
 
 > **⚖ Trade-off.** 5s fsync trades a small RAM-loss window against lower I/O.
 
@@ -1035,7 +1043,7 @@ The 256MB budget above is for 1KB events. 4KB events have the memory budget in t
 
 The budgets in §8.1 and §8.2 were set for events of 500 bytes to 1KB at 1,000 events/s. On 2026-12-09 the user decided three things. The budgets that have to grow with event size and rate are relaxed and estimated up front by this model. Logpond's internal limits are derived from the expected event size and rate (#192). Soaks check the estimates (#193). The model covers 500B, 1KB, 2KB, 4KB, 8KB and 32KB events at 1,000, 2,000, 5,000 and 10,000 events/s; 32KB is the largest size. The reasoning behind each constant and every judgement call are in `docs/internals/notes/191-scaling-model.md`.
 
-**Two budgets are not relaxed at any size or rate:** every accepted event is stored, and the target rate is accepted with no `429`s. A combination that cannot meet both on a host is unsupported on that host.
+**Two budgets are not relaxed at any size or rate:** every accepted event is stored, and the target rate is accepted with no `429`s. A combination that cannot meet both on a host is unsupported on that host. The no-`429`s budget is about rate refusals (`buffer_full`, `ingest_busy`); a `429 disk_full` (§8.3) means the disk is too small, not that the rate was missed.
 
 Where §8.1 or §8.2 already sets a budget for a size and rate (500B to 1KB at 1,000/s, including the 256MiB memory budget for 1KB events, and the memory budgets for 2KB and 4KB events), that budget stands. Elsewhere the budget is the model's estimate plus 25%; the user accepted that headroom. Query latency keeps §8.1's targets until it is measured at full volume (below).
 
@@ -1092,6 +1100,8 @@ Disk per 1,000 events/s, which scales linearly with the rate. Measured figures a
 | 32KB | 283GB both | 566GB | 77GB / 0.11GB | 1,840GB / 2.6GB | 991GB | active and spill measured (#138); sealed estimated |
 
 The disk budgets assume random filler; fixed-filler figures are lower bounds for real logs.
+
+Before a seal Logpond checks that `3A + growth × T` plus the reserve fits in free space (§8.3), and it keeps the reserve (1GiB at 1KB to 4KB and 1,000/s, about 1.6GiB at 8KB and 6.3GiB at 32KB with one open segment) free, so the data directory needs the figures above plus that much.
 
 **Query latency.** The data is too thin to fit. Every query measurement used `demodata seed -per-minute 1000`, about 950,000 events a day, a sixtieth of a day at 1,000 events/s. On the droplets the 1h core-column query took about 0.9-1.1s p95 over about 500,000 rows (#116's figures times #129's factor), and the 24h one 7.6-11.5s over about 2.1M rows (#129: 0.95M sealed plus 1.07-1.35M in the active segment). If the time is all per-query cost, those hold at any rate; if it is all per row, they grow with the rows in range (3.6M an hour and 86.4M a day at 1,000/s). So at `R` events/s the 1h query is estimated at 0.9s to `7.9 × R / 1,000` s and the 24h query at 7.6s to `470 × R / 1,000` s. Core-column filters do not read event bodies, so the event size matters only through rows returned and through `L_open`, which must hold a 2,048-row vector of `raw` and `message`: every query that returned rows from a 32KB active segment ran out of memory at 128MB (#138).
 
@@ -1651,7 +1661,7 @@ The spacing above is the default, **Compact** mode. A **Comfortable** mode adds 
   }
   ```
 
-- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `internal_error`.
+- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `internal_error`.
 - Trailing slashes redirect (308). Wrong method returns 405 with `Allow`.
 - CORS: GET/OPTIONS allow `*`; mutations same-origin only.
 
@@ -1676,7 +1686,7 @@ The Go server also exposes HTML-fragment-returning sibling endpoints under `/ui/
 { "accepted": 2, "skipped": 0 }
 ```
 
-**Other responses.** 401 (`unauthorized`, with `WWW-Authenticate: Bearer`, when the source has tokens configured and the request lacks a matching one — §7.1.5), 404 (`unknown_source`), 413 (`payload_too_large`), 415, 429 (`buffer_full` or `ingest_busy`, with `Retry-After: 1`).
+**Other responses.** 401 (`unauthorized`, with `WWW-Authenticate: Bearer`, when the source has tokens configured and the request lacks a matching one — §7.1.5), 404 (`unknown_source`), 413 (`payload_too_large`), 415, 429 (`buffer_full` or `ingest_busy`, with `Retry-After: 1`; `disk_full`, with `Retry-After: 30`, when free disk space is at the reserve, §8.3).
 
 ### 13.3 `POST /api/parse-query`
 
@@ -1829,6 +1839,8 @@ The Go server also exposes HTML-fragment-returning sibling endpoints under `/ui/
 ```
 
 **Other responses.** 400 (`invalid_filter`, `invalid_query_syntax`, `time_range_too_large`, `filter_too_deep`), 410 (`cursor_invalidated`).
+
+**Warnings (#144).** An open segment that cannot be read while the disk is full is skipped and named in `warnings: [{"code": "segment_unavailable", "message": "...", "segments": ["<id>"]}]`, also on `/api/query/count` and `/api/query/histogram`. An export skips one unavailable when it starts and names it in `X-Logpond-Warning`; one that becomes unavailable during it fails the export. A saved-query alert check that skipped one fails, keeping the alert's state.
 
 ### 13.5 `POST /api/query/count`
 
@@ -1990,7 +2002,7 @@ Above 10,000:
 
 `ttl_days` is 1-365 (0 or absent means `rehydration.ttl_days`); `persistent: true` can't be combined with `ttl_days` (#156).
 
-**Other responses.** 400 (`bad_request`, `invalid_ttl_days`), 404 (`not_found`), 501 (`rehydrate_unsupported`).
+**Other responses.** 400 (`bad_request`, `invalid_ttl_days`), 404 (`not_found`), 429 (`disk_full`, with `Retry-After: 30`, at the reserve or when the segments' size would take free space below the reserve plus the next seal's need; §8.3), 501 (`rehydrate_unsupported`). A running job stopped at the reserve fails with `disk_full` and removes the download it was on.
 
 ### 13.11 `DELETE /api/rehydrated/:id`
 
@@ -2020,7 +2032,7 @@ Changes a rehydrated segment's time limit (#156). One of `{ "extend_days": N }` 
 }
 ```
 
-**Other responses.** 400, 409, 413.
+**Other responses.** 400, 409, 413, 429 (`disk_full`, from `Content-Length` before the body is read, or when the reserve is reached while it is read; §8.3).
 
 ### 13.13 `POST /api/saved-queries`
 
@@ -2197,7 +2209,7 @@ A dry run returns `{"reloaded": false, "dry_run": true, ...}`; its warnings omit
 
 ### 13.24 `GET /healthz`
 
-**Response.** 200 or 503.
+**Response.** 200 or 503 with a `reason`, including `disk full: ingest paused (...)` at the reserve and `recovery deferred: disk full` while startup's catalog writes wait for space (#144).
 
 ```json
 { "status": "ok", "uptime_seconds": 84221, "version": "1.0.0" }
@@ -2205,7 +2217,7 @@ A dry run returns `{"reloaded": false, "dry_run": true, ...}`; its warnings omit
 
 ### 13.25 `GET /metrics`
 
-Prometheus format. Notable v1 metrics include `logpond_ingest_events_total`, `logpond_ingest_events_dropped_total`, `logpond_ingest_skipped_lines_total`, `logpond_ingest_auth_failures_total`, `logpond_ingest_request_duration_seconds{code}`, `logpond_ring_buffer_fill_ratio`, `logpond_memory_inuse_bytes`, `logpond_query_duration_seconds`, `logpond_facet_compute_duration_seconds`, `logpond_search_suggest_duration_seconds`, `logpond_query_count_duration_seconds`, `logpond_search_bar_parse_duration_seconds`, `logpond_archive_script_invocations_total{mode,exit}`, `logpond_archive_script_duration_seconds{mode}`, `logpond_segments{state}`, `logpond_disk_bytes{state}`, `logpond_facets{kind,source}`, `logpond_live_tail_clients`, `logpond_segment_seal_duration_seconds{result}`, `logpond_segment_flush_duration_seconds{result}`. Background checkpoints (§7.2) add `logpond_segment_checkpoint_duration_seconds{result}`, `logpond_segment_checkpoint_waits_total`, `logpond_segment_checkpoint_wait_seconds_total` and `logpond_segment_checkpoint_over_cap_writes_total`. Saved-query alerts (§7.13) add `logpond_alert_checks_total{result}`, `logpond_alert_notifications_total{delivery,event,outcome}` and `logpond_alert_check_duration_seconds`. Sign-in (§7.14) adds `logpond_auth_failures_total{kind}`, `logpond_audit_events_total{result}` and `logpond_audit_dropped_total`. The derived limits (§8.6.3) add `logpond_limit_bytes{limit,source}`, `logpond_active_row_group_rows{source}`, `logpond_host_memory_bytes` and `logpond_host_cpus`. With sign-in on, `/metrics` needs an API token.
+Prometheus format. Notable v1 metrics include `logpond_ingest_events_total`, `logpond_ingest_events_dropped_total`, `logpond_ingest_skipped_lines_total`, `logpond_ingest_auth_failures_total`, `logpond_ingest_request_duration_seconds{code}`, `logpond_ring_buffer_fill_ratio`, `logpond_memory_inuse_bytes`, `logpond_query_duration_seconds`, `logpond_facet_compute_duration_seconds`, `logpond_search_suggest_duration_seconds`, `logpond_query_count_duration_seconds`, `logpond_search_bar_parse_duration_seconds`, `logpond_archive_script_invocations_total{mode,exit}`, `logpond_archive_script_duration_seconds{mode}`, `logpond_segments{state}`, `logpond_disk_bytes{state}`, `logpond_facets{kind,source}`, `logpond_live_tail_clients`, `logpond_segment_seal_duration_seconds{result}`, `logpond_segment_flush_duration_seconds{result}`. Background checkpoints (§7.2) add `logpond_segment_checkpoint_duration_seconds{result}`, `logpond_segment_checkpoint_waits_total`, `logpond_segment_checkpoint_wait_seconds_total` and `logpond_segment_checkpoint_over_cap_writes_total`. Saved-query alerts (§7.13) add `logpond_alert_checks_total{result}`, `logpond_alert_notifications_total{delivery,event,outcome}` and `logpond_alert_check_duration_seconds`. Sign-in (§7.14) adds `logpond_auth_failures_total{kind}`, `logpond_audit_events_total{result}` and `logpond_audit_dropped_total`. The derived limits (§8.6.3) add `logpond_limit_bytes{limit,source}`, `logpond_active_row_group_rows{source}`, `logpond_host_memory_bytes` and `logpond_host_cpus`. Free disk space (§8.3) adds `logpond_disk_free_bytes{dir}`, `logpond_disk_total_bytes{dir}`, `logpond_disk_level`, `logpond_disk_watermark_bytes{watermark}`, `logpond_disk_reserved_bytes`, `logpond_ingest_disk_write_rate_bytes`, `logpond_segment_seals_delayed_total{reason}`, `logpond_segment_removals_pending`, `logpond_ingest_refused_total{reason}` and `logpond_limit_bytes{limit="disk_reserve"}`. With sign-in on, `/metrics` needs an API token.
 
 ### 13.26 `POST /api/query/histogram`
 

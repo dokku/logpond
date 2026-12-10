@@ -98,6 +98,9 @@ type Response struct {
 	NextCursor string
 	Stats      Stats
 	Facets     map[string]FacetResult
+	// Unavailable lists the open segments skipped because they cannot
+	// be read while the disk is full (#144).
+	Unavailable []string
 }
 
 // FacetResult is a single facet's contribution to the response, shaped
@@ -186,7 +189,17 @@ var (
 )
 
 // Run executes the query and returns the response.
+//
+// An open segment that cannot be read while the disk is full is skipped
+// and listed in Response.Unavailable (#144).
 func (e *Executor) Run(ctx context.Context, req Request) (Response, error) {
+	ctx, un := WithUnavailable(ctx)
+	resp, err := e.run(ctx, req)
+	resp.Unavailable = un.IDs()
+	return resp, err
+}
+
+func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 	start := time.Now()
 	if !req.To.After(req.From) {
 		return Response{}, ErrInvalidTimeRange
@@ -404,6 +417,9 @@ func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, w *segme
 		sqlText := fmt.Sprintf(`SELECT 1 FROM events%s LIMIT %d`, whereSQL(where), limit)
 		rows, open, err := e.active.QueryActive(ctx, s.ID, sqlText, where.Args...)
 		if err != nil {
+			if skipUnavailable(ctx, s.ID, err) {
+				return 0, nil
+			}
 			return 0, err
 		}
 		if !open {
@@ -545,6 +561,9 @@ func (e *Executor) queryFacetSegment(ctx context.Context, s catalog.Segment, fie
 		}
 		r, open, err := e.active.QueryActive(ctx, s.ID, sqlText, args...)
 		if err != nil {
+			if skipUnavailable(ctx, s.ID, err) {
+				return nil, nil
+			}
 			return nil, err
 		}
 		if !open {
@@ -685,6 +704,9 @@ func (e *Executor) queryActive(ctx context.Context, s catalog.Segment, where Com
 
 	rows, open, err := e.active.QueryActive(ctx, s.ID, sqlText, where.Args...)
 	if err != nil {
+		if skipUnavailable(ctx, s.ID, err) {
+			return nil, 0, nil
+		}
 		return nil, 0, err
 	}
 	if !open {

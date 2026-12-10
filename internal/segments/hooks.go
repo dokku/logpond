@@ -9,4 +9,19 @@ type testHooks struct {
 	beforeOpen       func(id string)       // openOrCreate, before the file is opened
 	afterExport      func(id string)       // sealOne, after ExportParquet returns
 	beforeCheckpoint func(id string)       // just before each checkpoint of a segment's file
+
+	// #144: the seal's catalog calls. markSealed runs after
+	// MarkSegmentSealed, and its error replaces the call's; getSegment
+	// runs before its call and fails it; deleteSegment decides whether
+	// the delete runs.
+	markSealed    func(id string, err error) error
+	getSegment    func(id string) error
+	deleteSegment func(id string, del func() error) error
+	beforeReopen  func(id string) error                 // the failure branch's Reopen; an error fails it
+	queueJob      func(j leftoverJob)                   // the runner, as a job starts
+	openFile      func(path string) error               // before a segment's files are opened; an error fails the open
+	fold          func(path string)                     // before a leftover file's WAL is folded
+	lateSealed    func(lid string)                      // a queue job sealed a late file
+	orphaned      func(id string)                       // a copy check moved a window's files to orphans/
+	tempCap       func(id string, capBytes int64) int64 // the seal's spill cap; returns the cap to set
 }

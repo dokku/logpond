@@ -229,7 +229,7 @@ Setting `-rate 0` disables the sustained phase so only the burst runs.
 Expected outcome:
 
 - The first second or two surface a small number of `429`s as the ingest buffer fills and the writer applies backpressure.
-- The load generator's `backpressure_429` counter is non-zero but bounded.
+- The load generator's `backpressure_429` counter is non-zero but bounded, and its `disk_full_429` counter is 0.
 - Once the burst stops and the buffer drains, ingest p99 returns to under 50 ms within about 30 seconds.
 
 Vector retries `429`s automatically with backoff; the load generator does not retry, which is why a positive 429 count is expected and fine.
@@ -275,11 +275,11 @@ The steps above use 1KB events. Soaks with large events (32KB, 128KB or 256KB li
 
 `loadgen -event-bytes` sets the line size, so `-event-bytes 32768`, `131072` and `262144` give the three sizes, in requests of 50 lines of 1.6MB, 6.6MB and 13.1MB. The baseline runs used a loadgen from before `-event-bytes`, with `-message-bytes 32576` (lines of 32,756-32,760 bytes) and one filler repeated in every line, as `-fixed-filler` does now; none of their segments sealed, so the filler did not affect the sealed sizes below, which come from `soakseg -filler random`. Above about 2,500 events a second the default 8 workers cannot keep up with Logpond's slower answers; raise `-concurrency` (64 for 5,000 a second, 128 for 10,000) and check that loadgen's `requests` count matches the rate you asked for.
 
-loadgen counts `429`s without saying which limit refused them. To split `buffer_full` (the ring buffer) from `ingest_busy` (in-flight requests), send a request of the same size now and then from another shell and keep the response's `error.code`, or watch `logpond_ring_buffer_fill_ratio` and `logpond_ingest_inflight_bytes` against `memory_limits.ingest_requests`.
+loadgen counts rate refusals (`buffer_full` and `ingest_busy`) as `backpressure_429` and refusals for a nearly full disk as `disk_full_429`. A `disk_full` 429 is not a miss of the no-`429`s rate budget: it means the volume is too small for the run, so check free space and `logpond_disk_level`, and rerun with more disk. `logpond_ingest_refused_total{reason}` splits the same refusals on the server. To split `buffer_full` (the ring buffer) from `ingest_busy` (in-flight requests), send a request of the same size now and then from another shell and keep the response's `error.code`, or watch `logpond_ring_buffer_fill_ratio` and `logpond_ingest_inflight_bytes` against `memory_limits.ingest_requests`.
 
 ### Watching the host
 
-The soak sampler only sees the process. `scripts/soak-monitor.sh` samples the rest on the Logpond droplet every few seconds: the container's CPU and memory from its cgroup, the volume's read and write rates, the network interface's rates, free disk, the size of the active segments (both files of each and their WALs), the sealed segments and the spill files (the seal's, and an open segment's while one of its files waits for a checkpoint), and Logpond's ingest, 429, ring buffer and in-flight metrics. Run it next to the container and summarise it with the log:
+The soak sampler only sees the process. `scripts/soak-monitor.sh` samples the rest on the Logpond droplet every few seconds: the container's CPU and memory from its cgroup, the volume's read and write rates, the network interface's rates, free disk, the size of the active segments (both files of each and their WALs), the sealed segments and the spill files (the seal's, and an open segment's while one of its files waits for a checkpoint), and Logpond's ingest, 429 (all of them, and the `disk_full` ones apart), ring buffer, in-flight and disk level metrics. `soak-analyze.py` reports the rate `429`s and the `disk_full` ones separately. Run it next to the container and summarise it with the log:
 
 ```bash
 scripts/soak-monitor.sh -u http://localhost:8080 /mnt/logpond-32kb-a-data sda eth1 >monitor.tsv &
@@ -368,7 +368,7 @@ The PRD's §8.6 estimates every budget for 500B to 32KB events at 1,000 to 10,00
 
 1. **Find the row.** Take the event size from loadgen's `-event-bytes` and the rate from `-rate`, and find that row in §8.6.4. For a size or rate between rows, use the formulas in §8.6.2. The table assumes random filler; with `-fixed-filler`, use the fixed-filler disk figures and the fixed-filler seal constant (0.04ms per KiB) instead.
 2. **Check the host.** The estimates are for one vCPU of the `s-2vcpu-4gb` soak droplets in the standard container. On another host, run the 1KB standard soak there too, compare its full-hour seal with the 1KB row, and scale the seal times and CPU by that factor. Memory and disk do not need scaling.
-3. **Check the hard budgets first.** Every accepted event is stored: after loadgen stops, restart Logpond gracefully and compare the stored count (`/api/query/histogram` over the run) with loadgen's accepted count. The target rate is accepted with no `429`s: loadgen's `429s` stays at 0 and its rate at the target. A run that misses either fails, whatever the rest shows, and on a row marked unsupported that is the expected result.
+3. **Check the hard budgets first.** Every accepted event is stored: after loadgen stops, restart Logpond gracefully and compare the stored count (`/api/query/histogram` over the run) with loadgen's accepted count. The target rate is accepted with no `429`s: loadgen's `backpressure_429` stays at 0 and its rate at the target. A `disk_full_429` above 0 means the volume filled; that run says nothing about the budget, so rerun it with more disk. A run that misses either fails, whatever the rest shows, and on a row marked unsupported that is the expected result.
 4. **Use the accepted rate.** If the run accepted less than the target, put the accepted rate into the formulas before comparing the other budgets; otherwise every estimate is too high. For a seal, the work `W_s` comes from the rows in the sealed window and ingest's share `u_i` from the rate accepted during the seal. For example, #171's full hours held about 2.92M 4KB events, so `W_s` is about 818 CPU-seconds, and it accepted 685 events a second during the seals, so `u_i` is 0.53; the estimate is 818 / (1 − 0.53) = 1,743s against 1,694-1,842s measured. Using 685/s for both would give 690 CPU-seconds and 1,472s.
 5. **Compare each budget with its estimate:**
 

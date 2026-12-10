@@ -23,6 +23,7 @@ import (
 	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/auth"
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/jobs"
@@ -81,6 +82,8 @@ type Server struct {
 	audit       *audit.Recorder
 	auditReader *catalog.Catalog
 	exportSlot  chan struct{}
+	// disk is the free-space monitor (#144); nil turns the checks off.
+	disk *diskspace.Monitor
 }
 
 // Metrics is the subset of the central metrics struct that the API
@@ -107,6 +110,9 @@ type Options struct {
 	RehydrationTTL  time.Duration
 	Fanout          *ingest.Fanout
 	LiveTail        http.Handler
+	// Disk is the free-space monitor (#144): ingest, rehydrate and
+	// import are refused at its flood level. Nil turns the checks off.
+	Disk *diskspace.Monitor
 	// HealthCheck is called from GET /healthz. A nil error returns 200
 	// with status=ok; a non-nil error returns 503 with the reason.
 	HealthCheck func(ctx context.Context) error
@@ -199,6 +205,7 @@ func New(opts Options) *Server {
 		audit:           opts.Audit,
 		auditReader:     opts.AuditReader,
 		exportSlot:      make(chan struct{}, 1),
+		disk:            opts.Disk,
 	}
 	if s.auditReader == nil {
 		s.auditReader = opts.Catalog
@@ -328,6 +335,18 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// At the disk reserve ingest pauses (#144). Checked after the auth
+	// check, so an unauthenticated caller learns nothing about the disk,
+	// and before anything is read or reserved.
+	if s.disk.Level() == diskspace.LevelFlood {
+		snap := s.disk.Last()
+		s.metrics.IngestRefused(metrics.RefusedDiskFull)
+		w.Header().Set("Retry-After", "30")
+		writeError(w, http.StatusTooManyRequests, "disk_full",
+			fmt.Sprintf("disk is nearly full (%d bytes free, %d reserved); ingest is paused", snap.Free, snap.Reserve), nil)
+		return
+	}
+
 	// The reservation covers the decoded body while it is read and the
 	// request's events until they are in the ring buffer (or refused).
 	res := s.inflight.Reserve()
@@ -336,6 +355,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	body, err := s.readBody(r, res)
 	if err != nil {
 		if errors.Is(err, errInflightFull) {
+			s.metrics.IngestRefused(metrics.RefusedIngestBusy)
 			w.Header().Set("Retry-After", "1")
 			writeError(w, http.StatusTooManyRequests, "ingest_busy",
 				"in-flight ingest requests are at their memory limit; retry after backoff", nil)
@@ -359,6 +379,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.buffer.Append(events); err != nil {
 		if errors.Is(err, ingest.ErrBufferFull) {
+			s.metrics.IngestRefused(metrics.RefusedBufferFull)
 			w.Header().Set("Retry-After", "1")
 			writeError(w, http.StatusTooManyRequests, "buffer_full",
 				"ingest buffer is full; retry after backoff", nil)

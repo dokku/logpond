@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/dokku/logpond/internal/ingest"
@@ -132,6 +133,7 @@ func (c *Connection) runCheckpointer() {
 		case r := <-c.ck.reqs:
 			r.result <- c.runRequest(r)
 		}
+		c.loopTurns.Add(1)
 		if d, ok := c.nextRetry(); ok {
 			retry.Reset(d)
 		} else {
@@ -141,9 +143,15 @@ func (c *Connection) runCheckpointer() {
 }
 
 // nextRetry is how long until a failed file that is due can be retried.
+// Nothing can start on a frozen, broken, stopping or closed connection,
+// so it arms no retry for one: re-arming at zero there would spin the
+// loop (#144). Thaw and attachLocked wake the loop again.
 func (c *Connection) nextRetry() (time.Duration, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.frozen.Load() || c.broken || c.ck.stopping || c.closed {
+		return 0, false
+	}
 	now := time.Now()
 	var best time.Duration
 	found := false
@@ -167,6 +175,20 @@ func (c *Connection) signalLocked(f int) {
 	c.ck.op = f
 	c.ck.done = make(chan struct{})
 	c.ck.running = false
+	select {
+	case c.ck.wake <- struct{}{}:
+	default:
+	}
+}
+
+// pokeLocked wakes the checkpointer loop without signalling an
+// operation, so it starts one that is due or arms the retry timer for a
+// file in backoff. Thaw and attachLocked call it, since nextRetry arms
+// nothing while the connection is frozen or broken (#144).
+func (c *Connection) pokeLocked() {
+	if c.path == "" || c.ck.wake == nil {
+		return
+	}
 	select {
 	case c.ck.wake <- struct{}{}:
 	default:
@@ -309,6 +331,9 @@ func (c *Connection) finishReopen(ctx context.Context, stopDone chan struct{}) e
 	old, gen := c.detachLocked()
 	c.mu.Unlock()
 	c.drain(old, gen)
+	// No instance has the spill folder open now: whatever the old one
+	// spilled is garbage, and on a nearly full disk it is space (#144).
+	_ = os.RemoveAll(SpillDir(c.path))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	err := c.attachLocked(ctx)

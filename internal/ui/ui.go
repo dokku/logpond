@@ -18,6 +18,7 @@ import (
 
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/jobs"
 	"github.com/dokku/logpond/internal/promote"
@@ -69,6 +70,8 @@ type Server struct {
 	auth        *auth.Service
 	audit       *audit.Recorder
 	auditReader *catalog.Catalog
+	// disk is the free-space monitor (#144); nil turns the checks off.
+	disk *diskspace.Monitor
 }
 
 // adminLiveState is the in-memory record of the most recent admin
@@ -118,6 +121,9 @@ type Options struct {
 	// falls back to Catalog.
 	Audit       *audit.Recorder
 	AuditReader *catalog.Catalog
+	// Disk is the free-space monitor (#144): the Admin view's rehydrate
+	// and import are refused at its flood level. Nil turns it off.
+	Disk *diskspace.Monitor
 }
 
 // RetentionInfo carries the retention policy summary the admin view
@@ -156,6 +162,7 @@ func New(opts Options) (*Server, error) {
 		auth:            opts.Auth,
 		audit:           opts.Audit,
 		auditReader:     opts.AuditReader,
+		disk:            opts.Disk,
 		logger:          opts.Logger,
 		executor:        opts.Executor,
 		facets:          opts.Facets,

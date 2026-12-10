@@ -222,7 +222,7 @@ type SealedSegmentUpdate struct {
 // with the finalized size, checksum, and timing fields populated.
 func (c *Catalog) MarkSegmentSealed(ctx context.Context, id string, u SealedSegmentUpdate) error {
 	now := time.Now().UTC()
-	_, err := c.db.ExecContext(ctx, `UPDATE segments SET
+	res, err := c.db.ExecContext(ctx, `UPDATE segments SET
         state = ?,
         time_start = ?,
         time_end = ?,
@@ -233,19 +233,32 @@ func (c *Catalog) MarkSegmentSealed(ctx context.Context, id string, u SealedSegm
         parquet_sha256 = ?,
         source_names = ?,
         sealed_at = ?
-    WHERE id = ?`,
+    WHERE id = ? AND state = ?`,
 		StateSealed, u.TimeStart.UTC(), u.TimeEnd.UTC(), u.RowCount, u.SizeBytes,
 		sql.NullInt64{Int64: u.SizeCompressed, Valid: u.SizeCompressed > 0},
 		sql.NullString{String: u.LocalPath, Valid: u.LocalPath != ""},
 		sql.NullString{String: u.ParquetSHA256, Valid: u.ParquetSHA256 != ""},
 		sql.NullString{String: u.SourceNames, Valid: u.SourceNames != ""},
-		now, id,
+		now, id, StateActive,
 	)
 	if err != nil {
 		return fmt.Errorf("marking segment %s sealed: %w", id, err)
 	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("marking segment %s sealed: %w", id, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("marking segment %s sealed: %w", id, ErrNotActive)
+	}
 	return nil
 }
+
+// ErrNotActive is what MarkSegmentSealed returns when the segment has no
+// row or its row is not active: a seal never turns a lost, archived or
+// rehydrated row back into sealed, nor registers a row that does not
+// exist (#144).
+var ErrNotActive = errors.New("no active catalog row")
 
 // DeleteSegment removes a segments row. Used for crash recovery when a
 // catalog entry points at a missing file (PRD §7.2).

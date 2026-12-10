@@ -29,7 +29,7 @@ func TestRecover_RegistersActiveOrphan(t *testing.T) {
 	}
 	_ = c.Close()
 
-	rec, err := mgr.Recover(ctx)
+	rec, err := segments.RecoverAll(ctx, mgr)
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestRecover_RegistersSealedOrphan(t *testing.T) {
 	_ = c.Close()
 	_ = os.Remove(srcPath)
 
-	rec, err := mgr.Recover(ctx)
+	rec, err := segments.RecoverAll(ctx, mgr)
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
@@ -216,7 +216,7 @@ func TestRecover_RegistersSealedOrphanEitherFormat(t *testing.T) {
 	_ = c.Close()
 	_ = os.Remove(filepath.Join(dir, "tmp.duckdb"))
 
-	rec, err := mgr.Recover(ctx)
+	rec, err := segments.RecoverAll(ctx, mgr)
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestRecover_OrphansDuckDBWhenSealedPresent(t *testing.T) {
 	_ = src.Close()
 	_ = os.Remove(srcPath)
 
-	rec, err := mgr.Recover(ctx)
+	rec, err := segments.RecoverAll(ctx, mgr)
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
@@ -306,7 +306,7 @@ func TestRecover_MarksMissingAsLost(t *testing.T) {
 		t.Fatalf("insert: %v", err)
 	}
 
-	rec, err := mgr.Recover(ctx)
+	rec, err := segments.RecoverAll(ctx, mgr)
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
