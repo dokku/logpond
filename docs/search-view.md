@@ -149,7 +149,7 @@ Older than 30d not in local storage.  [ Rehydrate Apr 1-14 (~2.6 GB) ]
 
 When the archived part is explained by `retention.max_age`, the banner names that age. Otherwise, for example when `retention.max_size` removed the local copy, it names the archived span instead ("Apr 1-14 is not in local storage."). Dates in the banner are UTC. The size is the archived Parquet the rehydrate would download.
 
-Click the button to [rehydrate](rehydration-and-import.md) that span. The banner shows a progress bar and how many segments are done ("4 of 14 segments"). When the job finishes, click **Search again** to run the search with the rehydrated events. If you search again while the job runs, the banner picks up its progress.
+Click the button to [rehydrate](rehydration-and-import.md) that span. A dialog asks how long to keep it (1 day, 7 days, 30 days or until removed, with the configured default checked); click **Rehydrate** to start. The banner shows a progress bar and how many segments are done ("4 of 14 segments"). When the job finishes, click **Search again** to run the search with the rehydrated events. If you search again while the job runs, the banner picks up its progress.
 
 Rehydrating is for admins: with sign-in on, a viewer sees "Ask an admin to rehydrate this range." instead of the button.
 

@@ -7,6 +7,8 @@ import (
 	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/query"
+	"github.com/dokku/logpond/internal/rehydration"
+	"github.com/dokku/logpond/internal/segmentlock"
 )
 
 // Evictor enforces the rehydrated-segment TTL described in PRD §7.10.
@@ -93,13 +95,30 @@ func (e *Evictor) Sweep(ctx context.Context) (int, error) {
 			}
 			continue
 		}
-		if err := evictRehydratedSegment(ctx, e.catalog, seg); err != nil {
+		// A rehydrate job holding the segment (#156) wins; retry next pass.
+		unlock, ok := segmentlock.TryLock(seg.ID)
+		if !ok {
+			if e.logger != nil {
+				e.logger.Info("evictor: skipping segment being rehydrated", "id", seg.ID)
+			}
+			continue
+		}
+		// Claims only if evict_after still holds the value read above, so
+		// an Extend that landed since keeps the segment.
+		claimed, err := rehydration.EvictExpired(ctx, e.catalog, seg)
+		unlock()
+		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 			if e.logger != nil {
 				e.logger.Warn("evictor: evict failed", "id", seg.ID, "err", err)
 			}
+			if !claimed {
+				continue
+			}
+		}
+		if !claimed {
 			continue
 		}
 		if e.logger != nil {
@@ -107,7 +126,8 @@ func (e *Evictor) Sweep(ctx context.Context) (int, error) {
 		}
 		sys := audit.System
 		e.audit.Record(ctx, audit.Event{Actor: &sys, Action: "rehydrated.evict",
-			Target: audit.Target{Type: "segment", ID: seg.ID}})
+			Target:  audit.Target{Type: "segment", ID: seg.ID},
+			Details: map[string]any{"evict_after": seg.EvictAfter.Time.UTC().Format(time.RFC3339)}})
 		evicted++
 	}
 	return evicted, firstErr

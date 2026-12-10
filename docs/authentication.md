@@ -47,7 +47,7 @@ The settings, all read at start (none hot-reload):
 There are two roles:
 
 - **Viewer**: search, live tail, saved queries, facet sets, alerts (create, edit, test and delete any alert), and their own API tokens and password.
-- **Admin**: everything a viewer can do, plus the Admin tabs (storage, retention, archive, segments, facets and promoted fields, users and the audit log), rehydrate and import, and config reload.
+- **Admin**: everything a viewer can do, plus the Admin tabs (storage, retention, archive, segments, facets and promoted fields, users and the audit log), rehydrate, changing a rehydrated segment's time limit and import, and config reload.
 
 Saved queries, alerts and facet sets are shared: anyone signed in can use, edit and delete them. Lists group them into **Yours**, **Others** (with "by <name>") and **Before sign-in** (made while sign-in was off).
 
@@ -170,7 +170,7 @@ A service account by that name is never used. Remove the variable when you are b
 
 Logpond records every change, with sign-in on or off, in an audit log that admins read on the **Audit log** tab (`/admin/audit`). It records:
 
-- each write request (sign-in, sign-out, password changes, users and tokens, saved queries, alerts and alert tests, facets and facet sets, promoted fields (`promoted_attribute.create`, `.update` and `.delete`), retention runs, archive, verify, rehydrate, import, deleting rehydrated segments, and config reloads), with who, from which address, what changed (before and after, with secrets left out) and the result;
+- each write request (sign-in, sign-out, password changes, users and tokens, saved queries, alerts and alert tests, facets and facet sets, promoted fields (`promoted_attribute.create`, `.update` and `.delete`), retention runs, archive, verify, rehydrate, import, extending or pinning rehydrated segments (`rehydrated.extend`, `rehydrated.pin` and `rehydrated.set_limit`), deleting rehydrated segments, and config reloads), with who, from which address, what changed (before and after, with secrets left out) and the result;
 - failed writes and failed sign-ins, aggregated: repeats of the same failure from the same client within a minute become one entry with a repeat count, and at most 120 failure entries are written a minute (the rest are counted in an `audit.failures_suppressed` entry);
 - background work as `system`: scheduled retention runs that archive or delete, rehydrated segment eviction, the import watcher, the first-start bootstrap and `SIGHUP` reloads.
 

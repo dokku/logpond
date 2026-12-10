@@ -38,7 +38,7 @@ retention:
 
 ## Rehydrated segments
 
-Rehydrated and imported segments are not subject to `max_age`. You usually rehydrate data precisely because it is older than `max_age`, so applying the age rule would delete it again on the next evaluation. Instead, a rehydrated segment stays on local disk until its rehydrate TTL ends (`rehydration.ttl_days`, default 7 days), or forever if it is persistent. See [Rehydration and import](rehydration-and-import.md).
+Rehydrated and imported segments are not subject to `max_age`. You usually rehydrate data precisely because it is older than `max_age`, so applying the age rule would delete it again on the next evaluation. Instead, a rehydrated segment stays on local disk until its own time limit ends, or until you remove it if it is kept until removed. You choose the limit when you rehydrate (the default is `rehydration.ttl_days`, 7 days), and you can extend it later. See [Rehydration and import](rehydration-and-import.md#time-limits-and-persistence).
 
 Rehydrated segments still count toward `max_size`, and `max_size` can still delete them. When the total is over the cap, retention deletes the oldest local segments first by time range, so rehydrated data from far back is usually the first to go. A rehydrated segment deleted this way returns to `archived` (the archive copy is untouched and you can rehydrate it again), or to `lost` if it was imported and has no archive copy.
 
@@ -99,7 +99,9 @@ The `Authorization` header is needed only when sign-in is on, with an admin's to
 }
 ```
 
-The same call with `dry_run: false` (the default) takes the actions. You see the same response shape; the actions are executed instead of just planned.
+The same call with `dry_run: false` (the default) takes the actions. You see the same response shape; the actions are executed instead of just planned, each with `executed: true`, or with an `error` if it failed.
+
+A segment that a rehydrate job is working on at that moment is left for the next run: its action has `executed: false` and `"skipped": "segment is being rehydrated"`, and the Overview tab shows it as "skipped: being rehydrated". A segment whose state or local file changed between the run's planning and its turn, for example one a rehydrate finished on in between, is left the same way with `"skipped": "segment changed since planning"` ("skipped: changed since planning" on the Overview tab), and the next run plans it afresh. The run's audit entry counts it twice, under its action (such as `delete`) and under `skipped`.
 
 The Retention policy section on the Admin view's Overview tab has a "Run now" button (real) and a "Dry run" button (predictive) that hit the same endpoint.
 

@@ -22,12 +22,13 @@ import (
 // 436-byte trimmed Open Props went away), and from 64 KiB when #124's
 // Admin tabs brought it to 65,611 bytes, and from 65 KiB when #157's
 // sign-in, Users and Audit log tabs and Alerts page, stacked on #154's
-// promoted fields, brought it to 69,938 bytes, so a change that adds more
+// promoted fields, brought it to 69,938 bytes, and from 69 KiB when #156's
+// rehydrate dialog brought it to 71,638 bytes, so a change that adds more
 // weight has to raise it on purpose (see
 // docs/internals/ui-layout.md).
 // The IBM Plex Mono files are not counted: the head template does not
 // link them, and the browser fetches a weight only when a page uses it.
-const payloadBudget = 69 * 1024
+const payloadBudget = 71 * 1024
 
 // staticRefPattern finds the /static/ assets the head template loads.
 var staticRefPattern = regexp.MustCompile(`(?:href|src)="/static/([^"]+)"`)

@@ -20,7 +20,7 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   }
   ```
 
-  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `internal_error`.
+  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `internal_error`.
 - **Redirects.** Trailing slashes redirect with `308`. Wrong method returns `405` with `Allow`.
 - **CORS.** `GET` and `OPTIONS` allow any origin. Mutations are same-origin only.
 - **Authentication.** With sign-in on (see [Authentication](authentication.md)), every route except `POST /ingest/:source_name` and `GET /healthz` needs a principal: a browser session cookie, a trusted proxy's user header, or `Authorization: Bearer lp_...`. A request with none gets `401 unauthorized`; one without the role gets `403 forbidden`; a read-only token on a write gets `403 forbidden`; a user who must change their password gets `403 password_change_required`; a cross-site browser write gets `403 cross_origin`. `GET /metrics` takes a token only. The roles:
@@ -336,6 +336,7 @@ List segments with optional state and time filters. Backs the Admin view.
       "archived_at": null,
       "rehydrated_at": null,
       "evict_after": null,
+      "persistent": false,
       "overlaps": []
     }
   ],
@@ -343,7 +344,7 @@ List segments with optional state and time filters. Backs the Admin view.
 }
 ```
 
-Possible `state` values: `active`, `sealed`, `archived`, `rehydrated`, `lost`.
+Possible `state` values: `active`, `sealed`, `archived`, `rehydrated`, `lost`. `evict_after` is a rehydrated segment's time limit; `persistent` is `true` for a rehydrated segment kept until removed (no `evict_after`).
 
 ## `POST /api/archive`
 
@@ -390,13 +391,31 @@ Pull archived segments back to local disk.
 }
 ```
 
-**Errors:** `404 segment_not_found`, `501 rehydrate_unsupported` (when the configured backend cannot retrieve), `503`.
+Give exactly one of `time_range` or `segment_id`. `ttl_days` is how long to keep the segments, from 1 to 365 days; leave it out (or send `0`) for the configured default, `rehydration.ttl_days`. `persistent: true` keeps them until removed and can't be combined with `ttl_days`. A segment that is already rehydrated is never shortened: a longer limit lengthens it, a shorter one leaves it, and a segment kept until removed stays that way. A segment evicted before the job reaches it is downloaded again.
+
+**Errors:** `400 bad_request` (bad JSON, both `time_range` and `segment_id`, or `persistent: true` with `ttl_days`), `400 invalid_ttl_days` (`ttl_days` below 0 or above 365), `404 not_found` (no archived segments match), `501 rehydrate_unsupported` (when the configured backend cannot retrieve). A job that can't update a segment's limit after three tries because of concurrent changes fails with `concurrent_update`.
 
 ## `DELETE /api/rehydrated/:id`
 
 Evict a rehydrated segment from local disk. The archive copy is untouched.
 
-**Response:** `204 No Content`. **Errors:** `404`, `409 segment_busy`.
+**Response:** `204 No Content`. **Errors:** `404 not_found`, `409 segment_busy` (a query is reading the segment, or a rehydrate job or the evictor is working on it: "segment is busy").
+
+## `PATCH /api/rehydrated/:id`
+
+Change a rehydrated segment's time limit. The body is one of:
+
+| Body | Does | Audit action |
+| --- | --- | --- |
+| `{ "extend_days": 7 }` | Adds the days to the current limit, or to now when the limit has passed. | `rehydrated.extend` |
+| `{ "persistent": true }` | Keeps the segment until removed. Already kept until removed is a no-op. | `rehydrated.pin` |
+| `{ "persistent": false, "ttl_days": 3 }` | Sets the limit to the days from now, also on a segment kept until removed. | `rehydrated.set_limit` |
+
+Days are 1 to 365, and the new limit can't end more than 365 days from now.
+
+**Response `200 OK`:** the segment, as in `GET /api/segments`.
+
+**Errors:** `400 bad_request` (any other body), `400 invalid_ttl_days` (days out of range, or a limit more than 365 days away), `404 not_found` (no such segment, or it isn't rehydrated), `409 segment_persistent` (`extend_days` on a segment kept until removed), `409 concurrent_update` (the limit changed under three tries in a row; try again).
 
 ## `POST /api/import`
 
@@ -687,10 +706,12 @@ Run the retention evaluator manually.
 {
   "evaluated": 482,
   "actions": [
-    { "segment_id": "202604120100", "action": "archive_then_delete", "reason": "age > 30d" }
+    { "segment_id": "202604120100", "action": "archive_then_delete", "reason": "age > 30d", "executed": true }
   ]
 }
 ```
+
+An action that failed has `error`. An action left for the next run has `skipped` instead, with `executed: false`: `"segment is being rehydrated"` when a rehydrate job is working on the segment, or `"segment changed since planning"` when its state or local file changed between planning and acting.
 
 ## `POST /api/admin/archive/verify`
 

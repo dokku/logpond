@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dokku/logpond/internal/audit"
@@ -21,6 +22,7 @@ import (
 	"github.com/dokku/logpond/internal/jobs"
 	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/query"
+	"github.com/dokku/logpond/internal/rehydration"
 	"github.com/dokku/logpond/internal/retention"
 )
 
@@ -46,8 +48,10 @@ type Server struct {
 	facetSampleSize int
 
 	// dataDir is required by import / segment handlers to stage uploads.
-	dataDir        string
-	rehydrationTTL time.Duration
+	dataDir string
+	// rehydrationDays is the default rehydration time limit in days,
+	// reloadable (#156). Read it through RehydrationTTLDays.
+	rehydrationDays atomic.Int64
 
 	// archiveInfo is rendered into the top bar status pill. The string
 	// is set at startup; live status (last-success time) is out of scope
@@ -165,12 +169,25 @@ func New(opts Options) (*Server, error) {
 		maxTimeRange:    opts.MaxTimeRange,
 		facetSampleSize: opts.FacetSampleSize,
 		dataDir:         opts.DataDir,
-		rehydrationTTL:  opts.RehydrationTTL,
 		archiveInfo:     opts.Archive,
 		retentionInfo:   opts.RetentionInfo,
 	}
+	srv.SetRehydrationTTLDays(int(opts.RehydrationTTL / rehydration.Day))
 	opts.Auth.SetForbiddenRenderer(srv.renderForbidden)
 	return srv, nil
+}
+
+// SetRehydrationTTLDays sets the default rehydration time limit in days
+// (#156); 0 or below means rehydration.DefaultDays's fallback. The
+// config reloader calls it.
+func (s *Server) SetRehydrationTTLDays(days int) {
+	s.rehydrationDays.Store(int64(rehydration.DefaultDays(days)))
+}
+
+// RehydrationTTLDays is the current default rehydration time limit in
+// days.
+func (s *Server) RehydrationTTLDays() int {
+	return int(s.rehydrationDays.Load())
 }
 
 // Router is the subset of chi.Router the UI registers its routes on.

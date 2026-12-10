@@ -492,3 +492,21 @@ func TestValidate_RejectsEmptyToken(t *testing.T) {
 		t.Fatalf("want empty-token error; got %v", err)
 	}
 }
+
+func TestValidate_RehydrationTTLDaysCap(t *testing.T) {
+	c := Defaults()
+	c.Rehydration.TTLDays = MaxRehydrationTTLDays
+	if err := c.Validate(); err != nil {
+		t.Fatalf("365 should be valid: %v", err)
+	}
+	c.Rehydration.TTLDays = MaxRehydrationTTLDays + 1
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "rehydration.ttl_days") {
+		t.Fatalf("want rehydration.ttl_days error; got %v", err)
+	}
+	// 0 keeps the "means 7" fallback; it is not an error.
+	c.Rehydration.TTLDays = 0
+	if err := c.Validate(); err != nil {
+		t.Fatalf("0 should be valid: %v", err)
+	}
+}

@@ -712,7 +712,7 @@ These follow `sysexits.h` conventions.
 
 **In-place rehydrate.** `POST /api/rehydrate` with a time range. Service identifies overlapping archived segments and retrieves via S3 download or script retrieve mode. Catalog updated to `rehydrated` with `evict_after = now + ttl`.
 
-**Already-local rehydrate.** No-op + TTL bump.
+**Already-local rehydrate.** No download; the time limit is only ever lengthened: a longer limit replaces a shorter one, a shorter one changes nothing, and a segment kept until removed stays that way (#156).
 
 **Rehydrate availability.** If the backend doesn't support retrieve, returns 501 with `rehydrate_unsupported`.
 
@@ -724,7 +724,7 @@ These follow `sysexits.h` conventions.
 
 **Watched directory.** `/data/import/` polled every 30s. Files picked up with a `.ready` marker. On success: moved to `imported/{id}/`. On failure: `failed/{id}/` with `error.txt`.
 
-**TTL and persistence.** Default 7-day TTL. Persistence flags clear the TTL.
+**Time limits and persistence.** Each rehydrated segment has its own limit (`evict_after`), chosen when rehydrating: 1 to 365 days or kept until removed (`persistent`, no limit). The default is `rehydration.ttl_days` (7 days, at most 365, reloadable). The rehydrate dialog offers 1, 7 and 30 days (plus a non-preset default) and Until removed. Extend (§13.11a) adds days to the current limit, or to now once it has passed, and the result is at most 365 days from now. Changes to a limit are compare-and-set on `evict_after`, and the evictor claims an expired segment against the value it read, so an Extend that lands first keeps the segment (#156).
 
 **Offline reading.** `logpond read [flags] <file|dir|glob>... ['<query>']` searches sealed, rehydrated, imported or archived Parquet segments (and their manifests, when present) without the service, a catalog or a config file. The query uses the search bar's syntax and the server's parser and compiler, so it matches the same events the UI does for the same range; promoted fields are taken from the files' own `attributes.*` columns. Flags: `--query`/`-q`, `--from`/`--to` (inclusive), `--limit` (default 100, `0` for all), `--sort desc|asc` (default `desc`), `--format text|json|csv` (NDJSON and CSV in the export shapes of §13.27), `--memory-limit` (DuckDB, default 64MB) and `--color`. Output streams in timestamp order across all files. A Logpond data dir is read from `segments/sealed/` and `rehydrated/`. Exit codes: 0 success, 1 read failure, 2 usage or query error, 3 input error (missing path, not Parquet, not a segment). Reading from S3 directly is out of scope; download the objects first.
 
@@ -1807,11 +1807,19 @@ Above 10,000:
 }
 ```
 
-**Other responses.** 404, 501 (`rehydrate_unsupported`), 503.
+`ttl_days` is 1-365 (0 or absent means `rehydration.ttl_days`); `persistent: true` can't be combined with `ttl_days` (#156).
+
+**Other responses.** 400 (`bad_request`, `invalid_ttl_days`), 404 (`not_found`), 501 (`rehydrate_unsupported`).
 
 ### 13.11 `DELETE /api/rehydrated/:id`
 
-**Response.** 204, 404, or 409 (`segment_busy`).
+**Response.** 204, 404, or 409 (`segment_busy`, also while a rehydrate job holds the segment).
+
+### 13.11a `PATCH /api/rehydrated/:id`
+
+Changes a rehydrated segment's time limit (#156). One of `{ "extend_days": N }` (adds N days to the current limit, or to now if it has passed), `{ "persistent": true }` (keep until removed), or `{ "persistent": false, "ttl_days": N }` (limit of N days from now). N is 1-365 and the result is at most 365 days from now.
+
+**Response.** 200 with the segment. 400 (`bad_request`, `invalid_ttl_days`), 404 (`not_found`, including a segment that isn't rehydrated), 409 (`segment_persistent` for `extend_days` on a kept-until-removed segment, `concurrent_update` after three lost compare-and-set attempts).
 
 ### 13.12 `POST /api/import`
 

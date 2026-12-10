@@ -10,6 +10,15 @@ function rehydrate39Error(body) {
   return typeof e === "string" ? e : e.message || e.code || JSON.stringify(e);
 }
 
+// The POST /api/rehydrate body for a span and the dialog's choice
+// (#156): a number of days, "persistent", or empty for the default.
+function rehydrate39Body(from, to, keep) {
+  const body = { time_range: { from, to } };
+  if (keep === "persistent") body.persistent = true;
+  else if (keep) body.ttl_days = +keep;
+  return body;
+}
+
 document.addEventListener("alpine:init", () => {
   Alpine.data("rehydrate39", () => ({
     state: "offer",
@@ -21,6 +30,7 @@ document.addEventListener("alpine:init", () => {
     error: "",
     busy: false,
     timer: 0,
+    keep: "",
     init() {
       const d = this.$el.dataset;
       Object.assign(this, { state: d.state, from: d.from, to: d.to, jobId: d.job, done: +d.done || 0, total: +d.total || 0 });
@@ -32,13 +42,35 @@ document.addEventListener("alpine:init", () => {
     percent() {
       return this.total > 0 ? Math.min(100, Math.round((this.done * 100) / this.total)) : 0;
     },
+    // #156: the button opens the rehydrate dialog for the span; the
+    // choice is kept so Retry sends it again. Without the dialog (no
+    // admin copy on the page) it starts with the default.
+    choose(e) {
+      if (!document.querySelector(".rh156-overlay")) return this.start();
+      // $root: inside the button's handler, $el is the button.
+      const d = this.$root.dataset;
+      window.dispatchEvent(
+        new CustomEvent("rehydrate156-open", {
+          detail: {
+            mode: "span",
+            label: d.span || "",
+            size: d.size || "",
+            opener: e && e.currentTarget,
+            onChoose: (keep) => {
+              this.keep = keep;
+              this.start();
+            },
+          },
+        }),
+      );
+    },
     async start() {
       this.busy = true;
       try {
         const res = await fetch("/api/rehydrate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ time_range: { from: this.from, to: this.to } }),
+          body: JSON.stringify(rehydrate39Body(this.from, this.to, this.keep)),
         });
         const body = await res.json().catch(() => ({}));
         if (res.status === 501) return (this.state = "unsupported");

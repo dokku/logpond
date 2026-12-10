@@ -1,0 +1,7 @@
+{{define "slots/page-overlays/156-rehydrate-ttl.html" -}}
+{{- /* #156: the rehydrate dialog for the Search banner. /admin gets its
+       copy from the admin-segments slot, so this one is Search only. */ -}}
+{{if and (eq .View "search") .Auth.IsAdmin}}{{with .Rehydrate156}}
+{{template "fragments/rehydrate_dialog.html" .}}
+{{end}}{{end}}
+{{- end}}

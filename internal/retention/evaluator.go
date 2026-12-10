@@ -21,6 +21,7 @@ import (
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/segmentlock"
 	"github.com/dokku/logpond/internal/segments"
 )
 
@@ -55,7 +56,25 @@ type Action struct {
 	// require archival (which Phase 7 cannot perform).
 	Executed bool   `json:"executed"`
 	Error    string `json:"error,omitempty"`
+	// Skipped is why a run left the action for the next run without
+	// failing, for example "segment is being rehydrated" while a
+	// rehydrate job holds the segment (#156). Executed stays false and
+	// Error empty.
+	Skipped string `json:"skipped,omitempty"`
+
+	// localPath is the segment's local_path when planned, so a run can
+	// tell the row changed before it acted.
+	localPath string
 }
+
+// SkippedRehydrating is Action.Skipped for a segment a rehydrate job
+// holds.
+const SkippedRehydrating = "segment is being rehydrated"
+
+// SkippedChanged is Action.Skipped for a segment whose state or local
+// file changed between planning and acting, for example a rehydrate
+// that finished in between (#156). The next run plans it afresh.
+const SkippedChanged = "segment changed since planning"
 
 // Result is the response envelope returned by Plan and Run.
 type Result struct {
@@ -153,31 +172,66 @@ func (e *Evaluator) Run(ctx context.Context, dryRun bool) (Result, error) {
 	}
 	for i := range r.Actions {
 		a := &r.Actions[i]
-		switch a.Action {
-		case ActionDelete:
-			if err := e.execute(ctx, a); err != nil {
-				a.Error = err.Error()
-				e.opts.Logger.Warn("retention: delete failed",
-					"segment_id", a.SegmentID, "err", err)
-				continue
-			}
-			a.Executed = true
-		case ActionArchiveThenDelete:
-			if e.opts.Backend == nil {
-				// No backend wired: leave the segment in sealed state
-				// for the operator to act on. Plan already surfaced this.
-				continue
-			}
-			if err := e.archiveThenDelete(ctx, a); err != nil {
-				a.Error = err.Error()
-				e.opts.Logger.Warn("retention: archive_then_delete failed",
-					"segment_id", a.SegmentID, "err", err)
-				continue
-			}
-			a.Executed = true
+		// A rehydrate job (#156) holds the segment from its first read
+		// to its catalog write; removing the file or flipping the row
+		// under it would undo the rehydrate. Leave it for the next run.
+		unlock, ok := segmentlock.TryLock(a.SegmentID)
+		if !ok {
+			a.Skipped = SkippedRehydrating
+			e.opts.Logger.Info("retention: skipping segment being rehydrated", "segment_id", a.SegmentID)
+			continue
 		}
+		e.actUnchanged(ctx, a)
+		unlock()
 	}
 	return r, nil
+}
+
+// actUnchanged runs a planned action only if the segment's row still
+// matches the plan; the caller holds the segment's lock. A rehydrate
+// that finished after planning turns an "archived, local copy kept" row
+// into a rehydrated one, which max_age exempts, so acting on the plan
+// would undo it.
+func (e *Evaluator) actUnchanged(ctx context.Context, a *Action) {
+	seg, err := e.opts.Catalog.GetSegment(ctx, a.SegmentID)
+	if err != nil {
+		a.Error = fmt.Sprintf("loading segment: %v", err)
+		return
+	}
+	if seg.State != a.State || seg.LocalPath.String != a.localPath {
+		a.Skipped = SkippedChanged
+		e.opts.Logger.Info("retention: skipping segment changed since planning", "segment_id", a.SegmentID)
+		return
+	}
+	e.runAction(ctx, a)
+}
+
+// runAction performs one planned action; the caller holds the
+// segment's lock.
+func (e *Evaluator) runAction(ctx context.Context, a *Action) {
+	switch a.Action {
+	case ActionDelete:
+		if err := e.execute(ctx, a); err != nil {
+			a.Error = err.Error()
+			e.opts.Logger.Warn("retention: delete failed",
+				"segment_id", a.SegmentID, "err", err)
+			return
+		}
+		a.Executed = true
+	case ActionArchiveThenDelete:
+		if e.opts.Backend == nil {
+			// No backend wired: leave the segment in sealed state
+			// for the operator to act on. Plan already surfaced this.
+			return
+		}
+		if err := e.archiveThenDelete(ctx, a); err != nil {
+			a.Error = err.Error()
+			e.opts.Logger.Warn("retention: archive_then_delete failed",
+				"segment_id", a.SegmentID, "err", err)
+			return
+		}
+		a.Executed = true
+	}
 }
 
 // archiveThenDelete runs the configured backend's Archive against the
@@ -325,6 +379,7 @@ func (e *Evaluator) plan(ctx context.Context) (Result, error) {
 			SizeBytes: c.seg.SizeBytes,
 			TimeEnd:   c.seg.TimeEnd,
 			State:     c.seg.State,
+			localPath: c.seg.LocalPath.String,
 		}
 		a.Action, a.NextState = e.decide(c.seg)
 		actions = append(actions, a)
@@ -435,12 +490,22 @@ func (e *Evaluator) recordScheduled(ctx context.Context, res Result, err error) 
 }
 
 // ActionCounts summarizes a run for the audit log: how many segments
-// each action touched, and whether it was a dry run.
+// each action touched (whether it ran, failed or was skipped), and
+// whether it was a dry run. "skipped" is added only when a run skipped
+// actions (#156); a skipped delete is counted under both "delete" and
+// "skipped", so the two don't add up.
 func ActionCounts(r Result) map[string]any {
 	out := map[string]any{"dry_run": r.DryRun}
+	skipped := 0
 	for _, a := range r.Actions {
 		n, _ := out[a.Action].(int)
 		out[a.Action] = n + 1
+		if a.Skipped != "" {
+			skipped++
+		}
+	}
+	if skipped > 0 {
+		out["skipped"] = skipped
 	}
 	return out
 }

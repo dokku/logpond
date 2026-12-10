@@ -6,7 +6,7 @@ To look at a few archived segments without loading them into the service at all,
 
 Rehydrating, importing and deleting rehydrated segments are admin actions when [sign-in](authentication.md) is on, and each is recorded in the audit log; the evictor and the import watcher are recorded as `system`.
 
-Both paths put the segment into the `rehydrated` state. The catalog tracks it and queries pick it up immediately. There is a TTL (default 7 days), after which the segment is evicted from local disk again. The original archive is untouched throughout - rehydration is a download, not a move.
+Both paths put the segment into the `rehydrated` state. The catalog tracks it and queries pick it up immediately. Each rehydrated segment has a time limit (7 days unless you choose otherwise), after which it is evicted from local disk again, or it is kept until you remove it. The original archive is untouched throughout - rehydration is a download, not a move.
 
 ## Rehydration
 
@@ -18,9 +18,16 @@ In the Search view, if your time range reaches archived segments that are no lon
 Older than 30d not in local storage.  [ Rehydrate Apr 1-14 (~2.6 GB) ]
 ```
 
-Click the button to rehydrate that span. It calls `POST /api/rehydrate` (below) with the archived span, and the banner follows the job with a progress bar. When it finishes, click **Search again** and the events appear. If the backend can't retrieve, the banner says so instead of showing the button. See [Archived time ranges](search-view.md#archived-time-ranges) in the Search view guide.
+Click the button and choose how long to keep the data. The dialog offers 1 day, 7 days, 30 days and **Until removed**, with the configured default (`rehydration.ttl_days`, 7 days unless you change it) checked; a default other than 1, 7 or 30 days appears as its own choice marked "(default)". Each choice shows the date it ends, in UTC, and the dialog says how much it downloads and from where. Click **Rehydrate** to start: it calls `POST /api/rehydrate` (below) with the archived span and your choice, and the banner follows the job with a progress bar. When it finishes, click **Search again** and the events appear. If the job fails, **Retry** uses the same choice. If the backend can't retrieve, the banner says so instead of showing the button. See [Archived time ranges](search-view.md#archived-time-ranges) in the Search view guide.
 
-You can also rehydrate a single segment from the segment list on the Admin view's **Segments** tab (`/admin/segments`).
+You can also rehydrate a single segment from the segment list on the Admin view's **Segments** tab (`/admin/segments`): an archived segment with no local copy has a **Rehydrate** button that opens the same dialog.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/rehydrate-dialog-dark.webp">
+  <img alt="The rehydrate dialog for one segment, with Keep it for choices of 1 day, 7 days (checked), 30 days and Until removed, each with its end date, and a line saying how much it downloads from the archive" src="images/rehydrate-dialog-light.webp">
+</picture>
+
+On the Segments tab, a rehydrated segment shows its limit under its state, such as "until Dec 16, 09:12" (UTC, with the year when it isn't this year), "kept until removed", or "expired, evicting soon" when the limit has passed and the evictor hasn't removed it yet.
 
 ### From the API
 
@@ -66,16 +73,42 @@ The `Authorization` header is needed only when sign-in is on, with an admin's to
 }
 ```
 
-### TTL and persistence
+### Time limits and persistence
 
-By default, rehydrated segments live on disk for 7 days (`rehydration.ttl_days`) and then get evicted automatically. The original archive is untouched. To keep a rehydrated segment around forever:
+Each rehydrated segment has its own time limit. When you rehydrate, you choose it: a number of days from 1 to 365, or until removed. The dialog offers 1, 7 and 30 days and **Until removed**; the API takes `ttl_days` (1 to 365) or `persistent: true`. Without a choice, the default is `rehydration.ttl_days` (7 days unless you change it; see [Configuration](configuration.md)). When the limit passes, the evictor removes the local copy. The original archive is untouched.
 
-- pass `persistent: true` when triggering the rehydrate, or
-- toggle "Make persistent" on the segment in the admin UI later.
+Rehydrating a segment that is already rehydrated never shortens its limit: a longer choice lengthens it, a shorter one leaves it as it is, and a segment kept until removed stays that way.
 
-Persistent rehydrated segments still count toward `retention.max_size`, so do not pin so many that retention starts deleting your fresh sealed segments to make room.
+Segments kept until removed still count toward `retention.max_size`, so do not pin so many that retention starts deleting your fresh sealed segments to make room.
 
-Retention's `max_age` does not apply to rehydrated or imported segments, so data older than `max_age` stays searchable until its TTL ends. Only `max_size` pressure can remove it sooner: retention deletes the oldest local segments first, rehydrated ones included, and a rehydrated segment it removes goes back to `archived` (or to `lost` for an import with no archive copy). See [Retention](retention.md).
+### Extending or pinning a rehydrated segment
+
+On the Segments tab, a rehydrated segment with a time limit has an **Extend** button. It opens the dialog with **Add** choices of 1, 7 and 30 days, each showing the date it would end, and **Until removed**. Extending adds the days to the current limit, so a segment kept until Dec 16 and extended by 7 days is kept until Dec 23. If the limit has already passed and the evictor hasn't removed the segment yet, the days count from now. A limit can't end more than 365 days from now, so a choice that would go past that is disabled. A segment kept until removed has no **Extend** button.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/rehydrate-extend-dark.webp">
+  <img alt="The Extend dialog for a rehydrated segment on the Segments tab, showing the current limit and Add choices of 1, 7 and 30 days with their new end dates, next to a segment kept until removed" src="images/rehydrate-extend-light.webp">
+</picture>
+
+From the API, `PATCH /api/rehydrated/:id` takes one of three bodies:
+
+```bash
+# add 7 days to the current limit
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X PATCH http://localhost:8080/api/rehydrated/202604120100 \
+  -H 'Content-Type: application/json' -d '{"extend_days": 7}'
+
+# keep it until removed
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X PATCH http://localhost:8080/api/rehydrated/202604120100 \
+  -H 'Content-Type: application/json' -d '{"persistent": true}'
+
+# give it a limit of 3 days from now (also for a segment kept until removed)
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X PATCH http://localhost:8080/api/rehydrated/202604120100 \
+  -H 'Content-Type: application/json' -d '{"persistent": false, "ttl_days": 3}'
+```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)). See [`PATCH /api/rehydrated/:id`](api-reference.md#patch-apirehydratedid) for the response and errors.
+
+Retention's `max_age` does not apply to rehydrated or imported segments, so data older than `max_age` stays searchable until its time limit ends. Only `max_size` pressure can remove it sooner: retention deletes the oldest local segments first, rehydrated ones included, and a rehydrated segment it removes goes back to `archived` (or to `lost` for an import with no archive copy). See [Retention](retention.md).
 
 To evict a rehydrated segment immediately:
 
@@ -85,7 +118,7 @@ curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X DELETE http://localhost:8080/a
 
 The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
-This deletes the local Parquet copy. The archive is untouched and you can rehydrate again later.
+This deletes the local Parquet copy. The archive is untouched and you can rehydrate again later. The Segments tab's **Evict** button does the same. While a rehydrate job is working on the segment, evicting it answers `409 segment_busy`; try again when the job is done.
 
 ### When the backend cannot retrieve
 

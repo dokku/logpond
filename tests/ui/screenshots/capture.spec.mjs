@@ -18,8 +18,9 @@ const WEBP_QUALITY = "90";
 // Each shot drives one page into the state worth showing. `viewport`
 // overrides the default 1440x900 size; `fullPage` captures the whole
 // scroll height instead of just the viewport, `timezone` sets the browser's
-// time zone (default UTC), and `keepPointer` leaves the mouse where
-// prepare() put it, for shots that show a hover.
+// time zone (default UTC), `keepPointer` leaves the mouse where
+// prepare() put it, for shots that show a hover, and `cleanup` undoes
+// what prepare() changed on the stack, after the capture or a failure.
 const SHOTS = {
   search: {
     async prepare(page) {
@@ -133,6 +134,50 @@ const SHOTS = {
       await page.locator("#results .rh39").waitFor();
       await page.locator("#results .hist46-plot").waitFor();
       await page.locator("#results .result-row").first().waitFor();
+    },
+  },
+  // #156 the rehydrate dialog on an archived segment, on the archive
+  // stack. Nothing is submitted.
+  "rehydrate-dialog": {
+    viewport: { width: 1440, height: 800 },
+    async prepare(page) {
+      const base = archiveBase();
+      await page.goto(`${base}/admin/segments`);
+      await page.locator(".segments-filter select").selectOption("archived");
+      const open = page.locator("#segment-table [data-rh156-open='rehydrate']").first();
+      await open.waitFor();
+      await open.click();
+      await page.getByRole("dialog").getByRole("radio", { name: /^7 days/ }).waitFor();
+    },
+  },
+  // #156 the Extend dialog on a rehydrated segment, next to one kept
+  // until removed. Both are evicted again after the capture, so the
+  // rehydrate-banner shot of the next theme sees the same span.
+  "rehydrate-extend": {
+    viewport: { width: 1440, height: 800 },
+    async prepare(page) {
+      const base = archiveBase();
+      const res = await page.request.get(`${base}/api/segments?state=archived&limit=1000`);
+      const [timed, pinned] = (await res.json()).segments.slice(-2).map((s) => s.id);
+      page.rh156Evict = [timed, pinned];
+      for (const body of [{ segment_id: timed, ttl_days: 7 }, { segment_id: pinned, persistent: true }]) {
+        const job = await (await page.request.post(`${base}/api/rehydrate`, { data: body })).json();
+        await expect
+          .poll(async () => (await (await page.request.get(`${base}/api/jobs/${job.job_id}`)).json()).state, { timeout: 30_000 })
+          .toBe("completed");
+      }
+      await page.goto(`${base}/admin/segments`);
+      await page.locator(".segments-filter select").selectOption("rehydrated");
+      const extend = page.getByRole("button", { name: `Extend ${timed}` });
+      await extend.waitFor();
+      await page.locator(`#segment-${pinned}`).waitFor();
+      await extend.click();
+      await page.getByRole("dialog").getByRole("radio", { name: /^7 days, until / }).waitFor();
+    },
+    async cleanup(page) {
+      for (const id of page.rh156Evict || []) {
+        await page.request.delete(`${archiveBase()}/api/rehydrated/${id}`);
+      }
     },
   },
   // #40 local/UTC toggle: a New York browser reading local time.
@@ -314,6 +359,12 @@ async function authSeedUsers(page) {
   }
 }
 
+function archiveBase() {
+  const base = process.env.ARCHIVE_URL;
+  if (!base) throw new Error("ARCHIVE_URL is not set; run through make screenshots");
+  return base;
+}
+
 async function searchWithFacets(page, query) {
   await search(page, query);
   await page.locator("#results .result-rows .result-row").first().waitFor();
@@ -349,14 +400,19 @@ for (const theme of themes) {
         if (shot.timezone) test.use({ timezoneId: shot.timezone });
         if (shot.auth) test.use({ baseURL: AUTH_URL });
         test(name, async ({ page }) => {
-          await shot.prepare(page);
-          // Park the pointer away from hover styles.
-          if (!shot.keepPointer) await page.mouse.move(0, 0);
-          const png = join(OUT_DIR, `${name}-${theme}.png`);
-          const webp = join(OUT_DIR, `${name}-${theme}.webp`);
-          await page.screenshot({ path: png, fullPage: Boolean(shot.fullPage), animations: "disabled" });
-          execFileSync("cwebp", ["-quiet", "-q", WEBP_QUALITY, png, "-o", webp]);
-          rmSync(png);
+          try {
+            await shot.prepare(page);
+            // Park the pointer away from hover styles.
+            if (!shot.keepPointer) await page.mouse.move(0, 0);
+            const png = join(OUT_DIR, `${name}-${theme}.png`);
+            const webp = join(OUT_DIR, `${name}-${theme}.webp`);
+            await page.screenshot({ path: png, fullPage: Boolean(shot.fullPage), animations: "disabled" });
+            execFileSync("cwebp", ["-quiet", "-q", WEBP_QUALITY, png, "-o", webp]);
+            rmSync(png);
+          } finally {
+            // A shot that changes the stack puts it back.
+            if (shot.cleanup) await shot.cleanup(page);
+          }
         });
       });
     }
