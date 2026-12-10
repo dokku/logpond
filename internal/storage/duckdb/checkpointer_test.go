@@ -469,8 +469,8 @@ func TestTwoFiles_WalCap(t *testing.T) {
 		if err := waitErr(t, ch, "insert"); err != nil {
 			t.Fatal(err)
 		}
-		if s := rec.snapshot(); s.waits == 0 {
-			t.Error("the wait was not counted")
+		if s := rec.snapshot(); s.waits != 1 {
+			t.Errorf("%d waits counted, want 1 for the one write", s.waits)
 		}
 	})
 

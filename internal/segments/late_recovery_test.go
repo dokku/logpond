@@ -137,7 +137,10 @@ func checkLateSealed(t *testing.T, dir string, rec segments.RecoverResult, mgr *
 			t.Errorf("%s is left in the active folder", name)
 		}
 	}
-	if _, ok, _ := mgr.QueryActive(context.Background(), lateWindow, "SELECT 1"); ok {
+	if rows, ok, _ := mgr.QueryActive(context.Background(), lateWindow, "SELECT 1"); ok {
+		if rows != nil {
+			_ = rows.Close()
+		}
 		t.Error("the window was reopened as an active segment")
 	}
 }

@@ -18,10 +18,22 @@ import (
 // manager: 128KB events under a 64MB DuckDB limit, where checkpoints run
 // out of memory. Every event of every Flush that succeeds must be in the
 // segment, and a Flush that fails must name every event as unstored.
+//
+// Checkpoints run in the background since #204, so a count right after
+// a Flush can run beside one that fails fatally; it must still see every
+// stored event (CI run 48529429696 read 180 of 440). Counting after
+// every Flush, and at 48MB too, where checkpoints fail on more hosts,
+// catches that.
 func TestManager_FlushLosesNoStoredEvent(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes about 150MB")
 	}
+	for _, limit := range []string{"64MB", "48MB"} {
+		t.Run(limit, func(t *testing.T) { flushLosesNoStoredEvent(t, limit) })
+	}
+}
+
+func flushLosesNoStoredEvent(t *testing.T, limit string) {
 	ctx := context.Background()
 	clock := &fakeClock{}
 	clock.Set(time.Date(2026, 5, 12, 14, 30, 0, 0, time.UTC))
@@ -35,7 +47,7 @@ func TestManager_FlushLosesNoStoredEvent(t *testing.T) {
 		DataDir:     dir,
 		Window:      time.Hour,
 		SealGrace:   time.Second,
-		MemoryLimit: "64MB",
+		MemoryLimit: limit,
 		Catalog:     cat,
 		Now:         clock.Now,
 	})
@@ -43,6 +55,19 @@ func TestManager_FlushLosesNoStoredEvent(t *testing.T) {
 		t.Fatalf("new manager: %v", err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
+	count := func() int {
+		t.Helper()
+		rows, ok, err := mgr.QueryActive(ctx, mgr.CurrentSegmentID(), "SELECT count(*) FROM events")
+		if err != nil || !ok {
+			t.Fatalf("query: ok=%v err=%v", ok, err)
+		}
+		defer rows.Close()
+		var n int
+		if !rows.Next() || rows.Scan(&n) != nil {
+			t.Fatalf("scanning count: %v", rows.Err())
+		}
+		return n
+	}
 
 	filler := strings.Repeat("abcdefghij", 128<<10/10)
 	const perBatch = 20
@@ -56,29 +81,23 @@ func TestManager_FlushLosesNoStoredEvent(t *testing.T) {
 		err := mgr.Flush(ctx, batch)
 		if err == nil {
 			stored += perBatch
-			continue
+		} else {
+			var fe *segments.FlushError
+			if !errors.As(err, &fe) {
+				t.Fatalf("batch %d: error is not a FlushError: %v", b, err)
+			}
+			if len(fe.Stored) != 0 || len(fe.Unstored) != perBatch {
+				t.Fatalf("batch %d: %d stored and %d unstored, want 0 and %d", b, len(fe.Stored), len(fe.Unstored), perBatch)
+			}
+			refused += perBatch
 		}
-		var fe *segments.FlushError
-		if !errors.As(err, &fe) {
-			t.Fatalf("batch %d: error is not a FlushError: %v", b, err)
+		if n := count(); n < stored {
+			t.Fatalf("after batch %d the segment reads %d events, %d were reported stored", b, n, stored)
 		}
-		if len(fe.Stored) != 0 || len(fe.Unstored) != perBatch {
-			t.Fatalf("batch %d: %d stored and %d unstored, want 0 and %d", b, len(fe.Stored), len(fe.Unstored), perBatch)
-		}
-		refused += perBatch
 	}
 
-	rows, ok, err := mgr.QueryActive(ctx, mgr.CurrentSegmentID(), "SELECT count(*) FROM events")
-	if err != nil || !ok {
-		t.Fatalf("query: ok=%v err=%v", ok, err)
-	}
-	defer rows.Close()
-	var n int
-	if !rows.Next() || rows.Scan(&n) != nil {
-		t.Fatalf("scanning count: %v", rows.Err())
-	}
 	t.Logf("stored %d, refused %d", stored, refused)
-	if n != stored {
+	if n := count(); n != stored {
 		t.Fatalf("segment holds %d events, %d were reported stored", n, stored)
 	}
 }

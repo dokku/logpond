@@ -559,7 +559,7 @@ func (m *Manager) QueryActive(ctx context.Context, id, sqlText string, args ...a
 	if !ok {
 		return nil, false, nil
 	}
-	rows, err := seg.conn.DB().QueryContext(ctx, sqlText, args...)
+	rows, err := seg.conn.Query(ctx, sqlText, args...)
 	if err != nil {
 		return nil, true, fmt.Errorf("querying active segment %s: %w", id, err)
 	}
@@ -915,12 +915,21 @@ func (m *Manager) RunSealLoop(ctx context.Context, interval time.Duration) {
 // leaves A, or A and B, next to the Parquet, never B alone, which
 // recovery reads as an older Logpond's leftover (see Recover).
 func (m *Manager) removeActiveFiles(id, path string) {
-	paths := duckdb.FilePaths(path)
-	for _, p := range []string{paths[3], paths[2], paths[1], paths[0]} {
+	for _, p := range sealRemovalOrder(path) {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			m.logger.Warn("removing sealed duckdb file", "id", id, "path", p, "err", err)
 		}
 	}
+}
+
+// sealRemovalOrder is the order a sealed segment's files go in: B's
+// WAL, B, A's WAL, A. A crash part way leaves A, or A and its WAL, which
+// recovery treats as an orphan next to the Parquet; B is never left
+// alone next to it, which recovery would read as a downgrade's leftover
+// and seal again as a late Parquet (#204).
+func sealRemovalOrder(path string) []string {
+	p := duckdb.FilePaths(path)
+	return []string{p[3], p[2], p[1], p[0]}
 }
 
 // segmentCheckpointObserver logs an open segment's background

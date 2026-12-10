@@ -66,6 +66,9 @@ func SetCheckpointTestHooks(c *Connection, fail func(file string) error, after f
 	c.testCheckpoint.Store(&checkpointTestHooks{fail: fail, after: after})
 }
 
+// ReadRetries is how many reads Query discarded and ran again.
+func ReadRetries(c *Connection) int64 { return c.readRetries.Load() }
+
 // CheckpointerExited reports whether c's checkpointer goroutine is gone.
 func CheckpointerExited(c *Connection) bool {
 	select {

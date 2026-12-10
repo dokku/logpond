@@ -153,6 +153,8 @@ Stopping Logpond waits for a running background checkpoint, which DuckDB cannot 
 
 A Logpond from before the two-file segments reads only `<id>.duckdb`. After a downgrade it does not search the rows in an open segment's second file, `<id>.duckdb.b`, and if it seals that segment it leaves the second file behind. The next start of a newer Logpond seals that file into its own Parquet, `segments/sealed/segment-<id>-late-<n>.parquet`, with each row marked `attributes.logpond_late:true` and `attributes.logpond_intended_segment:"<id>"`. It shows in the Segments view as segment `<id>-late-<n>`, and its rows are found by their event time as usual. To avoid the gap in searches, let the open segments seal before you downgrade.
 
+If that file cannot be sealed (it is damaged, or the disk is full), Logpond logs `sealing an open segment's second file late failed; leaving it for the next start` with the file's path, leaves the file where it is and starts anyway. The next start tries again. To give up on those rows, stop Logpond and move the file out of `segments/active/`.
+
 ## Disk filling up
 
 Retention is what keeps the disk in check. If it is filling:

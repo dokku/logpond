@@ -90,8 +90,12 @@ func (m *Manager) pendingLateFiles() (map[string]string, error) {
 // the WAL first) but a fault or a hand-made change could. The reserved
 // file is renamed back so the WAL replays into it, and the late seal
 // starts over; with several reserved files for the window, the one with
-// the highest number, the most recent reservation, is renamed back.
-func (m *Manager) renameStrayLate(pending, activeB map[string]string) error {
+// the highest number, the most recent reservation, is renamed back. A
+// reserved file whose late id already has its catalog row or Parquet is
+// sealed, and renaming it back would seal its rows twice, so it is
+// never picked; when every one is sealed, the files are left as they
+// are and logged.
+func (m *Manager) renameStrayLate(pending, activeB, known, sealed map[string]string) error {
 	byWindow := map[string][]string{}
 	for lid := range pending {
 		window, _, _ := ParseLateID(lid)
@@ -105,12 +109,25 @@ func (m *Manager) renameStrayLate(pending, activeB map[string]string) error {
 		if _, err := os.Stat(bPath); err == nil {
 			continue
 		}
-		sort.Slice(lids, func(i, j int) bool {
-			_, a, _ := ParseLateID(lids[i])
-			_, b, _ := ParseLateID(lids[j])
+		var open []string
+		for _, lid := range lids {
+			_, inCatalog := known[lid]
+			_, isSealed := sealed[lid]
+			if !inCatalog && !isSealed {
+				open = append(open, lid)
+			}
+		}
+		if len(open) == 0 {
+			m.logger.Warn("recovery: a WAL was left next to reserved late files that are all sealed already; leaving it",
+				"id", window, "wal", bPath+".wal", "reserved", lids)
+			continue
+		}
+		sort.Slice(open, func(i, j int) bool {
+			_, a, _ := ParseLateID(open[i])
+			_, b, _ := ParseLateID(open[j])
 			return a < b
 		})
-		last := lids[len(lids)-1]
+		last := open[len(open)-1]
 		m.logger.Warn("recovery: a WAL was left next to reserved late files; renaming the newest back to replay it",
 			"id", window, "wal", bPath+".wal", "reserved", lids, "renamed", last)
 		if err := os.Rename(pending[last], bPath); err != nil {
@@ -221,6 +238,8 @@ func (m *Manager) reserveLateB(ctx context.Context, id string, known, sealed, pe
 // finishLateSeals seals each reserved late file into its own Parquet,
 // registers it and removes the file. A file whose late id the catalog
 // already has (a crash after the Parquet was in place) is only removed.
+// A late seal that fails is logged and skipped, and its file left in
+// place, so the next start tries again; startup goes on.
 func (m *Manager) finishLateSeals(ctx context.Context, pending, known, sealed map[string]string) ([]string, error) {
 	lids := make([]string, 0, len(pending))
 	for lid := range pending {
@@ -236,7 +255,9 @@ func (m *Manager) finishLateSeals(ctx context.Context, pending, known, sealed ma
 		}
 		ok, err := m.sealLate(ctx, lid, path)
 		if err != nil {
-			return done, fmt.Errorf("sealing %s late: %w", lid, err)
+			m.logger.Warn("recovery: sealing an open segment's second file late failed; leaving it for the next start",
+				"late_id", lid, "path", path, "err", err)
+			continue
 		}
 		if ok {
 			known[lid] = catalog.StateSealed

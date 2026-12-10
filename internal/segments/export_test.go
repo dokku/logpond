@@ -28,3 +28,6 @@ func SetTestHooks(m *Manager, h TestHooks) {
 		beforeCheckpoint: h.BeforeCheckpoint,
 	}
 }
+
+// SealRemovalOrder is sealRemovalOrder for tests.
+func SealRemovalOrder(path string) []string { return sealRemovalOrder(path) }

@@ -39,6 +39,7 @@ type checkpointState struct {
 	running bool          // the operation has started (not only been signalled)
 	done    chan struct{} // non-nil while an operation is signalled or running
 	gen     uint64        // bumped by every reopen
+	opSeq   uint64        // the id of the last operation that started running
 
 	stopping bool          // a reopen or Close waits for the checkpointer
 	stopDone chan struct{} // closed when that reopen or Close ends
@@ -166,6 +167,9 @@ func (c *Connection) signalLocked(f int) {
 
 // finishOpLocked ends the operation in progress, waking its waiters.
 func (c *Connection) finishOpLocked() {
+	if c.ck.running {
+		c.rt.opEnded(c.ck.opSeq, false)
+	}
 	if c.ck.done != nil {
 		close(c.ck.done)
 		c.ck.done = nil
@@ -228,7 +232,7 @@ func (c *Connection) runOp() error {
 		return nil
 	}
 	f := c.ck.op
-	c.ck.running = true
+	id := c.startOpLocked()
 	gen, conn := c.ck.gen, c.ckptConn
 	wal := c.walBytes(f)
 	c.mu.Unlock()
@@ -237,17 +241,65 @@ func (c *Connection) runOp() error {
 
 	c.mu.Lock()
 	c.recordLocked(f, gen, err)
-	c.finishOpLocked()
-	if !IsInvalidated(err) {
-		c.maybeStartLocked()
-	}
+	stopDone := c.endOpLocked(id, gen, err)
 	c.mu.Unlock()
 	c.observeCheckpoint(f, wal, d, err)
-	if IsInvalidated(err) {
-		if rerr := c.reopen(context.Background(), gen); rerr != nil {
+	if stopDone != nil {
+		if rerr := c.finishReopen(context.Background(), stopDone); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
 	}
+	return err
+}
+
+// startOpLocked marks the signalled operation as running and returns
+// its id.
+func (c *Connection) startOpLocked() uint64 {
+	c.ck.running = true
+	c.ck.opSeq++
+	c.rt.opStarted(c.ck.opSeq, c.ck.done)
+	return c.ck.opSeq
+}
+
+// endOpLocked ends operation id. When its error invalidated the
+// database it records the id, for reads that ran beside it (Query), and
+// starts the reopen in the same critical section: stopping is set
+// before mu is released, so Freeze, writes and reads never find the
+// dead instance idle (#204). It returns the reopen's stopDone for
+// finishReopen, or nil when there is nothing to reopen here.
+func (c *Connection) endOpLocked(id, gen uint64, err error) chan struct{} {
+	c.rt.opEnded(id, IsInvalidated(err))
+	c.finishOpLocked()
+	if !IsInvalidated(err) {
+		c.maybeStartLocked()
+		return nil
+	}
+	// A reopen or Close already in progress handles the dead instance,
+	// and one that already ran has a new generation.
+	if c.closed || c.ck.stopping || c.ck.gen != gen {
+		return nil
+	}
+	return c.beginStopLocked()
+}
+
+// beginStopLocked sets stopping for a reopen and returns the channel
+// closed when it ends.
+func (c *Connection) beginStopLocked() chan struct{} {
+	c.ck.stopping = true
+	stopDone := make(chan struct{})
+	c.ck.stopDone = stopDone
+	return stopDone
+}
+
+// finishReopen reopens the database once no operation runs, ending the
+// stop begun by beginStopLocked.
+func (c *Connection) finishReopen(ctx context.Context, stopDone chan struct{}) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	err := c.reopenLocked(ctx)
+	c.ck.stopping = false
+	close(stopDone)
+	c.maybeStartLocked()
 	return err
 }
 
@@ -355,12 +407,13 @@ func (c *Connection) insertFile(ctx context.Context, events []ingest.Event) erro
 				return ctx.Err()
 			}
 			t.Stop()
-			d := time.Since(start)
-			waited += d
-			if c.opts.Observer != nil {
-				c.opts.Observer.ObserveCheckpointWait(d)
-			}
+			waited += time.Since(start)
 			continue
+		}
+		if waited > 0 && c.opts.Observer != nil {
+			// One write that waited, however many times it woke.
+			d := waited
+			defer c.opts.Observer.ObserveCheckpointWait(d)
 		}
 		over := wal >= capBytes
 		if err := c.insertLocked(ctx, events, catalogs[f]); err != nil {
@@ -435,21 +488,13 @@ func (c *Connection) reopen(ctx context.Context, gen uint64) error {
 		}
 		break
 	}
-	c.ck.stopping = true
-	stopDone := make(chan struct{})
-	c.ck.stopDone = stopDone
+	stopDone := c.beginStopLocked()
 	wait := c.settleOpLocked()
 	c.mu.Unlock()
 	if wait != nil {
 		<-wait
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	err := c.reopenLocked(ctx)
-	c.ck.stopping = false
-	close(stopDone)
-	c.maybeStartLocked()
-	return err
+	return c.finishReopen(ctx, stopDone)
 }
 
 // closeFile is Close on a file-backed connection: it stops the
@@ -631,7 +676,7 @@ func (c *Connection) runRequest(r *pendingReq) reqResult {
 func (c *Connection) runRelease(r *pendingReq) reqResult {
 	f := 1 - c.ck.cur
 	c.signalLocked(f)
-	c.ck.running = true
+	id := c.startOpLocked()
 	gen, conn := c.ck.gen, c.ckptConn
 	c.mu.Unlock()
 	for step := 0; step < 2; step++ {
@@ -641,20 +686,26 @@ func (c *Connection) runRelease(r *pendingReq) reqResult {
 		c.mu.Lock()
 		c.recordLocked(file, gen, err)
 		if err != nil {
-			c.finishOpLocked()
-			if !IsInvalidated(err) {
-				c.maybeStartLocked()
-			}
+			stopDone := c.endOpLocked(id, gen, err)
 			c.mu.Unlock()
 			c.observeCheckpoint(file, wal, d, err)
-			if IsInvalidated(err) {
-				if rerr := c.reopen(context.Background(), gen); rerr != nil {
+			if stopDone != nil {
+				if rerr := c.finishReopen(context.Background(), stopDone); rerr != nil {
 					err = errors.Join(err, rerr)
 				}
 			}
 			return reqResult{ran: true, err: err}
 		}
 		if step == 0 {
+			// A Freeze, reopen or Close that came in during the first
+			// checkpoint would otherwise wait for a second one too.
+			if stop, err := c.requestStateLocked(r); stop {
+				c.finishOpLocked()
+				c.maybeStartLocked()
+				c.mu.Unlock()
+				c.observeCheckpoint(file, wal, d, nil)
+				return reqResult{ran: true, err: err}
+			}
 			// Writes go to the file just checkpointed while the other one
 			// is checkpointed.
 			old := c.ck.cur

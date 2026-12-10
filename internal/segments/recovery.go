@@ -68,7 +68,7 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 	if err != nil {
 		return result, err
 	}
-	if err := m.renameStrayLate(pending, activeB); err != nil {
+	if err := m.renameStrayLate(pending, activeB, knownIDs, sealedFiles); err != nil {
 		return result, err
 	}
 
@@ -112,7 +112,10 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 		}
 		lateID, err := m.reserveLateB(ctx, id, knownIDs, sealedFiles, pending)
 		if err != nil {
-			return result, err
+			// Left under its own name, the next start tries again.
+			m.logger.Warn("recovery: sealing an open segment's second file late failed; leaving it for the next start",
+				"id", id, "path", filepath.Join(m.activeDir, id+".duckdb.b"), "err", err)
+			continue
 		}
 		pending[lateID] = filepath.Join(m.activeDir, lateID+".duckdb.b")
 	}

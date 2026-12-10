@@ -77,6 +77,12 @@ type Connection struct {
 	// testCheckpoint, when set by a test, holds seams inside a
 	// background checkpoint (checkpointTestHooks).
 	testCheckpoint atomic.Pointer[checkpointTestHooks]
+	// readRetries counts the reads Query discarded and ran again.
+	readRetries atomic.Int64
+	// rt is what Query needs to know about background checkpoints. It
+	// has its own lock, so a read never needs mu, which a reopen holds
+	// while it waits for the reads on the old instance to end.
+	rt readTrack
 
 	ck checkpointState // guarded by mu; see checkpointer.go
 }
@@ -332,6 +338,174 @@ func openDB(ctx context.Context, path string, memoryLimit string, rowGroupSize i
 // Path returns the database file path.
 func (c *Connection) Path() string { return c.path }
 
+// Query runs a read on the reader pool. DuckDB computes the whole
+// result before QueryContext returns, so on a file-backed connection
+// Query then checks the background checkpoints the read ran beside: a
+// read beside a checkpoint that fails fatally can come back short with
+// no error, missing the rows of the file being checkpointed (#204). It
+// waits for such a checkpoint to end and, if it invalidated the
+// database, discards the result and reads again once the reopen is
+// done. A read that fails because the database was invalidated or
+// reopened under it is retried the same way.
+func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if c.path == "" {
+		return c.DB().QueryContext(ctx, query, args...)
+	}
+	for attempt := 0; ; attempt++ {
+		first, gen := c.rt.start()
+		rows, err := c.DB().QueryContext(ctx, query, args...)
+		torn, regen, werr := c.rt.end(ctx, first, gen)
+		if werr != nil {
+			if rows != nil {
+				_ = rows.Close()
+			}
+			return nil, werr
+		}
+		retry := torn || (err != nil && (IsInvalidated(err) || regen))
+		if !retry {
+			return rows, err
+		}
+		if rows != nil {
+			_ = rows.Close()
+		}
+		if attempt >= maxReadAttempts-1 {
+			if err == nil {
+				err = errTornRead
+			}
+			return nil, err
+		}
+		c.readRetries.Add(1)
+		if err := c.waitReopen(ctx); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// maxReadAttempts bounds how often Query reads again.
+const maxReadAttempts = 4
+
+// errTornRead is Query's error when every attempt ran beside a
+// checkpoint that invalidated the database.
+var errTornRead = errors.New("a background checkpoint failed during the read; try again")
+
+// readTrack mirrors, under its own lock, the background operations a
+// read can run beside: the id of the last one started, whether it still
+// runs and its done channel, the ids of the latest ones that
+// invalidated the database, and the generation.
+type readTrack struct {
+	mu      sync.Mutex
+	opSeq   uint64
+	running bool
+	done    chan struct{}
+	fatal   []uint64
+	gen     uint64
+}
+
+// maxFatalKept is how many invalidating operations Query remembers.
+const maxFatalKept = 16
+
+func (r *readTrack) opStarted(id uint64, done chan struct{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.opSeq, r.running, r.done = id, true, done
+}
+
+// opEnded is called before the operation's done channel closes, so a
+// read woken by it finds the operation's outcome.
+func (r *readTrack) opEnded(id uint64, fatal bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.opSeq == id {
+		r.running = false
+	}
+	if fatal {
+		r.fatal = append(r.fatal, id)
+		if len(r.fatal) > maxFatalKept {
+			r.fatal = r.fatal[len(r.fatal)-maxFatalKept:]
+		}
+	}
+}
+
+func (r *readTrack) setGen(gen uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gen = gen
+}
+
+// start returns the id of the first operation a read starting now could
+// run beside, and the generation.
+func (r *readTrack) start() (uint64, uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running {
+		return r.opSeq, r.gen
+	}
+	return r.opSeq + 1, r.gen
+}
+
+// end waits for an operation the read ran beside to end, and reports
+// whether one of those invalidated the database, and whether the
+// database was reopened since the read started.
+func (r *readTrack) end(ctx context.Context, first, gen uint64) (torn, regen bool, err error) {
+	r.mu.Lock()
+	last := r.opSeq
+	for r.running && r.opSeq == last && last >= first {
+		ch := r.done
+		r.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return false, false, ctx.Err()
+		}
+		r.mu.Lock()
+	}
+	defer r.mu.Unlock()
+	for _, id := range r.fatal {
+		if id >= first && id <= last {
+			torn = true
+		}
+	}
+	return torn, r.gen != gen, nil
+}
+
+// closeDB closes db and, for a database file, waits until none of its
+// connections is in use any more. database/sql closes a connection in
+// use only when it is released, and the DuckDB instance lives until its
+// last connection closes, so without the wait a reopen could attach the
+// files in a new instance while the old one is still open (#204). The
+// wait is bounded, so rows a caller never closes cannot stop a reopen,
+// and with it ingest, for good.
+func (c *Connection) closeDB(db *sql.DB) error {
+	err := db.Close()
+	if c.path == "" {
+		return err
+	}
+	deadline := time.Now().Add(maxReaderDrain)
+	for db.Stats().OpenConnections > 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	return err
+}
+
+// maxReaderDrain bounds how long closeDB waits for reads in progress.
+var maxReaderDrain = 30 * time.Second
+
+// waitReopen waits for a reopen in progress.
+func (c *Connection) waitReopen(ctx context.Context) error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return errClosed
+	}
+	if !c.ck.stopping {
+		c.mu.Unlock()
+		return nil
+	}
+	ch := c.ck.stopDone
+	c.mu.Unlock()
+	return c.waitStop(ctx, ch)
+}
+
 // DB exposes the underlying *sql.DB for ad-hoc queries (sealing reads
 // row counts, tests issue SELECTs). Do not close it directly — use
 // Connection.Close. A reopen replaces it, so fetch it for each use.
@@ -512,9 +686,10 @@ func (c *Connection) reopenLocked(ctx context.Context) error {
 		_ = c.conn.Close()
 	}
 	if c.db != nil {
-		_ = c.db.Close()
+		_ = c.closeDB(c.db)
 	}
 	c.ck.gen++
+	c.rt.setGen(c.ck.gen)
 	h, err := openDB(ctx, c.path, c.memoryLimit, c.opts.withDefaults().RowGroupSize)
 	if err != nil {
 		c.broken = true
@@ -748,8 +923,8 @@ func (c *Connection) ResetMemoryLimit(ctx context.Context) error {
 }
 
 // Freeze stops the connection taking writes, for a segment that starts
-// sealing (#208). It waits for the write, checkpoint or reopen in
-// progress, so every row committed before it returns is in the table,
+// sealing (#208). It waits for the write, background checkpoint, memory
+// release or reopen in progress, so every row committed before it returns is in the table,
 // and from then on InsertBatch returns ErrFrozen, CheckpointIfDue does
 // nothing and ReleaseMemory returns ErrFrozen. Reads, SetMemoryLimit,
 // ResetMemoryLimit, ExportParquet and Close work as before, and a
@@ -766,19 +941,32 @@ func (c *Connection) ResetMemoryLimit(ctx context.Context) error {
 // connection is frozen (#204), so the seal never runs next to one.
 //
 // Freeze is idempotent and fails only on a closed connection.
-func (c *Connection) Freeze(_ context.Context) error {
-	c.mu.Lock()
-	if c.closed {
+func (c *Connection) Freeze(ctx context.Context) error {
+	for {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return errClosed
+		}
+		c.frozen.Store(true)
+		if c.ck.stopping {
+			// A reopen waits for the checkpointer outside mu; the seal
+			// must not start on the instance it is about to close.
+			ch := c.ck.stopDone
+			c.mu.Unlock()
+			if err := c.waitStop(ctx, ch); err != nil {
+				return err
+			}
+			continue
+		}
+		wait := c.settleOpLocked()
 		c.mu.Unlock()
-		return errClosed
-	}
-	c.frozen.Store(true)
-	wait := c.settleOpLocked()
-	c.mu.Unlock()
-	if wait != nil {
+		if wait == nil {
+			return nil
+		}
 		<-wait
+		// The operation may have ended by starting a reopen.
 	}
-	return nil
 }
 
 // Frozen reports whether Freeze has run.
@@ -978,7 +1166,7 @@ func (c *Connection) closeHandlesLocked() error {
 		c.conn = nil
 	}
 	if c.db != nil {
-		if err := c.db.Close(); err != nil && firstErr == nil {
+		if err := c.closeDB(c.db); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("closing duckdb db: %w", err)
 		}
 		c.db = nil
