@@ -974,6 +974,15 @@ Other targets:
 
 The disk figures were measured in #145's soak with loadgen's 1KB events. That soak repeated the same filler text in every event's message (loadgen's `-fixed-filler` now; the default is random words per event), so the sealed figures are a lower bound: real messages compress less well.
 
+**Measured with 2KB events (#170).** Two soaks side by side on the `logpond-2kb-*` droplets, with the standard container and loadgen's random filler, on main before #161's checkpoint change, spanning two full-hour seals beside 1,000 events/s each (and a third full hour sealed with no ingest). Every accepted event was stored (16.5M on each). Logpond accepted 1,000 events/s between seals at about a third of a core and 999-1,003/s averaged over the seals, but writer stalls while a seal held the core filled the ring buffer, and 188 and 309 requests (0.06-0.09%) were refused with `429 buffer_full`, so the no-`429`s budget was missed. Ingest p99 was 17-23ms in Logpond's histogram and 24-47ms at loadgen. A full hour sealed in 756-1,005s beside ingest, at the 64MB seal limit with no retry. Resident memory outside seals had a median of 358-367MiB and a p95 of 411-423MiB, and peaked at 565-578MiB during the seals. An hour's active segment was about 11GB with up to 21.5GB of seal spill; sealed segments took about 1,360 bytes an event, 4.9GB per hour or about 118GB per day.
+
+| Budget for 2KB events | Steady (outside seals) | Peak |
+| --------------------- | ---------------------- | ---- |
+| Resident memory | median < 448MiB, p95 < 512MiB (measured 358-367 and 411-423MiB) | < 720MiB, seals included (measured 565-578MiB) |
+| Ingest | 1,000 events/sec accepted, no 429s (hard budget, unchanged) | |
+
+2KB events have the memory budget in this table, sized from #170's soak with 21-27% headroom. Throughput is not relaxed: 2KB events must be accepted at 1,000/s without 429s, and they are except during seals.
+
 **Measured with 4KB events (#171).** Two 3h20m soaks side by side on the `logpond-4kb-*` droplets, with the standard container and loadgen's random filler, spanning two full-hour seals each, on main before #161's checkpoint change. Every accepted event was stored, but none of the other standard budgets held. Logpond accepted 814-828 events/s rather than 1,000, refusing 17-19% of requests with `429 buffer_full`: 885-903/s between seals and about 680-690/s during them. Ingest p99 was 70-71ms. CPU was 0.7 of a core between seals and a full core during them, and the volume wrote 56-57MB/s. Every seal ran out of memory at the 64MB seal limit and was redone at 128MB, and a full hour sealed in 1,694-1,842s. Resident memory had a median of 463-480MiB and peaked at 767-785MiB during the seals. An hour's active segment was about 20GiB (about 24GiB at 1,000/s) with up to 31GiB of seal spill. Sealed segments took about 2,800 bytes an event, about 10GB per hour or 242GB per day at 1,000/s.
 
 | Budget for 4KB events | Steady (outside seals) | Peak |
@@ -1013,7 +1022,7 @@ The budgets in §8.1 and §8.2 were set for events of 500 bytes to 1KB at 1,000 
 
 **Two budgets are not relaxed at any size or rate:** every accepted event is stored, and the target rate is accepted with no `429`s. A combination that cannot meet both on a host is unsupported on that host.
 
-Where §8.1 or §8.2 already sets a budget for a size and rate (500B to 1KB at 1,000/s, including the 256MiB memory budget for 1KB events, and the memory budget for 4KB events), that budget stands. Elsewhere the budget is the model's estimate plus 25%; the user accepted that headroom. Query latency keeps §8.1's targets until it is measured at full volume (below).
+Where §8.1 or §8.2 already sets a budget for a size and rate (500B to 1KB at 1,000/s, including the 256MiB memory budget for 1KB events, and the memory budgets for 2KB and 4KB events), that budget stands. Elsewhere the budget is the model's estimate plus 25%; the user accepted that headroom. Query latency keeps §8.1's targets until it is measured at full volume (below).
 
 #### 8.6.1 Terms and reference host
 
@@ -1062,7 +1071,7 @@ Disk per 1,000 events/s, which scales linearly with the rate. Measured figures a
 | --- | --- | --- | --- | --- | --- | --- |
 | 500B | 2.7 / 1.1GB | 5.4GB | 1.2GB / 0.11GB | 28GB / 2.6GB | 9.4GB | fixed active and sealed measured at ~480B (#116, #161); the rest estimated |
 | 1KB | 5.5 / 3.2GB | 11GB | 2.4GB / 0.11GB | 58GB / 2.6GB | 19GB | active and sealed measured with both fillers (#145, #161); spill and data directory estimated (#145 measured about 1GB of spill and a 4.47GB data directory with fixed filler) |
-| 2KB | 12 / 9.6GB | 24GB | 4.8GB / 0.11GB | 115GB / 2.6GB | 41GB | estimated from 1KB and 4KB (#170 pending) |
+| 2KB | 12 / 9.6GB | 24GB | 4.8GB / 0.11GB | 115GB / 2.6GB | 41GB | random measured (#170): 10.9-11.2GB active, 20.4-21.5GB spill, 4.87-4.92GB sealed an hour and about 118GB a day, 39.5GB data directory, all within 25%; fixed estimated |
 | 4KB | 26GB both | 51GB | 9.6GB / 0.11GB | 230GB / 2.6GB | 89GB | random active measured (#171); measured at 1,000/s, scaled: spill about 40GB, sealed 10.1GB an hour and 242GB a day, data directory about 80GB; fixed estimated |
 | 8KB | 56GB both | 112GB | 19GB / 0.11GB | 460GB / 2.6GB | 196GB | estimated |
 | 32KB | 283GB both | 566GB | 77GB / 0.11GB | 1,840GB / 2.6GB | 991GB | active and spill measured (#138); sealed estimated |
@@ -1117,7 +1126,7 @@ Times and CPU are on the reference host. Memory, seal time and CPU use random fi
 | 1KB | 2,000 | 2.0 | fits, depends on `c_e` | 0.47 | 16-23 min | 222 / 362MiB | 17ms | 7.5x, 15MB/s | - | estimated |
 | 1KB | 5,000 | 5.1 | **unsupported** (CPU) | 1.18 | over an hour | 351 / 511MiB | 17ms | 7.2x, 37MB/s | 2 cores, 2GB, 384GB, 37MB/s | estimated |
 | 1KB | 10,000 | 10.2 | **unsupported** (CPU) | 2.35 | over an hour | 566 / 758MiB | 17ms | 7.2x, 73MB/s | 4 cores, 2GB, 769GB, 73MB/s | estimated |
-| 2KB | 1,000 | 2.0 | fits, depends on `c_e` | 0.41 | 14-21 min | 222 / 367MiB | 34ms | 7.9x, 16MB/s | - | estimated from 1KB and 4KB (#170 pending) |
+| 2KB | 1,000 | 2.0 | fits on CPU, but 429s during seals | 0.41 | 14-21 min | 222 / 367MiB | 34ms | 7.9x, 16MB/s | - | measured (#170) on today's limits: 1,000/s accepted between seals, 0.06-0.09% of requests `buffer_full` during them; 0.30-0.33 cores median (0.38-0.42 mean) and 0.97-0.98 during seals; 756-1,005s seals; 358-367MiB median and 565-578MiB peak, both over the estimate by more than 25%; 24-47ms, over by up to 37% in the runs with refusals; 6.5-7.0x writes |
 | 2KB | 2,000 | 4.1 | **unsupported** (CPU) | 0.83 | over an hour | 308 / 466MiB | 34ms | 7.5x, 31MB/s | 2 cores, 2GB, 313GB, 31MB/s | estimated from 1KB and 4KB |
 | 2KB | 5,000 | 10.2 | **unsupported** (CPU) | 2.08 | over an hour | 566 / 763MiB | 34ms | 7.5x, 76MB/s | 4 cores, 2GB, 782GB, 76MB/s | estimated from 1KB and 4KB |
 | 2KB | 10,000 | 20.5 | **unsupported** (CPU) | 4.15 | over an hour | 996MiB / 1.2GiB | 34ms | 7.5x, 153MB/s | 8 cores, 4GB, 1,563GB, 153MB/s | estimated from 1KB and 4KB |
@@ -1135,6 +1144,8 @@ Times and CPU are on the reference host. Memory, seal time and CPU use random fi
 | 32KB | 10,000 | 327.7 | **unsupported** (CPU, RAM) | 58.15 | over an hour | 13.6 / 17.4GiB | 544ms | 10.5x, 3,424MB/s | 128 cores, 64GB, 28,312GB, 3,424MB/s | measured (#138) on today's limits: 71/s accepted |
 
 So the 1-CPU, 2GB host carries 500B and 1KB events at up to 2,000/s and 2KB events at 1,000/s, with 1KB at 2,000/s and 2KB at 1,000/s depending on the per-event CPU term. CPU is what it runs out of first in every other row; RAM runs out too for 4KB at 10,000/s, 8KB from 5,000/s and 32KB at every rate. The ingest p99 column is per 50-line request and assumes `u_i` under 0.7, which no unsupported row meets on one CPU.
+
+**2KB at 1,000/s against the model (#170).** CPU, seal time and disk agree: ingest took 0.38-0.42 cores on average between seals, which puts `c_e` at about 0.02-0.06ms, the low end of its range, and every disk figure was within 25%. Memory did not: the median outside seals was 61-65% over the estimate and the seal peak 54-57% over. Of the median, `D` was 102MiB against 67 and `N` 224-236MiB against `43 + 34 × B` = 113MiB, about what #171 measured at 4KB, so `N` does not grow with `B` as the fitted line assumes. The row fits one CPU, but the assumption that ingest keeps the target rate during a seal held only on average: writer stalls during the seals filled the 50MiB ring buffer and refused 0.06-0.09% of requests, which misses the hard budget. The derived ring buffer at 2KB and 1,000/s is the same 50MiB, so #192 alone does not remove those refusals.
 
 **"Fits" means the host carries the load, not that §8.1 and §8.2 are met.** At 500B and 1KB at 1,000/s, where those budgets stand, the model predicts these misses:
 
