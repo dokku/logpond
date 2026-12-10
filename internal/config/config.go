@@ -36,7 +36,11 @@ type Config struct {
 	SealingInterval string `yaml:"sealing_interval" reloadable:"false"`
 	LogLevel        string `yaml:"log_level" reloadable:"true"`
 
+	// ExpectedLoad is the event size and rate the internal limits are
+	// derived from (PRD §8.6.3, #192); see internal/limits.
+	ExpectedLoad ExpectedLoad `yaml:"expected_load"`
 	MemoryLimits MemoryLimits `yaml:"memory_limits"`
+	Storage      Storage      `yaml:"storage"`
 	Query        Query        `yaml:"query"`
 	Facets       Facets       `yaml:"facets"`
 	LiveTail     LiveTail     `yaml:"live_tail"`
@@ -63,13 +67,54 @@ type PromotedAttribute struct {
 	Type  string `yaml:"type" json:"type"`
 }
 
+// ExpectedLoad is the expected event size and rate (#192). Every
+// memory_limits and storage value left empty is derived from it.
+type ExpectedLoad struct {
+	// EventSize is the typical NDJSON line in bytes, without the
+	// newline, read with ParseSize (1KB is 1,024 bytes).
+	EventSize       string `yaml:"event_size" reloadable:"false"`
+	EventsPerSecond int64  `yaml:"events_per_second" reloadable:"false"`
+}
+
+// MemoryLimits overrides the derived memory limits (#192). An empty
+// value, or a size of 0, derives the limit from expected_load.
 type MemoryLimits struct {
+	// DuckDB and Seal are handed to DuckDB as written, so MB is 10^6
+	// bytes there (ParseDuckDBSize).
 	DuckDB     string `yaml:"duckdb" reloadable:"false"`
+	Seal       string `yaml:"seal" reloadable:"false"`
 	RingBuffer string `yaml:"ring_buffer" reloadable:"false"`
 	// IngestRequests bounds the decoded body bytes held by in-flight
 	// ingest requests; see docs/internals/notes/136-ingest-inflight.md.
 	IngestRequests string `yaml:"ingest_requests" reloadable:"false"`
 }
+
+// Storage overrides the derived active-segment storage settings (#192).
+// Empty or 0 derives the value from expected_load.
+type Storage struct {
+	CheckpointThreshold     string `yaml:"checkpoint_threshold" reloadable:"false"`
+	SealCheckpointThreshold string `yaml:"seal_checkpoint_threshold" reloadable:"false"`
+	ActiveRowGroupRows      int    `yaml:"active_row_group_rows" reloadable:"false"`
+}
+
+// Limits on expected_load (#192). An event can't be larger than the
+// 32MB decompressed body cap, and both bounds keep the derived limits'
+// arithmetic inside int64.
+const (
+	MaxExpectedEventSize = 32 << 20
+	MaxExpectedRate      = 1_000_000
+	// MaxExplicitSize bounds an explicit limit (1PiB), so the sums the
+	// derived limits take of them cannot overflow int64.
+	MaxExplicitSize = int64(1) << 50
+)
+
+// Active row group bounds DuckDB enforces on ROW_GROUP_SIZE at the
+// default storage version: a multiple of its vector size, at most its
+// default row group size.
+const (
+	RowGroupMultiple = 2048
+	MaxRowGroupRows  = 122880
+)
 
 type Query struct {
 	MaxTimeRange string `yaml:"max_time_range" reloadable:"true"`
@@ -180,12 +225,8 @@ func Defaults() *Config {
 		SegmentWindow:   "1h",
 		SealingInterval: "60s",
 		LogLevel:        "info",
-		MemoryLimits: MemoryLimits{
-			DuckDB:         "128MB",
-			RingBuffer:     "50MB",
-			IngestRequests: "32MB",
-		},
-		Query: Query{MaxTimeRange: "7d"},
+		ExpectedLoad:    ExpectedLoad{EventSize: "1KB", EventsPerSecond: 1000},
+		Query:           Query{MaxTimeRange: "7d"},
 		Facets: Facets{
 			SegmentSampleSize:     24,
 			DefaultCardinalityCap: 50,
@@ -543,15 +584,7 @@ func (c *Config) Validate() error {
 	if c.Rehydration.TTLDays > MaxRehydrationTTLDays {
 		errs = append(errs, fmt.Sprintf("rehydration.ttl_days: must be at most %d; got %d", MaxRehydrationTTLDays, c.Rehydration.TTLDays))
 	}
-	if _, err := ParseSize(c.MemoryLimits.DuckDB); err != nil {
-		errs = append(errs, fmt.Sprintf("memory_limits.duckdb: invalid size %q", c.MemoryLimits.DuckDB))
-	}
-	if _, err := ParseSize(c.MemoryLimits.RingBuffer); err != nil {
-		errs = append(errs, fmt.Sprintf("memory_limits.ring_buffer: invalid size %q", c.MemoryLimits.RingBuffer))
-	}
-	if _, err := ParseSize(c.MemoryLimits.IngestRequests); err != nil {
-		errs = append(errs, fmt.Sprintf("memory_limits.ingest_requests: invalid size %q", c.MemoryLimits.IngestRequests))
-	}
+	errs = append(errs, c.validateLimits()...)
 
 	if c.Port <= 0 || c.Port > 65535 {
 		errs = append(errs, fmt.Sprintf("port: %d outside 1-65535", c.Port))
@@ -741,4 +774,74 @@ func (a Alerts) validate() []string {
 		}
 	}
 	return errs
+}
+
+// validateLimits checks expected_load and the limit overrides (#192).
+func (c *Config) validateLimits() []string {
+	var errs []string
+	if n, err := ParseSize(c.ExpectedLoad.EventSize); err != nil || n < 1 || n > MaxExpectedEventSize {
+		errs = append(errs, fmt.Sprintf("expected_load.event_size: must be a size from 1B to 32MB; got %q", c.ExpectedLoad.EventSize))
+	}
+	if r := c.ExpectedLoad.EventsPerSecond; r < 1 || r > MaxExpectedRate {
+		errs = append(errs, fmt.Sprintf("expected_load.events_per_second: must be 1-%d; got %d", MaxExpectedRate, r))
+	}
+	for _, f := range []struct {
+		name, value string
+		parse       func(string) (int64, error)
+	}{
+		{"memory_limits.duckdb", c.MemoryLimits.DuckDB, ParseDuckDBSize},
+		{"memory_limits.seal", c.MemoryLimits.Seal, ParseDuckDBSize},
+		{"memory_limits.ring_buffer", c.MemoryLimits.RingBuffer, ParseSize},
+		{"memory_limits.ingest_requests", c.MemoryLimits.IngestRequests, ParseSize},
+		{"storage.checkpoint_threshold", c.Storage.CheckpointThreshold, ParseSize},
+		{"storage.seal_checkpoint_threshold", c.Storage.SealCheckpointThreshold, ParseSize},
+	} {
+		n, err := f.parse(f.value)
+		switch {
+		case err != nil || n < 0:
+			errs = append(errs, fmt.Sprintf("%s: invalid size %q", f.name, f.value))
+		case n > MaxExplicitSize:
+			errs = append(errs, fmt.Sprintf("%s: must be at most 1PiB (1024TiB); got %q", f.name, f.value))
+		}
+	}
+	if n := c.Storage.ActiveRowGroupRows; n != 0 && (n < RowGroupMultiple || n > MaxRowGroupRows || n%RowGroupMultiple != 0) {
+		errs = append(errs, fmt.Sprintf("storage.active_row_group_rows: must be a multiple of %d from %d to %d; got %d", RowGroupMultiple, RowGroupMultiple, MaxRowGroupRows, n))
+	}
+	return errs
+}
+
+// ParseDuckDBSize parses a size the way DuckDB reads its memory_limit:
+// KB, MB, GB and TB (and bare K, M, G, T) are powers of ten, KiB, MiB,
+// GiB and TiB powers of two, and a bare number is bytes. Case is
+// ignored and decimals are allowed. It accepts every form ParseSize
+// does, so a config valid before #192 still parses; only the meaning
+// of the decimal suffixes differs.
+func ParseDuckDBSize(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	upper := strings.ToUpper(s)
+	multipliers := []struct {
+		suffix string
+		factor float64
+	}{
+		{"TIB", 1 << 40}, {"GIB", 1 << 30}, {"MIB", 1 << 20}, {"KIB", 1 << 10},
+		{"TB", 1e12}, {"GB", 1e9}, {"MB", 1e6}, {"KB", 1e3},
+		{"T", 1e12}, {"G", 1e9}, {"M", 1e6}, {"K", 1e3},
+		{"B", 1},
+	}
+	mult := 1.0
+	for _, m := range multipliers {
+		if strings.HasSuffix(upper, m.suffix) {
+			mult = m.factor
+			s = s[:len(s)-len(m.suffix)]
+			break
+		}
+	}
+	n, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil {
+		return 0, err
+	}
+	return int64(n * mult), nil
 }

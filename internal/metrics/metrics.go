@@ -34,6 +34,8 @@ type Metrics struct {
 	DiskBytes           *prometheus.GaugeVec
 	Facets              *prometheus.GaugeVec
 	LiveTailClients     prometheus.GaugeFunc
+	// #192: the derived limits and the host.
+	limitMetrics
 
 	// Histograms.
 	QueryDuration          prometheus.Histogram
@@ -68,6 +70,7 @@ func New(opts Options) *Metrics {
 	reg.MustRegister(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 
 	m := &Metrics{Registry: reg}
+	m.limitMetrics = newLimitMetrics(reg)
 
 	m.IngestEventsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "logpond_ingest_events_total",

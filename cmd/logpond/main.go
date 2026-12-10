@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -35,6 +36,7 @@ import (
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/jobs"
+	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/metrics"
 	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/query"
@@ -123,18 +125,15 @@ func run() error {
 	}
 	logger.Info("catalog ready", "path", catalogPath, "migrations", applied)
 
-	bufLimit, err := ringBufferLimit(cfg.MemoryLimits.RingBuffer)
+	// #192: every internal limit derives from the expected event size
+	// and rate, capped to the host's memory.
+	rt, err := buildRuntime(cfg, goMemFromEnv(), limits.DetectHost(), debug.SetMemoryLimit)
 	if err != nil {
-		return fmt.Errorf("computing ring buffer limit: %w", err)
+		return err
 	}
-	buf := ingest.NewBuffer(bufLimit)
-	logger.Info("ring buffer ready", "limit_bytes", bufLimit, "memory_limit", cfg.MemoryLimits.RingBuffer)
-
-	inflightLimit, err := ingestRequestsLimit(cfg.MemoryLimits.IngestRequests)
-	if err != nil {
-		return fmt.Errorf("computing ingest request limit: %w", err)
-	}
-	inflight := ingest.NewInflightLimiter(inflightLimit)
+	lim, buf, inflight := rt.limits, rt.buffer, rt.inflight
+	logLimits(logger, lim)
+	logger.Info("ring buffer ready", "limit_bytes", lim.RingBuffer.Bytes, "source", lim.RingBuffer.Source)
 
 	startTime := time.Now().UTC()
 	liveTailRef := &liveTailRef{}
@@ -143,6 +142,7 @@ func run() error {
 		IngestInflightBytes: func() float64 { return float64(inflight.Bytes()) },
 		LiveTailClients:     func() float64 { return float64(liveTailRef.clientCount()) },
 	})
+	m.SetLimits(lim)
 
 	extractors := make(map[string]*ingest.Extractor, len(cfg.Sources))
 	for _, src := range cfg.Sources {
@@ -168,16 +168,17 @@ func run() error {
 	if err := promotions.Load(ctx, cfg.Promoted()); err != nil {
 		return fmt.Errorf("loading promoted attributes: %w", err)
 	}
-	mgr, err := segments.New(segments.Options{
+	segOpts := segments.Options{
 		DataDir:      cfg.DataDir,
 		Window:       window,
 		SealGrace:    sealInterval,
-		MemoryLimit:  cfg.MemoryLimits.DuckDB,
 		Catalog:      cat,
 		Logger:       logger,
 		Promoted:     promoted,
 		SealObserver: metrics.SealObserver{M: m},
-	})
+	}
+	segOpts.ApplyLimits(lim)
+	mgr, err := segments.New(segOpts)
 	if err != nil {
 		return fmt.Errorf("starting segment manager: %w", err)
 	}
@@ -289,6 +290,9 @@ func run() error {
 	reloader := newReloader(configPath, cfg, facetRegistry, logger)
 	reloader.promotions = promotions
 	reloader.audit = recorder
+	reloader.limits = lim
+	reloader.detectHost = limits.DetectHost
+	reloader.metrics = m
 
 	healthCheck := func(ctx context.Context) error {
 		if cat == nil {
@@ -447,8 +451,9 @@ func run() error {
 	}()
 
 	watchdog := metrics.NewWatchdog(metrics.WatchdogOptions{
-		LiveTail: liveTail,
-		Logger:   logger,
+		LiveTail:    liveTail,
+		Logger:      logger,
+		MemoryLimit: rt.watchdogLimit,
 	})
 	wg.Add(1)
 	go func() {
@@ -752,6 +757,13 @@ type reloader struct {
 	// rehydrationSinks get the new default rehydration time limit in
 	// days (#156).
 	rehydrationSinks []func(int)
+	// limits are the limits derived at startup; a reload checks them
+	// against the host as detected then (#192).
+	limits     limits.Result
+	detectHost func() limits.Host
+	metrics    *metrics.Metrics
+	// recordAudit replaces audit.Record when set (tests).
+	recordAudit func(context.Context, audit.Event)
 }
 
 func newReloader(path string, current *config.Config, fr *facets.Registry, logger *slog.Logger) *reloader {
@@ -778,7 +790,7 @@ type reloadErrBody struct {
 // returns 200 with the changed-fields list; on non-reloadable diff
 // returns 422 with code=field_not_reloadable.
 func (r *reloader) HandleReload(w http.ResponseWriter, req *http.Request) {
-	changed, err := r.Reload(req.Context())
+	changed, warnings, err := r.Reload(req.Context())
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
 		if viol, ok := err.(*reloadViolation); ok {
@@ -801,7 +813,7 @@ func (r *reloader) HandleReload(w http.ResponseWriter, req *http.Request) {
 	_ = json.NewEncoder(w).Encode(reloadResponse{
 		Reloaded:      true,
 		ChangedFields: changed,
-		Warnings:      []string{},
+		Warnings:      warnings,
 	})
 }
 
@@ -809,23 +821,24 @@ func (r *reloader) HandleReload(w http.ResponseWriter, req *http.Request) {
 // the changes that we can hot-swap. The current implementation reloads
 // the facet registry (the most operator-visible reloadable surface);
 // other reloadable values are accepted and recorded but applied lazily
-// the next time their reader looks them up.
-func (r *reloader) Reload(ctx context.Context) ([]string, error) {
+// the next time their reader looks them up. It also checks the limits
+// against the host as detected now (#192) and returns the warnings.
+func (r *reloader) Reload(ctx context.Context) ([]string, []string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	next, err := config.Load(r.path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	viol := r.current.Reloadable(next)
 	if len(viol) > 0 {
-		return nil, &reloadViolation{fields: viol}
+		return nil, nil, &reloadViolation{fields: viol}
 	}
 	changed := diffFieldNames(r.current, next)
 	if r.facets != nil {
 		if err := r.facets.Load(ctx, next); err != nil {
-			return nil, fmt.Errorf("reloading facets: %w", err)
+			return nil, nil, fmt.Errorf("reloading facets: %w", err)
 		}
 		for _, warn := range r.facets.Warnings() {
 			r.logger.Warn("facet registry warning", "msg", warn)
@@ -841,9 +854,31 @@ func (r *reloader) Reload(ctx context.Context) ([]string, error) {
 	for _, set := range r.rehydrationSinks {
 		set(rehydration.DefaultDays(next.Rehydration.TTLDays))
 	}
+	warnings := r.recheckLimits()
 	r.logger.Info("config reload applied", "changed_fields", changed)
 	r.current = next
-	return changed, nil
+	return changed, warnings, nil
+}
+
+// recheckLimits checks the startup limits against the host as detected
+// now, logs the result and returns the warnings (never nil).
+func (r *reloader) recheckLimits() []string {
+	warnings := []string{}
+	if r.detectHost == nil {
+		return warnings
+	}
+	host := r.detectHost()
+	if r.metrics != nil {
+		r.metrics.SetHost(host)
+	}
+	w, infos := limits.Recheck(r.limits, host)
+	for _, s := range infos {
+		r.logger.Info(s)
+	}
+	for _, s := range w {
+		r.logger.Warn(s)
+	}
+	return append(warnings, w...)
 }
 
 // buildTokenMap projects the source-list config into the per-source
@@ -932,42 +967,13 @@ func runGenToken(args []string) error {
 	return nil
 }
 
-// ringBufferLimit parses the configured ring-buffer memory limit into
-// bytes. The buffer is bounded by the estimated bytes of the events it
-// holds (ingest.EventSize), not by an event count; see
-// docs/internals/notes/135-ring-buffer-bytes.md.
-func ringBufferLimit(memoryLimit string) (int64, error) {
-	bytes, err := config.ParseSize(memoryLimit)
-	if err != nil {
-		return 0, fmt.Errorf("parsing %q: %w", memoryLimit, err)
-	}
-	if bytes <= 0 {
-		bytes = 50 << 20 // 50MB default
-	}
-	return bytes, nil
-}
-
-// ingestRequestsLimit parses memory_limits.ingest_requests, the cap on
-// decoded body bytes held by in-flight ingest requests; see
-// docs/internals/notes/136-ingest-inflight.md.
-func ingestRequestsLimit(memoryLimit string) (int64, error) {
-	bytes, err := config.ParseSize(memoryLimit)
-	if err != nil {
-		return 0, fmt.Errorf("parsing %q: %w", memoryLimit, err)
-	}
-	if bytes <= 0 {
-		bytes = 32 << 20 // 32MB default
-	}
-	return bytes, nil
-}
-
 // ReloadFromSignal is the SIGHUP path: it reloads and records a
 // config.reload event as system (#157; the HTTP path is recorded by the
 // request middleware).
 func (r *reloader) ReloadFromSignal(ctx context.Context) {
 	sys := audit.System
 	ev := audit.Event{Actor: &sys, Action: "config.reload", Request: "SIGHUP", Target: audit.Target{Type: "setting", Name: "config"}}
-	changed, err := r.Reload(ctx)
+	changed, warnings, err := r.Reload(ctx)
 	if err != nil {
 		r.logger.Warn("SIGHUP reload failed", "err", err)
 		ev.Outcome = audit.OutcomeFailure
@@ -979,6 +985,13 @@ func (r *reloader) ReloadFromSignal(ctx context.Context) {
 	} else {
 		r.logger.Info("SIGHUP reload applied", "changed_fields", changed)
 		ev.Details = map[string]any{"changed_fields": changed}
+		if len(warnings) > 0 {
+			ev.Details["warnings"] = warnings
+		}
+	}
+	if r.recordAudit != nil {
+		r.recordAudit(ctx, ev)
+		return
 	}
 	r.audit.Record(ctx, ev)
 }

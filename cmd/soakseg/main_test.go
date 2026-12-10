@@ -80,6 +80,18 @@ func TestRunWritesLoadgenShapedSegment(t *testing.T) {
 			if !lo.Equal(ws) || hi.After(ws.Add(2*time.Second)) {
 				t.Fatalf("timestamps %s-%s, want within 2s of %s", lo, hi, ws)
 			}
+			// #192: 4KB of filler makes lines over 4KB, which Logpond
+			// writes in 2,048-row groups.
+			var largest int64
+			err = conn.Conn().QueryRowContext(ctx, `SELECT max(c) FROM (
+				SELECT row_group_id, max(start + count) - min(start) AS c
+				FROM pragma_storage_info('events') WHERE column_name = 'timestamp' AND segment_type <> 'VALIDITY' GROUP BY row_group_id)`).Scan(&largest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if largest != 2048 {
+				t.Fatalf("largest row group %d rows, want 2,048", largest)
+			}
 		})
 	}
 }
@@ -97,5 +109,19 @@ func TestRunRefusesExistingFile(t *testing.T) {
 	}
 	if _, _, err := run(ctx, opts); err == nil {
 		t.Fatal("second run over the same file succeeded")
+	}
+}
+
+// TestRowGroupRows checks that the row group follows the whole line's
+// size, not the filler's (#192).
+func TestRowGroupRows(t *testing.T) {
+	for _, c := range []struct{ msg, want int }{{500, 16384}, {1000, 14336}, {4096, 2048}, {32768, 2048}} {
+		got := rowGroupRows(options{MessageBytes: c.msg, Services: 4, Filler: "repeat", Seed: 1})
+		if got != c.want {
+			t.Errorf("-message-bytes %d: %d rows, want %d", c.msg, got, c.want)
+		}
+	}
+	if got := rowGroupRows(options{MessageBytes: 4096, RowGroupRows: 6144, Filler: "repeat"}); got != 6144 {
+		t.Errorf("explicit rows = %d", got)
 	}
 }
