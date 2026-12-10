@@ -199,6 +199,10 @@ At startup Logpond moves into `data_dir/orphans/` the files it cannot place: an 
 
 Files restored into `segments/active/` for a window that is already archived or rehydrated are counted against the window's row count at startup. When they match, they are copies and are removed. When they do not, they are sealed into a late Parquet (`segment-<id>-late-<n>.parquet`), marked `attributes.logpond_late:true` with the window as `attributes.logpond_intended_segment`. If the backup was an older copy of the window, its rows are then in search twice: once from the window and once from the late Parquet. The late seal runs in the background after startup, so a large one can take a while, and it waits for free space like a seal. Startup itself never waits for it.
 
+### `ingest waiting: the current window's leftover files are queued for recovery`
+
+The system clock went back into a window Logpond had already sealed, archived or rehydrated, and Logpond restarted inside it. At startup that window's active files were handed to a background recovery job (a check against the window's copy, or a late seal), and the window cannot be written to until the job is done. Ingest waits for it: the ring buffer fills and ingest answers `429` meanwhile; nothing already accepted is lost. Logpond runs that job ahead of its other background work, after at most the seal already running, so the wait is usually seconds. Past 30 seconds it logs this warning, with the window's id, the job (`copy_check`, `late_seal`, or `running`) and how long ingest has waited, and repeats it at most every 10 minutes. When the job is delayed for disk or has failed, the warning has `retry_in`, and `recovery: a leftover job failed` has the error. Fix the system clock. To give up on the window's leftover rows instead, stop Logpond and move the window's files (`segments/active/<id>.duckdb*`) out of `segments/active/`.
+
 ## Disk filling up
 
 Retention is what keeps the disk in check. If it is filling:

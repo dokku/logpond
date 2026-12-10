@@ -72,7 +72,7 @@ func DrainQueue(ctx context.Context, m *Manager, out *RecoverAllResult) {
 		}
 		m.hooks.orphaned = func(id string) { out.OrphansMoved = append(out.OrphansMoved, id) }
 	}
-	for i := 0; i < 100 && m.runQueueOnce(ctx, false); i++ {
+	for i := 0; i < 100 && m.runQueueOnce(ctx, false, false); i++ {
 	}
 }
 
@@ -172,3 +172,7 @@ func SetJobCloseWait(d time.Duration) func() {
 	jobCloseWait = d
 	return func() { jobCloseWait = old }
 }
+
+// EnqueueLateSeal queues a late seal of window id's own files, as
+// recovery does.
+func EnqueueLateSeal(m *Manager, id string) { m.enqueue(leftoverJob{kind: jobLateSeal, id: id}) }
