@@ -311,6 +311,26 @@ Each event is stored twice in an active segment, as the raw line and as the mess
 
 The 500GiB volume holds one 10-minute 32KB segment and its seal, not an hour. Larger sizes and rates scale with the bytes a second: 32KB at 5,000 a second is five times the hour above, and 128KB at 1,000 a second about four times. The network and the load generator were not the limit at any rate tested: an `s-2vcpu-4gb` load generator offered 10,000 32KB events a second (about 320MB/s) using about half of its two cores, and the private network carried up to 130MB/s into Logpond while it refused most requests.
 
+## 4KB events
+
+The 4KB soak runs on the `logpond-4kb-*` droplets with the standard container, its data on the volume, and `loadgen -rate 1000 -event-bytes 4096` on a `logpond-loadgen-*` droplet sending to the 4KB droplet's private address. It is held to the same throughput budget as the 1KB soak, 1,000 events a second accepted with no `429`s, but has its own memory budget: resident memory outside seals at a median under 512MiB and a p95 under 640MiB, and under 1GiB at any moment, seals included (see the PRD, §8.2).
+
+Measured on current main in two runs side by side over two full-hour seals each:
+
+| | 4KB (#171) | 1KB (#145) |
+| --- | --- | --- |
+| Accepted events/s | 814-828, 17-19% of requests refused with `buffer_full` | 999, no `429`s |
+| Ingest p50 / p99 | 5.5-7.8ms / 70-71ms | 2.6ms / 15.6ms |
+| Resident memory, median / p95 / peak | 463-480 / 643-667 / 767-785MiB | 162 / 186 / 304MiB |
+| Full-hour seal | 1,694-1,842s, after a failed attempt at the 64MB seal limit | 84s |
+| Active segment at the end of its hour | about 20GiB (about 24GiB at 1,000/s) | 3.25GB |
+| Seal spill, most | about 31GiB | about 1GB |
+| Sealed per hour | about 8.2GB (about 10GB at 1,000/s) with random filler | 120MB with fixed filler |
+
+Every accepted event was stored. At 4KB, the throughput, seal time, CPU and disk-write budgets are not met yet, so a 4KB soak records them rather than gating a release on them. The memory figures are within the 4KB budget.
+
+**Disk and retention for a 7-day run.** With random filler, sealed 4KB events take about 2,800 bytes each, about 225GiB a day at 1,000 a second, so the 250GiB volume (about 232GiB usable) cannot hold seven days. Outside of sealed segments, the data directory needed up to about 62GiB at about 820 events a second: the closed hour, its spill, the next hour's active segment and the Parquet file being written. That is about 75GiB at 1,000 a second. Set `retention.max_size: 140GB`, which leaves that plus about 15GiB of margin. It keeps about 15 hours of sealed segments, so retention deletes (or archives and deletes) by size from the first day of the run, before a 24h `max_age` would.
+
 ## Rolling back a failed soak
 
 If the run fails before 168 hours:
