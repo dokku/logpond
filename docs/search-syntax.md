@@ -162,6 +162,17 @@ Leading or middle wildcards (`*-api`, `ap*i`) and single-character `?` wildcards
 
 That matches any event with a `user.id` attribute, whatever value it has, including an empty string, `0` or `false`. An attribute sent as an explicit JSON `null` counts as absent, so `@user.id:*` skips it and `-@user.id:*` matches it. Useful for finding events from a code path that adds a tracing field, regardless of its value.
 
+## Late events
+
+Logpond stores events in time windows (one hour by default). An event whose time falls outside the windows Logpond has open (one that has sealed or is sealing, or one that is not open, for example a timestamp ahead of the server's clock) is stored in the current window instead, with `@logpond_late` set to `true` and `@logpond_intended_segment` set to the id of the window it belongs to (`YYYYMMDDhhmm`, UTC). Find them with `@logpond_late:true`, or one window's with `@logpond_intended_segment:"202605121400"` (quoted, so it reads as an id rather than a number):
+
+```
+@logpond_late:true
+@logpond_intended_segment:"202605121400"
+```
+
+Until the window they were stored in seals, late events show up only in a time range that also covers that window, for example the last hour. After it seals, they are found by their own time too.
+
 ## Free text
 
 Unquoted bare tokens that are not `field:value` predicates are treated as free-text search terms. Multiple terms are AND-combined and matched against the `message` and `raw` columns case-insensitively:

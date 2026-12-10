@@ -92,10 +92,26 @@ type Manager struct {
 	holdThreshold string
 	holdMemory    string
 
-	mu      sync.Mutex
-	active  map[string]*activeSegment // id -> open file
-	closing bool                      // set during Close to refuse new writes
+	hooks testHooks
+
+	// openMu serializes opening a segment file, so no file is ever open
+	// twice (#208). It is taken only when the id is not open yet, before
+	// mu.
+	openMu sync.Mutex
+
+	mu     sync.Mutex
+	active map[string]*activeSegment // id -> open file
+	// sealing holds the segments whose seal has started, frozen
+	// (duckdb.Connection.Freeze), until the seal ends. They take no
+	// writes, and openOrCreate refuses their ids (#208).
+	sealing map[string]*activeSegment
+	closing bool // set during Close to refuse new writes
 }
+
+// errSealing is what writing to, or opening, a segment whose seal has
+// started returns. Flush writes such events to the current segment as
+// late events.
+var errSealing = errors.New("segment is sealing")
 
 type activeSegment struct {
 	id        string
@@ -143,6 +159,7 @@ func New(opts Options) (*Manager, error) {
 		promoted:    opts.Promoted,
 		sealObs:     opts.SealObserver,
 		active:      map[string]*activeSegment{},
+		sealing:     map[string]*activeSegment{},
 
 		holdThreshold:   sealCheckpointThreshold,
 		rowGroupSize:    opts.RowGroupSize,
@@ -200,21 +217,24 @@ func (e *FlushError) Unwrap() error { return e.Err }
 // Flush routes events into their target segments. PRD §7.2: events
 // outside any currently-open active window land in the current segment
 // with the `logpond_late` / `logpond_intended_segment` attributes set.
-// On error it returns a *FlushError naming the events that were and were
-// not stored. After a segment's write it checkpoints the segment once
-// its WAL is due; a failed checkpoint is logged and loses nothing, since
-// the rows stay in the WAL.
+// A segment whose seal has started takes no writes: its share of the
+// flush is written to the current segment as late events instead
+// (#208). On error it returns a *FlushError naming the events that were
+// and were not stored. After a segment's write it checkpoints the
+// segment once its WAL is due; a failed checkpoint is logged and loses
+// nothing, since the rows stay in the WAL.
 func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 	if len(events) == 0 {
 		return nil
 	}
 
-	currentID := m.CurrentSegmentID()
-	if _, err := m.openOrCreate(ctx, currentID); err != nil {
+	cur, err := m.openOrCreate(ctx, m.CurrentSegmentID())
+	if err != nil {
 		return &FlushError{Unstored: events, Err: err}
 	}
 
 	type group struct {
+		seg  *activeSegment
 		rows []ingest.Event // annotated for storage
 		orig []ingest.Event // as passed in
 	}
@@ -222,12 +242,12 @@ func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 	var ids []string
 	for _, ev := range events {
 		evID := m.SegmentID(ev.Timestamp)
-		targetID, late := m.resolveTarget(evID, currentID)
-		g := groups[targetID]
+		seg, late := m.resolveTarget(evID, cur)
+		g := groups[seg.id]
 		if g == nil {
-			g = &group{}
-			groups[targetID] = g
-			ids = append(ids, targetID)
+			g = &group{seg: seg}
+			groups[seg.id] = g
+			ids = append(ids, seg.id)
 		}
 		g.orig = append(g.orig, ev)
 		if late {
@@ -236,49 +256,62 @@ func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 		g.rows = append(g.rows, ev)
 	}
 	sort.Strings(ids)
+	if m.hooks.afterResolve != nil {
+		m.hooks.afterResolve(ids)
+	}
 
-	var fe *FlushError
+	// Stored lists the groups actually written, rerouted ones included;
+	// Unstored the rest, as passed in, so a retry resolves them afresh
+	// and stores nothing twice (#165).
+	var stored, unstored []ingest.Event
+	var firstErr error
 	for _, id := range ids {
 		g := groups[id]
-		if fe != nil {
-			fe.Unstored = append(fe.Unstored, g.orig...)
+		if firstErr != nil {
+			unstored = append(unstored, g.orig...)
 			continue
 		}
-		err := m.insert(ctx, id, g.rows)
-		if err == nil {
+		err := m.insert(ctx, g.seg, g.rows)
+		if errors.Is(err, errSealing) && g.seg != cur {
+			m.logger.Debug("segment started sealing; writing its late events to the current segment",
+				"id", id, "current", cur.id, "count", len(g.orig))
+			err = m.insert(ctx, cur, annotateAllLate(g.orig, id))
+		}
+		if err != nil {
+			firstErr = err
+			unstored = append(unstored, g.orig...)
 			continue
 		}
-		fe = &FlushError{Unstored: g.orig, Err: err}
-		for _, prev := range ids {
-			if prev == id {
-				break
-			}
-			fe.Stored = append(fe.Stored, groups[prev].orig...)
-		}
+		stored = append(stored, g.orig...)
 	}
 	m.shrinkClosed(ctx)
-	if fe != nil {
-		return fe
+	if firstErr != nil {
+		return &FlushError{Stored: stored, Unstored: unstored, Err: firstErr}
 	}
 	return nil
 }
 
 // insert writes one segment's share of a flush and checkpoints the
-// segment if its WAL is due.
-func (m *Manager) insert(ctx context.Context, id string, rows []ingest.Event) error {
-	seg, err := m.openOrCreate(ctx, id)
-	if err != nil {
-		return err
+// segment if its WAL is due. A segment whose seal has started returns
+// errSealing.
+func (m *Manager) insert(ctx context.Context, seg *activeSegment, rows []ingest.Event) error {
+	if m.hooks.beforeInsert != nil {
+		if err := m.hooks.beforeInsert(seg.id); err != nil {
+			return fmt.Errorf("writing %d events to segment %s: %w", len(rows), seg.id, err)
+		}
 	}
 	if err := seg.conn.InsertBatch(ctx, rows); err != nil {
-		return fmt.Errorf("writing %d events to segment %s: %w", len(rows), id, err)
+		if errors.Is(err, duckdb.ErrFrozen) {
+			return fmt.Errorf("writing %d events to segment %s: %w", len(rows), seg.id, errSealing)
+		}
+		return fmt.Errorf("writing %d events to segment %s: %w", len(rows), seg.id, err)
 	}
 	start := time.Now()
 	if ran, err := seg.conn.CheckpointIfDue(ctx); err != nil {
 		m.logger.Warn("checkpointing segment failed; its rows stay in the WAL",
-			"id", id, "duration", time.Since(start), "reopened", duckdb.IsInvalidated(err), "err", err)
+			"id", seg.id, "duration", time.Since(start), "reopened", duckdb.IsInvalidated(err), "err", err)
 	} else if ran {
-		m.logger.Debug("checkpointed segment", "id", id, "duration", time.Since(start))
+		m.logger.Debug("checkpointed segment", "id", seg.id, "duration", time.Since(start))
 	}
 	return nil
 }
@@ -310,6 +343,9 @@ func (m *Manager) shrinkClosed(ctx context.Context) {
 	for _, s := range segs {
 		start := time.Now()
 		if err := s.conn.ReleaseMemory(ctx, limit); err != nil {
+			if errors.Is(err, duckdb.ErrFrozen) {
+				continue // its seal started; the seal sets its limit
+			}
 			m.logger.Warn("releasing a closed segment's memory", "id", s.id, "err", err)
 			continue
 		}
@@ -317,14 +353,26 @@ func (m *Manager) shrinkClosed(ctx context.Context) {
 	}
 }
 
-func (m *Manager) resolveTarget(evID, currentID string) (string, bool) {
+// resolveTarget returns the open segment for an event of window evID,
+// or the current segment and true when that window is not open (sealed,
+// sealing, never opened, or ahead of the clock). The insert writes to
+// the segment returned here; it never opens one by id (#208).
+func (m *Manager) resolveTarget(evID string, cur *activeSegment) (*activeSegment, bool) {
 	m.mu.Lock()
-	_, openHere := m.active[evID]
+	seg, ok := m.active[evID]
 	m.mu.Unlock()
-	if openHere {
-		return evID, false
+	if ok {
+		return seg, false
 	}
-	return currentID, true
+	return cur, evID != cur.id
+}
+
+func annotateAllLate(evs []ingest.Event, intended string) []ingest.Event {
+	out := make([]ingest.Event, len(evs))
+	for i, ev := range evs {
+		out[i] = annotateLate(ev, intended)
+	}
+	return out
 }
 
 func annotateLate(ev ingest.Event, intended string) ingest.Event {
@@ -338,17 +386,23 @@ func annotateLate(ev ingest.Event, intended string) ingest.Event {
 	return ev
 }
 
+// openOrCreate returns the open segment with id, opening or creating
+// its file when it is not open. Opening is serialized by openMu, so a
+// file is never open twice, and an id whose seal has started is refused
+// with errSealing (#208). Flush calls it for the current window only,
+// Recover before writes start.
 func (m *Manager) openOrCreate(ctx context.Context, id string) (*activeSegment, error) {
-	m.mu.Lock()
-	if m.closing {
-		m.mu.Unlock()
-		return nil, errors.New("manager is closing")
+	if s, found, err := m.lookupOpen(id); found {
+		return s, err
 	}
-	if s, ok := m.active[id]; ok {
-		m.mu.Unlock()
-		return s, nil
+	if m.hooks.beforeOpenLock != nil {
+		m.hooks.beforeOpenLock(id)
 	}
-	m.mu.Unlock()
+	m.openMu.Lock()
+	defer m.openMu.Unlock()
+	if s, found, err := m.lookupOpen(id); found {
+		return s, err
+	}
 
 	start, err := ParseSegmentID(id)
 	if err != nil {
@@ -357,6 +411,9 @@ func (m *Manager) openOrCreate(ctx context.Context, id string) (*activeSegment, 
 	end := start.Add(m.window)
 
 	path := filepath.Join(m.activeDir, id+".duckdb")
+	if m.hooks.beforeOpen != nil {
+		m.hooks.beforeOpen(id)
+	}
 	conn, err := duckdb.OpenWith(ctx, path, duckdb.OpenOptions{
 		MemoryLimit:     m.memoryLimit,
 		RowGroupSize:    m.rowGroupSize,
@@ -374,14 +431,32 @@ func (m *Manager) openOrCreate(ctx context.Context, id string) (*activeSegment, 
 	}
 
 	m.mu.Lock()
-	if existing, ok := m.active[id]; ok {
+	if m.closing {
 		m.mu.Unlock()
 		_ = conn.Close()
-		return existing, nil
+		return nil, errors.New("manager is closing")
 	}
 	m.active[id] = seg
 	m.mu.Unlock()
 	return seg, nil
+}
+
+// lookupOpen reports whether openOrCreate is done with id without
+// opening anything: the segment is open, sealing (errSealing), or the
+// manager is closing.
+func (m *Manager) lookupOpen(id string) (*activeSegment, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closing {
+		return nil, true, errors.New("manager is closing")
+	}
+	if s, ok := m.active[id]; ok {
+		return s, true, nil
+	}
+	if _, ok := m.sealing[id]; ok {
+		return nil, true, fmt.Errorf("opening segment %s: %w", id, errSealing)
+	}
+	return nil, false, nil
 }
 
 func (m *Manager) ensureCatalogRow(ctx context.Context, id string, start, end time.Time, path string) error {
@@ -487,10 +562,15 @@ func (m *Manager) SealOnce(ctx context.Context) ([]string, error) {
 }
 
 func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
+	// The segment moves to the sealing set and is frozen before anything
+	// reads it, so the count, the export and the catalog row all see the
+	// same rows, and a late event that races the seal start is written
+	// to the current segment instead (#208).
 	m.mu.Lock()
 	seg, ok := m.active[id]
 	if ok {
 		delete(m.active, id)
+		m.sealing[id] = seg
 	}
 	m.mu.Unlock()
 	if !ok {
@@ -503,11 +583,19 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	defer func() {
 		tr.step("close")
 		_ = seg.conn.Close()
+		m.mu.Lock()
+		delete(m.sealing, id)
+		m.mu.Unlock()
 		tr.done(err)
 		if m.sealObs != nil {
 			m.sealObs.ObserveSeal(err == nil, time.Since(start))
 		}
 	}()
+
+	tr.step("freeze")
+	if err := seg.conn.Freeze(ctx); err != nil {
+		return err
+	}
 
 	tr.step("rows")
 	rows, err := seg.conn.RowCount(ctx)
@@ -562,6 +650,9 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 		}
 		_ = os.Remove(tmpPath)
 		err = seg.conn.ExportParquet(ctx, tmpPath, promoted...)
+	}
+	if m.hooks.afterExport != nil {
+		m.hooks.afterExport(id)
 	}
 	if err != nil {
 		return err

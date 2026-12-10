@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dokku/logpond/internal/config"
@@ -55,6 +56,13 @@ type Connection struct {
 	// opts are the options the file was opened with. A reopen attaches
 	// it with the same row group size (#192).
 	opts OpenOptions
+
+	// frozen is set by Freeze under mu (#208); see Freeze. Writers check
+	// it before taking mu and again under it. A reopen keeps it.
+	frozen atomic.Bool
+	// inTx, when set by a test, runs inside InsertBatch's transaction
+	// just before it commits.
+	inTx func()
 }
 
 // OpenOptions configures OpenWith. Zero values mean the package
@@ -81,6 +89,10 @@ func (o OpenOptions) withDefaults() OpenOptions {
 	}
 	return o
 }
+
+// ErrFrozen is returned by writes to a connection whose segment has
+// started sealing (Freeze). The caller writes the rows elsewhere.
+var ErrFrozen = errors.New("segment is sealing and takes no more writes")
 
 // DefaultCheckpointBytes is the WAL size at which CheckpointIfDue
 // checkpoints a database file: DuckDB's own checkpoint_threshold default.
@@ -243,8 +255,16 @@ func (c *Connection) InsertBatch(ctx context.Context, events []ingest.Event) err
 	if len(events) == 0 {
 		return nil
 	}
+	// A writer holding a connection from before the seal started returns
+	// here without waiting on the seal's Close, which takes mu.
+	if c.frozen.Load() {
+		return ErrFrozen
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.frozen.Load() {
+		return ErrFrozen
+	}
 	if err := c.ensureOpenLocked(ctx); err != nil {
 		return err
 	}
@@ -293,6 +313,9 @@ func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event) er
 	if err := appender.Close(); err != nil {
 		return rollback(fmt.Errorf("flushing appender: %w", err))
 	}
+	if c.inTx != nil {
+		c.inTx()
+	}
 	if _, err := c.conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return rollback(fmt.Errorf("committing: %w", err))
 	}
@@ -303,11 +326,12 @@ func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event) er
 // the checkpoint threshold (DefaultCheckpointBytes, or what
 // SetCheckpointThreshold set), and reports whether it tried. A
 // checkpoint that fails invalidates the database; its committed rows are
-// still in the WAL, and the database is reopened, which replays it.
+// still in the WAL, and the database is reopened, which replays it. A
+// frozen connection (Freeze) never checkpoints here.
 func (c *Connection) CheckpointIfDue(ctx context.Context) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || c.path == "" || c.walBytes() < c.checkpointBytes {
+	if c.closed || c.frozen.Load() || c.path == "" || c.walBytes() < c.checkpointBytes {
 		return false, nil
 	}
 	if err := c.ensureOpenLocked(ctx); err != nil {
@@ -520,9 +544,15 @@ func (c *Connection) MemoryLimit() string {
 // filled its window holds up to its whole limit; lowering the limit to
 // next to nothing evicts them (they are on disk after the checkpoint),
 // and the new limit applies from then on. Later reads load blocks again.
+//
+// On a frozen connection it does nothing and returns ErrFrozen: the
+// seal sets its own limit, and 1MB would fail its export.
 func (c *Connection) ReleaseMemory(ctx context.Context, limit string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.frozen.Load() {
+		return ErrFrozen
+	}
 	if err := c.ensureOpenLocked(ctx); err != nil {
 		return err
 	}
@@ -584,6 +614,34 @@ func (c *Connection) ResetMemoryLimit(ctx context.Context) error {
 	return nil
 }
 
+// Freeze stops the connection taking writes, for a segment that starts
+// sealing (#208). It waits for the write, checkpoint or reopen in
+// progress, so every row committed before it returns is in the table,
+// and from then on InsertBatch returns ErrFrozen, CheckpointIfDue does
+// nothing and ReleaseMemory returns ErrFrozen. Reads, SetMemoryLimit,
+// ResetMemoryLimit, ExportParquet and Close work as before, and a
+// reopen keeps the connection frozen.
+//
+// The seal's reads (RowCount, TimeRange, SourceNames and ExportParquet)
+// run on the cached sql.Conn without mu, the conn InsertBatch runs its
+// transactions on. They rely on the freeze for exclusive use of it:
+// without it they could run inside an insert's transaction, or have its
+// rollback undo the export's statements.
+//
+// Freeze is idempotent and fails only on a closed connection.
+func (c *Connection) Freeze(_ context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return errors.New("connection is closed")
+	}
+	c.frozen.Store(true)
+	return nil
+}
+
+// Frozen reports whether Freeze has run.
+func (c *Connection) Frozen() bool { return c.frozen.Load() }
+
 // sealSliceBytes is about how much event text sealing sorts at once.
 // Small enough that a slice sorts in memory with room to spare inside
 // the 128MB limit, large enough that an hour at 1,000 events a second
@@ -619,8 +677,12 @@ const sealSliceBytes = 16 << 20
 // own sort run and row group. threads and preserve_insertion_order are
 // database-wide settings, which is fine because a sealing segment's
 // database takes no other work; the connection should be closed
-// afterwards.
+// afterwards. ExportParquet freezes the connection first (Freeze), so
+// the table it exports takes no more writes.
 func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted ...promote.Field) error {
+	if err := c.Freeze(ctx); err != nil {
+		return fmt.Errorf("copying to parquet %s: %w", outPath, err)
+	}
 	conn := c.Conn()
 	fail := func(err error) error { return fmt.Errorf("copying to parquet %s: %w", outPath, err) }
 	// tr times the steps below in soaksample builds (#129) and does
