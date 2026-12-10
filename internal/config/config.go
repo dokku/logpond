@@ -6,14 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/dokku/logpond/internal/fieldpath"
 	"github.com/dokku/logpond/internal/promote"
 	"gopkg.in/yaml.v3"
 )
@@ -609,6 +612,14 @@ func (c *Config) Validate() error {
 			}
 			if strings.ContainsAny(tok, " \t\r\n") {
 				errs = append(errs, fmt.Sprintf("sources[%d].ingest_tokens[%d]: contains whitespace", i, j))
+			}
+		}
+		// Sorted so the errors come out in the same order every time.
+		for _, field := range slices.Sorted(maps.Keys(s.Extract)) {
+			for j, path := range s.Extract[field] {
+				if _, err := fieldpath.Parse(path); err != nil {
+					errs = append(errs, fmt.Sprintf("sources[%d].extract.%s[%d]: %v", i, field, j, err))
+				}
 			}
 		}
 	}

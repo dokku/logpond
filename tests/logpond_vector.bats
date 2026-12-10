@@ -78,3 +78,18 @@ teardown_file() {
   count=$(logpond_query_count "source:dokku \"$marker\"")
   [ "$count" -ge 1 ]
 }
+
+@test "shipped events carry the dokku app name as service" {
+  local marker
+  marker="vector-service-$(date +%s)-${RANDOM}"
+
+  curl -sS -o /dev/null -H "Host: ${SAMPLE_APP}.dokku.test" "${LOGPOND_BASE}/${marker}" || true
+
+  # The app name arrives under the "label" object as the
+  # "com.dokku.app-name" key; the dokku source maps it to service.
+  wait_for_event "source:dokku service:\"${SAMPLE_APP}\" \"$marker\"" 1 60
+
+  local count
+  count=$(logpond_query_count "source:dokku service:\"${SAMPLE_APP}\" \"$marker\"")
+  [ "$count" -ge 1 ]
+}

@@ -242,7 +242,7 @@ sources:
       timestamp: [date]
       level: [level, severity]
       message: [message, msg, log]
-      service: [service, kubernetes.labels.app, kubernetes.container_name]
+      service: [service, 'kubernetes.labels."app.kubernetes.io/name"', kubernetes.labels.app, kubernetes.container_name]
       host: [kubernetes.host]
 ```
 
@@ -253,10 +253,10 @@ How each core field is filled:
 | `timestamp` | `date`, the time Fluent Bit read the line. For container logs this is the runtime's own timestamp.                    |
 | `level`     | `level` or `severity` when the app logs JSON. Plain-text lines get `info` with `attributes.logpond_level_fallback`.    |
 | `message`   | `message` or `msg` from a JSON line, otherwise `log`, the raw line.                                                    |
-| `service`   | The app's own `service` field, then the pod's `app` label, then the container name.                                    |
+| `service`   | The app's own `service` field, then the pod's `app.kubernetes.io/name` label, then its `app` label, then the container name. |
 | `host`      | `kubernetes.host`, the node the pod runs on.                                                                          |
 
-Paths are dotted, so a label key that itself contains dots, such as `app.kubernetes.io/name`, cannot be addressed. Use a label whose key has no dots (`app`), or the container name. The rest of the `kubernetes` object stays in `attributes`, so `@kubernetes.namespace_name:payments` works in the search bar. To get a sidebar facet for the namespace, declare a custom facet (see [Facets](facets.md)):
+Paths are dotted, so a label key that itself contains dots, such as `app.kubernetes.io/name`, is written as a quoted segment: `kubernetes.labels."app.kubernetes.io/name"`. In YAML, wrap the whole path in single quotes as above (see [Paths](sources-and-extraction.md#paths)). The rest of the `kubernetes` object stays in `attributes`, so `@kubernetes.namespace_name:payments` works in the search bar. To get a sidebar facet for the namespace, declare a custom facet (see [Facets](facets.md)):
 
 ```yaml
 facets:

@@ -2672,7 +2672,7 @@ The Dokku Vector source emits one event per log line with these fields:
 | `container_id`              | Docker container ID                                          |
 | `image`                     | Image name                                                   |
 | `host`                      | The Dokku host's hostname                                    |
-| `label.com.dokku.app-name`  | The Dokku app name (e.g., `myapp`)                           |
+| `label`                     | Docker labels; the `com.dokku.app-name` key is the Dokku app name (e.g., `myapp`) |
 | `timestamp`                 | Time Docker received the log line                            |
 
 ### 15.2 Deploying Logpond as a Dokku app
@@ -2703,11 +2703,11 @@ dokku config:set logpond \
   LOGPOND_ARCHIVE_S3_REGION=auto \
   LOGPOND_ARCHIVE_S3_ACCESS_KEY_ID=... \
   LOGPOND_ARCHIVE_S3_SECRET_ACCESS_KEY=... \
-  LOGPOND_SOURCES_JSON='[{"name":"dokku","extract":{"timestamp":["timestamp"],"message":["message"],"service":["label.com.dokku.app-name"],"host":["host"]}}]' \
+  LOGPOND_SOURCES_JSON='[{"name":"dokku","extract":{"timestamp":["timestamp"],"message":["message"],"service":["label.\"com.dokku.app-name\""],"host":["host"]}}]' \
   LOGPOND_FACETS_JSON='[{"name":"container","field":"attributes.container_name","display_label":"Container","cardinality_cap":50}]'
 ```
 
-`LOGPOND_SOURCES_JSON` defines a source named `dokku` that extracts `service` from `label.com.dokku.app-name` — this is what makes Dokku app names show up as the `service` facet.
+`LOGPOND_SOURCES_JSON` defines a source named `dokku` that extracts `service` from `label."com.dokku.app-name"` (a quoted segment, since the label key contains dots) - this is what makes Dokku app names show up as the `service` facet.
 
 For script-backend instead of S3:
 
