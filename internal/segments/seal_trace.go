@@ -10,7 +10,7 @@ import (
 )
 
 // sealTrace times the steps of sealOne (#129) and logs them as one
-// "soak seal steps" line when the seal ends: rows, time_range,
+// "soak seal steps" line when the seal ends: freeze, rows, time_range,
 // sources, hold_checkpoints, export (ExportParquet, which logs its own
 // "soak seal export" line), hash, fsync, rename, catalog, remove and
 // close. Built only with the soaksample tag; see docs/soak-test.md.
