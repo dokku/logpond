@@ -972,6 +972,15 @@ Other targets:
 
 The disk figures were measured in #145's soak with loadgen's 1KB events. That soak repeated the same filler text in every event's message (loadgen's `-fixed-filler` now; the default is random words per event), so the sealed figures are a lower bound: real messages compress less well.
 
+**Measured with 4KB events (#171).** Two 3h20m soaks side by side on the `logpond-4kb-*` droplets, with the standard container and loadgen's random filler, spanning two full-hour seals each, on main before #161's checkpoint change. Every accepted event was stored, but none of the other standard budgets held. Logpond accepted 814-828 events/s rather than 1,000, refusing 17-19% of requests with `429 buffer_full`: 885-903/s between seals and about 680-690/s during them. Ingest p99 was 70-71ms. CPU was 0.7 of a core between seals and a full core during them, and the volume wrote 56-57MB/s. Every seal ran out of memory at the 64MB seal limit and was redone at 128MB, and a full hour sealed in 1,694-1,842s. Resident memory had a median of 463-480MiB and peaked at 767-785MiB during the seals. An hour's active segment was about 20GiB (about 24GiB at 1,000/s) with up to 31GiB of seal spill. Sealed segments took about 2,800 bytes an event, about 10GB per hour or 242GB per day at 1,000/s.
+
+| Budget for 4KB events | Steady (outside seals) | Peak |
+| --------------------- | ---------------------- | ---- |
+| Resident memory | median < 512MiB, p95 < 640MiB (measured 406-424 and 540-565MiB) | < 1GiB, seals included (measured 767-785MiB) |
+| Ingest | 1,000 events/sec accepted, no 429s (hard budget, unchanged) | |
+
+The 256MB budget above is for 1KB events. 4KB events have the memory budget in the table, sized from #171's soak with 13-30% headroom. Throughput is not relaxed: 4KB events must still be accepted at 1,000/s without 429s, and they are not yet.
+
 ### 8.3 Durability & data integrity
 
 - Events accepted with 202 are buffered in RAM; flush to DuckDB every 1s (or at 50% capacity). WAL fsync every 5s.
