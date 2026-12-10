@@ -105,7 +105,7 @@ func fillSQL(ctx context.Context, conn *duckdb.Connection, opts options, ws time
 	}
 	total := int64(span.Seconds() * opts.Rate)
 	stepUS := int64(1e6 / opts.Rate)
-	const q = `INSERT INTO events
+	q := `INSERT INTO ` + duckdb.CatalogA + `.events
 SELECT ts, svc, lvl, msg, 'soakseg', ?, '{"duration_ms":' || dur || ',"user_id":' || uid || '}',
   '{"timestamp":"' || strftime(ts, '%Y-%m-%dT%H:%M:%S.%fZ') || '","service":"' || svc || '","level":"' || lvl ||
   '","host":"soakseg","message":"' || msg || '","user_id":' || uid || ',"duration_ms":' || dur || '}'
@@ -212,7 +212,9 @@ func run(ctx context.Context, opts options) (string, int64, error) {
 
 	rows := rowGroupRows(opts)
 	opts.Logger.Info("writing segment", "path", path, "row_group_rows", rows)
-	conn, err := duckdb.OpenWith(ctx, path, duckdb.OpenOptions{MemoryLimit: opts.MemoryLimit, RowGroupSize: rows})
+	// A checkpoint threshold no WAL reaches keeps every row in the
+	// segment's first file, so the one file holds the segment (#204).
+	conn, err := duckdb.OpenWith(ctx, path, duckdb.OpenOptions{MemoryLimit: opts.MemoryLimit, RowGroupSize: rows, CheckpointBytes: 1 << 50})
 	if err != nil {
 		return "", 0, err
 	}
@@ -269,7 +271,7 @@ func run(ctx context.Context, opts options) (string, int64, error) {
 		}
 	}
 	// Checkpoint so the file holds every row and no WAL is left to replay.
-	if _, err := conn.Conn().ExecContext(ctx, "CHECKPOINT"); err != nil {
+	if err := conn.CheckpointAll(ctx); err != nil {
 		return "", written, fmt.Errorf("checkpointing: %w", err)
 	}
 	closed = true

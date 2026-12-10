@@ -81,11 +81,15 @@ func TestRunWritesLoadgenShapedSegment(t *testing.T) {
 				t.Fatalf("timestamps %s-%s, want within 2s of %s", lo, hi, ws)
 			}
 			// #192: 4KB of filler makes lines over 4KB, which Logpond
-			// writes in 2,048-row groups.
+			// writes in 2,048-row groups. Every row is in the first of the
+			// segment's two files (#204).
 			var largest int64
 			err = conn.Conn().QueryRowContext(ctx, `SELECT max(c) FROM (
 				SELECT row_group_id, max(start + count) - min(start) AS c
-				FROM pragma_storage_info('events') WHERE column_name = 'timestamp' AND segment_type <> 'VALIDITY' GROUP BY row_group_id)`).Scan(&largest)
+				FROM pragma_storage_info('a.events') WHERE column_name = 'timestamp' AND segment_type <> 'VALIDITY' GROUP BY row_group_id
+				UNION ALL
+				SELECT row_group_id, max(start + count) - min(start) AS c
+				FROM pragma_storage_info('b.events') WHERE column_name = 'timestamp' AND segment_type <> 'VALIDITY' GROUP BY row_group_id)`).Scan(&largest)
 			if err != nil {
 				t.Fatal(err)
 			}

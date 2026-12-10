@@ -46,7 +46,13 @@ type Metrics struct {
 	ArchiveScriptDuration  *prometheus.HistogramVec
 	SegmentSealDuration    *prometheus.HistogramVec
 	SegmentFlushDuration   *prometheus.HistogramVec
-	IngestRequestDuration  *prometheus.HistogramVec
+	// Background checkpoints of open segments (#204).
+	SegmentCheckpointDuration    *prometheus.HistogramVec
+	SegmentCheckpointWaits       prometheus.Counter
+	SegmentCheckpointWaitSeconds prometheus.Counter
+	SegmentCheckpointOverCap     prometheus.Counter
+	SegmentHeldReadWaits         prometheus.Counter
+	IngestRequestDuration        *prometheus.HistogramVec
 }
 
 // Options configures the metrics registration. The closure fields are
@@ -251,6 +257,39 @@ func New(opts Options) *Metrics {
 	for _, result := range []string{FlushResultOK, FlushResultError} {
 		m.SegmentFlushDuration.WithLabelValues(result)
 	}
+
+	// An open segment's checkpoints run in the background (#204). At 2KB
+	// events during a seal they took up to 19s before the change (#213),
+	// so the buckets reach a minute.
+	m.SegmentCheckpointDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "logpond_segment_checkpoint_duration_seconds",
+		Help:    "Duration of background checkpoints of open segments by result (seconds).",
+		Buckets: []float64{0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15, 20, 30, 45, 60},
+	}, []string{"result"})
+	reg.MustRegister(m.SegmentCheckpointDuration)
+	for _, result := range []string{CheckpointResultOK, CheckpointResultError} {
+		m.SegmentCheckpointDuration.WithLabelValues(result)
+	}
+	m.SegmentCheckpointWaits = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "logpond_segment_checkpoint_waits_total",
+		Help: "Writes that waited for a checkpoint because the file they write to passed the WAL cap.",
+	})
+	reg.MustRegister(m.SegmentCheckpointWaits)
+	m.SegmentCheckpointWaitSeconds = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "logpond_segment_checkpoint_wait_seconds_total",
+		Help: "Time writes waited for a checkpoint at the WAL cap (seconds).",
+	})
+	reg.MustRegister(m.SegmentCheckpointWaitSeconds)
+	m.SegmentCheckpointOverCap = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "logpond_segment_checkpoint_over_cap_writes_total",
+		Help: "Writes committed to an open segment's file whose WAL was already past the cap.",
+	})
+	reg.MustRegister(m.SegmentCheckpointOverCap)
+	m.SegmentHeldReadWaits = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "logpond_segment_held_read_waits_total",
+		Help: "Reopens and closes of an open segment that waited more than 30s for reads still holding its database.",
+	})
+	reg.MustRegister(m.SegmentHeldReadWaits)
 
 	// The ingest p99 budget is 50ms (PRD §8.1); the buckets resolve
 	// around it and reach the slow tail of large gzip bodies.

@@ -1,6 +1,9 @@
 package duckdb
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // SetInTxHook sets the function InsertBatch runs inside its transaction,
 // just before it commits.
@@ -10,10 +13,77 @@ func SetInTxHook(c *Connection, fn func()) {
 	c.inTx = fn
 }
 
-// ReopenForTest closes and reopens the database file, as an invalidating
-// error does.
+// ReopenForTest closes and reopens the database files, as an
+// invalidating error does. On a file-backed connection it waits for a
+// background operation in progress first, as every reopen does.
 func ReopenForTest(ctx context.Context, c *Connection) error {
+	if c.path == "" {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.reopenLocked(ctx)
+	}
+	c.mu.Lock()
+	gen := c.ck.gen
+	c.mu.Unlock()
+	return c.reopen(ctx, gen)
+}
+
+// WriteFile returns the catalog name of the file writes go to.
+func WriteFile(c *Connection) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.reopenLocked(ctx)
+	return catalogs[c.ck.cur]
+}
+
+// SetMaxCapWait shortens how long a write waits at the WAL cap, and
+// returns a function that restores it.
+func SetMaxCapWait(d time.Duration) func() {
+	old := maxCapWait
+	maxCapWait = d
+	return func() { maxCapWait = old }
+}
+
+// WaitIdle waits until no background operation is signalled or
+// running, or the timeout passes, and reports whether it got there.
+func WaitIdle(c *Connection, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		c.mu.Lock()
+		idle := c.ck.done == nil && !c.ck.stopping
+		c.mu.Unlock()
+		if idle {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return false
+}
+
+// SetCheckpointTestHooks makes fail run in place of each background
+// checkpoint (a nil error runs it as usual), and after run once each
+// has returned. Either may be nil.
+func SetCheckpointTestHooks(c *Connection, fail func(file string) error, after func(file string)) {
+	c.testCheckpoint.Store(&checkpointTestHooks{fail: fail, after: after})
+}
+
+// ReadRetries is how many reads Query discarded and ran again.
+func ReadRetries(c *Connection) int64 { return c.readRetries.Load() }
+
+// CheckpointerExited reports whether c's checkpointer goroutine is gone.
+func CheckpointerExited(c *Connection) bool {
+	select {
+	case <-c.ck.loopDone:
+		return true
+	default:
+		return false
+	}
+}
+
+// SetHeldReadWarnAfter shortens how long a reopen or Close waits for
+// reads on the old instance before it reports them, and returns a
+// function that restores it.
+func SetHeldReadWarnAfter(d time.Duration) func() {
+	old := heldReadWarnAfter
+	heldReadWarnAfter = d
+	return func() { heldReadWarnAfter = old }
 }

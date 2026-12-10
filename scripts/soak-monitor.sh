@@ -68,7 +68,7 @@ while :; do
     [[ -n $cpu0 ]] && cores=$(awk -v a="$cpu0" -v b="$cpu" -v d="$dt" 'BEGIN { printf "%.2f", (b - a) / 1e6 / d }')
   fi
   read -r used free < <(df -B1 --output=used,avail "$data" | awk 'NR == 2 { printf "%.1f %.1f\n", $1 / 2^30, $2 / 2^30 }')
-  active=$(mib "$data"/segments/active/*.duckdb "$data"/segments/active/*.wal)
+  active=$(mib "$data"/segments/active/*.duckdb "$data"/segments/active/*.duckdb.b "$data"/segments/active/*.wal)
   sealed=$(mib "$data"/segments/sealed)
   tmp=$(mib "$data"/segments/active/*.tmp)
   events="" r429="" fill="" inflight=""

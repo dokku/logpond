@@ -30,9 +30,10 @@ dokku domains:set logpond logpond.example.com
 
 dokku storage:ensure-directory logpond
 dokku storage:mount logpond /var/lib/dokku/data/storage/logpond:/data
+dokku ps:set logpond stop-timeout-seconds 60
 ```
 
-The `/data` bind mount holds the SQLite catalog, the active DuckDB segment, sealed Parquet files, and rehydrated segments. Without it everything disappears on `dokku ps:rebuild`. Pinning the storage path under `/var/lib/dokku/data/storage/logpond` matches Dokku's convention so your host backups already cover it.
+The `/data` bind mount holds the SQLite catalog, the active DuckDB segment, sealed Parquet files, and rehydrated segments. Without it everything disappears on `dokku ps:rebuild`. Pinning the storage path under `/var/lib/dokku/data/storage/logpond` matches Dokku's convention so your host backups already cover it. The 60-second stop timeout lets Logpond finish a background checkpoint before it exits (see [troubleshooting](troubleshooting.md#stopping-takes-longer)).
 
 ### Step 2: configure with environment variables
 

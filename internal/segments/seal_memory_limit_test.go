@@ -64,6 +64,8 @@ func holdTestFlush(t *testing.T, m *Manager, ts time.Time) {
 	if err := m.Flush(context.Background(), []ingest.Event{ev}); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
+	// shrinkClosed runs in the background since #204.
+	m.shrinkWG.Wait()
 }
 
 // TestHoldCheckpoints checks that while a seal runs the open segments

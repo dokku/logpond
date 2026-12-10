@@ -244,7 +244,9 @@ func TestOpen_PinsUTCTimeZone(t *testing.T) {
 // (#116).
 func TestConnection_ReleaseMemory(t *testing.T) {
 	ctx := context.Background()
-	c, err := duckdb.Open(ctx, filepath.Join(t.TempDir(), "seg.duckdb"), "128MB")
+	// No background checkpoint before the release, so the blocks it
+	// evicts are still cached.
+	c, err := duckdb.OpenWith(ctx, filepath.Join(t.TempDir(), "seg.duckdb"), duckdb.OpenOptions{MemoryLimit: "128MB", CheckpointBytes: 1 << 30})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -314,7 +316,7 @@ func TestOpen_SmallRowGroups(t *testing.T) {
 		}
 	}
 	// Hold three connections at once so the pool opens new ones (the
-	// appender holds the fourth).
+	// writer and the checkpointer hold the other two).
 	conns := make([]*sql.Conn, 3)
 	for i := range conns {
 		conn, err := c.DB().Conn(ctx)
@@ -338,13 +340,16 @@ func TestOpen_SmallRowGroups(t *testing.T) {
 			t.Errorf("conn %d sees %d rows, want %d", i, rows, n)
 		}
 	}
-	if _, err := c.DB().ExecContext(ctx, "CHECKPOINT"); err != nil {
+	if err := c.CheckpointAll(ctx); err != nil {
 		t.Fatalf("checkpoint: %v", err)
 	}
 	var groups, largest int64
 	err = c.DB().QueryRowContext(ctx, `SELECT count(*), max(c) FROM (
 		SELECT row_group_id, max(start + count) - min(start) AS c
-		FROM pragma_storage_info('events') WHERE column_name = 'timestamp' AND segment_type <> 'VALIDITY' GROUP BY row_group_id)`).Scan(&groups, &largest)
+		FROM pragma_storage_info('a.events') WHERE column_name = 'timestamp' AND segment_type <> 'VALIDITY' GROUP BY row_group_id
+		UNION ALL
+		SELECT row_group_id, max(start + count) - min(start) AS c
+		FROM pragma_storage_info('b.events') WHERE column_name = 'timestamp' AND segment_type <> 'VALIDITY' GROUP BY row_group_id)`).Scan(&groups, &largest)
 	if err != nil {
 		t.Fatalf("storage info: %v", err)
 	}

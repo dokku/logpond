@@ -120,7 +120,7 @@ def main(argv):
     if not files:
         return 0
 
-    samples, seals = [], []
+    samples, seals, ckpts = [], [], []
     for fn in files:
         with open(fn, errors="replace") as f:
             for line in f:
@@ -134,8 +134,13 @@ def main(argv):
                 if m == "soak sample":
                     j["_t"] = datetime.fromisoformat(j["time"].replace("Z", "+00:00"))
                     samples.append(j)
-                elif m in ("sealed segment", "sealing segment failed", "sealing pass failed"):
+                elif m in ("sealed segment", "sealing segment failed", "sealing pass failed",
+                           "checkpointing segment failed; its rows stay in the WAL",
+                           "writing past the WAL cap; checkpoints are falling behind or failing"):
                     seals.append(j)
+                elif m == "checkpointed segment" and isinstance(j.get("duration"), (int, float)):
+                    # Background checkpoints (#204); logged at debug.
+                    ckpts.append(j["duration"] / 1e9)
     if not samples:
         print("no soak sample lines; was the binary built with -tags soaksample?")
         return 1
@@ -179,6 +184,8 @@ def main(argv):
     duck = [j["duckdb_active_bytes"] / 2**20 for j in samples if j.get("duckdb_active_bytes", -1) >= 0]
     print(f"duckdb_memory() MiB, active segments: {stats(duck)}")
     print(f"go heap in use MiB: {stats([j['go_heap_inuse'] / 2**20 for j in samples])}; go sys max {max(j['go_sys'] for j in samples) / 2**20:.0f} MiB")
+    if ckpts:
+        print(f"background checkpoints, seconds: {stats(ckpts)}")
     for j in seals:
         extra = ""
         if j["msg"] == "sealed segment" and isinstance(j.get("duration"), (int, float)):

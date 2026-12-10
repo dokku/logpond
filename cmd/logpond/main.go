@@ -178,6 +178,8 @@ func run() error {
 		Logger:       logger,
 		Promoted:     promoted,
 		SealObserver: metrics.SealObserver{M: m},
+		// #204: background checkpoints of the open segments.
+		CheckpointObserver: metrics.CheckpointObserver{M: m},
 	}
 	segOpts.ApplyLimits(lim)
 	mgr, err := segments.New(segOpts)
