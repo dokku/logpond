@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,9 +23,12 @@ import (
 )
 
 // fakeBackend mirrors the retention test fake but specialized for the
-// archive endpoint expectations.
+// archive endpoint expectations. Archive runs on the job goroutine
+// while tests poll from their own, so mu guards archived and failNext;
+// read archived through archivedIDs.
 type fakeBackend struct {
 	caps          archive.Capabilities
+	mu            sync.Mutex
 	archived      []string
 	failNext      bool
 	verify        archive.VerifyResult
@@ -51,6 +55,8 @@ func (f *fakeBackend) CapabilityDetail() archive.CapabilityDetail {
 }
 
 func (f *fakeBackend) Archive(_ context.Context, ref archive.SegmentRef) (archive.ArchiveResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.failNext {
 		f.failNext = false
 		return archive.ArchiveResult{}, errors.New("injected failure")
@@ -62,6 +68,13 @@ func (f *fakeBackend) Archive(_ context.Context, ref archive.SegmentRef) (archiv
 		Stdout:        f.archiveStdout,
 		Stderr:        f.archiveStderr,
 	}, nil
+}
+
+// archivedIDs returns a copy of the segment ids archived so far.
+func (f *fakeBackend) archivedIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.archived...)
 }
 
 func (f *fakeBackend) Retrieve(context.Context, archive.SegmentRef, string) (archive.RetrieveResult, error) {
@@ -157,8 +170,8 @@ func TestArchive_BySegmentID_AcceptedAndExecutes(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if len(be.archived) != 1 {
-		t.Fatalf("backend archived: %v", be.archived)
+	if got := be.archivedIDs(); len(got) != 1 {
+		t.Fatalf("backend archived: %v", got)
 	}
 	seg, _ := cat.GetSegment(context.Background(), "seg-1")
 	if seg.State != catalog.StateArchived || !seg.S3URL.Valid {
@@ -184,13 +197,13 @@ func TestArchive_OlderThan_SelectsAgedSegments(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if len(be.archived) == 1 {
+		if len(be.archivedIDs()) == 1 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if len(be.archived) != 1 {
-		t.Fatalf("backend archived: %v", be.archived)
+	if got := be.archivedIDs(); len(got) != 1 || got[0] != "old" {
+		t.Fatalf("backend archived: %v", got)
 	}
 }
 
