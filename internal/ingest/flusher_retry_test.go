@@ -113,6 +113,64 @@ func TestFlusher_RetriesFailedBatch(t *testing.T) {
 	}
 }
 
+// TestFlusher_RetryNeverDoublesHeldCharge guards #220: a retry that
+// fails again moves the buffer's charge from the old held events to the
+// new ones in one step, so readers never see both charged at once.
+func TestFlusher_RetryNeverDoublesHeldCharge(t *testing.T) {
+	b := NewBuffer(1 << 20)
+	store := &flakyStore{failing: true, storeFirst: 1}
+	paused, resume := make(chan int, 1), make(chan struct{})
+	var calls int
+	flush := func(ctx context.Context, batch []Event) ([]Event, error) {
+		// Only the flusher goroutine calls this, so calls needs no lock.
+		calls++
+		if calls == 2 {
+			// The first retry: the held events are charged once and
+			// nothing else moves the charge until this returns.
+			paused <- len(batch)
+			<-resume
+		}
+		return store.flush(ctx, batch)
+	}
+	f := NewFlusher(b, time.Hour, 0, flush, nil)
+	f.SetRetry(100*time.Microsecond, 100*time.Microsecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.Run(ctx); close(done) }()
+	var resumeOnce sync.Once
+	unpause := func() { resumeOnce.Do(func() { close(resume) }) }
+	defer func() { unpause(); cancel(); <-done }()
+
+	if err := b.Append(named("a", "b", "c")); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	b.signal()
+	var held int
+	select {
+	case held = <-paused:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for the first retry")
+	}
+	charged := b.Bytes()
+	unpause()
+	if held != 2 {
+		t.Fatalf("retrying %d held events, want 2", held)
+	}
+	if charged == 0 {
+		t.Fatalf("held events are not charged to the buffer")
+	}
+
+	deadline := time.Now().Add(100 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if got := b.Bytes(); got > charged {
+			t.Fatalf("buffer charged %d bytes while %d are held", got, charged)
+		}
+	}
+	if _, n := store.snapshot(); n < 10 {
+		t.Fatalf("only %d attempts while sampling, want many retries", n)
+	}
+}
+
 // TestFlusher_DropsAtShutdownAndReports gives up on events that still
 // cannot be stored at shutdown, and tells the DropFunc how many.
 func TestFlusher_DropsAtShutdownAndReports(t *testing.T) {
