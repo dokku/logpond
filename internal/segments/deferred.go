@@ -2,6 +2,7 @@ package segments
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ const (
 	deferMarkSealed
 	deferRegisterSealed
 	deferMarkLost
+	deferMarkActive
 )
 
 func (k deferKind) String() string {
@@ -33,6 +35,8 @@ func (k deferKind) String() string {
 		return "mark_sealed"
 	case deferRegisterSealed:
 		return "register_sealed"
+	case deferMarkActive:
+		return "mark_active"
 	default:
 		return "mark_lost"
 	}
@@ -69,8 +73,12 @@ func (m *Manager) runDeferred(ctx context.Context, a deferredAction) error {
 	case deferRegisterSealed:
 		if _, err := m.catalog.GetSegment(ctx, a.id); err == nil {
 			return nil
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
 		}
 		return m.registerSealedFromDisk(ctx, a.id, a.path)
+	case deferMarkActive:
+		return m.catalog.UpdateSegmentState(ctx, a.id, catalog.StateActive)
 	default:
 		return m.catalog.UpdateSegmentState(ctx, a.id, catalog.StateLost)
 	}
@@ -174,7 +182,7 @@ func (m *Manager) sweep() {
 			} else if !isSegmentID(base) || hasFiles(base) {
 				continue
 			}
-			dest := filepath.Join(m.orphansDir, name)
+			dest := filepath.Join(m.orphansDir, name+m.orphanSuffix([]string{path}))
 			if err := os.Rename(path, dest); err != nil {
 				m.logger.Warn("recovery: moving a WAL with no database file to orphans/", "path", path, "err", err)
 				continue

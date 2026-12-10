@@ -35,6 +35,13 @@ func sealRemovalOrder(path string) []string {
 // removeSegmentFiles removes a sealed segment's files through the
 // tombstone. A rename that fails leaves every file, which the next
 // start's recovery checks against the Parquet.
+//
+// When A is already gone (ErrNotExist) it goes on to remove B without a
+// tombstone in place. That is safe because every caller has already
+// shown B is not needed: a seal's rows from both files are in its
+// Parquet, the copy check found both files' rows in the window's copy,
+// or it reserved B as a late file first. A caller that has not must not
+// use it.
 func (m *Manager) removeSegmentFiles(id, path string) {
 	if err := os.Rename(path, tombstonePath(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		m.logger.Warn("removing a sealed segment's files: renaming its database to the tombstone failed; the next start checks them against the Parquet",

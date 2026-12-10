@@ -162,6 +162,16 @@ func (m *Manager) bIsLeftover(id string, known, sealed map[string]string) bool {
 	return start.Add(m.window).Before(cutoff)
 }
 
+// windowClosed reports whether window id has ended. Flush opens only
+// the current window, so only an open window's files can be raced.
+func (m *Manager) windowClosed(id string) bool {
+	start, err := ParseSegmentID(id)
+	if err != nil {
+		return true
+	}
+	return !start.Add(m.window).After(m.now())
+}
+
 // markSealedFromDisk marks an active catalog row sealed from the Parquet
 // file at path.
 func (m *Manager) markSealedFromDisk(ctx context.Context, id, path string) error {

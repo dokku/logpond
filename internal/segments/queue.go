@@ -2,6 +2,7 @@ package segments
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -59,6 +60,10 @@ type leftoverJob struct {
 	failures  int
 	notBefore time.Time
 }
+
+// errQueued refuses to open a window whose files a leftover job owns.
+// The Flush is retried; the job runs at the next seal pass.
+var errQueued = errors.New("its leftover files are queued for recovery")
 
 // errJobDelayed is a job that did not start for lack of disk.
 var errJobDelayed = errors.New("leftover job delayed: not enough free disk")
@@ -120,6 +125,12 @@ func (m *Manager) runQueueOnce(ctx context.Context, behind bool) bool {
 		m.mu.Unlock()
 		return false
 	}
+	// Close may have begun since the first check; a job started now
+	// would not be waited for (#219 review).
+	if m.closing || m.stopping {
+		m.mu.Unlock()
+		return false
+	}
 	j := m.queue[idx]
 	m.queue = append(m.queue[:idx:idx], m.queue[idx+1:]...)
 	jctx, cancel := context.WithCancel(ctx)
@@ -129,18 +140,35 @@ func (m *Manager) runQueueOnce(ctx context.Context, behind bool) bool {
 	m.jobMu.Unlock()
 	m.mu.Unlock()
 
-	if m.hooks.queueJob != nil {
-		m.hooks.queueJob(j)
+	// The job runs in its own goroutine so the seal loop returns on
+	// shutdown while an uninterruptible fold goes on; Close then waits
+	// for it at most jobCloseWait (#219 review).
+	go func() {
+		defer close(done)
+		defer cancel()
+		if m.hooks.queueJob != nil {
+			m.hooks.queueJob(j)
+		}
+		release := m.holdCheckpoints(context.WithoutCancel(jctx))
+		err := m.runJob(jctx, j)
+		release()
+		m.finishJob(j, err)
+		m.jobMu.Lock()
+		if m.jobDone == done {
+			m.jobStop, m.jobDone = nil, nil
+		}
+		m.jobMu.Unlock()
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
-	release := m.holdCheckpoints(context.WithoutCancel(jctx))
-	err := m.runJob(jctx, j)
-	release()
-	cancel()
-	m.jobMu.Lock()
-	m.jobStop, m.jobDone = nil, nil
-	m.jobMu.Unlock()
-	close(done)
+	return true
+}
 
+// finishJob puts a failed or delayed job back with its back-off, and
+// otherwise clears its window from m.queued once no job for it remains.
+func (m *Manager) finishJob(j leftoverJob, err error) {
 	if err != nil {
 		if errors.Is(err, errJobDelayed) {
 			j.notBefore = m.now().Add(backoffMin)
@@ -154,7 +182,7 @@ func (m *Manager) runQueueOnce(ctx context.Context, behind bool) bool {
 		m.mu.Lock()
 		m.queue = append(m.queue, j)
 		m.mu.Unlock()
-		return true
+		return
 	}
 	m.mu.Lock()
 	still := false
@@ -167,7 +195,6 @@ func (m *Manager) runQueueOnce(ctx context.Context, behind bool) bool {
 		delete(m.queued, j.id)
 	}
 	m.mu.Unlock()
-	return true
 }
 
 // stopJobs stops the queue for Close: no job starts from now on, and a
@@ -192,6 +219,17 @@ func (m *Manager) stopJobs() {
 }
 
 func (m *Manager) runJob(ctx context.Context, j leftoverJob) error {
+	if j.kind != jobSealReserved {
+		m.mu.Lock()
+		_, live := m.active[j.id]
+		m.mu.Unlock()
+		if live {
+			// Open refuses a queued id, so this is a backstop: never fold
+			// or rename a file a live connection holds.
+			m.logger.Warn("recovery: dropping a leftover job for a window that is open", "job", j.kind.String(), "id", j.id)
+			return nil
+		}
+	}
 	switch j.kind {
 	case jobCopyCheck:
 		return m.copyCheck(ctx, j)
@@ -288,14 +326,18 @@ func (m *Manager) copyCheck(ctx context.Context, j leftoverJob) error {
 		}
 		m.logger.Warn("recovery: a window's leftover files do not match its Parquet; moving them to orphans/",
 			"id", j.id, "parquet_rows", ref, "first_file_rows", counts[0], "second_file_rows", counts[1])
-		for _, p := range append(paths, duckdb.SpillDir(a)) {
+		// The spill folder holds nothing to keep, and renaming it onto an
+		// earlier orphan's would fail every retry (#219 review).
+		_ = os.RemoveAll(duckdb.SpillDir(a))
+		suffix := m.orphanSuffix(paths)
+		for _, p := range paths {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			if _, err := os.Stat(p); err != nil {
 				continue
 			}
-			if err := os.Rename(p, filepath.Join(m.orphansDir, filepath.Base(p))); err != nil {
+			if err := os.Rename(p, filepath.Join(m.orphansDir, filepath.Base(p)+suffix)); err != nil {
 				return fmt.Errorf("orphaning %s: %w", p, err)
 			}
 		}
@@ -360,9 +402,15 @@ func (m *Manager) reserveOne(ctx context.Context, id, path string) error {
 // the reserve beside the pending seal and the open window's end, and is
 // held while it runs.
 func (m *Manager) sealReserved(ctx context.Context, j leftoverJob) error {
-	if _, err := m.catalog.GetSegment(context.WithoutCancel(ctx), j.lid); err == nil {
+	// Sealed only when the row is not there: a row means an earlier run
+	// committed, and any other read error could hide one whose Parquet
+	// the seal would replace (#219 review).
+	switch _, err := m.getSegment(context.WithoutCancel(ctx), j.lid); {
+	case err == nil:
 		m.removeLateFile(j.lid, j.path)
 		return nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("reading %s's catalog row: %w", j.lid, err)
 	}
 	var size int64
 	for _, p := range []string{j.path, j.path + ".wal"} {
@@ -407,4 +455,17 @@ func (m *Manager) sealReserved(ctx context.Context, j leftoverJob) error {
 // hasActiveRow reports whether known says id's row is active.
 func hasActiveRow(known map[string]string, id string) bool {
 	return known[id] == catalog.StateActive
+}
+
+// orphanSuffix is "" when none of paths' names is taken in orphans/,
+// and otherwise a timestamp suffix, the same for every file of the set,
+// so an earlier orphan of the same name is never overwritten (#219
+// review).
+func (m *Manager) orphanSuffix(paths []string) string {
+	for _, p := range paths {
+		if _, err := os.Lstat(filepath.Join(m.orphansDir, filepath.Base(p))); err == nil {
+			return "." + m.now().UTC().Format("20060102T150405.000000000")
+		}
+	}
+	return ""
 }

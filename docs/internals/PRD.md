@@ -165,8 +165,8 @@ This is a deliberate exception to §3.2's "auth is the reverse proxy's problem" 
 
 - A sealed segment's files are removed through a tombstone (`<id>.duckdb.removing`), renamed first and removed last, so a crash part way through leaves files the next start removes as copies.
 - Active files next to a local Parquet are counted (a read-only attach) in a background job: counts equal to both files' rows are copies and are removed; equal to the first file alone, the second is sealed late; otherwise every file goes to `/data/orphans/`.
-- Active files next to an `archived` or `rehydrated` window with no local Parquet are counted against the row's `row_count` (#214): equal is a copy and is removed; otherwise each file is sealed into its own late Parquet and never reopened. Next to a `lost` or `sealed` row with no Parquet they are sealed late.
-- A WAL with no database file goes to `/data/orphans/`; spill folders, `segments/tmp/*.parquet.tmp` and `*.spill` are removed.
+- Active files next to an `archived` or `rehydrated` window with no local Parquet are counted against the row's `row_count` (#214): equal is a copy and is removed; otherwise each file is sealed into its own late Parquet and never reopened. Next to a `lost` or `sealed` row with no Parquet they are sealed late, except next to a `lost` row while its window is still open: those are the current hour's files, so they are reopened as active and the row is set back to `active`. A window with a queued job is not opened for writes until the job is done.
+- A WAL with no database file goes to `/data/orphans/`, with a timestamp suffix when the name is taken; spill folders, `segments/tmp/*.parquet.tmp` and `*.spill` are removed.
 - A reopen of the open windows that fails on a full disk is deferred and search reports the segment unavailable; catalog writes that fail on a full disk are deferred, and ingest pauses until they are done.
 - The background jobs (counts, late seals) run one at a time after each seal pass, never while a closed window is waiting to seal.
 

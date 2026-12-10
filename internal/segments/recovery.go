@@ -52,7 +52,9 @@ type RecoverResult struct {
 //     queued for a copy check against its row_count; A next to a sealed
 //     row with no Parquet, or a lost row, is queued for a late seal; a
 //     lone B that is a leftover (bIsLeftover) is queued for a late seal.
-//     The rest stays.
+//     Files next to a lost row whose window has not ended are the
+//     current hour's: the row is set active and they stay to be
+//     reopened. The rest stays.
 //  4. Active files and sealed Parquets without a row are registered.
 //  5. Reserved late files are queued for their late seal.
 //  6. Rows whose files vanished are marked lost; an active row whose id
@@ -153,6 +155,19 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 			leave(leftoverJob{kind: jobCopyCheck, id: id, parquet: parquet})
 		case hasA && hasRow && (row.State == catalog.StateArchived || row.State == catalog.StateRehydrated):
 			leave(leftoverJob{kind: jobCopyCheck, id: id, rowCount: row.RowCount})
+		case hasRow && row.State == catalog.StateLost && !m.windowClosed(id):
+			// The window is still open, so its files are the current
+			// hour's, written after the row was marked lost: reopen them
+			// as active, as before #144, and never hand them to a job
+			// that a Flush for this hour could race (#219 review).
+			if err := m.catalog.UpdateSegmentState(ctx, id, catalog.StateActive); err != nil {
+				if !diskspace.IsFull(err) {
+					return result, fmt.Errorf("marking %s active again: %w", id, err)
+				}
+				m.deferAction(deferredAction{kind: deferMarkActive, id: id}, err)
+			}
+			knownIDs[id] = catalog.StateActive
+			activeFiles[id] = filepath.Join(m.activeDir, id+".duckdb")
 		case hasA && hasRow && (row.State == catalog.StateSealed || row.State == catalog.StateLost):
 			leave(leftoverJob{kind: jobLateSeal, id: id})
 		case !hasA:

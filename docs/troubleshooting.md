@@ -193,7 +193,7 @@ After a seal, Logpond removes the segment's files, and one of them could not go.
 
 ### Files in `orphans/`
 
-At startup Logpond moves into `data_dir/orphans/` the files it cannot place: an active segment's files whose rows do not match the window's Parquet, and a WAL (`*.duckdb.wal` or `*.duckdb.b.wal`) with no database file next to it (`recovery: moved a WAL with no database file to orphans/; it may hold rows`). They are kept since they can hold rows. Check them with the `duckdb` CLI before you delete them.
+At startup Logpond moves into `data_dir/orphans/` the files it cannot place: an active segment's files whose rows do not match the window's Parquet, and a WAL (`*.duckdb.wal` or `*.duckdb.b.wal`) with no database file next to it (`recovery: moved a WAL with no database file to orphans/; it may hold rows`). They are kept since they can hold rows. When a file of the same name is already there, the new one gets a timestamp suffix, so nothing in `orphans/` is overwritten. Check them with the `duckdb` CLI before you delete them.
 
 ### Restoring `segments/active/` from a backup
 

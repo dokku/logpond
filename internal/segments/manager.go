@@ -506,7 +506,13 @@ func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSeg
 	}
 	m.mu.Lock()
 	pending := m.openPending[id]
+	queued := m.queued[id]
 	m.mu.Unlock()
+	if queued {
+		// A leftover job owns this window's files; opening them would
+		// put a live connection under its fold and rename (#219 review).
+		return nil, fmt.Errorf("opening segment %s: %w", id, errQueued)
+	}
 
 	start, err := ParseSegmentID(id)
 	if err != nil {
