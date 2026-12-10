@@ -827,6 +827,9 @@ func (r *reloader) Reload(ctx context.Context) ([]string, error) {
 		if err := r.facets.Load(ctx, next); err != nil {
 			return nil, fmt.Errorf("reloading facets: %w", err)
 		}
+		for _, warn := range r.facets.Warnings() {
+			r.logger.Warn("facet registry warning", "msg", warn)
+		}
 	}
 	if r.tokenSink != nil {
 		r.tokenSink(buildTokenMap(next))

@@ -147,10 +147,16 @@ func TestRegistry_UpdateUIFacet_RejectsBuiltin(t *testing.T) {
 	if err := reg.Load(context.Background(), config.Defaults()); err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	cap := 5
-	_, err := reg.UpdateUI(context.Background(), "service", PatchInput{CardinalityCap: &cap})
+	// #155: a built-in's label can't change; its cap can.
+	label := "Services"
+	_, err := reg.UpdateUI(context.Background(), "service", PatchInput{DisplayLabel: &label})
 	if !errors.Is(err, ErrConflict) {
-		t.Errorf("err = %v, want ErrConflict", err)
+		t.Errorf("label: err = %v, want ErrConflict", err)
+	}
+	cap := 5
+	d, err := reg.UpdateUI(context.Background(), "service", PatchInput{CardinalityCap: &cap})
+	if err != nil || d.CardinalityCap != 5 || d.CapSource != CapSourceUI {
+		t.Errorf("cap: %+v, %v", d, err)
 	}
 }
 

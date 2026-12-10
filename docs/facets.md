@@ -20,7 +20,20 @@ These four are always available and cannot be disabled:
 | `host`    | `host`           | 50          |
 | `source`  | `source`         | 50          |
 
-The **cap** is the maximum number of distinct values the sidebar will show for that facet. Values are ordered by count descending. If the field has more distinct values than the cap, the sidebar shows the top N and a "+ N more" affordance. You can change the caps in config (`facets.builtin.<name>.cap`); the fields themselves and their display labels are not configurable for built-ins.
+The **cap** is the maximum number of distinct values the sidebar will show for that facet. Values are ordered by count descending. If the field has more distinct values than the cap, the sidebar shows the top N and a "+ N more" affordance. The fields and display labels of built-ins are fixed.
+
+### Changing a built-in facet's cap
+
+A built-in facet's cap can be anything from 1 to 1000. Change it on the Admin **Facets** tab: click **Edit cap** on the facet's row, type the new cap and click **Save**. The input holds the cap set there before, if there is one; otherwise it starts empty, with what the cap falls back to as a placeholder ("default 50"). The row keeps showing the current cap next to it. Saving the input empty removes the cap set there, and the facet goes back to the cap set in config, or to its default if config doesn't set one. Escape or **Cancel** closes the editor without saving. Scripts use `PATCH /api/facets/<name>` with `{"cardinality_cap": 25}`; `0` removes the cap.
+
+You can also set a cap in config, with `facets.builtin.<name>.cap` or `LOGPOND_FACETS_BUILTIN_<NAME>_CAP`. **A cap set in config wins** over one set on the Facets tab. You can still save a cap on the tab while config sets one. It is stored, and it takes over once the config value is removed and the config reloaded. Until then the row shows a **config wins, UI 25 ignored** badge, and while you edit a cap that config sets, a note under the input says so. A config value above 1000 is used as 1000, and Logpond logs a warning at startup and on reload.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/facet-caps-dark.webp">
+  <img alt="The Admin Facets tab with the level row showing a cap of 10 and a config wins, UI 25 ignored badge, and the host row's cap being edited with a cap input, Save and Cancel" src="images/facet-caps-light.webp">
+</picture>
+
+Changing a built-in cap is for admins when [sign-in](authentication.md) is on, and is recorded in the audit log as `facet.update`, with the cap set on the tab before and after.
 
 ## Custom facets
 
@@ -162,7 +175,8 @@ Configuring a facet on a unique-per-row field (a UUID, a request ID with no repe
 
 - Adding, editing, or deleting a facet via the admin UI / `/api/facets` takes effect for the next query immediately.
 - Editing `facets.custom` in config and reloading (`POST /api/admin/reload`) takes effect for the next query.
-- Built-in facet caps (`facets.builtin.<name>.cap`) hot-reload the same way.
+- Changing a built-in facet's cap on the Facets tab or with `PATCH /api/facets/<name>` takes effect for the next query, unless config sets that cap.
+- Built-in facet caps in config (`facets.builtin.<name>.cap`) hot-reload the same way.
 - The sample size (`facets.segment_sample_size`) hot-reloads.
 
 ## A worked example
@@ -194,12 +208,13 @@ curl -H "Authorization: Bearer $LOGPOND_TOKEN" http://localhost:8080/api/facets
 
 The `Authorization` header is needed only when sign-in is on; any token works (see [Authentication](authentication.md)).
 
-Each entry's `kind` is `builtin`, and `source` tells you whether it came from config (`config`) or the admin UI (`ui`):
+Each entry's `kind` is `builtin` or `custom`. For a custom facet, `source` tells you whether it came from config (`config`) or the admin UI (`ui`). For a built-in, `cap_source` says where its cap comes from (`default`, `config` or `ui`), and `ui_cardinality_cap` is the cap set from the UI or API, when there is one:
 
 ```json
 {
   "facets": [
-    { "name": "service", "field": "service",    "kind": "builtin", "source": null,    "cardinality_cap": 100 },
+    { "name": "service", "field": "service",    "kind": "builtin", "source": null,    "cardinality_cap": 100, "cap_source": "default" },
+    { "name": "level",   "field": "level",      "kind": "builtin", "source": null,    "cardinality_cap": 10,  "cap_source": "config", "ui_cardinality_cap": 25 },
     { "name": "user_id", "field": "attributes.user.id", "kind": "custom",  "source": "ui", "cardinality_cap": 25 }
   ]
 }

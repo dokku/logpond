@@ -22,6 +22,10 @@ type facetDef struct {
 	Source         *string `json:"source"`
 	CreatedAt      string  `json:"created_at,omitempty"`
 	UpdatedAt      string  `json:"updated_at,omitempty"`
+	// Built-in facets only (#155): where the effective cap comes from
+	// (default, config or ui) and the cap set from the UI or API.
+	CapSource        string `json:"cap_source,omitempty"`
+	UICardinalityCap *int   `json:"ui_cardinality_cap,omitempty"`
 }
 
 func definitionToDTO(d facets.Definition) facetDef {
@@ -42,6 +46,13 @@ func definitionToDTO(d facets.Definition) facetDef {
 	}
 	if !d.UpdatedAt.IsZero() {
 		out.UpdatedAt = d.UpdatedAt.UTC().Format(time.RFC3339)
+	}
+	if d.Kind == facets.KindBuiltin {
+		out.CapSource = string(d.CapSource)
+		if d.UICap > 0 {
+			v := d.UICap
+			out.UICardinalityCap = &v
+		}
 	}
 	return out
 }
@@ -93,7 +104,7 @@ func (s *Server) handleCreateFacet(w http.ResponseWriter, r *http.Request) {
 		s.writeFacetError(w, err)
 		return
 	}
-	audit.SetChange(r.Context(), nil, FacetChange(def))
+	audit.SetChange(r.Context(), nil, facets.AuditChange(def))
 	writeJSON(w, http.StatusCreated, definitionToDTO(def))
 }
 
@@ -109,23 +120,34 @@ func (s *Server) handlePatchFacet(w http.ResponseWriter, r *http.Request) {
 	}
 	name := chi.URLParam(r, "name")
 	audit.Annotate(r.Context(), "facet.update", audit.Target{Type: "facet", ID: name, Name: name}, nil)
-	before, hadBefore := s.facets.Get(name)
 	defer r.Body.Close()
 	var req patchFacetRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var te *json.UnmarshalTypeError
+		if errors.As(err, &te) && te.Field == "cardinality_cap" {
+			writeError(w, http.StatusBadRequest, "bad_request", "cardinality_cap must be a whole number",
+				map[string]any{"field": "cardinality_cap"})
+			return
+		}
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON: "+err.Error(), nil)
 		return
 	}
-	def, err := s.facets.UpdateUI(r.Context(), name, facets.PatchInput{
-		DisplayLabel:   req.DisplayLabel,
-		CardinalityCap: req.CardinalityCap,
-	})
+	in := facets.PatchInput{DisplayLabel: req.DisplayLabel, CardinalityCap: req.CardinalityCap}
+	var before, def facets.Definition
+	var err error
+	if d, ok := s.facets.Get(name); ok && d.Kind == facets.KindBuiltin {
+		// #155: a built-in's cap is set from the API; its label is fixed.
+		before, def, err = s.facets.PatchBuiltin(r.Context(), name, in)
+	} else {
+		before = d
+		def, err = s.facets.UpdateUI(r.Context(), name, in)
+	}
 	if err != nil {
 		s.writeFacetError(w, err)
 		return
 	}
-	if hadBefore {
-		audit.SetChange(r.Context(), FacetChange(before), FacetChange(def))
+	if b, a, changed := facets.AuditChanges(before, def); changed {
+		audit.SetChange(r.Context(), b, a)
 	}
 	writeJSON(w, http.StatusOK, definitionToDTO(def))
 }
@@ -143,25 +165,24 @@ func (s *Server) handleDeleteFacet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if hadBefore {
-		audit.SetChange(r.Context(), FacetChange(before), nil)
+		audit.SetChange(r.Context(), facets.AuditChange(before), nil)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// FacetChange is a custom facet's audit before/after shape.
-func FacetChange(d facets.Definition) map[string]any {
-	return map[string]any{"name": d.Name, "field": d.Field, "display_label": d.DisplayLabel,
-		"cardinality_cap": d.CardinalityCap, "value_type": d.ValueType}
-}
-
 func (s *Server) writeFacetError(w http.ResponseWriter, err error) {
+	var details map[string]any
+	var fe *facets.FieldError
+	if errors.As(err, &fe) {
+		details = map[string]any{"field": fe.Field}
+	}
 	switch {
 	case errors.Is(err, facets.ErrConflict):
-		writeError(w, http.StatusConflict, "facet_conflict", err.Error(), nil)
+		writeError(w, http.StatusConflict, "facet_conflict", err.Error(), details)
 	case errors.Is(err, facets.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error(), nil)
 	case errors.Is(err, facets.ErrInvalid):
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), details)
 	default:
 		s.logger.Error("facet operation failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)

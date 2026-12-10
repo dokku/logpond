@@ -281,6 +281,22 @@ const SHOTS = {
       await dialog.locator(".pf154-badge-ok:visible").waitFor();
     },
   },
+  // #155 built-in facet caps: level's UI cap overridden by config, and
+  // host's cap being edited.
+  "facet-caps": {
+    viewport: { width: 1440, height: 560 },
+    async prepare(page) {
+      await page.request.patch("/api/facets/level", { data: { cardinality_cap: 25 } });
+      await page.goto("/admin/facets");
+      const host = page.locator('#facet-table tr[data-facet-name="host"]');
+      await page.locator('#facet-table tr[data-facet-name="level"] .fc155-badge').waitFor();
+      await host.getByRole("button", { name: "Edit cap for host" }).click();
+      await host.getByRole("spinbutton", { name: "Cap for host" }).fill("200");
+    },
+    async cleanup(page) {
+      await page.request.patch("/api/facets/level", { data: { cardinality_cap: 0 } });
+    },
+  },
   // #157 sign-in: shots with `auth` run against the logpond-auth stack.
   "sign-in": {
     auth: true,

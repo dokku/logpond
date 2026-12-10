@@ -505,7 +505,7 @@ Four facets are always available:
 | `host`     | `host`       | 50                      |
 | `source`   | `source`     | 50                      |
 
-Built-in facets cannot be disabled but their cardinality caps and display labels can be customized via config.
+Built-in facets cannot be disabled, and their fields and display labels are fixed. Their cardinality caps (1-1000) can be set in config (`facets.builtin.<name>.cap`) or from the Admin Facets tab and the API (§13.18), stored in the catalog (#155). A cap set in config wins; the Admin page shows the conflict, and a cap saved from the UI meanwhile applies once the config value is removed. A config value above 1000 is used as 1000, with a warning at startup and on reload.
 
 #### 7.4.2 Custom facets
 
@@ -788,7 +788,7 @@ Source, facet and promoted attribute definitions can be set as single JSON env v
 
 `facets.segment_sample_size` controls the N most recent sealed segments scanned for facet values and autocomplete.
 
-`facets.builtin.<name>.cap` sets per-built-in caps; custom facets specify their own in the `facets.custom` array entry.
+`facets.builtin.<name>.cap` sets per-built-in caps, winning over a cap set from the UI or API (§7.4.1); unset, the UI cap or the default applies. Custom facets specify their own in the `facets.custom` array entry.
 
 `promoted_attributes` is a list of `{field, type}` entries: `field` is an `attributes.` path whose segments use letters, digits, `_` and `-` (`attributes.http.status_code`), and `type` is `string`, `number` or `bool`. At most 32 fields; duplicates are rejected, including names that differ only in case, since DuckDB column names are case-insensitive. A reload applies to segments sealed afterwards (§7.2). Fields can also be promoted from the UI and API (§13.31); the 32-field limit counts both, and when both name the same field (ignoring case) the config entry wins.
 
@@ -2058,7 +2058,8 @@ An optional `alert` object (the §13.29.2 body) saves the query's alert in the s
       "cardinality_cap":   100,
       "value_type":        "string",
       "kind":              "builtin",
-      "source":            null
+      "source":            null,
+      "cap_source":        "default"
     },
     {
       "name":              "user_id",
@@ -2097,7 +2098,9 @@ An optional `alert` object (the §13.29.2 body) saves the query's alert in the s
 
 **Response: 200 OK.** Updated facet.
 
-**Response: 409.** When facet is built-in or config-defined.
+**Response: 409.** When facet is config-defined.
+
+**Built-in facets (#155).** Only `cardinality_cap` can change: 1-1000 sets the UI cap, `0` removes it, and the same value or no cap is a no-op. A `display_label` equal to the fixed label is ignored; a different one is `409 facet_conflict` with `details.field: "display_label"`. A cap outside 0-1000 or not an integer is `400 bad_request` with `details.field: "cardinality_cap"`. The list entry of a built-in carries `cap_source` (`default`, `config` or `ui`) and, when a UI cap is stored, `ui_cardinality_cap`; with config setting the cap, `cardinality_cap` is the config value.
 
 ### 13.19 `DELETE /api/facets/:name`
 
@@ -2548,10 +2551,11 @@ The Admin view is split into underline tabs under the top bar, each its own serv
 │   Facets                                          [ + Add facet ]                      │
 │   ─────────────────────────────────────────────────────────────────────────────────    │
 │   Name        Field                       Label       Cap     Source     Action        │
-│   service     service                     Service     100     builtin    [Edit cap]    │
-│   level       level                       Level       10      builtin    [Edit cap]    │
-│   host        host                        Host        50      builtin    [Edit cap]    │
-│   source      source                      Source      50      builtin    [Edit cap]    │
+│   service     service                     Service     100     built-in   [Edit cap]    │
+│   level       level                       Level       10      built-in   [Edit cap]    │
+│                                                       config wins, UI 25 ignored       │
+│   host        host                        Host        50      built-in   [Edit cap]    │
+│   source      source                      Source      50      built-in   [Edit cap]    │
 │   endpoint    attributes.http.endpoint    Endpoint    100     config     —             │
 │   user_id     attributes.user.id          User ID     25      ui         [Edit][Del]   │
 │   region      attributes.region           Region      20      ui         [Edit][Del]   │
@@ -2581,7 +2585,7 @@ The Admin view is split into underline tabs under the top bar, each its own serv
 
 When `retrieve` is unsupported (as shown above), the `[ Get ]` action on archived segments in the segment table is disabled with a tooltip explaining the operator should sideload manually.
 
-Facets pane lists all facets with kind (builtin/config/ui) and source. UI facets show Edit/Del; built-in facets show Edit cap; config facets show — (edit the source config).
+Facets pane lists all facets with kind (built-in/config/ui) and source. UI facets show Edit/Del; built-in facets show Edit cap, which adds a cap input to the row (empty when no UI cap is stored, with the fallback as placeholder; saving it empty removes the UI cap), and a "config wins, UI N ignored" badge when config overrides a stored UI cap (#155); config facets show — (edit the source config).
 
 **Users tab** (#157, §7.14; `/admin/users`):
 

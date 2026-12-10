@@ -246,6 +246,10 @@ func TestAuth157_ViewerAndUserManagement(t *testing.T) {
 	if st, body, _ := e.do(auth157Req{method: "GET", path: "/api/admin/users", cookie: viewer}); st != 403 || auth157Code(body) != "forbidden" {
 		t.Errorf("viewer on admin = %d %s", st, body)
 	}
+	// #155: changing a built-in facet's cap is for admins.
+	if st, body, _ := e.do(auth157Req{method: "PATCH", path: "/api/facets/level", cookie: viewer, body: `{"cardinality_cap":5}`}); st != 403 || auth157Code(body) != "forbidden" {
+		t.Errorf("viewer facet cap = %d %s", st, body)
+	}
 	// Viewer-level writes work.
 	if st, body, _ := e.do(auth157Req{method: "POST", path: "/api/saved-queries", cookie: viewer,
 		body: `{"name":"mine","query":{"q":"level:error","time_range":{"from":"now-1h","to":"now"}}}`}); st != 201 || !strings.Contains(body, `"name":"vee"`) {

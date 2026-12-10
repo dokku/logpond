@@ -89,6 +89,9 @@ type BuiltinFacets struct {
 	Source  BuiltinFacet `yaml:"source"`
 }
 
+// BuiltinFacet holds a built-in facet's config. Cap 0 (or below) means
+// unset: the facet uses a cap set from the UI or API, else its default.
+// A cap set here wins over one set from the UI (#155).
 type BuiltinFacet struct {
 	Cap int `yaml:"cap" reloadable:"true"`
 }
@@ -186,12 +189,9 @@ func Defaults() *Config {
 		Facets: Facets{
 			SegmentSampleSize:     24,
 			DefaultCardinalityCap: 50,
-			Builtin: BuiltinFacets{
-				Service: BuiltinFacet{Cap: 100},
-				Level:   BuiltinFacet{Cap: 10},
-				Host:    BuiltinFacet{Cap: 50},
-				Source:  BuiltinFacet{Cap: 50},
-			},
+			// Built-in caps are unset (0) by default so a cap set in
+			// config can be told apart from none (#155); the defaults
+			// live in internal/facets.
 		},
 		LiveTail: LiveTail{RateCap: 100, MaxClients: 20},
 		Retention: Retention{

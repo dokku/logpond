@@ -159,6 +159,14 @@ type facetRowView struct {
 	Source         string // "" | "config" | "ui"
 	Editable       bool   // ui-source facets are fully editable
 	CapEditable    bool   // builtin facets can edit cap only
+
+	// Built-in facets (#155): the cap set from the UI (0 for none), the
+	// cap set in config (0 for none), whether config overrides a UI cap,
+	// and the editor's placeholder ("default 50" or "config 10").
+	UICap       int
+	ConfigCap   int
+	Conflict    bool
+	Placeholder string
 }
 
 // storageView is rendered for both the initial page and the 10s
