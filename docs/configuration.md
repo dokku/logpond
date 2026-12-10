@@ -149,7 +149,7 @@ A few of these need elaboration:
 - **`promoted_attributes`** stores chosen attribute fields as their own typed columns in sealed segments, so filters, facets and autocomplete on them don't parse every event's attributes JSON. See [Promoting attributes](#promoting-attributes) below.
 - **`retention.max_age` and `retention.max_size`** are independent. If both are set, whichever is hit first triggers archival or deletion. At least one is required for retention to do anything; leave both unset and Logpond will grow until the disk fills. See [Retention](retention.md).
 - **`rehydration.ttl_days`** is the default time limit for rehydrated and imported segments, in days: the choice checked in the rehydrate dialog, and what `POST /api/rehydrate`, `POST /api/import` and the import watcher use when no limit is given. It can be at most 365; a larger value is a startup error, and a reload with one fails and keeps the old value. 0 or below means 7. It reloads: segments rehydrated after a reload get the new default, and segments already rehydrated keep their limits. See [Rehydration and import](rehydration-and-import.md#time-limits-and-persistence).
-- **`archive.backend`** is one of `none`, `s3`, or `script` and is the only archive-related setting that requires a restart. The rest (credentials, endpoints, script paths) hot-reload, which is convenient for credential rotation.
+- **`archive.backend`** is one of `none`, `s3`, or `script` and is the only archive-related setting that requires a restart. The rest (credentials, endpoints, script paths) hot-reload, which is convenient for credential rotation when the credentials are in the config file; credentials set by env vars need a restart. See [What a reload changes](#what-a-reload-changes).
 - **`sources[].ingest_tokens`** opts a source into bearer-token auth on `POST /ingest/<source>`. An empty list (or omitted field) keeps the source unauthenticated, preserving the local-Vector default. See [Sources and Extraction](sources-and-extraction.md#authenticating-ingest-with-bearer-tokens) for the full rotation flow.
 - **`LOGPOND_INGEST_TOKEN__<source>`** is a flat env-var sidecar for the bootstrap / single-token case. It accepts a single token or a comma-separated list and appends to whatever the YAML defines (deduped). Set-at-startup-only: rotating an env-set token requires a restart, because a Linux process's environment is fixed at exec time. For hot rotation, put tokens in the YAML file and reload.
 
@@ -271,9 +271,32 @@ The response lists which fields changed and any warnings:
 
 A reload reads the host's memory and CPUs again and checks the limits in effect against them, without changing any. The `warnings` list has what the expected load would warn about on the host as it is now, such as after a container's memory limit was lowered, and a "restart to apply" line when a restart would give different ring buffer, in-flight or `GOMEMLIMIT` values. That line is a warning when something no longer fits, and only an info log line otherwise. A `SIGHUP` reload records the warnings in its audit event.
 
-If you change a non-reloadable field and trigger a reload, you get a `422 field_not_reloadable` error and the change does not take effect until the next process start. To roll back a bad config, edit the YAML (or change the env var and recreate the container) and reload again. There is no separate "test config" subcommand; the reload itself validates the new file before applying it.
+If you change a non-reloadable field and trigger a reload, you get a `422 field_not_reloadable` error and the change does not take effect until the next process start. To roll back a bad config, edit the YAML (or change the env var and recreate the container) and reload again. A reload checks the whole file before it applies anything, so a reload that fails leaves the running config as it was.
+
+To check a change without applying it, send a dry run:
+
+```bash
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/admin/reload \
+  -H 'Content-Type: application/json' \
+  -d '{"dry_run": true}'
+```
+
+A dry run reads and validates the file, refuses non-reloadable changes with the same `422`, builds the archive backend if its settings changed (without running the script), and reports what would change, applying nothing:
+
+```json
+{ "reloaded": false, "dry_run": true, "changed_fields": ["retention.max_size"], "warnings": [] }
+```
+
+Its `warnings` are the host limit checks; facet warnings come from loading the facets and only appear on a real reload. The audit log marks the entry as a dry run.
 
 You can also reload by sending `SIGHUP` to the process, which is what `dokku ps:restart` will skip past - reload is for hot changes, restart is for the rest.
+
+### What a reload changes
+
+A reload re-reads the config file. A key set by an env var wins over the file (see the Environment variable column above), and the environment of a running process cannot change, so a reload never picks up an env var change: that needs a restart. On Dokku, `dokku config:set` restarts the app, so no reload is needed after it. Editing the file for a key that an env var also sets changes nothing, and the reload does not list it in `changed_fields`. To change a key without a restart, put it in the config file and do not set its env var.
+
+- **`retention.*`** applies from the next retention pass that starts after the reload, scheduled or run by hand. A pass already running finishes with the old values. When `evaluation_interval` changes, or a policy is set where there was none, the next scheduled pass runs one new interval after the reload, or right after a running pass that outlasts that. Clearing both `max_age` and `max_size` pauses scheduled passes. A reload does not run retention itself; to act on a new policy now, run it by hand (see [Running retention manually](retention.md#running-retention-manually)).
+- **`archive.s3.*` and `archive.script.*`** rebuild the archive backend when the settings of the backend in use change. Archive, rehydrate and verify jobs that started before the reload finish with the old settings; jobs started after it use the new ones. A config the backend cannot be built from, such as an empty bucket or a script path that does not exist, fails the reload and keeps the old backend. S3 credentials are not checked by the reload; use Verify on the Admin view's Overview tab. A new script is probed in the background after the reload, as described in [Changing archive settings](archival.md#changing-archive-settings).
 
 ## Where to look for the current effective config
 

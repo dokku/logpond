@@ -695,15 +695,17 @@ Remove a facet set.
 
 Apply hot-reloadable config changes.
 
-**Body:** empty or `{"dry_run": true}`.
+**Body:** empty or `{"dry_run": true}`. A dry run validates the config file and reports what would change without applying anything; it does not run the archive script and does not report facet warnings.
 
 ```json
 { "reloaded": true, "changed_fields": ["retention.max_age", "facets.custom"], "warnings": [] }
 ```
 
+A dry run returns `"reloaded": false` and `"dry_run": true`. `retention.*` changes apply from the next retention pass, and `archive.s3.*` or `archive.script.*` changes to archive jobs started after the reload; see [What a reload changes](configuration.md#what-a-reload-changes).
+
 `warnings` lists what the expected load would warn about on the host as detected at the reload (memory and CPUs are read again), and a "restart to apply" line when that host would give different ring buffer, in-flight or `GOMEMLIMIT` values and something no longer fits. A reload never changes those limits; see [Configuration](configuration.md#reloading-config-without-a-restart).
 
-**Errors:** `422 field_not_reloadable` when the new config changes a key that requires a restart.
+**Errors:** `400 bad_request` when the body is not valid JSON. `422 field_not_reloadable` when the new config changes a key that requires a restart. `500 internal_error` when the file does not load or the archive backend cannot be built from it; the running config is unchanged.
 
 ## `POST /api/admin/retention/run`
 

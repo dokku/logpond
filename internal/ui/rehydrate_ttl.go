@@ -40,10 +40,11 @@ func (s *Server) rehydrateDialog(view string, isAdmin bool) *rehydrateDialogView
 	}
 	days := s.RehydrationTTLDays()
 	backend := "the archive"
-	switch s.archiveInfo.Kind {
+	info := s.ArchiveInfo()
+	switch info.Kind {
 	case "s3":
-		if s.archiveInfo.Detail != "" {
-			backend = s.archiveInfo.Detail
+		if info.Detail != "" {
+			backend = info.Detail
 		}
 	case "script":
 		backend = "the archive script"

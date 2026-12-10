@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"time"
 
+	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/jobs"
@@ -81,8 +82,8 @@ func (s *Server) rehydrateBanner(ctx context.Context, from, to time.Time) *rehyd
 		return nil
 	}
 	supported := false
-	if s.archiveBackend != nil {
-		caps := s.archiveBackend.Capabilities()
+	if backend := archive.Resolve(s.archiveBackend); backend != nil {
+		caps := backend.Capabilities()
 		supported = caps.Name != "none" && caps.Retrieve
 	}
 	var running []catalog.Job
@@ -92,7 +93,7 @@ func (s *Server) rehydrateBanner(ctx context.Context, from, to time.Time) *rehyd
 			s.logger.Warn("rehydrate banner: listing rehydrate jobs", "err", err)
 		}
 	}
-	return buildRehydrateBanner(segs, supported, running, s.retentionInfo.MaxAge, time.Now().UTC())
+	return buildRehydrateBanner(segs, supported, running, s.RetentionInfo().MaxAge, time.Now().UTC())
 }
 
 // buildRehydrateBanner shapes the banner from archived-only segments

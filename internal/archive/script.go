@@ -70,6 +70,11 @@ type ScriptOptions struct {
 	WorkDir  string
 	Logger   *slog.Logger
 	Observer InvocationObserver
+	// InvocationLock is shared by every script backend in the process so
+	// that one invocation runs at a time globally (PRD §7.9.3), including
+	// across the backends a config reload builds (#207). Nil gives the
+	// backend a lock of its own.
+	InvocationLock *InvocationLock
 
 	// terminationGrace is exposed for tests; production uses the constant.
 	terminationGrace time.Duration
@@ -90,7 +95,7 @@ type ScriptBackend struct {
 	nowFunc          func() time.Time
 	observer         InvocationObserver
 
-	mu sync.Mutex // serializes script invocations
+	lock *InvocationLock // serializes script invocations
 
 	capMu sync.Mutex
 	caps  probeState
@@ -153,7 +158,12 @@ func NewScriptBackend(opts ScriptOptions) (*ScriptBackend, error) {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
+	lock := opts.InvocationLock
+	if lock == nil {
+		lock = NewInvocationLock()
+	}
 	return &ScriptBackend{
+		lock:             lock,
 		path:             opts.Path,
 		timeout:          opts.Timeout,
 		env:              cloneEnv(opts.Env),
@@ -196,10 +206,15 @@ func (b *ScriptBackend) CapabilityDetail() CapabilityDetail {
 // exits non-0 with no specific code), default to archive=yes,
 // verify=unknown, retrieve=unknown."
 //
-// Probe is idempotent and called once at startup.
+// Probe is idempotent. It runs once at startup and, in the background,
+// after a config reload rebuilds the backend (#207).
 func (b *ScriptBackend) Probe(ctx context.Context) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	// A probe whose context ends, waiting for the lock or part way
+	// through, leaves the capabilities as they were (#207).
+	if err := b.acquire(ctx, "probe"); err != nil {
+		return nil
+	}
+	defer b.lock.Release()
 
 	state := probeState{}
 	for _, mode := range []string{ModeArchive, ModeVerify, ModeRetrieve} {
@@ -212,6 +227,9 @@ func (b *ScriptBackend) Probe(ctx context.Context) error {
 		case ModeRetrieve:
 			state.retrieve = res
 		}
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 
 	b.capMu.Lock()
@@ -258,8 +276,10 @@ func (b *ScriptBackend) probeMode(ctx context.Context, mode string) capabilitySt
 //   - Capture stdout/stderr (bounded), parse LOGPOND_ARCHIVE_REF=.
 //   - Map exit codes per PRD §7.9.3.
 func (b *ScriptBackend) Archive(ctx context.Context, ref SegmentRef) (ArchiveResult, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	if err := b.acquire(ctx, ModeArchive); err != nil {
+		return ArchiveResult{}, err
+	}
+	defer b.lock.Release()
 
 	if cached := b.cachedCap(ModeArchive); cached == capNo {
 		return ArchiveResult{}, ErrUnsupported
@@ -341,8 +361,10 @@ func (b *ScriptBackend) Archive(ctx context.Context, ref SegmentRef) (ArchiveRes
 
 // Retrieve implements Backend.
 func (b *ScriptBackend) Retrieve(ctx context.Context, ref SegmentRef, outDir string) (RetrieveResult, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	if err := b.acquire(ctx, ModeRetrieve); err != nil {
+		return RetrieveResult{}, err
+	}
+	defer b.lock.Release()
 
 	if cached := b.cachedCap(ModeRetrieve); cached == capNo {
 		return RetrieveResult{}, ErrUnsupported
@@ -399,10 +421,11 @@ func (b *ScriptBackend) Retrieve(ctx context.Context, ref SegmentRef, outDir str
 // with `verify --all`; otherwise one invocation per id (PRD §13.22).
 // The mutex serializes invocations as required.
 func (b *ScriptBackend) Verify(ctx context.Context, segIDs []string) (VerifyResult, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
 	res := VerifyResult{Backend: "script"}
+	if err := b.acquire(ctx, ModeVerify); err != nil {
+		return res, err
+	}
+	defer b.lock.Release()
 	if cached := b.cachedCap(ModeVerify); cached == capNo {
 		return res, ErrUnsupported
 	}
@@ -457,6 +480,16 @@ func (b *ScriptBackend) Verify(ctx context.Context, segIDs []string) (VerifyResu
 		res.Verified++
 	}
 	return res, nil
+}
+
+// acquire takes the shared invocation lock. When ctx ends first it
+// returns the context error, wrapped with the mode, without running,
+// logging or counting an invocation.
+func (b *ScriptBackend) acquire(ctx context.Context, mode string) error {
+	if err := b.lock.Acquire(ctx); err != nil {
+		return fmt.Errorf("script %s: waiting for the script lock: %w", mode, err)
+	}
+	return nil
 }
 
 // execResult bundles a script invocation's outcome.

@@ -16,6 +16,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dokku/logpond/internal/archive"
@@ -83,14 +85,54 @@ type Result struct {
 	DryRun    bool     `json:"dry_run"`
 }
 
-// Options configures an Evaluator.
-type Options struct {
-	Catalog *catalog.Catalog
-
+// Policy is the part of the retention config a reload can change
+// (#207). The evaluator holds the current Policy and every pass takes
+// one snapshot of it.
+type Policy struct {
 	// MaxAge zero disables the age policy.
 	MaxAge time.Duration
 	// MaxSize zero disables the size policy. Bytes.
 	MaxSize int64
+	// ArchiveBeforeDelete mirrors the config field of the same name.
+	ArchiveBeforeDelete bool
+	// Interval is how often scheduled passes run; zero or less means
+	// DefaultEvaluationInterval.
+	Interval time.Duration
+}
+
+// Configured reports whether at least one policy axis is set.
+func (p Policy) Configured() bool { return p.MaxAge > 0 || p.MaxSize > 0 }
+
+// normalized returns p with its effective interval.
+func (p Policy) normalized() Policy {
+	if p.Interval <= 0 {
+		p.Interval = DefaultEvaluationInterval
+	}
+	return p
+}
+
+// policyState is the current policy plus when its schedule last changed.
+// changedAt is scheduling time, taken with time.Now so it keeps the
+// monotonic reading; Options.Now is for planning only.
+type policyState struct {
+	policy    Policy
+	changedAt time.Time
+}
+
+// Options configures an Evaluator.
+type Options struct {
+	Catalog *catalog.Catalog
+
+	// MaxAge, MaxSize, ArchiveBeforeDelete and EvaluationInterval are
+	// the initial Policy; SetPolicy replaces it.
+	//
+	// MaxAge zero disables the age policy.
+	MaxAge time.Duration
+	// MaxSize zero disables the size policy. Bytes.
+	MaxSize int64
+	// EvaluationInterval is how often RunLoop runs a pass; zero means
+	// DefaultEvaluationInterval.
+	EvaluationInterval time.Duration
 	// ProtectedWindow defaults to one hour when zero (§7.8).
 	ProtectedWindow time.Duration
 	// ArchiveBeforeDelete mirrors the config field of the same name.
@@ -105,7 +147,8 @@ type Options struct {
 	BackendActive bool
 	// Backend, when set, is invoked for `archive_then_delete` actions
 	// during Run(). Nil means archive is a no-op (Plan still reports the
-	// action; Run skips the segment).
+	// action; Run skips the segment). An *archive.Live is resolved once
+	// per pass, so a pass keeps the backend it started with (#207).
 	Backend archive.Backend
 
 	Now    func() time.Time
@@ -121,6 +164,24 @@ type Options struct {
 // Plan/Run concurrently; the catalog mediates writes.
 type Evaluator struct {
 	opts Options
+
+	state atomic.Pointer[policyState]
+	// setMu serialises SetPolicy so concurrent calls cannot lose a wake
+	// or a changedAt; readers only Load.
+	setMu sync.Mutex
+	// wake tells RunLoop the schedule changed.
+	wake chan struct{}
+
+	// onScheduledPass, when set, is called as each scheduled pass
+	// starts (tests).
+	onScheduledPass func()
+}
+
+// snapshot is what one pass works from: the policy and the archive
+// backend current when it started.
+type snapshot struct {
+	policy  Policy
+	backend archive.Backend
 }
 
 // New constructs an Evaluator. Catalog is required; other fields fall
@@ -138,19 +199,61 @@ func New(opts Options) (*Evaluator, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	return &Evaluator{opts: opts}, nil
+	e := &Evaluator{opts: opts, wake: make(chan struct{}, 1)}
+	e.state.Store(&policyState{
+		policy: Policy{
+			MaxAge:              opts.MaxAge,
+			MaxSize:             opts.MaxSize,
+			ArchiveBeforeDelete: opts.ArchiveBeforeDelete,
+			Interval:            opts.EvaluationInterval,
+		}.normalized(),
+		changedAt: time.Now(),
+	})
+	return e, nil
+}
+
+// Policy returns the current policy, with its effective interval.
+func (e *Evaluator) Policy() Policy { return e.state.Load().policy }
+
+// SetPolicy replaces the policy (#207). Passes that start afterwards use
+// it; a pass already running keeps the policy it started with. When the
+// effective interval or whether a policy is set changes, the next
+// scheduled pass runs one new interval after this call, or as soon as a
+// running pass ends if that is later.
+func (e *Evaluator) SetPolicy(p Policy) {
+	p = p.normalized()
+	e.setMu.Lock()
+	defer e.setMu.Unlock()
+	old := e.state.Load()
+	next := &policyState{policy: p, changedAt: old.changedAt}
+	reschedule := old.policy.Interval != p.Interval || old.policy.Configured() != p.Configured()
+	if reschedule {
+		next.changedAt = time.Now()
+	}
+	e.state.Store(next)
+	if reschedule {
+		select {
+		case e.wake <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // Configured reports whether at least one policy axis (max_age or
 // max_size) is set. When false, Plan returns an empty Result.
 func (e *Evaluator) Configured() bool {
-	return e.opts.MaxAge > 0 || e.opts.MaxSize > 0
+	return e.Policy().Configured()
+}
+
+// take returns the policy and backend a pass works from.
+func (e *Evaluator) take() snapshot {
+	return snapshot{policy: e.Policy(), backend: archive.Resolve(e.opts.Backend)}
 }
 
 // Plan computes the actions retention would take without changing any
 // state. Suitable for dry-run reporting (§13.21).
 func (e *Evaluator) Plan(ctx context.Context) (Result, error) {
-	r, err := e.plan(ctx)
+	r, err := e.plan(ctx, e.take())
 	if err != nil {
 		return Result{}, err
 	}
@@ -162,7 +265,11 @@ func (e *Evaluator) Plan(ctx context.Context) (Result, error) {
 // behaviour is equivalent to Plan. Actions that require archival
 // (`archive_then_delete`) are reported but not performed in Phase 7.
 func (e *Evaluator) Run(ctx context.Context, dryRun bool) (Result, error) {
-	r, err := e.plan(ctx)
+	// One snapshot per pass (#207): a reload during the pass applies to
+	// the next one. A lock that serialises runs belongs above this line,
+	// so a run that waited for it uses the policy current when it starts.
+	snap := e.take()
+	r, err := e.plan(ctx, snap)
 	if err != nil {
 		return Result{}, err
 	}
@@ -181,7 +288,7 @@ func (e *Evaluator) Run(ctx context.Context, dryRun bool) (Result, error) {
 			e.opts.Logger.Info("retention: skipping segment being rehydrated", "segment_id", a.SegmentID)
 			continue
 		}
-		e.actUnchanged(ctx, a)
+		e.actUnchanged(ctx, snap, a)
 		unlock()
 	}
 	return r, nil
@@ -192,7 +299,7 @@ func (e *Evaluator) Run(ctx context.Context, dryRun bool) (Result, error) {
 // that finished after planning turns an "archived, local copy kept" row
 // into a rehydrated one, which max_age exempts, so acting on the plan
 // would undo it.
-func (e *Evaluator) actUnchanged(ctx context.Context, a *Action) {
+func (e *Evaluator) actUnchanged(ctx context.Context, snap snapshot, a *Action) {
 	seg, err := e.opts.Catalog.GetSegment(ctx, a.SegmentID)
 	if err != nil {
 		a.Error = fmt.Sprintf("loading segment: %v", err)
@@ -203,12 +310,12 @@ func (e *Evaluator) actUnchanged(ctx context.Context, a *Action) {
 		e.opts.Logger.Info("retention: skipping segment changed since planning", "segment_id", a.SegmentID)
 		return
 	}
-	e.runAction(ctx, a)
+	e.runAction(ctx, snap, a)
 }
 
 // runAction performs one planned action; the caller holds the
 // segment's lock.
-func (e *Evaluator) runAction(ctx context.Context, a *Action) {
+func (e *Evaluator) runAction(ctx context.Context, snap snapshot, a *Action) {
 	switch a.Action {
 	case ActionDelete:
 		if err := e.execute(ctx, a); err != nil {
@@ -219,12 +326,12 @@ func (e *Evaluator) runAction(ctx context.Context, a *Action) {
 		}
 		a.Executed = true
 	case ActionArchiveThenDelete:
-		if e.opts.Backend == nil {
+		if snap.backend == nil {
 			// No backend wired: leave the segment in sealed state
 			// for the operator to act on. Plan already surfaced this.
 			return
 		}
-		if err := e.archiveThenDelete(ctx, a); err != nil {
+		if err := e.archiveThenDelete(ctx, snap.backend, a); err != nil {
 			a.Error = err.Error()
 			e.opts.Logger.Warn("retention: archive_then_delete failed",
 				"segment_id", a.SegmentID, "err", err)
@@ -238,7 +345,7 @@ func (e *Evaluator) runAction(ctx context.Context, a *Action) {
 // segment, then deletes the local copy. On any archive failure the
 // segment stays in sealed state with the local file intact, ready for
 // the next retention cycle to retry.
-func (e *Evaluator) archiveThenDelete(ctx context.Context, a *Action) error {
+func (e *Evaluator) archiveThenDelete(ctx context.Context, backend archive.Backend, a *Action) error {
 	seg, err := e.opts.Catalog.GetSegment(ctx, a.SegmentID)
 	if err != nil {
 		return fmt.Errorf("loading segment: %w", err)
@@ -269,7 +376,7 @@ func (e *Evaluator) archiveThenDelete(ctx context.Context, a *Action) error {
 		ParquetSHA256: parquetSHA,
 		SourceNames:   sources,
 	}
-	res, err := e.opts.Backend.Archive(ctx, ref)
+	res, err := backend.Archive(ctx, ref)
 	if err != nil {
 		return fmt.Errorf("archive: %w", err)
 	}
@@ -300,7 +407,8 @@ func (e *Evaluator) archiveThenDelete(ctx context.Context, a *Action) error {
 	return nil
 }
 
-func (e *Evaluator) plan(ctx context.Context) (Result, error) {
+func (e *Evaluator) plan(ctx context.Context, snap snapshot) (Result, error) {
+	p := snap.policy
 	segs, err := e.opts.Catalog.ListLocalSegments(ctx)
 	if err != nil {
 		return Result{}, err
@@ -323,10 +431,10 @@ func (e *Evaluator) plan(ctx context.Context) (Result, error) {
 		// back on purpose, usually from further back than max_age, and
 		// leave through their rehydrate TTL (§7.10) instead. They still
 		// count toward max_size below (§7.8).
-		if e.opts.MaxAge > 0 && s.State != catalog.StateRehydrated {
-			ageCutoff := now.Add(-e.opts.MaxAge)
+		if p.MaxAge > 0 && s.State != catalog.StateRehydrated {
+			ageCutoff := now.Add(-p.MaxAge)
 			if s.TimeEnd.Before(ageCutoff) {
-				c.ageReason = fmt.Sprintf("age > %s", e.opts.MaxAge)
+				c.ageReason = fmt.Sprintf("age > %s", p.MaxAge)
 			}
 		}
 		candidates = append(candidates, c)
@@ -342,16 +450,16 @@ func (e *Evaluator) plan(ctx context.Context) (Result, error) {
 		}
 	}
 
-	if e.opts.MaxSize > 0 {
+	if p.MaxSize > 0 {
 		var total int64
 		for _, c := range candidates {
 			total += c.seg.SizeBytes
 		}
-		if total > e.opts.MaxSize {
+		if total > p.MaxSize {
 			// candidates is already oldest-first (ListLocalSegments
 			// orders by time_end ASC). Evict oldest non-protected
 			// segments until total drops under the cap.
-			over := total - e.opts.MaxSize
+			over := total - p.MaxSize
 			for _, c := range candidates {
 				if over <= 0 {
 					break
@@ -360,7 +468,7 @@ func (e *Evaluator) plan(ctx context.Context) (Result, error) {
 					continue
 				}
 				if _, already := selected[c.seg.ID]; !already {
-					selected[c.seg.ID] = fmt.Sprintf("size > %d bytes", e.opts.MaxSize)
+					selected[c.seg.ID] = fmt.Sprintf("size > %d bytes", p.MaxSize)
 				}
 				over -= c.seg.SizeBytes
 			}
@@ -381,7 +489,7 @@ func (e *Evaluator) plan(ctx context.Context) (Result, error) {
 			State:     c.seg.State,
 			localPath: c.seg.LocalPath.String,
 		}
-		a.Action, a.NextState = e.decide(c.seg)
+		a.Action, a.NextState = e.decide(c.seg, p)
 		actions = append(actions, a)
 	}
 
@@ -397,11 +505,11 @@ func (e *Evaluator) plan(ctx context.Context) (Result, error) {
 // archived (with local file) → delete → archived (file gone, archive remains)
 // rehydrated (max_size only) → delete → archived, or lost for a sideload
 // with no archive copy (matches the TTL evictor).
-func (e *Evaluator) decide(s catalog.Segment) (string, string) {
+func (e *Evaluator) decide(s catalog.Segment, p Policy) (string, string) {
 	archived := s.S3URL.Valid || s.ArchiveRef.Valid || s.State == catalog.StateArchived
 	switch s.State {
 	case catalog.StateSealed:
-		if e.opts.ArchiveBeforeDelete && e.opts.BackendActive && !archived {
+		if p.ArchiveBeforeDelete && e.opts.BackendActive && !archived {
 			return ActionArchiveThenDelete, catalog.StateSealed
 		}
 		return ActionDelete, catalog.StateLost
@@ -448,29 +556,66 @@ func (e *Evaluator) execute(ctx context.Context, a *Action) error {
 	return nil
 }
 
-// RunLoop blocks until ctx is cancelled, invoking Run(ctx, false) on
-// each tick. interval defaults to DefaultEvaluationInterval.
-func (e *Evaluator) RunLoop(ctx context.Context, interval time.Duration) {
-	if !e.Configured() {
-		e.opts.Logger.Info("retention: no policy configured; loop disabled")
-		<-ctx.Done()
-		return
+// RunLoop blocks until ctx is cancelled, running a pass (Run plus the
+// audit entry) once per policy interval. It follows SetPolicy (#207):
+// with no policy it waits for one; after a change of interval, or a
+// policy set or cleared, the next pass runs one new interval after the
+// change, or right after a running pass that outlasts that.
+func (e *Evaluator) RunLoop(ctx context.Context) {
+	// Since Go 1.23, Stop and Reset discard a pending fire, so the timer
+	// needs no draining.
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
+	arm := func(d time.Duration) { timer.Reset(max(d, 0)) }
+	disarm := func() { timer.Stop() }
+	paused := false
+	schedule := func(fromChange bool) {
+		st := e.state.Load()
+		if !st.policy.Configured() {
+			disarm()
+			if !paused {
+				e.opts.Logger.Info("retention: no policy configured; scheduled passes paused")
+				paused = true
+			}
+			return
+		}
+		paused = false
+		if fromChange {
+			arm(time.Until(st.changedAt.Add(st.policy.Interval)))
+			return
+		}
+		arm(st.policy.Interval)
 	}
-	if interval <= 0 {
-		interval = DefaultEvaluationInterval
-	}
-	t := time.NewTicker(interval)
-	defer t.Stop()
+	// The first pass is one interval after the loop starts, as before.
+	schedule(false)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-e.wake:
+			schedule(true)
+		case <-timer.C:
+			if !e.Configured() {
+				schedule(false)
+				continue
+			}
+			if e.onScheduledPass != nil {
+				e.onScheduledPass()
+			}
 			res, err := e.Run(ctx, false)
 			if err != nil {
 				e.opts.Logger.Warn("retention: cycle failed", "err", err)
 			}
 			e.recordScheduled(ctx, res, err)
+			// A wake sent during the pass is taken here, so the next
+			// pass counts from the change, not from the pass's end.
+			select {
+			case <-e.wake:
+				schedule(true)
+			default:
+				schedule(false)
+			}
 		}
 	}
 }

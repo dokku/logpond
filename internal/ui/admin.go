@@ -29,25 +29,26 @@ import (
 // buildArchiveView shapes the archive pane for either the S3 or script
 // variants. Live capability state comes from the backend's probe cache.
 func (s *Server) buildArchiveView() archiveView {
+	info := s.ArchiveInfo()
 	v := archiveView{
-		Kind:   s.archiveInfo.Kind,
-		Detail: s.archiveInfo.Detail,
+		Kind:   info.Kind,
+		Detail: info.Detail,
 	}
-	switch s.archiveInfo.Kind {
+	switch info.Kind {
 	case "s3":
 		v.S3 = &archiveS3View{
-			Endpoint: s.archiveInfo.Endpoint,
-			Bucket:   s.archiveInfo.Bucket,
-			Prefix:   s.archiveInfo.Prefix,
+			Endpoint: info.Endpoint,
+			Bucket:   info.Bucket,
+			Prefix:   info.Prefix,
 		}
 	case "script":
 		v.Script = &archiveScriptView{
-			Path:    s.archiveInfo.Path,
-			Timeout: s.archiveInfo.Timeout,
+			Path:    info.Path,
+			Timeout: info.Timeout,
 		}
 	}
-	if s.archiveBackend != nil {
-		d := s.archiveBackend.CapabilityDetail()
+	if backend := archive.Resolve(s.archiveBackend); backend != nil {
+		d := backend.CapabilityDetail()
 		v.Capabilities = archiveCapsView{
 			Archive:  d.Archive,
 			Retrieve: d.Retrieve,
@@ -104,7 +105,7 @@ func (s *Server) buildFacetTable() facetTableView {
 // file's growing on-disk size), so we leave its Count at the number of
 // active rows and SizeBytes at zero with a "—" display.
 func (s *Server) computeStorage(r *http.Request) storageView {
-	v := storageView{MaxSize: s.retentionInfo.MaxSize, UpdatedAt: nowUTC().Format("15:04:05Z")}
+	v := storageView{MaxSize: s.RetentionInfo().MaxSize, UpdatedAt: nowUTC().Format("15:04:05Z")}
 	if s.catalog == nil {
 		return v
 	}
@@ -310,20 +311,22 @@ func (s *Server) renderRetentionResult(w http.ResponseWriter, v *retentionResult
 // renders the matching fragment.
 func (s *Server) handleAdminArchiveVerify(w http.ResponseWriter, r *http.Request) {
 	view := &verifyResultView{}
-	if s.archiveBackend == nil {
+	// One backend for the capability check and the verify (#207).
+	backend := archive.Resolve(s.archiveBackend)
+	if backend == nil {
 		view.Error = "archive backend not configured"
 		s.saveVerifyResult(view)
 		s.renderHTML(w, "fragments/admin_verify_result.html", view, http.StatusOK)
 		return
 	}
-	caps := s.archiveBackend.Capabilities()
+	caps := backend.Capabilities()
 	if !caps.Verify {
 		view.Error = "backend does not support verify"
 		s.saveVerifyResult(view)
 		s.renderHTML(w, "fragments/admin_verify_result.html", view, http.StatusOK)
 		return
 	}
-	res, err := s.archiveBackend.Verify(r.Context(), nil)
+	res, err := backend.Verify(r.Context(), nil)
 	if err != nil {
 		view.Error = err.Error()
 		s.saveVerifyResult(view)
@@ -350,13 +353,15 @@ func (s *Server) handleAdminArchiveVerify(w http.ResponseWriter, r *http.Request
 // 13 for why we deferred the synthetic-segment variant.
 func (s *Server) handleAdminArchiveTest(w http.ResponseWriter, r *http.Request) {
 	view := &testInvocationView{}
-	if s.archiveBackend == nil {
+	// Probe and report the same backend (#207).
+	backend := archive.Resolve(s.archiveBackend)
+	if backend == nil {
 		view.Error = "archive backend not configured"
 		s.saveTestResult(view)
 		s.renderHTML(w, "fragments/admin_test_result.html", view, http.StatusOK)
 		return
 	}
-	probe, ok := s.archiveBackend.(interface {
+	probe, ok := backend.(interface {
 		Probe(ctx context.Context) error
 	})
 	if !ok {
@@ -368,7 +373,7 @@ func (s *Server) handleAdminArchiveTest(w http.ResponseWriter, r *http.Request) 
 	if err := probe.Probe(r.Context()); err != nil {
 		view.Error = err.Error()
 	}
-	d := s.archiveBackend.CapabilityDetail()
+	d := backend.CapabilityDetail()
 	view.Capabilities = archiveCapsView{
 		Archive: d.Archive, Retrieve: d.Retrieve, Verify: d.Verify,
 	}
@@ -549,7 +554,9 @@ func (s *Server) handleAdminSegments(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAdminSegmentArchive(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	audit.Annotate(r.Context(), "archive.run", audit.Target{Type: "segment", ID: id, Name: id}, nil)
-	if s.archiveBackend == nil || !s.archiveBackend.Capabilities().Archive {
+	// The job keeps the backend resolved here across a reload (#207).
+	backend := archive.Resolve(s.archiveBackend)
+	if backend == nil || !backend.Capabilities().Archive {
 		http.Error(w, "archive backend unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -573,7 +580,7 @@ func (s *Server) handleAdminSegmentArchive(w http.ResponseWriter, r *http.Reques
 	jobID, err := s.jobs.Run(r.Context(), jobs.CreatePayload{
 		Type: jobs.TypeArchive, Payload: map[string]any{"segments": []string{id}}, TotalItems: 1,
 	}, func(ctx context.Context, jid string) error {
-		return s.runSegmentArchive(ctx, jid, seg)
+		return s.runSegmentArchive(ctx, backend, jid, seg)
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -587,7 +594,9 @@ func (s *Server) handleAdminSegmentArchive(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleAdminSegmentRehydrate(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	audit.Annotate(r.Context(), "rehydrate.start", audit.Target{Type: "segment", ID: id, Name: id}, nil)
-	if s.archiveBackend == nil || !s.archiveBackend.Capabilities().Retrieve {
+	// The job keeps the backend resolved here across a reload (#207).
+	backend := archive.Resolve(s.archiveBackend)
+	if backend == nil || !backend.Capabilities().Retrieve {
 		http.Error(w, "retrieve unsupported", http.StatusServiceUnavailable)
 		return
 	}
@@ -626,7 +635,7 @@ func (s *Server) handleAdminSegmentRehydrate(w http.ResponseWriter, r *http.Requ
 		Payload:    map[string]any{"segments": []string{id}, "ttl_days": keep.Days, "persistent": keep.Persistent},
 		TotalItems: 1, TotalBytes: seg.SizeBytes,
 	}, func(ctx context.Context, jid string) error {
-		return s.runSegmentRehydrate(ctx, jid, seg, keep)
+		return s.runSegmentRehydrate(ctx, backend, jid, seg, keep)
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -895,7 +904,7 @@ func saveFormFile(r *http.Request, name, dst string) error {
 // runSegmentArchive performs the single-segment archive flow on the
 // admin path. It mirrors api.runArchiveJob but accepts a single segment
 // so we don't need to expose api's internals here.
-func (s *Server) runSegmentArchive(ctx context.Context, jobID string, seg catalog.Segment) error {
+func (s *Server) runSegmentArchive(ctx context.Context, backend archive.Backend, jobID string, seg catalog.Segment) error {
 	parquetSHA := ""
 	if seg.ParquetSHA256.Valid {
 		parquetSHA = seg.ParquetSHA256.String
@@ -910,7 +919,7 @@ func (s *Server) runSegmentArchive(ctx context.Context, jobID string, seg catalo
 		ParquetSHA256: parquetSHA,
 		SourceNames:   decodeSourceList(seg.SourceNames),
 	}
-	res, err := s.archiveBackend.Archive(ctx, ref)
+	res, err := backend.Archive(ctx, ref)
 	if res.Stdout != "" || res.Stderr != "" {
 		_ = s.jobs.AttachScriptOutput(ctx, jobID, res.Stdout, res.Stderr)
 	}
@@ -931,7 +940,7 @@ func (s *Server) runSegmentArchive(ctx context.Context, jobID string, seg catalo
 // runSegmentRehydrate rehydrates one segment through
 // rehydration.Settle (#156), so a segment someone else rehydrated in the
 // meantime only has its limit lengthened.
-func (s *Server) runSegmentRehydrate(ctx context.Context, jobID string, seg catalog.Segment, keep rehydration.Keep) error {
+func (s *Server) runSegmentRehydrate(ctx context.Context, backend archive.Backend, jobID string, seg catalog.Segment, keep rehydration.Keep) error {
 	rehydratedDir := filepath.Join(s.dataDir, "rehydrated")
 	if err := os.MkdirAll(rehydratedDir, 0o755); err != nil {
 		return err
@@ -950,7 +959,7 @@ func (s *Server) runSegmentRehydrate(ctx context.Context, jobID string, seg cata
 			ParquetSHA256: parquetSHA,
 			SourceNames:   decodeSourceList(cur.SourceNames),
 		}
-		res, err := s.archiveBackend.Retrieve(ctx, ref, rehydratedDir)
+		res, err := backend.Retrieve(ctx, ref, rehydratedDir)
 		if res.Stdout != "" || res.Stderr != "" {
 			_ = s.jobs.AttachScriptOutput(ctx, jobID, res.Stdout, res.Stderr)
 		}

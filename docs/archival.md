@@ -253,7 +253,26 @@ If the script prints a line of the form `LOGPOND_ARCHIVE_REF=<value>` to stdout,
 
 The default timeout is 600 seconds. After it elapses Logpond sends `SIGTERM`; if the process does not exit within 30 seconds, `SIGKILL`. Raise `archive.script.timeout` if your destination is slow or has cold-storage latency.
 
-Only **one** script invocation runs at a time globally. This is intentional - bringing up a Docker image or a remote SSH connection has fixed overhead, and parallelizing archives on a small host competes for the same memory the rest of Logpond is using.
+Only **one** script invocation runs at a time globally, including across a config reload that replaces the script backend. This is intentional - bringing up a Docker image or a remote SSH connection has fixed overhead, and parallelizing archives on a small host competes for the same memory the rest of Logpond is using.
+
+## Changing archive settings
+
+Every archive setting except `archive.backend` reloads: the bucket, prefix, endpoint, region and credentials of the S3 backend, and the path, timeout and env of the script backend. Change them in the config file and reload, with a dry run first to check the file:
+
+```bash
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/admin/reload \
+  -H 'Content-Type: application/json' -d '{"dry_run": true}'
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/admin/reload
+```
+
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
+
+- Archive, rehydrate and verify jobs already running finish with the old settings, and jobs started after the reload use the new ones. Each job uses one set of settings from start to end.
+- A reload that cannot build the backend from the new settings, such as an empty bucket or a script path that does not exist, fails and keeps the old backend.
+- The reload does not check S3 credentials. Click Verify on the Admin view's Overview tab after rotating them.
+- Settings set by env vars, as in the examples on this page, change only with a restart: the environment of a running process cannot change, and an env var wins over the file. On Dokku, `dokku config:set` restarts the app, so no reload is needed after it. To rotate credentials without a restart, keep them in the config file instead.
+
+For a script backend, the reload probes the new script in the background (see [Probes for capability detection](#probes-for-capability-detection)), after any script invocation that is running. Until the log shows `archive: script probe finished`, archive, retrieve and verify are offered as available; a mode the script does not support fails with exit `64`, and Logpond marks it unavailable from then on, as it does for a script that does not implement `--probe`. Check the capabilities on the Admin view's Overview tab or with `GET /api/admin/archive/capabilities` once the probe has finished.
 
 ## What gets archived
 

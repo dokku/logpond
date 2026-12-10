@@ -118,13 +118,18 @@ If you have no archive backend and `archive_before_delete: true` (which is the d
 
 ## Reloading retention policy
 
-All four retention keys are hot-reloadable:
+All four retention keys reload. Edit them in the config file, then reload:
 
 ```bash
-LOGPOND_RETENTION_MAX_AGE=14d dokku config:set logpond LOGPOND_RETENTION_MAX_AGE=14d
 curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/admin/reload
 ```
 
 The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
-The new policy takes effect on the next evaluation cycle (or sooner if you trigger a manual run).
+- The new policy applies from the next retention pass that starts after the reload, scheduled or run by hand. A pass that is already running finishes with the old policy.
+- When `evaluation_interval` changes, the next scheduled pass runs one new interval after the reload, or right after a running pass that outlasts that.
+- Setting `max_age` or `max_size` where neither was set starts scheduled passes, one interval after the reload. Clearing both pauses them.
+- The reload does not run retention itself. To act on the new policy now, [run retention manually](#running-retention-manually), with a dry run first.
+- The Overview tab shows the policy from the last reload.
+
+A key set by an env var, such as `LOGPOND_RETENTION_MAX_AGE`, wins over the file and changes only with a restart. On Dokku, `dokku config:set logpond LOGPOND_RETENTION_MAX_AGE=14d` restarts the app, so the new value applies without a reload. See [What a reload changes](configuration.md#what-a-reload-changes).

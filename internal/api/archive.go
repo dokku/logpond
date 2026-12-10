@@ -34,12 +34,15 @@ type archiveResponse struct {
 func (s *Server) handleArchive(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	audit.Annotate(r.Context(), "archive.run", audit.Target{Type: "segment"}, nil)
-	if s.archiveBackend == nil || s.archiveBackend.Capabilities().Name == "none" {
+	// The job keeps the backend resolved here, even if a reload swaps it
+	// while the job runs (#207).
+	backend := archive.Resolve(s.archiveBackend)
+	if backend == nil || backend.Capabilities().Name == "none" {
 		writeError(w, http.StatusNotImplemented, "archive_unsupported",
 			"archive backend is set to 'none'", nil)
 		return
 	}
-	caps := s.archiveBackend.Capabilities()
+	caps := backend.Capabilities()
 	if !caps.Archive {
 		writeError(w, http.StatusServiceUnavailable, caps.Name+"_unavailable",
 			"backend does not support archive", nil)
@@ -87,7 +90,7 @@ func (s *Server) handleArchive(w http.ResponseWriter, r *http.Request) {
 		Payload:    map[string]any{"segments": segIDs(segs)},
 		TotalItems: len(segs),
 	}, func(ctx context.Context, id string) error {
-		return s.runArchiveJob(ctx, id, segs)
+		return s.runArchiveJob(ctx, backend, id, segs)
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
@@ -150,7 +153,7 @@ func (s *Server) selectArchiveCandidates(ctx context.Context, req archiveRequest
 	return out, nil
 }
 
-func (s *Server) runArchiveJob(ctx context.Context, jobID string, segs []catalog.Segment) error {
+func (s *Server) runArchiveJob(ctx context.Context, backend archive.Backend, jobID string, segs []catalog.Segment) error {
 	var stdoutAcc, stderrAcc string
 	flushOutput := func() {
 		if stdoutAcc == "" && stderrAcc == "" {
@@ -178,7 +181,7 @@ func (s *Server) runArchiveJob(ctx context.Context, jobID string, segs []catalog
 			ParquetSHA256: parquetSHA,
 			SourceNames:   sources,
 		}
-		res, err := s.archiveBackend.Archive(ctx, ref)
+		res, err := backend.Archive(ctx, ref)
 		stdoutAcc = appendSegmentBlock(stdoutAcc, seg.ID, res.Stdout)
 		stderrAcc = appendSegmentBlock(stderrAcc, seg.ID, res.Stderr)
 		if err != nil {
@@ -231,12 +234,14 @@ type verifyRequest struct {
 func (s *Server) handleArchiveVerify(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	audit.Annotate(r.Context(), "archive.verify", audit.Target{Type: "segment"}, nil)
-	if s.archiveBackend == nil || s.archiveBackend.Capabilities().Name == "none" {
+	// One backend for the capability check and the verify (#207).
+	backend := archive.Resolve(s.archiveBackend)
+	if backend == nil || backend.Capabilities().Name == "none" {
 		writeError(w, http.StatusNotImplemented, "archive_unsupported",
 			"archive backend is set to 'none'", nil)
 		return
 	}
-	caps := s.archiveBackend.Capabilities()
+	caps := backend.Capabilities()
 	if !caps.Verify {
 		writeError(w, http.StatusNotImplemented, "verify_unsupported",
 			"backend does not support verify", nil)
@@ -256,7 +261,7 @@ func (s *Server) handleArchiveVerify(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	result, err := s.archiveBackend.Verify(r.Context(), req.SegmentIDs)
+	result, err := backend.Verify(r.Context(), req.SegmentIDs)
 	if err != nil {
 		if errors.Is(err, archive.ErrUnsupported) {
 			writeError(w, http.StatusNotImplemented, "verify_unsupported",

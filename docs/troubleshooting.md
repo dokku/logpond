@@ -136,6 +136,15 @@ The global subscriber cap is hit. The default is 20 concurrent live-tail subscri
 
 `filter_required`: your subscription had no leaf predicates. Live tail rejects unfiltered streams because they would saturate the rate cap immediately. Send a subscription with at least one `field:value` predicate or a free-text term.
 
+## Disk filling up
+
+Retention is what keeps the disk in check. If it is filling:
+
+1. Set or lower `retention.max_size` (or `retention.max_age`) in the config file, then reload with `POST /api/admin/reload`. The new policy applies from the next retention pass; check the Admin view's Overview tab shows it. If the key is set with an env var instead, change it with `dokku config:set`, which restarts the app.
+2. To free space now rather than at the next scheduled pass, run retention by hand: `POST /api/admin/retention/run` with the body `{"dry_run": true}` to see what it would delete, then `{"dry_run": false}`. The Overview tab's Dry run and Run now buttons do the same.
+
+Retention never deletes the active segment or segments sealed within the last hour. See [Retention](retention.md).
+
 ## Memory pressure
 
 The watchdog drops the oldest live-tail subscriber when in-use memory stays above 95 % of `GOMEMLIMIT` for 30 seconds. If subscribers vanish without explanation, check:

@@ -100,7 +100,7 @@ func TestReload_LimitWarnings(t *testing.T) {
 
 	// The expected load is not reloadable.
 	promote154WriteConfig(t, path, dir, "expected_load:\n  event_size: 1KB\n  events_per_second: 5000\n")
-	if _, _, err := r.Reload(context.Background()); err == nil || !strings.Contains(err.Error(), "expected_load.event_size") {
+	if _, _, err := r.Reload(context.Background(), false); err == nil || !strings.Contains(err.Error(), "expected_load.event_size") {
 		t.Errorf("reload err = %v", err)
 	}
 }
