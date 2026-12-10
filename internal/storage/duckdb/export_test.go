@@ -78,3 +78,12 @@ func CheckpointerExited(c *Connection) bool {
 		return false
 	}
 }
+
+// SetHeldReadWarnAfter shortens how long a reopen or Close waits for
+// reads on the old instance before it reports them, and returns a
+// function that restores it.
+func SetHeldReadWarnAfter(d time.Duration) func() {
+	old := heldReadWarnAfter
+	heldReadWarnAfter = d
+	return func() { heldReadWarnAfter = old }
+}

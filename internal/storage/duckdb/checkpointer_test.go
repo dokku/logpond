@@ -46,6 +46,19 @@ type ckptRecorder struct {
 	ok, failed, waits, overCap int
 	warns                      int
 	files                      []string
+	held                       [][]string
+}
+
+func (r *ckptRecorder) ObserveHeldReads(_ int, reads []string, _ time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.held = append(r.held, reads)
+}
+
+func (r *ckptRecorder) heldReports() [][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([][]string(nil), r.held...)
 }
 
 func (r *ckptRecorder) ObserveCheckpoint(file string, _ int64, _ time.Duration, err error) {

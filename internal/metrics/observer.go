@@ -112,6 +112,15 @@ func (o CheckpointObserver) ObserveOverCap(string, int64, bool, error) {
 	o.M.SegmentCheckpointOverCap.Inc()
 }
 
+// ObserveHeldReads counts a reopen or close that waited past 30s for
+// reads holding the old database.
+func (o CheckpointObserver) ObserveHeldReads(int, []string, time.Duration) {
+	if o.M == nil {
+		return
+	}
+	o.M.SegmentHeldReadWaits.Inc()
+}
+
 // ObserveIngestRequest records one POST /ingest/:source request's
 // duration under its HTTP status code.
 func (m *Metrics) ObserveIngestRequest(code int, duration time.Duration) {

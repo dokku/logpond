@@ -2,6 +2,7 @@ package query_test
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -111,4 +112,40 @@ func TestExecutor_ReadsBothFilesOfAnActiveSegment(t *testing.T) {
 	if fit.Sampled != 640 {
 		t.Errorf("promote sample read %d values, want 640", fit.Sampled)
 	}
+
+	// Export hands no row of an active segment to the client writer
+	// while it still holds the segment's database: a slow download would
+	// hold up a reopen, and with it ingest (#204, PR review round 2).
+	rec := &rowsRecorder{next: mgr}
+	held := 0
+	if _, err := query.NewExecutor(cat, rec, nil).Stream(ctx, req, query.StreamAll, func(query.ResultEvent) error {
+		for _, r := range rec.rows {
+			if _, err := r.Columns(); err == nil {
+				held++
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.rows) == 0 {
+		t.Fatal("export read no active segment")
+	}
+	if held > 0 {
+		t.Errorf("export handed %d rows to the writer while the active segment's result was open", held)
+	}
+}
+
+// rowsRecorder keeps every result QueryActive returns.
+type rowsRecorder struct {
+	next query.ActiveSegmentSource
+	rows []*sql.Rows
+}
+
+func (r *rowsRecorder) QueryActive(ctx context.Context, id, sqlText string, args ...any) (*sql.Rows, bool, error) {
+	rows, ok, err := r.next.QueryActive(ctx, id, sqlText, args...)
+	if rows != nil {
+		r.rows = append(r.rows, rows)
+	}
+	return rows, ok, err
 }

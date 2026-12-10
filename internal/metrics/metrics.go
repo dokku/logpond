@@ -51,6 +51,7 @@ type Metrics struct {
 	SegmentCheckpointWaits       prometheus.Counter
 	SegmentCheckpointWaitSeconds prometheus.Counter
 	SegmentCheckpointOverCap     prometheus.Counter
+	SegmentHeldReadWaits         prometheus.Counter
 	IngestRequestDuration        *prometheus.HistogramVec
 }
 
@@ -284,6 +285,11 @@ func New(opts Options) *Metrics {
 		Help: "Writes committed to an open segment's file whose WAL was already past the cap.",
 	})
 	reg.MustRegister(m.SegmentCheckpointOverCap)
+	m.SegmentHeldReadWaits = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "logpond_segment_held_read_waits_total",
+		Help: "Reopens and closes of an open segment that waited more than 30s for reads still holding its database.",
+	})
+	reg.MustRegister(m.SegmentHeldReadWaits)
 
 	// The ingest p99 budget is 50ms (PRD §8.1); the buckets resolve
 	// around it and reach the slow tail of large gzip bodies.

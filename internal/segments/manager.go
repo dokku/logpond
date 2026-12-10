@@ -968,3 +968,11 @@ func (o *segmentCheckpointObserver) ObserveOverCap(file string, walBytes int64, 
 		o.next.ObserveOverCap(file, walBytes, warn, lastErr)
 	}
 }
+
+func (o *segmentCheckpointObserver) ObserveHeldReads(open int, reads []string, d time.Duration) {
+	o.logger.Warn("reads still hold the segment's old database; its reopen or close waits for them, and writes wait meanwhile",
+		"id", o.id, "open_connections", open, "reads", reads, "waited", d)
+	if o.next != nil {
+		o.next.ObserveHeldReads(open, reads, d)
+	}
+}

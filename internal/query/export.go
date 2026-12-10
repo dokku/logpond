@@ -10,8 +10,9 @@ import (
 )
 
 // ExportMaxRows is the hard row cap on one export (PRD §7.12.6,
-// §13.27). Rows are streamed, so the Go side holds one row at a time;
-// the cap bounds the per-segment ORDER BY ... LIMIT that DuckDB keeps
+// §13.27). Rows of a sealed segment are streamed, so the Go side holds
+// one row at a time; an active segment's rows are copied first (see
+// streamSegment), at most this many. The cap also bounds the per-segment ORDER BY ... LIMIT that DuckDB keeps
 // in memory while it picks the rows (see IMPLEMENTATION-NOTES, #47).
 const ExportMaxRows = 10000
 
@@ -112,7 +113,6 @@ func (e *Executor) streamSegment(ctx context.Context, s catalog.Segment, w *segm
 		return tail + " ORDER BY " + orderBy + fmt.Sprintf(" LIMIT %d", limit)
 	}
 
-	var rows *sql.Rows
 	if s.State == catalog.StateActive {
 		if e.active == nil {
 			return 0, nil
@@ -128,29 +128,49 @@ func (e *Executor) streamSegment(ctx context.Context, s catalog.Segment, w *segm
 		if !open {
 			return 0, nil
 		}
-		rows = r
-	} else {
-		if !s.LocalPath.Valid {
-			return 0, nil
-		}
-		conn, err := duckdb.Open(ctx, "", "")
-		if err != nil {
-			return 0, fmt.Errorf("opening sealed reader: %w", err)
-		}
-		defer conn.Close()
-		where, err := e.sealedWhere(ctx, conn, s, w)
+		// The rows hold the active segment's database until they close,
+		// and a reopen waits for that (#204), so they are copied before
+		// any reaches fn, which writes to a client that may be slow. DuckDB
+		// holds the whole result already, and limit bounds it.
+		var evs []ResultEvent
+		_, err = scanStream(r, s.ID, cols, func(ev ResultEvent) error {
+			evs = append(evs, ev)
+			return nil
+		})
+		_ = r.Close()
 		if err != nil {
 			return 0, err
 		}
-		src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(s.LocalPath.String))
-		r, err := conn.DB().QueryContext(ctx, "SELECT "+columns+" FROM "+src+tailFor(where), where.Args...)
-		if err != nil {
-			return 0, fmt.Errorf("segment %s: querying sealed: %w", s.ID, err)
+		for i, ev := range evs {
+			if err := fn(ev); err != nil {
+				return i, err
+			}
 		}
-		rows = r
+		return len(evs), nil
+	}
+	if !s.LocalPath.Valid {
+		return 0, nil
+	}
+	conn, err := duckdb.Open(ctx, "", "")
+	if err != nil {
+		return 0, fmt.Errorf("opening sealed reader: %w", err)
+	}
+	defer conn.Close()
+	where, err := e.sealedWhere(ctx, conn, s, w)
+	if err != nil {
+		return 0, err
+	}
+	src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(s.LocalPath.String))
+	rows, err := conn.DB().QueryContext(ctx, "SELECT "+columns+" FROM "+src+tailFor(where), where.Args...)
+	if err != nil {
+		return 0, fmt.Errorf("segment %s: querying sealed: %w", s.ID, err)
 	}
 	defer rows.Close()
+	return scanStream(rows, s.ID, cols, fn)
+}
 
+// scanStream hands each row of rows to fn, as Stream does.
+func scanStream(rows *sql.Rows, segmentID string, cols StreamColumns, fn func(ResultEvent) error) (int, error) {
 	n := 0
 	for rows.Next() {
 		var ev ResultEvent
@@ -162,14 +182,14 @@ func (e *Executor) streamSegment(ctx context.Context, s catalog.Segment, w *segm
 			err = rows.Scan(&ev.Timestamp, &ev.Service, &ev.Level, &ev.Message, &ev.Host, &ev.Source, &attrs, &raw)
 		}
 		if err != nil {
-			return n, fmt.Errorf("segment %s: scan: %w", s.ID, err)
+			return n, fmt.Errorf("segment %s: scan: %w", segmentID, err)
 		}
 		ev.Attributes = "{}"
 		if attrs.Valid {
 			ev.Attributes = attrs.String
 		}
 		ev.Raw = raw.String
-		ev.SegmentID = s.ID
+		ev.SegmentID = segmentID
 		ev.Timestamp = ev.Timestamp.UTC()
 		if err := fn(ev); err != nil {
 			return n, err
@@ -177,7 +197,7 @@ func (e *Executor) streamSegment(ctx context.Context, s catalog.Segment, w *segm
 		n++
 	}
 	if err := rows.Err(); err != nil {
-		return n, fmt.Errorf("segment %s: %w", s.ID, err)
+		return n, fmt.Errorf("segment %s: %w", segmentID, err)
 	}
 	return n, nil
 }

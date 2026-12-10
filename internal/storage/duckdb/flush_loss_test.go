@@ -70,8 +70,9 @@ func (f *failureCounter) ObserveCheckpoint(_ string, _ int64, _ time.Duration, e
 		}
 	}
 }
-func (f *failureCounter) ObserveCheckpointWait(time.Duration)       {}
-func (f *failureCounter) ObserveOverCap(string, int64, bool, error) {}
+func (f *failureCounter) ObserveCheckpointWait(time.Duration)           {}
+func (f *failureCounter) ObserveOverCap(string, int64, bool, error)     {}
+func (f *failureCounter) ObserveHeldReads(int, []string, time.Duration) {}
 func (f *failureCounter) counts() (failed, all, invalidated int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

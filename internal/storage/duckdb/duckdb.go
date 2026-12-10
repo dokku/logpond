@@ -61,7 +61,7 @@ type Connection struct {
 
 	mu              sync.Mutex // serializes writes, operation starts and reopens
 	closed          bool
-	broken          bool   // the last reopen failed; db and conn are closed
+	broken          bool   // db and conn are closed: a reopen is under way or failed
 	memoryLimit     string // the memory_limit in effect, reapplied on reopen
 	checkpointBytes int64  // WAL size at which a file is checkpointed
 	// opts are the options the file was opened with. A reopen attaches
@@ -80,9 +80,11 @@ type Connection struct {
 	// readRetries counts the reads Query discarded and ran again.
 	readRetries atomic.Int64
 	// rt is what Query needs to know about background checkpoints. It
-	// has its own lock, so a read never needs mu, which a reopen holds
-	// while it waits for the reads on the old instance to end.
+	// has its own lock, so a read never needs mu.
 	rt readTrack
+	// held is the reads Query returned that may still hold a connection,
+	// so a reopen that waits long for them can name them.
+	held heldReads
 
 	ck checkpointState // guarded by mu; see checkpointer.go
 }
@@ -343,16 +345,21 @@ func (c *Connection) Path() string { return c.path }
 // Query then checks the background checkpoints the read ran beside: a
 // read beside a checkpoint that fails fatally can come back short with
 // no error, missing the rows of the file being checkpointed (#204). It
-// waits for such a checkpoint to end and, if it invalidated the
-// database, discards the result and reads again once the reopen is
-// done. A read that fails because the database was invalidated or
+// waits for such a checkpoint to end and, if it failed, discards the
+// result and reads again, after the reopen when it invalidated the
+// database. A read that fails because the database was invalidated or
 // reopened under it is retried the same way.
+//
+// The rows hold a connection to the instance until they are closed, and
+// a reopen waits for that before it opens the files again, so close
+// them promptly: copy what a slow consumer needs first.
 func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	if c.path == "" {
 		return c.DB().QueryContext(ctx, query, args...)
 	}
 	for attempt := 0; ; attempt++ {
 		first, gen := c.rt.start()
+		started := time.Now()
 		rows, err := c.DB().QueryContext(ctx, query, args...)
 		torn, regen, werr := c.rt.end(ctx, first, gen)
 		if werr != nil {
@@ -363,6 +370,9 @@ func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql
 		}
 		retry := torn || (err != nil && (IsInvalidated(err) || regen))
 		if !retry {
+			if rows != nil {
+				c.held.add(heldRead{rows: rows, query: query, started: started, gen: gen})
+			}
 			return rows, err
 		}
 		if rows != nil {
@@ -385,24 +395,24 @@ func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql
 const maxReadAttempts = 4
 
 // errTornRead is Query's error when every attempt ran beside a
-// checkpoint that invalidated the database.
+// checkpoint that failed.
 var errTornRead = errors.New("a background checkpoint failed during the read; try again")
 
 // readTrack mirrors, under its own lock, the background operations a
 // read can run beside: the id of the last one started, whether it still
-// runs and its done channel, the ids of the latest ones that
-// invalidated the database, and the generation.
+// runs and its done channel, the ids of the latest ones that failed,
+// and the generation.
 type readTrack struct {
 	mu      sync.Mutex
 	opSeq   uint64
 	running bool
 	done    chan struct{}
-	fatal   []uint64
+	failed  []uint64
 	gen     uint64
 }
 
-// maxFatalKept is how many invalidating operations Query remembers.
-const maxFatalKept = 16
+// maxFailedKept is how many failed operations Query remembers.
+const maxFailedKept = 16
 
 func (r *readTrack) opStarted(id uint64, done chan struct{}) {
 	r.mu.Lock()
@@ -411,17 +421,19 @@ func (r *readTrack) opStarted(id uint64, done chan struct{}) {
 }
 
 // opEnded is called before the operation's done channel closes, so a
-// read woken by it finds the operation's outcome.
-func (r *readTrack) opEnded(id uint64, fatal bool) {
+// read woken by it finds the operation's outcome. A read beside any
+// failed checkpoint counts as torn, not only beside one that
+// invalidated the database: reading again costs one more read.
+func (r *readTrack) opEnded(id uint64, failed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.opSeq == id {
 		r.running = false
 	}
-	if fatal {
-		r.fatal = append(r.fatal, id)
-		if len(r.fatal) > maxFatalKept {
-			r.fatal = r.fatal[len(r.fatal)-maxFatalKept:]
+	if failed {
+		r.failed = append(r.failed, id)
+		if len(r.failed) > maxFailedKept {
+			r.failed = r.failed[len(r.failed)-maxFailedKept:]
 		}
 	}
 }
@@ -444,8 +456,8 @@ func (r *readTrack) start() (uint64, uint64) {
 }
 
 // end waits for an operation the read ran beside to end, and reports
-// whether one of those invalidated the database, and whether the
-// database was reopened since the read started.
+// whether one of those failed, and whether the database was reopened
+// since the read started.
 func (r *readTrack) end(ctx context.Context, first, gen uint64) (torn, regen bool, err error) {
 	r.mu.Lock()
 	last := r.opSeq
@@ -460,7 +472,7 @@ func (r *readTrack) end(ctx context.Context, first, gen uint64) (torn, regen boo
 		r.mu.Lock()
 	}
 	defer r.mu.Unlock()
-	for _, id := range r.fatal {
+	for _, id := range r.failed {
 		if id >= first && id <= last {
 			torn = true
 		}
@@ -468,27 +480,103 @@ func (r *readTrack) end(ctx context.Context, first, gen uint64) (torn, regen boo
 	return torn, r.gen != gen, nil
 }
 
-// closeDB closes db and, for a database file, waits until none of its
-// connections is in use any more. database/sql closes a connection in
-// use only when it is released, and the DuckDB instance lives until its
-// last connection closes, so without the wait a reopen could attach the
-// files in a new instance while the old one is still open (#204). The
-// wait is bounded, so rows a caller never closes cannot stop a reopen,
-// and with it ingest, for good.
-func (c *Connection) closeDB(db *sql.DB) error {
-	err := db.Close()
-	if c.path == "" {
-		return err
+// drain waits until none of db's connections is open any more, for a
+// database file whose db was closed by a reopen or Close of generation
+// gen. database/sql closes a connection in use only when it is
+// released, and the DuckDB instance lives until its last connection
+// closes, so a reopen that attached the files in a new instance before
+// then would have two instances on the same files, which crashes the
+// process (SIGBUS) when the old one goes (#204). So the wait has no
+// bound. It runs outside mu, with stopping set: writers wait for it
+// outside the lock, and ingest backs off with 429s rather than losing
+// anything. A wait past heldReadWarnAfter is reported once to the
+// observer, with the reads still open.
+func (c *Connection) drain(db *sql.DB, gen uint64) {
+	if c.path == "" || db == nil {
+		return
 	}
-	deadline := time.Now().Add(maxReaderDrain)
-	for db.Stats().OpenConnections > 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	start := time.Now()
+	warned := false
+	poll := time.Millisecond
+	for {
+		open := db.Stats().OpenConnections
+		if open == 0 {
+			return
+		}
+		if !warned && time.Since(start) >= heldReadWarnAfter {
+			warned = true
+			if obs := c.opts.Observer; obs != nil {
+				obs.ObserveHeldReads(open, c.held.describe(gen), time.Since(start))
+			}
+		}
+		time.Sleep(poll)
+		if poll < 50*time.Millisecond {
+			poll *= 2
+		}
 	}
-	return err
 }
 
-// maxReaderDrain bounds how long closeDB waits for reads in progress.
-var maxReaderDrain = 30 * time.Second
+// heldReadWarnAfter is how long a reopen or Close waits for reads on
+// the old instance before it reports them. A variable so tests can
+// shorten it.
+var heldReadWarnAfter = 30 * time.Second
+
+// heldRead is a result Query returned on generation gen.
+type heldRead struct {
+	rows    *sql.Rows
+	query   string
+	started time.Time
+	gen     uint64
+}
+
+// heldReads is the results Query returned that may still be open.
+// Closed ones are dropped whenever one is added or the list is read.
+type heldReads struct {
+	mu    sync.Mutex
+	reads []heldRead
+}
+
+func (h *heldReads) add(r heldRead) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pruneLocked()
+	h.reads = append(h.reads, r)
+}
+
+// pruneLocked drops the results that were closed. Rows.Columns fails
+// only on closed rows, and is safe beside the reader's own calls.
+func (h *heldReads) pruneLocked() {
+	kept := h.reads[:0]
+	for _, r := range h.reads {
+		if _, err := r.rows.Columns(); err == nil {
+			kept = append(kept, r)
+		}
+	}
+	for i := len(kept); i < len(h.reads); i++ {
+		h.reads[i] = heldRead{}
+	}
+	h.reads = kept
+}
+
+// describe names the reads of generation gen, or older, still open: the
+// statement and how long ago it started.
+func (h *heldReads) describe(gen uint64) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pruneLocked()
+	var out []string
+	for _, r := range h.reads {
+		if r.gen > gen {
+			continue
+		}
+		q := strings.Join(strings.Fields(r.query), " ")
+		if len(q) > 120 {
+			q = q[:120] + "..."
+		}
+		out = append(out, fmt.Sprintf("%q started %s ago", q, time.Since(r.started).Round(time.Millisecond)))
+	}
+	return out
+}
 
 // waitReopen waits for a reopen in progress.
 func (c *Connection) waitReopen(ctx context.Context) error {
@@ -653,8 +741,14 @@ func IsInvalidated(err error) bool {
 // errClosed is what a closed connection returns.
 var errClosed = errors.New("connection is closed")
 
-// ensureOpenLocked reopens a database whose last reopen failed. No
-// checkpoint runs on a broken database, so the reopen can run under mu.
+// errReopening is what ensureOpenLocked returns while a reopen waits
+// for the old instance to go; callers wait for stopping first.
+var errReopening = errors.New("the database is being reopened")
+
+// ensureOpenLocked opens the files again for a database whose last
+// reopen failed. Its old instance is gone by then (a reopen drains it
+// before it attaches), so the open can run under mu; while a reopen is
+// still draining it, it never opens a second one.
 func (c *Connection) ensureOpenLocked(ctx context.Context) error {
 	if c.closed {
 		return errClosed
@@ -662,21 +756,47 @@ func (c *Connection) ensureOpenLocked(ctx context.Context) error {
 	if !c.broken {
 		return nil
 	}
-	return c.reopenLocked(ctx)
+	if c.ck.stopping {
+		return errReopening
+	}
+	return c.attachLocked(ctx)
 }
 
-// reopenLocked closes the database and opens its files again under the
-// memory limit in effect. Opening replays the WALs, so every committed
-// row is back. Queries running on the old handle fail, and DB and Conn
-// wait for the reopen rather than return a handle that is going away.
-// If the files do not open, the closed handles stay in place, so
-// callers get errors rather than nil, and the next write tries again.
-//
-// The caller holds mu, and no background operation is running: reopen
-// waits for one first (#204), since closing the sql.DB does not wait for
-// a statement in progress on another connection, and the old instance
-// would still be writing the files when the new one attaches them.
+// lockSettled takes mu once no reopen is in progress, waiting for one
+// outside mu. On success it returns with mu held.
+func (c *Connection) lockSettled(ctx context.Context) error {
+	for {
+		c.mu.Lock()
+		if c.closed || !c.ck.stopping {
+			return nil
+		}
+		ch := c.ck.stopDone
+		c.mu.Unlock()
+		if err := c.waitStop(ctx, ch); err != nil {
+			return err
+		}
+	}
+}
+
+// reopenLocked closes the database and opens its files again, all under
+// mu. Only an in-memory connection's tests use it; a database file is
+// reopened by finishReopen, which waits for the old instance outside mu.
 func (c *Connection) reopenLocked(ctx context.Context) error {
+	old, gen := c.detachLocked()
+	c.drain(old, gen)
+	return c.attachLocked(ctx)
+}
+
+// detachLocked closes the handles and starts a new generation, leaving
+// the connection broken until attachLocked opens the files again. The
+// closed handles stay in place, so callers get errors rather than nil;
+// Query reads again once the reopen ends. It returns the closed db, for
+// drain, and the generation it served.
+//
+// The caller holds mu, and no background operation is running: a reopen
+// waits for one first (#204), since closing the sql.DB does not wait for
+// a statement in progress on another connection.
+func (c *Connection) detachLocked() (*sql.DB, uint64) {
 	c.hmu.Lock()
 	defer c.hmu.Unlock()
 	if c.ckptConn != nil {
@@ -686,16 +806,27 @@ func (c *Connection) reopenLocked(ctx context.Context) error {
 		_ = c.conn.Close()
 	}
 	if c.db != nil {
-		_ = c.closeDB(c.db)
+		_ = c.db.Close()
 	}
+	gen := c.ck.gen
 	c.ck.gen++
 	c.rt.setGen(c.ck.gen)
+	c.broken = true
+	return c.db, gen
+}
+
+// attachLocked opens the files under the memory limit in effect, once
+// the old instance is gone. Opening replays the WALs, so every committed
+// row is back. If the files do not open, the connection stays broken
+// and the next write tries again.
+func (c *Connection) attachLocked(ctx context.Context) error {
 	h, err := openDB(ctx, c.path, c.memoryLimit, c.opts.withDefaults().RowGroupSize)
 	if err != nil {
-		c.broken = true
 		return fmt.Errorf("reopening %s: %w", c.path, err)
 	}
+	c.hmu.Lock()
 	c.db, c.conn, c.ckptConn, c.broken = h.db, h.conn, h.ckptConn, false
+	c.hmu.Unlock()
 	if c.opts.OnAttach != nil {
 		c.opts.OnAttach()
 	}
@@ -810,7 +941,9 @@ func IsOutOfMemory(err error) bool {
 // SetMemoryLimit sets the database's memory_limit, for example to
 // SealMemoryLimit before sealing. It applies to the whole database.
 func (c *Connection) SetMemoryLimit(ctx context.Context, limit string) error {
-	c.mu.Lock()
+	if err := c.lockSettled(ctx); err != nil {
+		return err
+	}
 	defer c.mu.Unlock()
 	if err := c.ensureOpenLocked(ctx); err != nil {
 		return err
@@ -910,7 +1043,9 @@ func (c *Connection) CheckpointThreshold() int64 {
 // ResetMemoryLimit restores DuckDB's default memory_limit, for a
 // database opened without one.
 func (c *Connection) ResetMemoryLimit(ctx context.Context) error {
-	c.mu.Lock()
+	if err := c.lockSettled(ctx); err != nil {
+		return err
+	}
 	defer c.mu.Unlock()
 	if err := c.ensureOpenLocked(ctx); err != nil {
 		return err
@@ -1145,11 +1280,13 @@ func (c *Connection) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closed = true
-	return c.closeHandlesLocked()
+	_, err := c.closeHandlesLocked()
+	return err
 }
 
-// closeHandlesLocked closes the cached connections and the database.
-func (c *Connection) closeHandlesLocked() error {
+// closeHandlesLocked closes the cached connections and the database,
+// and returns the closed db for drain.
+func (c *Connection) closeHandlesLocked() (*sql.DB, error) {
 	c.hmu.Lock()
 	defer c.hmu.Unlock()
 	var firstErr error
@@ -1165,13 +1302,15 @@ func (c *Connection) closeHandlesLocked() error {
 		}
 		c.conn = nil
 	}
-	if c.db != nil {
-		if err := c.closeDB(c.db); err != nil && firstErr == nil {
+	// The closed db stays in place, so a read that comes in late gets
+	// an error rather than a nil handle.
+	db := c.db
+	if db != nil {
+		if err := db.Close(); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("closing duckdb db: %w", err)
 		}
-		c.db = nil
 	}
-	return firstErr
+	return db, firstErr
 }
 
 // encodeAttributes is the attributes column's JSON. Attributes that do

@@ -73,6 +73,7 @@ The metrics divide cleanly into a few groups:
 | `logpond_segment_checkpoint_waits_total` | Counter. Writes that waited because the file being written had grown to four times the checkpoint threshold while the other file's checkpoint was still running. |
 | `logpond_segment_checkpoint_wait_seconds_total` | Counter. Total time those writes waited. A write waits at most 30 s. |
 | `logpond_segment_checkpoint_over_cap_writes_total` | Counter. Writes that went ahead past that size, because the wait ran out or checkpoints are failing. Any increase means the disk cannot keep up with checkpoints; see [troubleshooting](troubleshooting.md#checkpoints-falling-behind). |
+| `logpond_segment_held_read_waits_total` | Counter. Reopens and closes of an active segment that waited more than 30 s for reads still holding its database, while writes to it waited. See [troubleshooting](troubleshooting.md#reads-holding-a-segments-database). |
 
 ### Archive
 
@@ -154,7 +155,7 @@ Suggested alerts:
 - Buffer fill ratio above 0.7 for 5 minutes.
 - RSS above 240 MB for 10 minutes (the watchdog will already be active).
 - `logpond_segment_seal_duration_seconds` p95 above 30 s, or any `result="error"` observations.
-- Any increase in `logpond_segment_checkpoint_over_cap_writes_total`, or `logpond_segment_checkpoint_duration_seconds{result="error"}` observations.
+- Any increase in `logpond_segment_checkpoint_over_cap_writes_total` or `logpond_segment_held_read_waits_total`, or `logpond_segment_checkpoint_duration_seconds{result="error"}` observations.
 - Archive script failure rate above zero (`sum(rate(logpond_archive_script_invocations_total{exit!~"0|64"}[10m])) > 0`).
 
 For full soak-test instrumentation see [Soak Test](soak-test.md).

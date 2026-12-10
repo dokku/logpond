@@ -33,6 +33,9 @@ import (
 // closes the instance. database/sql's DB.Close does not wait for a
 // statement running on another connection, so without the wait a reopen
 // would attach the files while the old instance still checkpoints them.
+// It then waits, still outside mu and with stopping set, for every
+// connection to the old instance to close (drain), reads included,
+// before it attaches the files again.
 type checkpointState struct {
 	cur     int           // the file writes go to: 0 is A, 1 is B
 	op      int           // the file the operation in progress is on
@@ -76,6 +79,11 @@ type CheckpointObserver interface {
 	// past the cap. warn is set when the file first crosses the cap and
 	// then at most once a minute; lastErr is the last checkpoint error.
 	ObserveOverCap(file string, walBytes int64, warn bool, lastErr error)
+	// ObserveHeldReads reports a reopen or Close that has waited d, past
+	// heldReadWarnAfter, for open connections to the old instance, and
+	// the reads Query returned that are still open. It is called once per
+	// wait, which goes on until they close.
+	ObserveHeldReads(open int, reads []string, d time.Duration)
 }
 
 // walCapFactor times the checkpoint threshold is the WAL cap: past it a
@@ -261,14 +269,14 @@ func (c *Connection) startOpLocked() uint64 {
 	return c.ck.opSeq
 }
 
-// endOpLocked ends operation id. When its error invalidated the
-// database it records the id, for reads that ran beside it (Query), and
-// starts the reopen in the same critical section: stopping is set
+// endOpLocked ends operation id. When it failed it records the id, for
+// reads that ran beside it (Query). When its error invalidated the
+// database it starts the reopen in the same critical section: stopping is set
 // before mu is released, so Freeze, writes and reads never find the
 // dead instance idle (#204). It returns the reopen's stopDone for
 // finishReopen, or nil when there is nothing to reopen here.
 func (c *Connection) endOpLocked(id, gen uint64, err error) chan struct{} {
-	c.rt.opEnded(id, IsInvalidated(err))
+	c.rt.opEnded(id, err != nil)
 	c.finishOpLocked()
 	if !IsInvalidated(err) {
 		c.maybeStartLocked()
@@ -292,15 +300,37 @@ func (c *Connection) beginStopLocked() chan struct{} {
 }
 
 // finishReopen reopens the database once no operation runs, ending the
-// stop begun by beginStopLocked.
+// stop begun by beginStopLocked. It closes the handles under mu, waits
+// outside mu, with no bound, for every connection to the old instance
+// to close (drain), and only then opens the files again, so two
+// instances never have them open at once (#204).
 func (c *Connection) finishReopen(ctx context.Context, stopDone chan struct{}) error {
 	c.mu.Lock()
+	old, gen := c.detachLocked()
+	c.mu.Unlock()
+	c.drain(old, gen)
+	c.mu.Lock()
 	defer c.mu.Unlock()
-	err := c.reopenLocked(ctx)
+	err := c.attachLocked(ctx)
 	c.ck.stopping = false
 	close(stopDone)
 	c.maybeStartLocked()
 	return err
+}
+
+// reopenFromLocked starts a reopen on a connection that is not already
+// stopping, called with mu held: stopping is set before mu is released,
+// so Freeze, writes and reads never find the dead instance idle. It
+// waits outside mu for an operation in progress, then reopens, and
+// returns without mu.
+func (c *Connection) reopenFromLocked(ctx context.Context) error {
+	stopDone := c.beginStopLocked()
+	wait := c.settleOpLocked()
+	c.mu.Unlock()
+	if wait != nil {
+		<-wait
+	}
+	return c.finishReopen(ctx, stopDone)
 }
 
 // checkpointFile checkpoints file f on conn, the checkpointer's own
@@ -418,9 +448,9 @@ func (c *Connection) insertFile(ctx context.Context, events []ingest.Event) erro
 		over := wal >= capBytes
 		if err := c.insertLocked(ctx, events, catalogs[f]); err != nil {
 			if IsInvalidated(err) {
-				gen := c.ck.gen
-				c.mu.Unlock()
-				if rerr := c.reopen(ctx, gen); rerr != nil {
+				// Under mu since this write started, so no reopen ran or
+				// is in progress: start one before releasing mu.
+				if rerr := c.reopenFromLocked(ctx); rerr != nil {
 					return errors.Join(err, rerr)
 				}
 				return err
@@ -488,24 +518,22 @@ func (c *Connection) reopen(ctx context.Context, gen uint64) error {
 		}
 		break
 	}
-	stopDone := c.beginStopLocked()
-	wait := c.settleOpLocked()
-	c.mu.Unlock()
-	if wait != nil {
-		<-wait
-	}
-	return c.finishReopen(ctx, stopDone)
+	return c.reopenFromLocked(ctx)
 }
 
 // closeFile is Close on a file-backed connection: it stops the
 // checkpointer, waits for an operation in progress, closes the
-// database, and then wakes everything waiting on the connection, which
-// finds it closed.
+// database, waits outside mu for every connection to the instance to
+// close (drain), so the files can be removed once it returns, and then
+// wakes everything waiting on the connection, which finds it closed.
 func (c *Connection) closeFile() error {
 	for {
 		c.mu.Lock()
 		if c.closed {
+			// Another Close may still be draining.
+			ch := c.ck.stopDone
 			c.mu.Unlock()
+			<-ch
 			return nil
 		}
 		if c.ck.stopping {
@@ -527,9 +555,11 @@ func (c *Connection) closeFile() error {
 	}
 	<-c.ck.loopDone
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.closed = true
-	err := c.closeHandlesLocked()
+	db, err := c.closeHandlesLocked()
+	gen := c.ck.gen
+	c.mu.Unlock()
+	c.drain(db, gen)
 	close(stopDone)
 	return err
 }
