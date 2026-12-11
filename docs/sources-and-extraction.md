@@ -231,7 +231,7 @@ The new token is accepted immediately. Update your producer to use it, then remo
 
 ## Adding or changing sources
 
-The `sources` config key is reloadable. After editing the YAML or changing `LOGPOND_SOURCES_JSON`, hit `POST /api/admin/reload`:
+The `sources` config key is reloadable. After editing the sources in the config file, hit `POST /api/admin/reload` (or send `SIGHUP`):
 
 ```bash
 curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/admin/reload
@@ -239,7 +239,9 @@ curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api
 
 The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
-The response confirms which fields changed. New sources begin accepting events on the next request. Existing segments are not rewritten - the source's old field-extraction rules are baked into rows already stored, so changing `extract` only affects events ingested from this moment on.
+The response's `changed_fields` lists `sources` when the file's sources changed. New sources accept events from the next request, and removed sources answer `404 unknown_source`. A request already in progress finishes with the old rules. Existing segments are not rewritten - the source's old field-extraction rules are baked into rows already stored, so changing `extract` only affects events ingested from this moment on.
+
+`LOGPOND_SOURCES_JSON` replaces the file's sources and, like every env var, changes only with a restart; while it is set, editing the sources in the file changes nothing. See [What a reload changes](configuration.md#what-a-reload-changes).
 
 ## Body format and limits
 

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -397,7 +398,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	reloader.tokenSink = srv.SetIngestTokens
+	reloader.sourceSink = srv.SetSources
 	watcherTTLDays := wireRehydrationTTL(reloader, srv, uiSrv)
 	wireRetention(reloader, retentionEval, uiSrv)
 	wireArchive(reloader, archiveBackend, scriptLock, scriptObserver, uiSrv)
@@ -893,12 +894,12 @@ func wireRehydrationTTL(r *reloader, apiSrv *api.Server, uiSrv *ui.Server) func(
 // reloadable:"true" are allowed to differ; non-reloadable diffs cause
 // the reload to fail with 422 (field_not_reloadable).
 type reloader struct {
-	mu        sync.Mutex
-	path      string
-	current   *config.Config
-	facets    *facets.Registry
-	logger    *slog.Logger
-	tokenSink func(map[string][]string)
+	mu         sync.Mutex
+	path       string
+	current    *config.Config
+	facets     *facets.Registry
+	logger     *slog.Logger
+	sourceSink func(map[string]*ingest.Extractor, map[string][]string)
 	// promotions re-merges UI promotions with the new config list.
 	promotions *promote.Registry
 	// audit gets the new audit.retention and records SIGHUP reloads
@@ -1055,6 +1056,9 @@ func (r *reloader) reload(ctx context.Context, dryRun bool) ([]string, []string,
 			return nil, nil, nil, fmt.Errorf("rebuilding archive backend: %w", err)
 		}
 	}
+	// #197: every source's extractor is rebuilt, so added, removed and
+	// changed sources all take effect.
+	extractors := buildExtractors(next)
 	if dryRun {
 		return changed, r.limitWarnings(false), nil, nil
 	}
@@ -1066,8 +1070,13 @@ func (r *reloader) reload(ctx context.Context, dryRun bool) ([]string, []string,
 			r.logger.Warn("facet registry warning", "msg", warn)
 		}
 	}
-	if r.tokenSink != nil {
-		r.tokenSink(buildTokenMap(next))
+	if r.sourceSink != nil {
+		// One swap for extractors and tokens, so a removed source is
+		// never left with an extractor and no tokens (#197).
+		r.sourceSink(extractors, buildTokenMap(next))
+	}
+	if added, removed, changedSrc := sourceChanges(r.current, next); len(added)+len(removed)+len(changedSrc) > 0 {
+		r.logger.Info("sources reloaded", "added", added, "removed", removed, "changed", changedSrc)
 	}
 	if r.promotions != nil {
 		r.promotions.Apply(next.Promoted())
@@ -1178,6 +1187,34 @@ func buildExtractors(cfg *config.Config) map[string]*ingest.Extractor {
 		out[src.Name] = ingest.NewExtractor(ingest.SourceFromConfig(src.Name, src.Extract))
 	}
 	return out
+}
+
+// sourceChanges names the sources added, removed and changed (their
+// extraction rules or tokens differ) between cur and next, matched by
+// name, so reordering the list changes nothing. Only names are
+// returned; tokens never reach the log.
+func sourceChanges(cur, next *config.Config) (added, removed, changed []string) {
+	old := make(map[string]config.Source, len(cur.Sources))
+	for _, s := range cur.Sources {
+		old[s.Name] = s
+	}
+	seen := make(map[string]bool, len(next.Sources))
+	for _, s := range next.Sources {
+		seen[s.Name] = true
+		prev, ok := old[s.Name]
+		switch {
+		case !ok:
+			added = append(added, s.Name)
+		case !reflect.DeepEqual(prev.Extract, s.Extract) || !slices.Equal(prev.IngestTokens, s.IngestTokens):
+			changed = append(changed, s.Name)
+		}
+	}
+	for _, s := range cur.Sources {
+		if !seen[s.Name] {
+			removed = append(removed, s.Name)
+		}
+	}
+	return added, removed, changed
 }
 
 // buildTokenMap projects the source-list config into the per-source

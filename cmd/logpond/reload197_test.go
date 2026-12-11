@@ -65,7 +65,7 @@ func setup197(t *testing.T, yaml string) *reload197 {
 		IngestTokens: buildTokenMap(cfg),
 		Reload:       h.r.HandleReload,
 	})
-	h.r.tokenSink = h.srv.SetIngestTokens
+	h.r.sourceSink = h.srv.SetSources
 	return h
 }
 
@@ -323,5 +323,31 @@ func TestReload197_ChangedFieldsListsSources(t *testing.T) {
 	rr := h.post(t, "")
 	if rr.Code != http.StatusOK || !slices.Contains(changedFields(t, rr.Body.String()), "sources") {
 		t.Fatalf("reload: %d %s", rr.Code, rr.Body)
+	}
+}
+
+func TestReloadSourceChanges(t *testing.T) {
+	src := func(name string, tokens []string, msg ...string) config.Source {
+		return config.Source{Name: name, IngestTokens: tokens, Extract: map[string][]string{"message": msg}}
+	}
+	cfg := func(s ...config.Source) *config.Config { return &config.Config{Sources: s} }
+	cur := cfg(src("a", nil, "msg"), src("b", []string{"t1"}, "msg"), src("c", nil, "msg"), src("d", nil, "msg"))
+	cases := []struct {
+		name                    string
+		next                    *config.Config
+		added, removed, changed []string
+	}{
+		{"reorder", cfg(src("d", nil, "msg"), src("c", nil, "msg"), src("b", []string{"t1"}, "msg"), src("a", nil, "msg")), nil, nil, nil},
+		{"add, remove, extract and token changes",
+			cfg(src("a", nil, "log"), src("b", []string{"t2"}, "msg"), src("d", nil, "msg"), src("e", nil, "msg")),
+			[]string{"e"}, []string{"c"}, []string{"a", "b"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			added, removed, changed := sourceChanges(cur, c.next)
+			if !slices.Equal(added, c.added) || !slices.Equal(removed, c.removed) || !slices.Equal(changed, c.changed) {
+				t.Fatalf("got added=%v removed=%v changed=%v", added, removed, changed)
+			}
+		})
 	}
 }

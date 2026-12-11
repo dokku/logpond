@@ -70,6 +70,15 @@ A client is sending an unrecognized `Content-Type`. Logpond accepts `application
 
 One ingest body decoded to more than 32 MB. Split the upload into smaller batches - 50 events per request is a healthy default. The 32 MB limit caps decompressed body size, so a heavily-compressed gzip body that decompresses past the limit still trips it.
 
+### `404 unknown_source` after adding a source
+
+The source is not in the config Logpond is running with. After adding it to the config file, reload with `POST /api/admin/reload` (or `SIGHUP`) and check that the response's `changed_fields` lists `sources`; Logpond also logs `sources reloaded` with the added source's name. If `sources` is not listed, Logpond did not see a changed file:
+
+- **`LOGPOND_SOURCES_JSON` is set.** It replaces the file's sources, and an env var changes only with a restart. Add the source to the env var and restart, or move the sources to the file.
+- **The file was replaced under a single-file mount.** A container that mounts the config file by itself (`-v logpond.yaml:/etc/logpond/config.yaml`) can keep seeing the old file after an editor or tool replaces it with a new one. Mount the directory that holds the file instead, or restart.
+
+The `logpond starting` line in the startup log shows the config Logpond started with, with secrets redacted; it does not reflect later reloads.
+
 ### Events accepted but missing from the UI
 
 The endpoint returns `{"accepted": N, "skipped": 0}` but the UI shows nothing in the time range. Likely causes:
