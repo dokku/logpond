@@ -8,6 +8,7 @@ name: ui
 # with a paths filter, a required check would block the PRs that skip it.
 on:
   push:
+    branches: [main]
     paths: &paths
       - "internal/**"
       - "cmd/**"
@@ -18,6 +19,10 @@ on:
       - ".github/workflows/ui.yml"
   pull_request:
     paths: *paths
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
