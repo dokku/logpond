@@ -719,7 +719,7 @@ Apply hot-reloadable config changes.
 { "reloaded": true, "changed_fields": ["retention.max_age", "facets.custom"], "warnings": [] }
 ```
 
-A dry run returns `"reloaded": false` and `"dry_run": true`. `retention.*` changes apply from the next retention pass, and `archive.s3.*` or `archive.script.*` changes to archive jobs started after the reload; see [What a reload changes](configuration.md#what-a-reload-changes).
+A dry run returns `"reloaded": false` and `"dry_run": true`. `retention.*` changes apply from the next retention pass, and `archive.s3.*` or `archive.script.*` changes to archive jobs started after the reload. Source changes apply to ingest requests that start after the reload, and a source removed from the config answers `404 unknown_source`. See [What a reload changes](configuration.md#what-a-reload-changes).
 
 `warnings` lists what the expected load would warn about on the host as detected at the reload (memory and CPUs are read again), and a "restart to apply" line when that host would give different ring buffer, in-flight or `GOMEMLIMIT` values and something no longer fits. A reload never changes those limits; see [Configuration](configuration.md#reloading-config-without-a-restart).
 

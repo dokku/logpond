@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/dokku/logpond/internal/auth"
@@ -22,11 +21,11 @@ import (
 // empty slice for a source means "auth not required."
 type tokenMap map[string][]string
 
-// authChecker holds the live token map behind an atomic.Pointer so
-// reloads can swap it without coordinating with in-flight requests.
+// authChecker checks a request against its source's token list and
+// rate-limits the failure warnings. The token lists live in the
+// server's source snapshot (#197), so a request's extractor and its
+// tokens always come from the same config.
 type authChecker struct {
-	current atomic.Pointer[tokenMap]
-
 	logger  *slog.Logger
 	counter *prometheus.CounterVec
 
@@ -36,9 +35,9 @@ type authChecker struct {
 	tokenPrefix int                  // fingerprint length, default 6
 }
 
-// newAuthChecker builds a checker with the supplied initial token map.
-// counter may be nil during unit tests; the rate-limiter still works.
-func newAuthChecker(initial tokenMap, logger *slog.Logger, counter *prometheus.CounterVec) *authChecker {
+// newAuthChecker builds a checker. counter may be nil during unit
+// tests; the rate-limiter still works.
+func newAuthChecker(logger *slog.Logger, counter *prometheus.CounterVec) *authChecker {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -49,36 +48,17 @@ func newAuthChecker(initial tokenMap, logger *slog.Logger, counter *prometheus.C
 		warnEvery:   time.Minute,
 		tokenPrefix: 6,
 	}
-	a.store(initial)
 	return a
 }
 
-// store replaces the token map. Safe to call concurrently with check.
-// A nil map is treated as an empty map (every source is unauthenticated).
-func (a *authChecker) store(next tokenMap) {
-	if next == nil {
-		next = tokenMap{}
-	}
-	a.current.Store(&next)
-}
-
-// tokensFor returns the token list configured for the named source,
-// or nil if the source has no auth requirement.
-func (a *authChecker) tokensFor(source string) []string {
-	m := a.current.Load()
-	if m == nil {
-		return nil
-	}
-	return (*m)[source]
-}
-
-// check returns true when the request is allowed to proceed. On failure
+// check returns true when the request is allowed to proceed. tokens is
+// the source's token list; an empty list means the source is open
+// (PRD §7.1.5). On failure
 // it writes the 401 response, sets `WWW-Authenticate: Bearer`, increments
 // the auth-failures counter, and emits a rate-limited warning log
 // (one per minute per source) carrying the source name and a 6-character
 // token fingerprint.
-func (a *authChecker) check(w http.ResponseWriter, r *http.Request, source string) bool {
-	tokens := a.tokensFor(source)
+func (a *authChecker) check(w http.ResponseWriter, r *http.Request, source string, tokens []string) bool {
 	if len(tokens) == 0 {
 		return true
 	}

@@ -114,6 +114,7 @@ The **Reloadable** column says whether changing the value at runtime via `POST /
 | `archive.script.timeout`                | `LOGPOND_ARCHIVE_SCRIPT_TIMEOUT`           | `600s`               | Yes        |
 | `archive.script.env.*`                  | `LOGPOND_ARCHIVE_SCRIPT_ENV__*`            | (none)               | Yes        |
 | `sources`                               | `LOGPOND_SOURCES_JSON`                     | one `default` source | Yes        |
+| `sources[].extract`                     | (part of `LOGPOND_SOURCES_JSON`)           | (see sources)        | Yes        |
 | `sources[].ingest_tokens`               | (see `LOGPOND_INGEST_TOKEN__*` below)      | (none)               | Yes        |
 | (n/a)                                   | `LOGPOND_INGEST_TOKEN__<source>`           | (none)               | No         |
 | `alerts.check_interval`                 | `LOGPOND_ALERTS_CHECK_INTERVAL`            | `1m`                 | No         |
@@ -310,13 +311,14 @@ A dry run reads and validates the file, refuses non-reloadable changes with the 
 
 Its `warnings` are the host limit checks; facet warnings come from loading the facets and only appear on a real reload. The audit log marks the entry as a dry run.
 
-You can also reload by sending `SIGHUP` to the process, which is what `dokku ps:restart` will skip past - reload is for hot changes, restart is for the rest.
+You can also reload by sending `SIGHUP` to the process, which is what `dokku ps:restart` will skip past - reload is for hot changes, restart is for the rest. Logpond catches `SIGHUP` from the moment it starts: one sent while it is still starting up reloads the config once startup finishes, and one sent while it shuts down does not end the process.
 
 ### What a reload changes
 
 A reload re-reads the config file. A key set by an env var wins over the file (see the Environment variable column above), and the environment of a running process cannot change, so a reload never picks up an env var change: that needs a restart. On Dokku, `dokku config:set` restarts the app, so no reload is needed after it. Editing the file for a key that an env var also sets changes nothing, and the reload does not list it in `changed_fields`. To change a key without a restart, put it in the config file and do not set its env var.
 
 - **`retention.*`** applies from the next retention pass that starts after the reload, scheduled or run by hand. A pass already running finishes with the old values. When `evaluation_interval` changes, or a policy is set where there was none, the next scheduled pass runs one new interval after the reload, or right after a running pass that outlasts that. Clearing both `max_age` and `max_size` pauses scheduled passes. A reload does not run retention itself; to act on a new policy now, run it by hand (see [Running retention manually](retention.md#running-retention-manually)).
+- **`sources`** apply to ingest requests that start after the reload. An added source accepts events right away, and a removed one answers `404 unknown_source`, with or without its old token. Changed `extract` rules and `ingest_tokens` apply to requests that start after the reload; a request already in progress, and events already accepted into the ring buffer, finish with the old ones. Events already stored keep the fields they were extracted with. A source whose `ingest_tokens` are removed accepts requests without a token. Renaming a source is removing one and adding another. When `LOGPOND_SOURCES_JSON` is set, it replaces the file's sources, so editing them in the file changes nothing until the env var is removed and Logpond restarted. A `LOGPOND_INGEST_TOKEN__<source>` env var keeps its source accepting requests, without extraction rules, after the source is removed from the file ([#237](https://github.com/dokku/logpond/issues/237)). The reload logs `sources reloaded` with the names of the sources added, removed and changed.
 - **`archive.s3.*` and `archive.script.*`** rebuild the archive backend when the settings of the backend in use change. Archive, rehydrate and verify jobs that started before the reload finish with the old settings; jobs started after it use the new ones. A config the backend cannot be built from, such as an empty bucket or a script path that does not exist, fails the reload and keeps the old backend. S3 credentials are not checked by the reload; use Verify on the Admin view's Overview tab. A new script is probed in the background after the reload, as described in [Changing archive settings](archival.md#changing-archive-settings).
 
 ## Where to look for the current effective config

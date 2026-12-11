@@ -46,12 +46,14 @@ const maxDecompressedBody = ingest.MaxBodyBytes // 32MB
 // Server wires extractors, the ring buffer, and the metrics handles to
 // the chi router.
 type Server struct {
-	router          chi.Router
-	logger          *slog.Logger
-	buffer          *ingest.Buffer
-	inflight        *ingest.InflightLimiter
-	metrics         *Metrics
-	extractors      map[string]*ingest.Extractor
+	router   chi.Router
+	logger   *slog.Logger
+	buffer   *ingest.Buffer
+	inflight *ingest.InflightLimiter
+	metrics  *Metrics
+	// sources is the configured sources' extractors and ingest tokens,
+	// swapped as one by SetSources on reload (#197).
+	sources         atomic.Pointer[sourceSet]
 	executor        *query.Executor
 	facets          *facets.Registry
 	promoted        *promote.Set
@@ -180,7 +182,6 @@ func New(opts Options) *Server {
 		buffer:          opts.Buffer,
 		inflight:        opts.Inflight,
 		metrics:         opts.Metrics,
-		extractors:      opts.Extractors,
 		executor:        opts.Executor,
 		facets:          opts.Facets,
 		promoted:        opts.Promoted,
@@ -197,7 +198,7 @@ func New(opts Options) *Server {
 		reloadHandler:   opts.Reload,
 		startTime:       start,
 		version:         version,
-		auth:            newAuthChecker(tokenMap(opts.IngestTokens), opts.Logger, authCounter),
+		auth:            newAuthChecker(opts.Logger, authCounter),
 		alerts:          opts.Alerts,
 		promotions:      opts.Promotions,
 		auditPromotion:  promoteAudit,
@@ -211,6 +212,7 @@ func New(opts Options) *Server {
 		s.auditReader = opts.Catalog
 	}
 	s.SetRehydrationTTLDays(int(opts.RehydrationTTL / rehydration.Day))
+	s.SetSources(opts.Extractors, opts.IngestTokens)
 
 	r.Get("/healthz", s.handleHealthz)
 	if opts.Metrics != nil && opts.Metrics.Registry != nil {
@@ -267,16 +269,22 @@ func (s *Server) Handler() http.Handler { return s.router }
 // package to import the ui package.
 func (s *Server) Router() chi.Router { return s.router }
 
-// SetIngestTokens replaces the source-name -> token-list map used by
-// the per-source bearer-token check. Called by the reload coordinator
-// after a successful config reload. Safe for concurrent use with
-// in-flight requests; the underlying atomic.Pointer.Store swaps the
-// whole map in one operation.
-func (s *Server) SetIngestTokens(next map[string][]string) {
-	if s.auth == nil {
-		return
-	}
-	s.auth.store(tokenMap(next))
+// sourceSet is one config's sources: an extractor per source and the
+// tokens of those that need one. handleIngest reads both from the same
+// set, so a reload never pairs a source's extractor from one config
+// with its tokens from another (#197).
+type sourceSet struct {
+	extractors map[string]*ingest.Extractor
+	tokens     tokenMap
+}
+
+// SetSources replaces the configured sources: the extractor for each
+// source, and the token list of each source that needs one (a source
+// with none accepts unauthenticated requests, PRD §7.1.5). Called at
+// startup and after a successful config reload; requests that started
+// earlier finish with the previous set.
+func (s *Server) SetSources(extractors map[string]*ingest.Extractor, tokens map[string][]string) {
+	s.sources.Store(&sourceSet{extractors: extractors, tokens: tokenMap(tokens)})
 }
 
 // healthzResponse mirrors PRD §13.24's success body. On 503 we add a
@@ -319,13 +327,15 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	sourceName := chi.URLParam(r, "source_name")
-	ex, ok := s.extractors[sourceName]
+	// One load: the extractor and the tokens come from the same config.
+	src := s.sources.Load()
+	ex, ok := src.extractors[sourceName]
 	if !ok {
 		writeError(w, http.StatusNotFound, "unknown_source", fmt.Sprintf("source %q is not configured", sourceName), nil)
 		return
 	}
 
-	if s.auth != nil && !s.auth.check(w, r, sourceName) {
+	if s.auth != nil && !s.auth.check(w, r, sourceName, src.tokens[sourceName]) {
 		return
 	}
 

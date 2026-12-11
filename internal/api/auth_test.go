@@ -173,7 +173,7 @@ func TestIngestAuth_WarningLogRateLimited(t *testing.T) {
 }
 
 func TestIngestAuth_Fingerprint_FirstSixChars(t *testing.T) {
-	a := newAuthChecker(tokenMap{"default": {"lpk_live_correct"}}, slog.Default(), nil)
+	a := newAuthChecker(slog.Default(), nil)
 	a.tokenPrefix = 6
 	// Indirectly: ensure extractBearer + the fingerprint helpers cope
 	// with short tokens by hand-testing the relevant path.
@@ -183,22 +183,22 @@ func TestIngestAuth_Fingerprint_FirstSixChars(t *testing.T) {
 	}
 	// The fingerprint logic is folded into logFailure; verify it bounds
 	// to len(offered) when shorter than the prefix length by re-using
-	// matchesAny semantics indirectly via store.
-	a.store(tokenMap{"default": {"x"}})
+	// matchesAny semantics.
 	if !matchesAny("x", []string{"x"}) {
 		t.Fatalf("matchesAny should match identical token")
 	}
 }
 
-func TestSetIngestTokens_HotSwap(t *testing.T) {
+func TestSetSources_TokenHotSwap(t *testing.T) {
 	srv, _, _ := newTestServerWithTokens(t, 1<<20, nil)
+	extractors := map[string]*ingest.Extractor{"default": ingest.NewExtractor(ingest.SourceSpec{Name: "default"})}
 	// Initially no tokens: requests succeed.
 	rr := authedPost(srv, "default", "")
 	if rr.Code != http.StatusAccepted {
 		t.Fatalf("pre-swap status: %d", rr.Code)
 	}
-	// Add a token via SetIngestTokens (simulating a reload).
-	srv.SetIngestTokens(map[string][]string{"default": {"lpk_live_new"}})
+	// Add a token via SetSources (simulating a reload).
+	srv.SetSources(extractors, map[string][]string{"default": {"lpk_live_new"}})
 	rr = authedPost(srv, "default", "")
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("post-swap unauthenticated: %d", rr.Code)
@@ -208,7 +208,7 @@ func TestSetIngestTokens_HotSwap(t *testing.T) {
 		t.Fatalf("post-swap authenticated: %d body=%s", rr.Code, rr.Body)
 	}
 	// Remove tokens; unauthenticated should succeed again.
-	srv.SetIngestTokens(nil)
+	srv.SetSources(extractors, nil)
 	rr = authedPost(srv, "default", "")
 	if rr.Code != http.StatusAccepted {
 		t.Fatalf("post-remove status: %d", rr.Code)
