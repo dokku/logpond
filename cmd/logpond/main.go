@@ -36,6 +36,7 @@ import (
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
+	"github.com/dokku/logpond/internal/datadirlock"
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/jobs"
@@ -114,6 +115,24 @@ func run() error {
 	// startup waits for the reload loop instead of ending the process.
 	hupCh := notifySIGHUP()
 	defer signal.Stop(hupCh)
+
+	// #234: one process per data directory. A second one waits here,
+	// before it touches the catalog, the segments or the journal, until
+	// the first has stopped. The release is deferred first so it runs
+	// last, after the journal, the segments and the catalog are closed.
+	dirLock, err := datadirlock.Acquire(ctx, cfg.DataDir, datadirlock.Options{Logger: logger, Version: version})
+	if err != nil {
+		if ctx.Err() != nil {
+			logger.Info("stopped while waiting for the data directory lock")
+			return nil
+		}
+		return fmt.Errorf("locking data_dir %s: %w", cfg.DataDir, err)
+	}
+	defer func() {
+		if err := dirLock.Release(); err != nil {
+			logger.Warn("releasing the data directory lock failed", "err", err)
+		}
+	}()
 
 	catalogPath := filepath.Join(cfg.DataDir, "catalog.db")
 	cat, err := catalog.Open(ctx, catalogPath, nil)
