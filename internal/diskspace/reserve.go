@@ -80,7 +80,9 @@ func (t Terms) Reserve(openSegments int, growth float64) (int64, string) {
 		source = "observed"
 	}
 	g := math.Max(growth, t.ExpectedGrowth)
-	f := t.RingBuffer + 4*t.Checkpoint + int64(max(1, openSegments))*t.SpillPerSegment() + int64(ReserveGrowthSeconds*g)
+	// Twice the ring buffer: the ingest journal holds up to that at a
+	// stop (#166).
+	f := 2*t.RingBuffer + 4*t.Checkpoint + int64(max(1, openSegments))*t.SpillPerSegment() + int64(ReserveGrowthSeconds*g)
 	return max(MinReserve, f), source
 }
 

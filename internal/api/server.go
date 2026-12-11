@@ -41,7 +41,7 @@ import (
 // maxDecompressedBody is the cap on the size of a single ingest body
 // after gzip decoding (PRD §7.1). Compressed inputs that decode to more
 // than this many bytes return 413.
-const maxDecompressedBody = 32 << 20 // 32MB
+const maxDecompressedBody = ingest.MaxBodyBytes // 32MB
 
 // Server wires extractors, the ring buffer, and the metrics handles to
 // the chi router.
@@ -347,6 +347,13 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Once Logpond is stopping nothing more is accepted (#166). Checked
+	// before the body is read; Append checks again, closing the race.
+	if s.buffer.Closed() {
+		s.refuseShuttingDown(w)
+		return
+	}
+
 	// The reservation covers the decoded body while it is read and the
 	// request's events until they are in the ring buffer (or refused).
 	res := s.inflight.Reserve()
@@ -385,6 +392,10 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 				"ingest buffer is full; retry after backoff", nil)
 			return
 		}
+		if errors.Is(err, ingest.ErrBufferClosed) {
+			s.refuseShuttingDown(w)
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
 		return
 	}
@@ -399,6 +410,17 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]int{"accepted": accepted, "skipped": skipped})
+}
+
+// refuseShuttingDown answers an ingest request that arrives once
+// Logpond has begun to stop: 503 shutting_down, retry in 5s (#166).
+func (s *Server) refuseShuttingDown(w http.ResponseWriter) {
+	if s.metrics != nil {
+		s.metrics.IngestRefused(metrics.RefusedShuttingDown)
+	}
+	w.Header().Set("Retry-After", "5")
+	writeError(w, http.StatusServiceUnavailable, "shutting_down",
+		"logpond is shutting down; retry after backoff", nil)
 }
 
 func (s *Server) parseAndExtract(source string, ex *ingest.Extractor, body []byte) (int, int, []ingest.Event) {

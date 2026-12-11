@@ -29,7 +29,7 @@ Tunables that help:
 
 ### `429 disk_full` from `/ingest/<source>`
 
-Free disk space is below the [reserve](configuration.md#free-disk-space), so Logpond paused ingest before the disk filled. The log says `free disk space is at the reserve; ingest, rehydrate and import are refused`, `logpond_disk_level` is 3, and `/healthz` returns `503` with `disk full: ingest paused`. Rehydrate and import are refused the same way. Events accepted before the pause are kept in memory and stored once space frees; senders retry after `Retry-After: 30`. Do not restart: a restart loses the events held in memory.
+Free disk space is below the [reserve](configuration.md#free-disk-space), so Logpond paused ingest before the disk filled. The log says `free disk space is at the reserve; ingest, rehydrate and import are refused`, `logpond_disk_level` is 3, and `/healthz` returns `503` with `disk full: ingest paused`. Rehydrate and import are refused the same way. Events accepted before the pause are kept in memory and stored once space frees; senders retry after `Retry-After: 30`. A restart does not lose them: at a stop they are written to the [ingest journal](#the-ingest-journal) and stored after the restart, though avoiding a restart is still quicker.
 
 Free space, from the quickest to the slowest:
 
@@ -38,11 +38,29 @@ Free space, from the quickest to the slowest:
 3. Clear `orphans/` under `data_dir`. Each file there is a whole active segment file Logpond could not place; check what it holds first with the `duckdb` CLI, `SELECT count(*), min(timestamp), max(timestamp) FROM events` (`logpond read` reads only Parquet).
 4. Free space used by other apps on the host.
 
-Ingest resumes on its own once free space is back above the reserve plus half of it (at least 512MiB), and delayed seals run at once. If a restart cannot be avoided, wait until `logpond_ring_buffer_fill_ratio` is 0 and no `storing events failed; holding them for a retry` line has appeared since the last `stored held events after retrying`.
+Ingest resumes on its own once free space is back above the reserve plus half of it (at least 512MiB), and delayed seals run at once. If you restart, the held events go to the ingest journal; the reserve keeps room for it (twice `memory_limits.ring_buffer`). An explicit `storage.disk_reserve` below that may not leave room, and Logpond warns about it at startup.
 
 ### `recovery deferred: disk full` from `/healthz`
 
 Logpond started on a full disk and could not write to its catalog, so it put those writes off: the log says `recovery: a catalog write failed on a full disk; it is retried once space frees, and ingest is paused meanwhile`. Ingest is paused until they are done. Free space as for [`429 disk_full`](#429-disk_full-from-ingestsource); Logpond finishes the writes (`recovery: finished a catalog write deferred for a full disk`) and resumes on its own. Do not restart.
+
+### `503 shutting_down` from `/ingest/<source>`
+
+Logpond is stopping. Once a stop begins it refuses new ingest with `503 shutting_down` and `Retry-After: 5`, so nothing is accepted that the stop would not store or journal. `logpond_ingest_refused_total{reason="shutting_down"}` counts these. Vector and Fluent Bit retry them; the new process takes them once it is up.
+
+### The ingest journal
+
+Events Logpond accepted with `202` but could not store when it stopped, because the active segment refused them or the stop came before they were written, go to the ingest journal in `<data_dir>/ingest-journal/`. The stop logs `wrote accepted events that could not be stored to the ingest journal` with the count. The next start logs `replaying the ingest journal` and stores them, in the order they were accepted, before anything accepted after it; then it logs `stored every journalled event; removed the ingest journal` and the folder goes. `logpond_ingest_journal_pending_events` shows what is left and `logpond_ingest_journal_replayed_events_total` what was stored.
+
+A replay of many large events can take a while. During it, ingest takes new events only into the ring buffer room the replay leaves and answers `429 buffer_full` once that fills, and `/healthz` returns `503` with `ingest ring buffer full: replaying N journalled events`. A health check with a short timeout can fail a deploy meanwhile. Replayed events whose window has sealed are stored in the current segment with `attributes.logpond_late:true`, like any late event. If the current window's leftover files are queued for recovery, the replay, and with it all newer ingest, waits for that job (see [`ingest waiting`](#ingest-waiting-the-current-windows-leftover-files-are-queued-for-recovery)).
+
+The journal holds at most twice `memory_limits.ring_buffer` plus one segment file. Events past that, or that a full disk will not take at a stop, are dropped, logged as `dropping accepted events that could not be stored` and counted in `logpond_ingest_events_dropped_total`. A SIGKILL or an out-of-memory kill skips the stop, so the ring buffer's events are lost then; Vector's disk buffer remains the durability layer for crashes.
+
+If Logpond is killed while it stores a replayed batch, that batch is replayed again at the next start and may be stored twice. The start logs `replaying journalled events whose last store was interrupted; they may be stored twice` with the count and the range, and `logpond_ingest_journal_in_doubt_events_total` counts them. At most one batch is affected; nothing is lost.
+
+### The ingest journal is damaged
+
+A stop that was killed while it wrote the journal leaves a cut-off last record; the next start removes it with a warning, `cutting a torn write from the ingest journal`, and replays the rest. Anything else that does not read back (a checksum mismatch, a bad header) is logged as `the ingest journal is damaged; replaying the records before the damage` (or `...; moved aside` for a whole file) with the file and offset: the records before it are replayed, and the bytes from the damage on are copied to `<file>.damaged-<time>` in the journal folder (moved there whole for a bad header) and counted in `logpond_ingest_journal_discarded_bytes_total`. Events in those bytes are lost. Damage in the journal's `ledger` loses its record of what was already stored after the damage, so those events are stored again. Logpond starts either way. A segment that cannot be read during the replay is retried for a while, with `reading the ingest journal failed; retrying`, and newer events wait behind it; if it keeps failing, or a record in it does not decode, it is set aside the same way, `reading the ingest journal failed; setting the segment aside`, its events are counted in `logpond_ingest_events_dropped_total`, and the replay goes on with the next segment. Once you have looked at a `.damaged-` file, delete it.
 
 ### `415 Unsupported Media Type`
 
@@ -173,7 +191,19 @@ When a checkpoint fails, Logpond closes the segment's database and opens it agai
 
 ### Stopping takes longer
 
-Stopping Logpond waits for a running background checkpoint, which DuckDB cannot interrupt, before it closes the segment files. It also waits up to 20 seconds for a background job of startup recovery (a late seal, or a check of leftover files), then for one checkpoint of each open segment, and for reads still holding a segment's database. So a stop can take 20 seconds plus one checkpoint per open segment plus those reads. Give the container up to 60 seconds to stop, so it is not killed mid-checkpoint: `docker stop -t 60`, `stop_grace_period: 60s` in Compose, or `dokku ps:set logpond stop-timeout-seconds 60`. A container killed earlier loses nothing that was written, since the WAL is replayed on the next start, but that start takes longer.
+Stopping Logpond waits for a running background checkpoint, which DuckDB cannot interrupt, before it closes the segment files. It also waits up to 20 seconds for a background job of startup recovery (a late seal, or a check of leftover files), then for one checkpoint of each open segment, and for reads still holding a segment's database. Before that, the ingest flusher gets up to 10 seconds to store what is held or buffered, plus the write already under way, which at 32KB events can be the whole ring buffer, and then writes what is left to the [ingest journal](#the-ingest-journal), at most twice the ring buffer (100MiB at the defaults, under a second; 1.25GiB at 32KB, a few seconds).
+
+| Step | Defaults (1KB events) | 32KB events |
+| --- | --- | --- |
+| The write under way when the stop begins | under a second | up to the whole 625MiB ring buffer |
+| Storing what is held or buffered | up to 10s | up to 10s |
+| Writing the ingest journal | under a second | a few seconds for 1.25GiB |
+| Recovery's background job | up to 20s | up to 20s |
+| One checkpoint per open segment | seconds | up to about a minute (51s measured) |
+
+So a stop takes about 32 seconds plus the checkpoints at the defaults, and about 37 seconds plus the write under way and the checkpoints at 32KB. Give the container up to 60 seconds to stop, so it is not killed mid-checkpoint: `docker stop -t 60`, `stop_grace_period: 60s` in Compose, or `dokku ps:set logpond stop-timeout-seconds 60`. A container killed earlier loses nothing that was written, since the WAL is replayed on the next start, but that start takes longer; killed while it writes the journal, it keeps the events written so far.
+
+Start the new process only after the old one has stopped: two processes must not share a data directory, and the old one writes its journal as it stops. Dokku's default zero-downtime deploy starts the new container first; run `dokku checks:disable logpond` so Dokku stops the old container before it starts the new one (see [Dokku deployment](dokku-deployment.md)). A lock on the data directory is planned in [#234](https://github.com/dokku/logpond/issues/234).
 
 ### Late Parquet files after a downgrade
 
@@ -184,6 +214,8 @@ If that file cannot be sealed (it is damaged, or the disk is full), Logpond logs
 ### `sealing delayed: not enough free disk`
 
 A closed segment's seal does not fit in free space beside the reserve. A seal needs about three times the segment's file size while it runs (the sort's spill and the Parquet file). Logpond ran one retention pass, which did not free enough, and left the segment open and searchable; it tries again on every seal pass and at once when space frees. `logpond_segment_seals_delayed_total{reason="disk"}` counts each delay and `logpond_disk_level` is 2. Ingest continues, but the open segments keep growing, and after a few windows of delayed seals free space reaches the reserve and ingest pauses. Free space as for [`429 disk_full`](#429-disk_full-from-ingestsource); retention never deletes beyond your policy to make room.
+
+Since the ingest journal, the reserve counts the ring buffer twice, so with large events (4KB and up at 1,000 events a second) seals are delayed, and the `low` warning comes, that much earlier than before: about 78MiB at 4KB, 156MiB at 8KB and 625MiB at 32KB.
 
 The earlier warning `free disk space is short of the open window's projected seal; free space or set retention.max_size` (`logpond_disk_level` 1) means the open segment, at the size it is heading for, will not fit its seal at the end of the window.
 

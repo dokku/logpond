@@ -748,7 +748,10 @@ func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event, ca
 	if c.inTx != nil {
 		c.inTx()
 	}
-	if _, err := c.conn.ExecContext(ctx, "COMMIT"); err != nil {
+	// The commit is not cancelled with ctx, so a store's outcome is
+	// always known: everything before it stores nothing when cancelled
+	// (#166).
+	if _, err := c.conn.ExecContext(context.WithoutCancel(ctx), "COMMIT"); err != nil {
 		return rollback(fmt.Errorf("committing: %w", err))
 	}
 	return nil

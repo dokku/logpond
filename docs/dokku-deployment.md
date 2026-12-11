@@ -31,9 +31,12 @@ dokku domains:set logpond logpond.example.com
 dokku storage:ensure-directory logpond
 dokku storage:mount logpond /var/lib/dokku/data/storage/logpond:/data
 dokku ps:set logpond stop-timeout-seconds 60
+dokku checks:disable logpond
 ```
 
 The `/data` bind mount holds the SQLite catalog, the active DuckDB segment, sealed Parquet files, and rehydrated segments. Without it everything disappears on `dokku ps:rebuild`. Pinning the storage path under `/var/lib/dokku/data/storage/logpond` matches Dokku's convention so your host backups already cover it. The 60-second stop timeout lets Logpond finish a background checkpoint before it exits (see [troubleshooting](troubleshooting.md#stopping-takes-longer)).
+
+`checks:disable` makes Dokku stop the old container before it starts the new one on a deploy or restart. By default Dokku starts the new container first, waits for its checks and only then stops the old one, so two Logpond processes would share `/data` for a while, and the events the old one could not store, which it writes to its [ingest journal](troubleshooting.md#the-ingest-journal) as it stops, would wait for the new one's next restart. The cost is a short gap in ingest during the deploy, which Vector's buffer covers. A lock on the data directory is planned in [#234](https://github.com/dokku/logpond/issues/234). If you add a healthcheck on `/healthz`, give it time: after a restart that replays a large journal it answers `503` until the replay has made room in the ring buffer.
 
 ### Step 2: configure with environment variables
 

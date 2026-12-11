@@ -16,4 +16,9 @@ type Event struct {
 	Source     string
 	Attributes map[string]any
 	Raw        string
+
+	// journalSeq is the event's sequence number in the ingest journal
+	// (#166), 0 when it is not journalled. Copies of the event keep it,
+	// so it survives Manager.Flush's grouping and FlushError.
+	journalSeq uint64
 }

@@ -39,6 +39,9 @@ func buildDiskMonitor(cfg *config.Config, lim limits.Result, window time.Duratio
 		}
 	}
 	dirs = append(dirs, diskspace.Dir{Name: "upload_tmp", Path: os.TempDir()})
+	if msg := explicitReserveWarning(explicit, lim.RingBuffer.Bytes); msg != "" {
+		logger.Warn(msg, "disk_reserve_bytes", explicit, "ring_buffer_bytes", lim.RingBuffer.Bytes)
+	}
 	terms := diskspace.TermsFrom(lim, window, explicit)
 	mon, err := diskspace.New(diskspace.Options{Dirs: dirs, Terms: terms, Logger: logger, Observer: m})
 	if err != nil || mon == nil {
@@ -48,4 +51,15 @@ func buildDiskMonitor(cfg *config.Config, lim limits.Result, window time.Duratio
 	logger.Info("disk reserve", "reserve_bytes", s.Reserve, "source", s.ReserveSource,
 		"free_bytes", s.Free, "total_bytes", s.Total, "level", s.Level.String())
 	return mon, nil
+}
+
+// explicitReserveWarning is the warning for a storage.disk_reserve below
+// twice the ring buffer, the most the ingest journal writes at a stop
+// (#166); "" when there is nothing to warn about. The derived reserve
+// always holds it.
+func explicitReserveWarning(explicit, ringBuffer int64) string {
+	if explicit <= 0 || explicit >= 2*ringBuffer {
+		return ""
+	}
+	return "storage.disk_reserve is below twice memory_limits.ring_buffer; a stop on a full disk may not have room to journal the events it could not store"
 }

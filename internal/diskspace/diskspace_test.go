@@ -64,7 +64,8 @@ func (e sqliteErr) Error() string { return fmt.Sprintf("sqlite error %d", int(e)
 func (e sqliteErr) Code() int     { return int(e) }
 
 // The reserve at 1,000 events a second with #192's derived limits on a
-// host with room for them (the plan's table).
+// host with room for them (the plan's table), with the ring buffer
+// counted twice for the ingest journal since #166.
 func TestReserve_Figures(t *testing.T) {
 	cases := []struct {
 		size     int64
@@ -72,9 +73,9 @@ func TestReserve_Figures(t *testing.T) {
 	}{
 		{1024, 1.00, 1.00},
 		{2048, 1.00, 1.00},
-		{4096, 1.07, 1.43},
-		{8192, 1.62, 1.98},
-		{32768, 6.25, 7.00},
+		{4096, 1.14, 1.50},
+		{8192, 1.77, 2.13},
+		{32768, 6.87, 7.62},
 	}
 	for _, tc := range cases {
 		r := limits.Derive(limits.Load{EventSize: tc.size, Rate: 1000}, limits.Overrides{}, limits.GoMem{}, limits.Host{MemoryBytes: 64 << 30, CPUs: 16}, limits.PRD86)

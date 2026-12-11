@@ -172,7 +172,8 @@ func TestFlusher_RetryNeverDoublesHeldCharge(t *testing.T) {
 }
 
 // TestFlusher_DropsAtShutdownAndReports gives up on events that still
-// cannot be stored at shutdown, and tells the DropFunc how many.
+// cannot be stored at shutdown after one try when there is no journal
+// (#166), and tells the DropFunc how many.
 func TestFlusher_DropsAtShutdownAndReports(t *testing.T) {
 	b := NewBuffer(1 << 20)
 	store := &flakyStore{failing: true}
@@ -195,8 +196,8 @@ func TestFlusher_DropsAtShutdownAndReports(t *testing.T) {
 	if dropped != 2 {
 		t.Errorf("dropped %d events, want 2", dropped)
 	}
-	if _, calls := store.snapshot(); calls != shutdownAttempts {
-		t.Errorf("tried %d times at shutdown, want %d", calls, shutdownAttempts)
+	if _, calls := store.snapshot(); calls != 1 {
+		t.Errorf("tried %d times at shutdown, want 1", calls)
 	}
 	if f.Held() != 0 || b.Bytes() != 0 {
 		t.Errorf("after shutdown: %d held, %d bytes charged", f.Held(), b.Bytes())
