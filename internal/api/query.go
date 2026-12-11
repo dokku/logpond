@@ -9,7 +9,12 @@ import (
 
 	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/query/parser"
+	"github.com/dokku/logpond/internal/segments"
 )
+
+// segmentReopeningRetryAfter is the Retry-After of a 503
+// segment_reopening, in seconds (#233).
+const segmentReopeningRetryAfter = "5"
 
 // queryRequest is the wire shape of POST /api/query (§13.4). The
 // handler accepts Form A (`q`), Form B (`filter`), and Form C
@@ -283,6 +288,11 @@ func (s *Server) writeQueryError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error(), nil)
 	case errors.Is(err, query.ErrInvalidSort):
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
+	case errors.Is(err, segments.ErrSegmentReopening):
+		// The open segment's database was being reopened for the whole
+		// of the read's wait (#233).
+		w.Header().Set("Retry-After", segmentReopeningRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "segment_reopening", err.Error(), nil)
 	default:
 		s.logger.Error("query failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)

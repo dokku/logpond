@@ -91,3 +91,62 @@ func TestQuery_UnavailableSegmentWarnings(t *testing.T) {
 		t.Fatalf("export wrote %d rows, want the available segment's one", n)
 	}
 }
+
+// reopeningSource answers one open segment as still being reopened
+// after the read's wait.
+type reopeningSource struct {
+	unavailableSource
+}
+
+func (r *reopeningSource) QueryActive(ctx context.Context, id, sqlText string, args ...any) (*sql.Rows, bool, error) {
+	if id == r.id {
+		return nil, true, fmt.Errorf("querying active segment %s: %w", id, segments.ErrSegmentReopening)
+	}
+	return r.mgr.QueryActive(ctx, id, sqlText, args...)
+}
+
+func (r *reopeningSource) UnavailableIDs() []string { return nil }
+
+// #233: a read that waited its limit for an open segment's reopen is
+// answered 503 segment_reopening with Retry-After.
+func TestQuery_SegmentReopeningIs503(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cat, err := catalog.Open(ctx, filepath.Join(dir, "catalog.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cat.Close() })
+	now := time.Date(2026, 5, 12, 13, 30, 0, 0, time.UTC)
+	mgr, err := segments.New(segments.Options{DataDir: dir, Window: time.Hour, SealGrace: time.Hour, MemoryLimit: "128MB", Catalog: cat, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+	if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: now.Add(-20 * time.Minute), Source: "default", Message: "m", Attributes: map[string]any{}, Raw: "m"}}); err != nil {
+		t.Fatal(err)
+	}
+	buf := ingest.NewBuffer(1 << 20)
+	srv := New(Options{
+		Buffer: buf, Metrics: metrics.New(metrics.Options{FillRatio: buf.FillRatio}), Extractors: map[string]*ingest.Extractor{},
+		Executor: query.NewExecutor(cat, &reopeningSource{unavailableSource{mgr: mgr, id: "202605121300"}}, nil), MaxTimeRange: 24 * time.Hour,
+	})
+	const rng = `"time_range":{"from":"2026-05-12T12:00:00Z","to":"2026-05-12T15:00:00Z"}`
+	for _, path := range []string{"/api/query", "/api/query/histogram", "/api/query/count"} {
+		rr := histogramPost(srv, path, `{`+rng+`}`)
+		if rr.Code != http.StatusServiceUnavailable || rr.Header().Get("Retry-After") == "" {
+			t.Fatalf("%s: %d Retry-After %q %s", path, rr.Code, rr.Header().Get("Retry-After"), rr.Body)
+		}
+		var body errorEnvelope
+		if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Error.Code != "segment_reopening" {
+			t.Fatalf("%s: code %q", path, body.Error.Code)
+		}
+	}
+	rr := exportGet(t, srv, url.Values{"format": {"ndjson"}, "from": {"2026-05-12T12:00:00Z"}, "to": {"2026-05-12T15:00:00Z"}})
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("export: %d %s", rr.Code, rr.Body)
+	}
+}

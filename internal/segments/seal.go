@@ -426,6 +426,7 @@ func (m *Manager) reopenAndRestore(ctx context.Context, seg *activeSegment, from
 			return false
 		}
 		delete(from, seg.id)
+		seg.reopenErr = err
 		m.reopenPending[seg.id] = seg
 		m.mu.Unlock()
 		m.logger.Warn("reopening a segment whose seal failed; its rows are hidden from search until it reopens",
@@ -446,6 +447,7 @@ func (m *Manager) reopenAndRestore(ctx context.Context, seg *activeSegment, from
 	}
 	delete(from, seg.id)
 	seg.shrunk = true
+	seg.reopenErr = nil
 	m.active[seg.id] = seg
 	m.mu.Unlock()
 	return true

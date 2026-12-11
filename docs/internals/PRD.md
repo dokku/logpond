@@ -1670,7 +1670,7 @@ The spacing above is the default, **Compact** mode. A **Comfortable** mode adds 
   }
   ```
 
-- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `segment_not_found`, `segment_busy`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `internal_error`.
+- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `segment_not_found`, `segment_busy`, `segment_reopening`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `internal_error`.
 - Trailing slashes redirect (308). Wrong method returns 405 with `Allow`.
 - CORS: GET/OPTIONS allow `*`; mutations same-origin only.
 
@@ -1851,7 +1851,7 @@ The Go server also exposes HTML-fragment-returning sibling endpoints under `/ui/
 
 **Overlapping segments (#210).** For a sort on `timestamp`, each page holds the newest (or oldest) matching events across all segments, including segments whose time ranges overlap because they hold late events.
 
-**Warnings (#144).** An open segment that cannot be read while the disk is full is skipped and named in `warnings: [{"code": "segment_unavailable", "message": "...", "segments": ["<id>"]}]`, also on `/api/query/count` and `/api/query/histogram`. An export skips one unavailable when it starts and names it in `X-Logpond-Warning`; one that becomes unavailable during it fails the export. A saved-query alert check that skipped one fails, keeping the alert's state.
+**Warnings (#144).** An open segment that cannot be read while the disk is full is skipped and named in `warnings: [{"code": "segment_unavailable", "message": "...", "segments": ["<id>"]}]`, also on `/api/query/count` and `/api/query/histogram`. An export skips one unavailable when it starts and names it in `X-Logpond-Warning`; one that becomes unavailable during it fails the export. A saved-query alert check that skipped one fails, keeping the alert's state. Only a reopen that failed for lack of space, or was deferred for it, makes a segment unavailable (#233): a reopen in progress is waited for, up to 30 seconds in all per read, past which the request fails with `503 segment_reopening` and `Retry-After`; a reopen that failed for another reason fails the request with that error.
 
 ### 13.5 `POST /api/query/count`
 

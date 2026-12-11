@@ -203,6 +203,9 @@ type activeSegment struct {
 	// them by their own time while the segment is open (#210). Guarded
 	// by Manager.mu; they only ever widen.
 	lo, hi time.Time
+	// reopenErr is why its reopen after a failed seal failed, while it
+	// waits in reopenPending; guarded by Manager.mu (#233).
+	reopenErr error
 }
 
 // unboundedHi is the upper bound of a segment whose event times could
@@ -621,6 +624,9 @@ func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSeg
 	if hook := m.hooks.beforeCheckpoint; hook != nil {
 		openOpts.BeforeCheckpoint = func(string) { hook(id) }
 	}
+	if hook := m.hooks.beforeAttach; hook != nil {
+		openOpts.BeforeAttach = func() error { return hook(id) }
+	}
 	openOpts.Observer = &segmentCheckpointObserver{id: id, logger: m.logger, next: m.ckptObs}
 	conn, err := m.openFile(ctx, path, openOpts)
 	if err != nil {
@@ -788,28 +794,42 @@ func (m *Manager) Close() error {
 // to the writer's and the checkpointer's, so concurrent reader queries
 // don't wait on either.
 //
-// A segment that is open but cannot be read on a full disk (its reopen
-// failed, or its connection is broken) returns an error wrapping
-// ErrSegmentUnavailable; callers skip it and report it (#144).
+// A segment whose reopen failed on a full disk, or was deferred for
+// one, returns an error wrapping ErrSegmentUnavailable; callers skip it
+// and report it (#144). A reopen in progress is waited for, up to
+// duckdb's maxReopenWait, past which the error wraps
+// ErrSegmentReopening; a reopen that failed for another reason returns
+// an error wrapping duckdb.ErrBroken (#233). Errors do not name the
+// segment's file; the log does.
 func (m *Manager) QueryActive(ctx context.Context, id, sqlText string, args ...any) (*sql.Rows, bool, error) {
 	m.mu.Lock()
 	seg, ok := m.active[id]
-	_, reopening := m.reopenPending[id]
-	unavailable := reopening || m.openPending[id]
+	pending, reopening := m.reopenPending[id]
+	var pendingErr error
+	if reopening {
+		pendingErr = pending.reopenErr
+	}
+	openPending := m.openPending[id]
 	m.mu.Unlock()
-	if unavailable {
+	if openPending || (reopening && diskspace.IsFull(pendingErr)) {
 		return nil, true, fmt.Errorf("querying active segment %s: %w", id, ErrSegmentUnavailable)
+	}
+	if reopening {
+		return nil, true, fmt.Errorf("querying active segment %s: %w", id, duckdb.ErrBroken)
 	}
 	if !ok {
 		return nil, false, nil
 	}
-	if seg.conn.Broken() {
+	if broken, rerr := seg.conn.ReopenState(); broken && diskspace.IsFull(rerr) {
 		return nil, true, fmt.Errorf("querying active segment %s: %w", id, ErrSegmentUnavailable)
 	}
 	rows, err := seg.conn.Query(ctx, sqlText, args...)
 	if err != nil {
-		if seg.conn.Broken() {
-			return nil, true, fmt.Errorf("querying active segment %s: %w: %w", id, ErrSegmentUnavailable, err)
+		if broken, rerr := seg.conn.ReopenState(); broken {
+			if diskspace.IsFull(rerr) {
+				return nil, true, fmt.Errorf("querying active segment %s: %w", id, ErrSegmentUnavailable)
+			}
+			return nil, true, fmt.Errorf("querying active segment %s: %w", id, duckdb.ErrBroken)
 		}
 		return nil, true, fmt.Errorf("querying active segment %s: %w", id, err)
 	}
@@ -820,13 +840,22 @@ func (m *Manager) QueryActive(ctx context.Context, id, sqlText string, args ...a
 // that cannot be read until free space lets it reopen (#144).
 var ErrSegmentUnavailable = diskspace.ErrSegmentUnavailable
 
-// UnavailableIDs lists the open segments that cannot be read now: their
-// reopen failed or was deferred, or their connection is broken.
+// ErrSegmentReopening is what QueryActive returns when a read waited
+// its limit for reopens of the segment and one is still in progress
+// (#233). The API answers it 503 with Retry-After.
+var ErrSegmentReopening = duckdb.ErrReopening
+
+// UnavailableIDs lists the open segments that cannot be read now for
+// lack of disk: their reopen failed on a full disk or was deferred for
+// one. A reopen in progress, or one that failed for another reason, is
+// not listed (#233).
 func (m *Manager) UnavailableIDs() []string {
 	m.mu.Lock()
 	var out []string
-	for id := range m.reopenPending {
-		out = append(out, id)
+	for id, s := range m.reopenPending {
+		if diskspace.IsFull(s.reopenErr) {
+			out = append(out, id)
+		}
 	}
 	for id := range m.openPending {
 		out = append(out, id)
@@ -837,7 +866,7 @@ func (m *Manager) UnavailableIDs() []string {
 	}
 	m.mu.Unlock()
 	for _, s := range segs {
-		if s.conn.Broken() {
+		if broken, err := s.conn.ReopenState(); broken && diskspace.IsFull(err) {
 			out = append(out, s.id)
 		}
 	}
@@ -1222,6 +1251,17 @@ func (o *segmentCheckpointObserver) ObserveOverCap(file string, walBytes int64, 
 	}
 	if o.next != nil {
 		o.next.ObserveOverCap(file, walBytes, warn, lastErr)
+	}
+}
+
+// ObserveReopenFailed logs a reopen after a failed checkpoint that
+// could not attach the files: searches of the segment fail, or skip it
+// on a full disk, until the next write reopens it (#233).
+func (o *segmentCheckpointObserver) ObserveReopenFailed(err error) {
+	o.logger.Error("reopening a segment after a failed checkpoint failed; searches of it fail until the next write reopens it",
+		"id", o.id, "disk_full", diskspace.IsFull(err), "err", err)
+	if r, ok := o.next.(duckdb.ReopenObserver); ok {
+		r.ObserveReopenFailed(err)
 	}
 }
 

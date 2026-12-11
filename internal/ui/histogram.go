@@ -1,12 +1,14 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/dokku/logpond/internal/query"
+	"github.com/dokku/logpond/internal/segments"
 )
 
 // Event-count histogram (PRD §7.12.5). The results-above-list slot loads
@@ -96,6 +98,10 @@ func (s *Server) handleHistogram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.executor.Histogram(r.Context(), req)
+	if errors.Is(err, segments.ErrSegmentReopening) {
+		s.renderReopening(w, err)
+		return
+	}
 	if err != nil {
 		s.logger.Debug("histogram failed", "err", err)
 		w.WriteHeader(http.StatusOK)
