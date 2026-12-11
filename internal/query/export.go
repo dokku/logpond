@@ -3,19 +3,18 @@ package query
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
 // ExportMaxRows is the hard row cap on one export (PRD §7.12.6,
-// §13.27). Rows of a sealed segment are streamed, so the Go side holds
-// one row at a time; an active segment's are read a page at a time (see
-// streamActive). The cap also bounds the per-segment ORDER BY ... LIMIT
-// that DuckDB keeps in memory while it picks the rows (see
-// IMPLEMENTATION-NOTES, #47).
+// §13.27).
 const ExportMaxRows = 10000
 
 // StreamColumns selects which columns Stream reads.
@@ -30,35 +29,197 @@ const (
 	StreamAttributes
 )
 
-// Stream runs req like Run, but hands each matching row to fn as it is
-// read instead of collecting the page, and stops after req.Limit rows
-// (no MaxLimit clamp; a Limit of zero or less reads nothing). Cursor and
-// Facets are ignored. Segments are read in the same order Run reads
-// them, each one sorted by the request's sort, so the rows come out in
-// that order except where segments overlap in time. fn returning an
-// error stops the stream and Stream returns that error. The return
+// ErrSegmentSealing is the error of an export that cannot read an open
+// segment because it is sealing: it was sealing when the export
+// started, or it started sealing during the export. Its rows cannot be
+// read until the seal ends, so the export fails, to be retried, rather
+// than leave them out (#217, #230).
+var ErrSegmentSealing = errors.New("segment is sealing")
+
+// errSealedDuringExport is the error of an export whose open segment
+// started sealing after the export started.
+func errSealedDuringExport(id string) error {
+	return fmt.Errorf("segment %s started sealing during the export; retry the export once the seal has finished: %w", id, ErrSegmentSealing)
+}
+
+// errSealingAtStart is the error of an export that starts while an open
+// segment in its range is sealing.
+func errSealingAtStart(id string) error {
+	return fmt.Errorf("segment %s is sealing; retry the export once the seal has finished: %w", id, ErrSegmentSealing)
+}
+
+var (
+	// activeExportPage is how many rows one fetch by rowid reads from an
+	// open segment: at 32KB events about 16MB of message and raw text.
+	activeExportPage = 256
+	// exportStreamRun is the shortest run of consecutive export rows
+	// from one sealed segment that is read with a query of its own and
+	// streamed; shorter runs, where segments alternate, are read in
+	// buffered windows.
+	exportStreamRun = 256
+	// exportWindowBytes bounds a buffered window by the estimated size
+	// of its rows.
+	exportWindowBytes int64 = 16 << 20
+)
+
+const (
+	// exportInMax is the most positions one IN list holds.
+	exportInMax = 1024
+	// Row size estimates for windows and streamed sub-runs: at least
+	// exportMinRowBytes, at most exportWindowBytes (a window holds at
+	// least one row), and the default until a query has read some of a
+	// segment's rows. At the default a window holds 256 rows, the
+	// open-segment page.
+	exportMinRowBytes     = 512
+	exportDefaultRowBytes = 64 << 10
+)
+
+// Stream exports req: it hands each of the first req.Limit matching rows
+// to fn in the request's order (no MaxLimit clamp; a Limit of zero or
+// less reads nothing). Cursor and Facets are ignored. It is
+// PrepareExport, Export.Stream and Export.Close in one call. The return
 // value is the number of rows handed to fn.
-//
-// Stream reads a snapshot taken before its first row (req.Snapshot): the
-// segments in range then, and for each open one the rows written by
-// then (#217). Rows written to an open segment later are not exported,
-// and nor is a segment that opens later. An open segment that starts
-// sealing after the snapshot fails the export (errSealedDuringExport);
-// one already sealing when the snapshot is taken is skipped, as Run
-// skips it, since its rows cannot be read until the seal ends (#209).
 func (e *Executor) Stream(ctx context.Context, req Request, cols StreamColumns, fn func(ResultEvent) error) (int, error) {
+	x, err := e.PrepareExport(ctx, req)
+	if err != nil {
+		return 0, err
+	}
+	defer x.Close()
+	return x.Stream(ctx, cols, fn)
+}
+
+// Export is an export prepared by PrepareExport: a snapshot of the
+// segments in its range (#217) and the keys of the rows it holds,
+// chosen across segments in the request's order (#230). Its Stream
+// fetches those rows and may be called more than once (the CSV export's
+// passes); each call reads the same rows. Close releases the segments it
+// holds and must be called.
+//
+// For a sort on timestamp, the order is exactly the order search pages
+// give (#232), across segments whose time ranges overlap. Other sorts,
+// reachable only from Go, keep the order of each segment read in turn
+// (#245).
+type Export struct {
+	e        *Executor
+	req      Request
+	sortKeys []SortKey
+	desc     bool
+	where    *segmentWhere
+
+	snap      snapshot
+	legacy    bool
+	segs      []*exportSegment
+	keys      []exportKey
+	truncated bool
+
+	reader    *duckdb.Connection
+	closeOnce sync.Once
+}
+
+// exportSegment is a segment with keys in an Export.
+type exportSegment struct {
+	ss    snapSegment
+	open  bool
+	where Compiled
+	// release ends the export's hold on the segment; nil once released.
+	release func()
+	// unsorted is set for a Parquet whose rows are not in timestamp
+	// order (an import or a sideload): its rows are fetched by IN lists.
+	unsorted bool
+	// rowBytes estimates a row's size for buffered windows; 0 until
+	// first needed.
+	rowBytes int64
+}
+
+// exportKey is one row of an export: its timestamp, its segment (an
+// index into Export.segs) and its position there (file and rowid in an
+// open segment, file_row_number in a Parquet).
+type exportKey struct {
+	ts   time.Time
+	seg  int32
+	file int32
+	num  int64
+}
+
+// PrepareExport validates req, takes its snapshot and chooses the rows
+// the export holds, before any of them is read: for each segment that
+// can still hold one of the first req.Limit+1 rows in the request's
+// order, the keys of its first rows, merged across segments. Errors here
+// come before a response is started: an open segment sealing when the
+// export starts or during this step is ErrSegmentSealing.
+func (e *Executor) PrepareExport(ctx context.Context, req Request) (*Export, error) {
+	sortKeys, w, err := e.exportRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	x := &Export{e: e, req: req, sortKeys: sortKeys, where: w, desc: strings.EqualFold(sortKeys[0].Order, "desc")}
+	if req.Limit <= 0 {
+		return x, nil
+	}
+	if err := e.takeSnapshot(ctx, req, &x.snap); err != nil {
+		return nil, err
+	}
+	if len(sortKeys) != 1 || sortKeys[0].Field != "timestamp" {
+		x.legacy = true
+		return x, nil
+	}
+	ok := false
+	defer func() {
+		// Also on a panic, so no segment stays held.
+		if !ok {
+			x.Close()
+		}
+	}()
+	if err := x.chooseKeys(ctx); err != nil {
+		return nil, err
+	}
+	ok = true
+	return x, nil
+}
+
+// Truncated reports whether more rows matched than the export holds.
+// It is false for a sort that is not on timestamp.
+func (x *Export) Truncated() bool { return x.truncated }
+
+// Skipped names the open segments in the range that the export left
+// out because the segment manager does not hold them, for example one
+// whose recovery waits for disk space.
+func (x *Export) Skipped() []string { return x.snap.skipped }
+
+// Close releases the segments the export holds and its reader. It may
+// be called more than once.
+func (x *Export) Close() {
+	x.closeOnce.Do(func() {
+		for _, s := range x.segs {
+			s.free()
+		}
+		if x.reader != nil {
+			_ = x.reader.Close()
+		}
+	})
+}
+
+func (s *exportSegment) free() {
+	if s.release != nil {
+		s.release()
+		s.release = nil
+	}
+}
+
+// exportRequest validates req as Stream did, and compiles its where.
+func (e *Executor) exportRequest(req Request) ([]SortKey, *segmentWhere, error) {
 	if !req.To.After(req.From) {
-		return 0, ErrInvalidTimeRange
+		return nil, nil, ErrInvalidTimeRange
 	}
 	if req.MaxTimeRange > 0 && req.To.Sub(req.From) > req.MaxTimeRange {
-		return 0, ErrTimeRangeTooLarge
+		return nil, nil, ErrTimeRangeTooLarge
 	}
 	if req.Filter != nil {
 		if err := Validate(req.Filter); err != nil {
 			if IsFilterTooDeep(err) {
-				return 0, err
+				return nil, nil, err
 			}
-			return 0, fmt.Errorf("%w: %v", ErrInvalidFilter, err)
+			return nil, nil, fmt.Errorf("%w: %v", ErrInvalidFilter, err)
 		}
 	}
 	sortKeys := req.Sort
@@ -67,49 +228,658 @@ func (e *Executor) Stream(ctx context.Context, req Request, cols StreamColumns, 
 	}
 	for _, sk := range sortKeys {
 		if !SortableFields[sk.Field] {
-			return 0, fmt.Errorf("%w: %s", ErrInvalidSort, sk.Field)
+			return nil, nil, fmt.Errorf("%w: %s", ErrInvalidSort, sk.Field)
 		}
 		if sk.Order != "asc" && sk.Order != "desc" {
-			return 0, fmt.Errorf("%w: order=%q", ErrInvalidSort, sk.Order)
+			return nil, nil, fmt.Errorf("%w: order=%q", ErrInvalidSort, sk.Order)
 		}
 	}
-	if req.Limit <= 0 {
-		return 0, nil
-	}
-
 	timeC := Compiled{
 		SQL:  `"timestamp" >= ? AND "timestamp" <= ?`,
 		Args: []any{req.From.UTC(), req.To.UTC()},
 	}
-	where, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{timeC}, CompileSearch(req.Search))
+	w, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{timeC}, CompileSearch(req.Search))
 	if err != nil {
-		return 0, err
+		return nil, nil, err
 	}
-	orderBy := orderBySQL(sortKeys)
+	return sortKeys, w, nil
+}
 
-	snap := req.Snapshot
-	if snap == nil {
-		snap = &Snapshot{}
-	}
-	if !snap.taken {
-		if err := e.takeSnapshot(ctx, req, snap); err != nil {
-			return 0, err
+// sealedReader is the export's in-memory DuckDB for reading Parquet
+// files, opened on first use and shared by every sealed segment.
+func (x *Export) sealedReader(ctx context.Context) (*duckdb.Connection, error) {
+	if x.reader == nil {
+		conn, err := duckdb.Open(ctx, "", "")
+		if err != nil {
+			return nil, fmt.Errorf("opening sealed reader: %w", err)
 		}
+		x.reader = conn
 	}
-	segs := make([]catalog.Segment, len(snap.segs))
-	byID := make(map[string]snapSegment, len(snap.segs))
-	for i, ss := range snap.segs {
+	return x.reader, nil
+}
+
+// chooseKeys is the keys step. Segments are walked in the order Run
+// walks them (#210), each read for the first n keys, at or past the
+// current last key once n are held, and merged in; the walk stops when
+// the next segment cannot hold a row that beats the last key. Both
+// conditions keep ties: equal timestamps are decided by segment id and
+// position (compareEvents).
+func (x *Export) chooseKeys(ctx context.Context) error {
+	n := x.req.Limit + 1
+	segs := make([]catalog.Segment, len(x.snap.segs))
+	byID := make(map[string]snapSegment, len(x.snap.segs))
+	for i, ss := range x.snap.segs {
 		segs[i] = ss.seg
 		byID[ss.seg.ID] = ss
 	}
-	segs = orderSegments(segs, sortKeys)
+	for _, s := range orderSegments(segs, x.sortKeys) {
+		var bound *time.Time
+		if len(x.keys) >= n {
+			kth := x.keys[n-1].ts
+			if (x.desc && s.TimeEnd.Before(kth)) || (!x.desc && s.TimeStart.After(kth)) {
+				break
+			}
+			bound = &kth
+		}
+		if err := x.addSegment(ctx, byID[s.ID], n, bound); err != nil {
+			return err
+		}
+	}
+	if len(x.keys) > x.req.Limit {
+		x.truncated = true
+		x.keys = x.keys[:x.req.Limit]
+	}
+	x.releaseUnused()
+	return nil
+}
 
-	sent := 0
-	for _, s := range segs {
-		if sent >= req.Limit {
+// releaseUnused releases the segments with no key left.
+func (x *Export) releaseUnused() {
+	used := make([]bool, len(x.segs))
+	for _, k := range x.keys {
+		used[k.seg] = true
+	}
+	for i, s := range x.segs {
+		if !used[i] {
+			s.free()
+		}
+	}
+}
+
+// addSegment reads one segment's keys and merges them in. The segment
+// is held from before its keys query to the export's end, unless none
+// of its keys is kept.
+func (x *Export) addSegment(ctx context.Context, ss snapSegment, n int, bound *time.Time) error {
+	e := x.e
+	id := ss.seg.ID
+	open := ss.seg.State == catalog.StateActive
+	if open && (e.active == nil || !ss.marked) {
+		return nil
+	}
+	if !open && !ss.seg.LocalPath.Valid {
+		return nil
+	}
+	s := &exportSegment{ss: ss, open: open, release: e.acquireSegment(id)}
+	idx := int32(len(x.segs))
+	keys, err := x.segmentKeys(ctx, s, idx, n, bound)
+	if err != nil || len(keys) == 0 {
+		s.free()
+		if errors.Is(err, errSkipSegment) {
+			return nil
+		}
+		return err
+	}
+	x.segs = append(x.segs, s)
+	x.merge(keys, n)
+	kept := false
+	for _, k := range x.keys {
+		if k.seg == idx {
+			kept = true
 			break
 		}
-		n, err := e.streamSegment(ctx, byID[s.ID], where, sortKeys, orderBy, req.Limit-sent, cols, fn)
+	}
+	if !kept {
+		s.free()
+	}
+	return nil
+}
+
+// errSkipSegment is segmentKeys' answer for a segment the export leaves
+// out: an open one unavailable since before the export started (#144),
+// or a sealed one whose local file was removed before the export held
+// it.
+var errSkipSegment = errors.New("skip segment")
+
+// segmentKeys reads the first n keys of one segment, at or past bound
+// when set, in the export's order.
+func (x *Export) segmentKeys(ctx context.Context, s *exportSegment, idx int32, n int, bound *time.Time) ([]exportKey, error) {
+	e := x.e
+	id := s.ss.seg.ID
+	op := ">="
+	if !x.desc {
+		op = "<="
+	}
+	var boundC Compiled
+	if bound != nil {
+		boundC = Compiled{SQL: `"timestamp" ` + op + ` ?`, Args: []any{bound.UTC()}}
+	}
+	if s.open {
+		where, err := x.where.forLayout(nil)
+		if err != nil {
+			return nil, err
+		}
+		s.where = where
+		raw, open, err := e.activeKeys(ctx, id, andCompiled(where, boundC), x.sortKeys, n, &s.ss.marks)
+		exportQueryHook("keys", id)
+		if err != nil {
+			if skipForExport(ctx, id, err) {
+				return nil, errSkipSegment
+			}
+			return nil, fmt.Errorf("segment %s: %w", id, err)
+		}
+		if !open {
+			return nil, errSealedDuringExport(id)
+		}
+		afterKeys(id, raw)
+		out := make([]exportKey, 0, len(raw))
+		for _, k := range raw {
+			ts, ok := k[0].(time.Time)
+			f, ok1 := asInt64(k[len(k)-2])
+			r, ok2 := asInt64(k[len(k)-1])
+			if !ok || !ok1 || !ok2 {
+				return nil, fmt.Errorf("segment %s: unexpected row key %v", id, k)
+			}
+			out = append(out, exportKey{ts: ts.UTC(), seg: idx, file: int32(f), num: r})
+		}
+		return out, nil
+	}
+
+	// A remover may have changed or removed the segment's file before
+	// the export held it: read from where it is now, or leave it out
+	// once it has none, as if removed before the snapshot.
+	cur, err := e.cat.GetSegment(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, errSkipSegment
+		}
+		return nil, fmt.Errorf("segment %s: %w", id, err)
+	}
+	if !cur.LocalPath.Valid || cur.LocalPath.String == "" {
+		return nil, errSkipSegment
+	}
+	s.ss.seg.LocalPath = cur.LocalPath
+	s.ss.seg.ParquetSHA256 = cur.ParquetSHA256
+	conn, err := x.sealedReader(ctx)
+	if err != nil {
+		return nil, err
+	}
+	where, err := e.sealedWhere(ctx, conn, s.ss.seg, x.where)
+	if err != nil {
+		return nil, fmt.Errorf("segment %s: %w", id, err)
+	}
+	s.where = where
+	where = andCompiled(where, boundC)
+	dir := "ASC"
+	if x.desc {
+		dir = "DESC"
+	}
+	q := `SELECT "timestamp", file_row_number FROM ` + parquetSource(s.ss.seg.LocalPath.String)
+	if where.SQL != "" {
+		q += " WHERE " + where.SQL
+	}
+	q += ` ORDER BY "timestamp" ` + dir + `, file_row_number ` + dir + fmt.Sprintf(" LIMIT %d", n)
+	rows, err := conn.DB().QueryContext(ctx, q, where.Args...)
+	exportQueryHook("keys", id)
+	if err != nil {
+		return nil, fmt.Errorf("segment %s: reading keys: %w", id, err)
+	}
+	defer rows.Close()
+	var out []exportKey
+	for rows.Next() {
+		k := exportKey{seg: idx}
+		if err := rows.Scan(&k.ts, &k.num); err != nil {
+			return nil, fmt.Errorf("segment %s: scan: %w", id, err)
+		}
+		k.ts = k.ts.UTC()
+		// In a Parquet sorted by timestamp, as seals write them, the
+		// positions follow the order; one that does not is read by
+		// position lists.
+		if l := len(out); l > 0 && ((x.desc && k.num > out[l-1].num) || (!x.desc && k.num < out[l-1].num)) {
+			s.unsorted = true
+		}
+		out = append(out, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("segment %s: reading keys: %w", id, err)
+	}
+	return out, nil
+}
+
+// compareKeys orders two keys as compareEvents orders their rows.
+func (x *Export) compareKeys(a, b *exportKey) int {
+	return compareEvents(x.event(a), x.event(b), x.sortKeys)
+}
+
+// event is a key as a ResultEvent with only what compareEvents reads.
+func (x *Export) event(k *exportKey) ResultEvent {
+	kind := byte(rowParquet)
+	if x.segs[k.seg].open {
+		kind = rowOpen
+	}
+	return ResultEvent{Timestamp: k.ts, SegmentID: x.segs[k.seg].ss.seg.ID, row: rowPos{kind: kind, file: int64(k.file), num: k.num}}
+}
+
+// merge merges add, one segment's keys in order, into x.keys and keeps
+// the first n.
+func (x *Export) merge(add []exportKey, n int) {
+	out := make([]exportKey, 0, min(n, len(x.keys)+len(add)))
+	i, j := 0, 0
+	for len(out) < n && (i < len(x.keys) || j < len(add)) {
+		if j >= len(add) || (i < len(x.keys) && x.compareKeys(&x.keys[i], &add[j]) <= 0) {
+			out = append(out, x.keys[i])
+			i++
+		} else {
+			out = append(out, add[j])
+			j++
+		}
+	}
+	x.keys = out
+}
+
+// Stream hands the export's rows to fn in order, and returns how many it
+// handed. An error from fn stops it and is returned.
+//
+// A run of at least exportStreamRun consecutive rows from one sealed
+// segment is read by one query and streamed. Shorter runs, where
+// segments alternate, are read in windows of about exportWindowBytes,
+// one query per segment a window, and handed on from memory. An open
+// segment's rows are read in pages by rowid, each query closed before
+// its rows reach fn: its rows hold the segment's database until they
+// close, and a reopen waits for that (#204, #217).
+func (x *Export) Stream(ctx context.Context, cols StreamColumns, fn func(ResultEvent) error) (int, error) {
+	if x.req.Limit <= 0 {
+		return 0, nil
+	}
+	if x.legacy {
+		return x.streamLegacy(ctx, cols, fn)
+	}
+	sent := 0
+	emit := func(ev ResultEvent) error {
+		if err := fn(ev); err != nil {
+			return err
+		}
+		sent++
+		return nil
+	}
+	var window []int
+	var windowBytes int64
+	flush := func() error {
+		if len(window) == 0 {
+			return nil
+		}
+		err := x.fetchWindow(ctx, cols, window, emit)
+		window, windowBytes = window[:0], 0
+		return err
+	}
+	for i := 0; i < len(x.keys); {
+		j := i + 1
+		for j < len(x.keys) && x.keys[j].seg == x.keys[i].seg {
+			j++
+		}
+		s := x.segs[x.keys[i].seg]
+		if j-i >= exportStreamRun && !s.unsorted {
+			if err := flush(); err != nil {
+				return sent, err
+			}
+			if err := x.streamRun(ctx, cols, s, x.keys[i:j], emit); err != nil {
+				return sent, err
+			}
+			i = j
+			continue
+		}
+		est := x.rowBytes(s)
+		for k := i; k < j; k++ {
+			if len(window) > 0 && windowBytes+est > exportWindowBytes {
+				if err := flush(); err != nil {
+					return sent, err
+				}
+				// The window just read may have corrected the estimate.
+				est = x.rowBytes(s)
+			}
+			window = append(window, k)
+			windowBytes += est
+		}
+		i = j
+	}
+	return sent, flush()
+}
+
+// EachAttributes hands fn the timestamp and attributes of every row the
+// export holds, in no particular order: one query per sealed segment,
+// pages of an open one. It is the CSV export's first pass, which only
+// collects attribute names.
+func (x *Export) EachAttributes(ctx context.Context, fn func(ResultEvent) error) error {
+	if x.req.Limit <= 0 {
+		return nil
+	}
+	if x.legacy {
+		_, err := x.streamLegacy(ctx, StreamAttributes, fn)
+		return err
+	}
+	bySeg := make([][]exportKey, len(x.segs))
+	for _, k := range x.keys {
+		bySeg[k.seg] = append(bySeg[k.seg], k)
+	}
+	for i, keys := range bySeg {
+		if len(keys) == 0 {
+			continue
+		}
+		if err := x.fetchGroup(ctx, StreamAttributes, x.segs[i], keys, func(_ exportKey, ev ResultEvent) error { return fn(ev) }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// columnsFor is the select list for cols.
+func columnsFor(cols StreamColumns) string {
+	if cols == StreamAttributes {
+		return `"timestamp", ` + attributesColumn
+	}
+	return selectColumns
+}
+
+// missingRow is the error of a key whose row a fetch did not find.
+func missingRow(id string, k exportKey) error {
+	return fmt.Errorf("segment %s: row %d of file %d went missing during the export", id, k.num, k.file)
+}
+
+// streamRun reads one segment's run of consecutive export rows and
+// hands them to emit in order.
+func (x *Export) streamRun(ctx context.Context, cols StreamColumns, s *exportSegment, keys []exportKey, emit func(ResultEvent) error) error {
+	if s.open {
+		for start := 0; start < len(keys); start += activeExportPage {
+			page := keys[start:min(start+activeExportPage, len(keys))]
+			evs, err := x.fetchOpen(ctx, cols, s, page)
+			if err != nil {
+				return err
+			}
+			for _, ev := range evs {
+				if err := emit(ev); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	// A run is read in sub-runs of about a window's bytes, so DuckDB
+	// never sorts more than that of the segment's rows at once.
+	for start := 0; start < len(keys); {
+		end := min(start+x.rowsPerWindow(s), len(keys))
+		if err := x.streamSubRun(ctx, cols, s, keys[start:end], emit); err != nil {
+			return err
+		}
+		start = end
+	}
+	return nil
+}
+
+// streamSubRun reads part of a sealed segment's run with one query and
+// hands its rows to emit in order.
+func (x *Export) streamSubRun(ctx context.Context, cols StreamColumns, s *exportSegment, keys []exportKey, emit func(ResultEvent) error) error {
+	id := s.ss.seg.ID
+	conn, err := x.sealedReader(ctx)
+	if err != nil {
+		return err
+	}
+	lo, hi := keys[0].num, keys[0].num
+	for _, k := range keys {
+		lo, hi = min(lo, k.num), max(hi, k.num)
+	}
+	q := "SELECT " + columnsFor(cols) + ", file_row_number FROM " + parquetSource(s.ss.seg.LocalPath.String) + " WHERE file_row_number BETWEEN ? AND ?"
+	args := []any{lo, hi}
+	if hi-lo+1 != int64(len(keys)) && s.where.SQL != "" {
+		q += " AND (" + s.where.SQL + ")"
+		args = append(args, s.where.Args...)
+	}
+	q += " ORDER BY " + parquetRowOrder(x.desc)
+	rows, err := conn.DB().QueryContext(ctx, q, args...)
+	exportQueryHook("fetch", id)
+	if err != nil {
+		return fmt.Errorf("segment %s: reading rows: %w", id, err)
+	}
+	defer rows.Close()
+	next, extras := 0, 0
+	var bytes int64
+	err = scanRows(rows, id, cols, func(ev ResultEvent, frn int64) error {
+		switch {
+		case next < len(keys) && frn == keys[next].num:
+			ev.row = rowPos{kind: rowParquet, num: frn}
+			next++
+			bytes += rowSize(ev)
+			return emit(ev)
+		case next >= len(keys) || (x.desc && frn > keys[next].num) || (!x.desc && frn < keys[next].num):
+			// A matching row that is not one of the export's: only in a
+			// Parquet that is not sorted by timestamp.
+			extras++
+			return nil
+		}
+		return missingRow(id, keys[next])
+	})
+	if err != nil {
+		return err
+	}
+	if next < len(keys) {
+		return missingRow(id, keys[next])
+	}
+	if extras > len(keys) {
+		s.unsorted = true
+	}
+	if cols == StreamAll {
+		s.rowBytes = clampRowBytes(bytes / int64(len(keys)))
+	}
+	return nil
+}
+
+// fetchWindow reads the rows of the keys at idxs, a window of short
+// runs, one query per segment, and hands them to emit in order.
+func (x *Export) fetchWindow(ctx context.Context, cols StreamColumns, idxs []int, emit func(ResultEvent) error) error {
+	bySeg := map[int32][]exportKey{}
+	var order []int32
+	for _, i := range idxs {
+		k := x.keys[i]
+		if _, ok := bySeg[k.seg]; !ok {
+			order = append(order, k.seg)
+		}
+		bySeg[k.seg] = append(bySeg[k.seg], k)
+	}
+	type pos struct {
+		seg  int32
+		file int32
+		num  int64
+	}
+	got := make(map[pos]ResultEvent, len(idxs))
+	for _, si := range order {
+		s := x.segs[si]
+		var bytes int64
+		err := x.fetchGroup(ctx, cols, s, bySeg[si], func(k exportKey, ev ResultEvent) error {
+			got[pos{si, k.file, k.num}] = ev
+			bytes += rowSize(ev)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if cols == StreamAll {
+			s.rowBytes = clampRowBytes(bytes / int64(len(bySeg[si])))
+		}
+	}
+	for _, i := range idxs {
+		k := x.keys[i]
+		if err := emit(got[pos{k.seg, k.file, k.num}]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fetchGroup reads the rows of keys, all of segment s, and hands each
+// with its key to each, in no particular order. Every key must have its
+// row.
+func (x *Export) fetchGroup(ctx context.Context, cols StreamColumns, s *exportSegment, keys []exportKey, each func(exportKey, ResultEvent) error) error {
+	id := s.ss.seg.ID
+	if s.open {
+		page := activeExportPage
+		if cols == StreamAttributes {
+			page = exportInMax
+		}
+		for start := 0; start < len(keys); start += page {
+			part := keys[start:min(start+page, len(keys))]
+			evs, err := x.fetchOpen(ctx, cols, s, part)
+			if err != nil {
+				return err
+			}
+			for i, ev := range evs {
+				if err := each(part[i], ev); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	conn, err := x.sealedReader(ctx)
+	if err != nil {
+		return err
+	}
+	path := s.ss.seg.LocalPath.String
+	run := func(sqlText string, args []any, want map[int64]exportKey) (int, error) {
+		rows, err := conn.DB().QueryContext(ctx, sqlText, args...)
+		exportQueryHook("fetch", id)
+		if err != nil {
+			return 0, fmt.Errorf("segment %s: reading rows: %w", id, err)
+		}
+		defer rows.Close()
+		extras := 0
+		err = scanRows(rows, id, cols, func(ev ResultEvent, frn int64) error {
+			k, ok := want[frn]
+			if !ok {
+				extras++
+				return nil
+			}
+			delete(want, frn)
+			ev.row = rowPos{kind: rowParquet, num: frn}
+			return each(k, ev)
+		})
+		if err != nil {
+			return extras, err
+		}
+		for _, k := range want {
+			return extras, missingRow(id, k)
+		}
+		return extras, nil
+	}
+	if !s.unsorted {
+		want := make(map[int64]exportKey, len(keys))
+		lo, hi := keys[0].num, keys[0].num
+		for _, k := range keys {
+			want[k.num] = k
+			lo, hi = min(lo, k.num), max(hi, k.num)
+		}
+		q := "SELECT " + columnsFor(cols) + ", file_row_number FROM " + parquetSource(path) + " WHERE file_row_number BETWEEN ? AND ?"
+		args := []any{lo, hi}
+		if hi-lo+1 != int64(len(keys)) && s.where.SQL != "" {
+			q += " AND (" + s.where.SQL + ")"
+			args = append(args, s.where.Args...)
+		}
+		extras, err := run(q, args, want)
+		if extras > len(keys) {
+			s.unsorted = true
+		}
+		return err
+	}
+	for start := 0; start < len(keys); start += exportInMax {
+		part := keys[start:min(start+exportInMax, len(keys))]
+		want := make(map[int64]exportKey, len(part))
+		args := make([]any, len(part))
+		for i, k := range part {
+			want[k.num] = k
+			args[i] = k.num
+		}
+		q := "SELECT " + columnsFor(cols) + ", file_row_number FROM " + parquetSource(path) +
+			" WHERE file_row_number IN (" + strings.TrimSuffix(strings.Repeat("?, ", len(part)), ", ") + ")"
+		if _, err := run(q, args, want); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fetchOpen reads keys' rows from open segment s, in keys' order.
+func (x *Export) fetchOpen(ctx context.Context, cols StreamColumns, s *exportSegment, keys []exportKey) ([]ResultEvent, error) {
+	id := s.ss.seg.ID
+	rks := make([]rowKey, len(keys))
+	for i, k := range keys {
+		rks[i] = rowKey{int64(k.file), k.num}
+	}
+	evs, missing, open, err := x.e.fetchActivePage(ctx, id, cols, rks)
+	exportQueryHook("fetch", id)
+	if err != nil {
+		return nil, fmt.Errorf("segment %s: %w", id, err)
+	}
+	if !open {
+		return nil, errSealedDuringExport(id)
+	}
+	if missing != nil {
+		return nil, fmt.Errorf("segment %s: row %d of file %d went missing during the export", id, missing.row, missing.file)
+	}
+	return evs, nil
+}
+
+// rowBytes is segment s's row size estimate for windows and streamed
+// sub-runs: the average bytes of its rows in the last query that read
+// them all, clamped, and exportDefaultRowBytes until one has. A Parquet footer's sizes are
+// not used: dictionary-encoded text (repeated log lines) decodes to
+// many times its encoded size, so a window sized from them could hold
+// far more than exportWindowBytes.
+func (x *Export) rowBytes(s *exportSegment) int64 {
+	if s.rowBytes <= 0 {
+		s.rowBytes = exportDefaultRowBytes
+	}
+	return s.rowBytes
+}
+
+func clampRowBytes(n int64) int64 {
+	return min(max(n, exportMinRowBytes), max(exportWindowBytes, exportMinRowBytes))
+}
+
+// rowsPerWindow is how many of segment s's rows fit in a window: at
+// least one.
+func (x *Export) rowsPerWindow(s *exportSegment) int {
+	return int(max(1, exportWindowBytes/x.rowBytes(s)))
+}
+
+// rowSize is about how many bytes ev holds.
+func rowSize(ev ResultEvent) int64 {
+	return int64(len(ev.Message.String) + len(ev.Raw) + len(ev.Attributes) + len(ev.Service.String) +
+		len(ev.Level.String) + len(ev.Host.String) + len(ev.Source) + 64)
+}
+
+// streamLegacy is the export for a sort not on timestamp: each segment
+// read in turn, in the order Run walks them, sorted on its own (#245).
+func (x *Export) streamLegacy(ctx context.Context, cols StreamColumns, fn func(ResultEvent) error) (int, error) {
+	segs := make([]catalog.Segment, len(x.snap.segs))
+	byID := make(map[string]snapSegment, len(x.snap.segs))
+	for i, ss := range x.snap.segs {
+		segs[i] = ss.seg
+		byID[ss.seg.ID] = ss
+	}
+	orderBy := orderBySQL(x.sortKeys)
+	sent := 0
+	for _, s := range orderSegments(segs, x.sortKeys) {
+		if sent >= x.req.Limit {
+			break
+		}
+		n, err := x.e.streamSegment(ctx, byID[s.ID], x.where, x.sortKeys, orderBy, x.req.Limit-sent, cols, fn)
 		sent += n
 		if err != nil {
 			return sent, err
@@ -122,20 +892,6 @@ func (e *Executor) streamSegment(ctx context.Context, ss snapSegment, w *segment
 	s := ss.seg
 	release := e.acquireSegment(s.ID)
 	defer release()
-
-	columns := selectColumns
-	if cols == StreamAttributes {
-		columns = `"timestamp", ` + attributesColumn
-	}
-	tailFor := func(where Compiled) string {
-		tail := ""
-		if where.SQL != "" {
-			tail = " WHERE " + where.SQL
-		}
-		// Ties go in the order Run pages them in (#232).
-		desc := strings.EqualFold(sortKeys[0].Order, "desc")
-		return tail + " ORDER BY " + orderBy + ", " + parquetRowOrder(desc) + fmt.Sprintf(" LIMIT %d", limit)
-	}
 
 	if s.State == catalog.StateActive {
 		if e.active == nil || !ss.marked {
@@ -155,7 +911,14 @@ func (e *Executor) streamSegment(ctx context.Context, ss snapSegment, w *segment
 	if err != nil {
 		return 0, err
 	}
-	rows, err := conn.DB().QueryContext(ctx, "SELECT "+columns+" FROM "+parquetSource(s.LocalPath.String)+tailFor(where), where.Args...)
+	tail := ""
+	if where.SQL != "" {
+		tail = " WHERE " + where.SQL
+	}
+	// Ties go in the order Run pages them in (#232).
+	desc := strings.EqualFold(sortKeys[0].Order, "desc")
+	tail += " ORDER BY " + orderBy + ", " + parquetRowOrder(desc) + fmt.Sprintf(" LIMIT %d", limit)
+	rows, err := conn.DB().QueryContext(ctx, "SELECT "+columnsFor(cols)+" FROM "+parquetSource(s.LocalPath.String)+tail, where.Args...)
 	if err != nil {
 		return 0, fmt.Errorf("segment %s: querying sealed: %w", s.ID, err)
 	}
@@ -196,31 +959,37 @@ func scanStream(rows *sql.Rows, segmentID string, cols StreamColumns, fn func(Re
 	return n, nil
 }
 
-// Snapshot is what an export reads (Request.Snapshot): the segments in
-// its range when it started and, for each open one, the last rowid of
-// each of its two files then (#217). Rows are only ever appended to an
-// open segment and a row keeps its rowid while the segment is open, so
-// the rows at or under the marks are exactly the rows written before
-// the export started. The zero value is an empty snapshot that the
-// first Stream given it fills.
-type Snapshot struct {
-	taken bool
-	segs  []snapSegment
+// snapshot is what an export reads: the segments in its range when it
+// started and, for each open one, the last rowid of each of its two
+// files then (#217). Rows are only ever appended to an open segment and
+// a row keeps its rowid while the segment is open, so the rows at or
+// under the marks are exactly the rows written before the export
+// started. It covers ingestion only: a segment removed later (retention,
+// a rehydrated delete) before the export holds it is left out.
+type snapshot struct {
+	segs []snapSegment
+	// skipped names the open segments left out because the segment
+	// manager does not hold them (#230).
+	skipped []string
 }
 
-// snapSegment is one segment of a Snapshot.
+// snapSegment is one segment of a snapshot.
 type snapSegment struct {
 	seg catalog.Segment
 	// marked is set for an open segment whose marks were taken. An open
-	// segment without them was sealing, or unreadable while the disk is
-	// full, when the snapshot was taken, and is not read.
+	// segment without them was unreadable while the disk is full when
+	// the snapshot was taken, and is not read.
 	marked bool
 	marks  [2]int64
 }
 
 // takeSnapshot fills snap for req: the segments in range, and the marks
-// of each open one.
-func (e *Executor) takeSnapshot(ctx context.Context, req Request, snap *Snapshot) error {
+// of each open one. An open segment's bounds are widened to the rows
+// under its marks, which a late event written after the segment list
+// was read can reach. An open segment that is sealing is
+// ErrSegmentSealing; one whose seal finished since the list was read is
+// read as the sealed segment it now is.
+func (e *Executor) takeSnapshot(ctx context.Context, req Request, snap *snapshot) error {
 	segs, err := e.segmentsFor(ctx, req.From, req.To)
 	if err != nil {
 		return fmt.Errorf("listing segments: %w", err)
@@ -237,11 +1006,50 @@ func (e *Executor) takeSnapshot(ctx context.Context, req Request, snap *Snapshot
 				}
 			case open:
 				ss.marked, ss.marks = true, marks
+				// The manager widens a segment's bounds before it writes
+				// rows, so bounds read after the marks cover every row
+				// under them.
+				if b, ok := e.active.(activeBounds); ok {
+					if lo, hi, ok := b.ActiveBounds(s.ID); ok {
+						if lo.Before(ss.seg.TimeStart) {
+							ss.seg.TimeStart = lo
+						}
+						if hi.After(ss.seg.TimeEnd) {
+							ss.seg.TimeEnd = hi
+						}
+					}
+				}
+			default:
+				cur, err := e.cat.GetSegment(ctx, s.ID)
+				if errors.Is(err, sql.ErrNoRows) {
+					// An empty segment's seal removes its row.
+					continue
+				}
+				if err != nil {
+					return fmt.Errorf("segment %s: %w", s.ID, err)
+				}
+				if cur.State == catalog.StateActive {
+					// The manager still has bounds for a segment that is
+					// sealing or waiting for a reopen: its rows can be
+					// read once that ends. One it does not hold at all
+					// (recovery deferred on a full disk) is left out and
+					// named, as a search leaves it out.
+					if b, ok := e.active.(activeBounds); ok {
+						if _, _, ok := b.ActiveBounds(s.ID); ok {
+							return errSealingAtStart(s.ID)
+						}
+					}
+					snap.skipped = append(snap.skipped, s.ID)
+					continue
+				}
+				if cur.TimeStart.After(req.To) || cur.TimeEnd.Before(req.From) {
+					continue
+				}
+				ss.seg = cur
 			}
 		}
 		snap.segs = append(snap.segs, ss)
 	}
-	snap.taken = true
 	return nil
 }
 
@@ -271,24 +1079,16 @@ func (e *Executor) activeMarks(ctx context.Context, id string) ([2]int64, bool, 
 	return marks, true, rows.Err()
 }
 
-// activeExportPage is how many rows one fetch by rowid reads: at 32KB
-// events about 16MB of message and raw text.
-var activeExportPage = 256
-
 // streamActive is streamSegment for an open segment, read up to its
 // marks. The rows of a query hold the segment's database until they
 // close, and a reopen waits for that (#204), so they must never be open
-// while fn writes to a client that may be slow; copying them all first
-// held up to the row cap in memory, 783MB at 32KB events.
+// while fn writes to a client that may be slow.
 //
 // So one query picks the rows by their keys alone: the sort keys, then
-// the row's file and rowid (duckdb.KeyedEventsView), a total order, so
-// the export comes out in exactly the order one query would give.
-// Sorting whole rows carries every column into the sort and runs out of
-// memory on segments of wide events. The rows are then fetched by rowid,
-// activeExportPage at a time, each fetch closed before its rows reach
-// fn. A rowid never changes while the segment is open, so the fetch is
-// exact.
+// the row's file and rowid (duckdb.KeyedEventsView), a total order.
+// The rows are then fetched by rowid, activeExportPage at a time, each
+// fetch closed before its rows reach fn. A rowid never changes while the
+// segment is open, so the fetch is exact.
 func (e *Executor) streamActive(ctx context.Context, id string, w *segmentWhere, sortKeys []SortKey, marks [2]int64, limit int, cols StreamColumns, fn func(ResultEvent) error) (int, error) {
 	where, err := w.forLayout(nil)
 	if err != nil {
@@ -305,9 +1105,13 @@ func (e *Executor) streamActive(ctx context.Context, id string, w *segmentWhere,
 		return 0, errSealedDuringExport(id)
 	}
 	afterKeys(id, keys)
+	rks, err := rowKeysOf(id, keys)
+	if err != nil {
+		return 0, err
+	}
 	n := 0
-	for start := 0; start < len(keys); start += activeExportPage {
-		evs, missing, open, err := e.fetchActivePage(ctx, id, cols, keys[start:min(start+activeExportPage, len(keys))])
+	for start := 0; start < len(rks); start += activeExportPage {
+		evs, missing, open, err := e.fetchActivePage(ctx, id, cols, rks[start:min(start+activeExportPage, len(rks))])
 		if err != nil {
 			return n, fmt.Errorf("segment %s: %w", id, err)
 		}
@@ -327,13 +1131,6 @@ func (e *Executor) streamActive(ctx context.Context, id string, w *segmentWhere,
 	return n, nil
 }
 
-// errSealedDuringExport is the error of an export whose open segment
-// started sealing after the export started. Its rows are not readable
-// until the seal ends, so the export is failed rather than ended short.
-func errSealedDuringExport(id string) error {
-	return fmt.Errorf("segment %s started sealing during the export; retry the export once the seal has finished", id)
-}
-
 // afterActiveKeys, when set by a test, runs between an open segment's
 // keys query and its fetches, and may change the keys. It is an
 // unsynchronized package variable: tests that set it must not run in
@@ -343,6 +1140,17 @@ var afterActiveKeys func(id string, keys [][]any)
 func afterKeys(id string, keys [][]any) {
 	if afterActiveKeys != nil {
 		afterActiveKeys(id, keys)
+	}
+}
+
+// exportQueries, when set by a test, is told of each keys ("keys") and
+// row ("fetch") query an export runs, with the segment's id. It is an
+// unsynchronized package variable, like afterActiveKeys.
+var exportQueries func(kind, id string)
+
+func exportQueryHook(kind, id string) {
+	if exportQueries != nil {
+		exportQueries(kind, id)
 	}
 }
 
@@ -419,31 +1227,35 @@ func scanKeys(rows *sql.Rows, segmentID string, nKeys int) ([][]any, error) {
 // rowKey is a row of an open segment: its file and its rowid there.
 type rowKey struct{ file, row int64 }
 
-// fetchActivePage reads the rows whose keys are pageKeys (the file and
-// rowid are the last two values of each) from the segment's files, and
-// returns them in pageKeys' order. open is false when the segment is no
-// longer open, or sealing. missing is the first key whose row was not
-// found, when one was not.
-func (e *Executor) fetchActivePage(ctx context.Context, segmentID string, cols StreamColumns, pageKeys [][]any) ([]ResultEvent, *rowKey, bool, error) {
-	columns := selectColumns
-	if cols == StreamAttributes {
-		columns = `"timestamp", ` + attributesColumn
-	}
-	ids := [2][]any{}
-	order := make([]rowKey, len(pageKeys))
-	for i, k := range pageKeys {
+// rowKeysOf takes the file and rowid, the last two values, of each of
+// an open segment's keys.
+func rowKeysOf(id string, keys [][]any) ([]rowKey, error) {
+	out := make([]rowKey, len(keys))
+	for i, k := range keys {
 		f, ok1 := asInt64(k[len(k)-2])
 		r, ok2 := asInt64(k[len(k)-1])
 		if !ok1 || !ok2 {
-			return nil, nil, true, fmt.Errorf("segment %s: unexpected row key %v", segmentID, k[len(k)-2:])
+			return nil, fmt.Errorf("segment %s: unexpected row key %v", id, k[len(k)-2:])
 		}
-		if f != 0 && f != 1 {
-			return nil, nil, true, fmt.Errorf("segment %s: unexpected file %d", segmentID, f)
-		}
-		order[i] = rowKey{f, r}
-		ids[f] = append(ids[f], r)
+		out[i] = rowKey{f, r}
 	}
-	got := make(map[rowKey]ResultEvent, len(pageKeys))
+	return out, nil
+}
+
+// fetchActivePage reads the rows at keys from the segment's files, and
+// returns them in keys' order. open is false when the segment is no
+// longer open, or sealing. missing is the first key whose row was not
+// found, when one was not.
+func (e *Executor) fetchActivePage(ctx context.Context, segmentID string, cols StreamColumns, keys []rowKey) ([]ResultEvent, *rowKey, bool, error) {
+	columns := columnsFor(cols)
+	ids := [2][]any{}
+	for _, k := range keys {
+		if k.file != 0 && k.file != 1 {
+			return nil, nil, true, fmt.Errorf("segment %s: unexpected file %d", segmentID, k.file)
+		}
+		ids[k.file] = append(ids[k.file], k.row)
+	}
+	got := make(map[rowKey]ResultEvent, len(keys))
 	cats := [2]string{duckdb.CatalogA, duckdb.CatalogB}
 	for f, list := range ids {
 		if len(list) == 0 {
@@ -455,17 +1267,18 @@ func (e *Executor) fetchActivePage(ctx context.Context, segmentID string, cols S
 		if err != nil || !open {
 			return nil, nil, open, err
 		}
-		err = scanRows(rows, segmentID, cols, func(ev ResultEvent, rowid int64) {
+		err = scanRows(rows, segmentID, cols, func(ev ResultEvent, rowid int64) error {
 			ev.row = rowPos{kind: rowOpen, file: int64(f), num: rowid}
 			got[rowKey{int64(f), rowid}] = ev
+			return nil
 		})
 		_ = rows.Close()
 		if err != nil {
 			return nil, nil, true, err
 		}
 	}
-	out := make([]ResultEvent, 0, len(order))
-	for _, rk := range order {
+	out := make([]ResultEvent, 0, len(keys))
+	for _, rk := range keys {
 		ev, ok := got[rk]
 		if !ok {
 			return nil, &rk, true, nil
@@ -496,16 +1309,17 @@ func asInt64(v any) (int64, bool) {
 	return 0, false
 }
 
-// scanRows hands each row of a fetch by rowid to fn, with its rowid,
-// the column after the event's.
-func scanRows(rows *sql.Rows, segmentID string, cols StreamColumns, fn func(ResultEvent, int64)) error {
+// scanRows hands each row of a fetch to fn with its position (rowid or
+// file_row_number), the column after the event's. An error from fn
+// stops it and is returned.
+func scanRows(rows *sql.Rows, segmentID string, cols StreamColumns, fn func(ResultEvent, int64) error) error {
 	for rows.Next() {
 		var ev ResultEvent
 		var attrs, raw sql.NullString
-		var rowid int64
-		dest := []any{&ev.Timestamp, &attrs, &rowid}
+		var pos int64
+		dest := []any{&ev.Timestamp, &attrs, &pos}
 		if cols != StreamAttributes {
-			dest = []any{&ev.Timestamp, &ev.Service, &ev.Level, &ev.Message, &ev.Host, &ev.Source, &attrs, &raw, &rowid}
+			dest = []any{&ev.Timestamp, &ev.Service, &ev.Level, &ev.Message, &ev.Host, &ev.Source, &attrs, &raw, &pos}
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return fmt.Errorf("segment %s: scan: %w", segmentID, err)
@@ -517,7 +1331,9 @@ func scanRows(rows *sql.Rows, segmentID string, cols StreamColumns, fn func(Resu
 		ev.Raw = raw.String
 		ev.SegmentID = segmentID
 		ev.Timestamp = ev.Timestamp.UTC()
-		fn(ev, rowid)
+		if err := fn(ev, pos); err != nil {
+			return err
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("segment %s: %w", segmentID, err)

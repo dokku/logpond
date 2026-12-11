@@ -55,13 +55,6 @@ type Request struct {
 	// FacetSampleSize bounds the number of most-recent overlapping
 	// segments aggregated for facet values (PRD §7.4.3, default 24).
 	FacetSampleSize int
-
-	// Snapshot, for Stream, is what the export reads (#217). Nil takes
-	// one for this Stream only. An empty Snapshot is filled by the first
-	// Stream given it, and later Streams given the same one read exactly
-	// what it holds: the CSV export's two passes share one. Run ignores
-	// it.
-	Snapshot *Snapshot
 }
 
 // FacetSpec is the executor-side view of a facet definition. The API
@@ -213,6 +206,10 @@ type Executor struct {
 
 	busyMu sync.Mutex
 	busy   map[string]int
+	// removing holds the segments a remover holds (HoldForRemoval);
+	// busyCond wakes the acquires that wait for one to finish.
+	removing map[string]bool
+	busyCond *sync.Cond
 
 	promotedMu sync.Mutex
 	promoted   *promote.Set
@@ -227,13 +224,22 @@ func NewExecutor(cat *catalog.Catalog, active ActiveSegmentSource, logger *slog.
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Executor{cat: cat, active: active, logger: logger, busy: map[string]int{}}
+	e := &Executor{cat: cat, active: active, logger: logger, busy: map[string]int{}, removing: map[string]bool{}}
+	e.busyCond = sync.NewCond(&e.busyMu)
+	return e
 }
 
 // acquireSegment increments the in-flight query refcount for id.
-// release must be called exactly once per acquire.
+// release must be called exactly once per acquire. While a remover
+// holds the segment (HoldForRemoval) it waits for the removal to end,
+// which is a file removal and a catalog write; a caller that must see
+// the removal reads the segment's catalog row after the acquire, as an
+// export does (#230).
 func (e *Executor) acquireSegment(id string) func() {
 	e.busyMu.Lock()
+	for e.removing[id] {
+		e.busyCond.Wait()
+	}
 	e.busy[id]++
 	e.busyMu.Unlock()
 	return func() {
@@ -254,6 +260,31 @@ func (e *Executor) IsSegmentBusy(id string) bool {
 	e.busyMu.Lock()
 	defer e.busyMu.Unlock()
 	return e.busy[id] > 0
+}
+
+// HoldForRemoval makes a remover's check that no query reads a segment
+// and its removal one step (#230): retention, the TTL evictor, a
+// rehydrated delete and a rehydrate that replaces a local copy. It
+// refuses (ok false) while a query holds the segment or another remover
+// does; otherwise new reads of the segment wait until release is
+// called. Callers release with defer, since a leaked hold blocks every
+// query of the segment. release may be called more than once.
+func (e *Executor) HoldForRemoval(id string) (release func(), ok bool) {
+	e.busyMu.Lock()
+	defer e.busyMu.Unlock()
+	if e.busy[id] > 0 || e.removing[id] {
+		return nil, false
+	}
+	e.removing[id] = true
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			e.busyMu.Lock()
+			delete(e.removing, id)
+			e.busyCond.Broadcast()
+			e.busyMu.Unlock()
+		})
+	}, true
 }
 
 // Error codes returned by the executor. The HTTP handler maps these
@@ -856,10 +887,14 @@ func (e *Executor) queryActive(ctx context.Context, id string, where Compiled, s
 			return nil, 0, nil
 		}
 		afterKeys(id, keys)
+		rks, err := rowKeysOf(id, keys)
+		if err != nil {
+			return nil, 0, err
+		}
 		out := make([]ResultEvent, 0, len(keys))
 		var missing *rowKey
-		for start := 0; start < len(keys) && missing == nil; start += activeExportPage {
-			evs, miss, open, err := e.fetchActivePage(ctx, id, StreamAll, keys[start:min(start+activeExportPage, len(keys))])
+		for start := 0; start < len(rks) && missing == nil; start += activeExportPage {
+			evs, miss, open, err := e.fetchActivePage(ctx, id, StreamAll, rks[start:min(start+activeExportPage, len(rks))])
 			if err != nil {
 				if skipUnavailable(ctx, id, err) {
 					return nil, 0, nil

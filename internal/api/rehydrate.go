@@ -248,7 +248,7 @@ func (s *Server) runRehydrateJob(ctx context.Context, backend archive.Backend, j
 	}
 	opts := rehydration.SettleOptions{Logger: s.logger, Dir: rehydratedDir}
 	if s.executor != nil {
-		opts.Busy = s.executor.IsSegmentBusy
+		opts.Hold = s.executor.HoldForRemoval
 	}
 
 	for i, seg := range segs {
@@ -329,10 +329,16 @@ func (s *Server) handleDeleteRehydrated(w http.ResponseWriter, r *http.Request) 
 			fmt.Sprintf("segment %s is not rehydrated (state=%s)", id, seg.State), nil)
 		return
 	}
-	if s.executor != nil && s.executor.IsSegmentBusy(id) {
-		writeError(w, http.StatusConflict, "segment_busy",
-			"segment has an in-flight query", nil)
-		return
+	// The query check and the removal are one step (#230): a query that
+	// starts meanwhile waits, then finds the segment gone.
+	if s.executor != nil {
+		release, ok := s.executor.HoldForRemoval(id)
+		if !ok {
+			writeError(w, http.StatusConflict, "segment_busy",
+				"segment has an in-flight query", nil)
+			return
+		}
+		defer release()
 	}
 	// A rehydrate job or the evictor holds the segment.
 	unlock, ok := segmentlock.TryLock(id)

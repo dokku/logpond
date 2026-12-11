@@ -323,6 +323,7 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("configuring retention: %w", err)
 	}
+	retentionEval.SetHold(executor.HoldForRemoval)
 
 	jobManager, err := jobs.New(jobs.Options{Catalog: cat, Logger: logger})
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,6 +44,10 @@ const (
 	// exportRowCapHeader is the cap the export was cut at.
 	exportRowCapHeader = "X-Logpond-Export-Row-Cap"
 )
+
+// exportWriteTimeout is how long one chunk of an export may take to
+// write before the download fails (as the audit export's deadline).
+var exportWriteTimeout = 5 * time.Minute
 
 // exportCoreColumns are the CSV columns before the attribute columns.
 var exportCoreColumns = []string{"timestamp", "level", "service", "host", "source", "message"}
@@ -122,39 +127,35 @@ func (s *Server) handleQueryExport(w http.ResponseWriter, r *http.Request) {
 	unavailable := s.executor.UnavailableNow()
 	r = r.WithContext(query.WithExportUnavailable(r.Context(), unavailable))
 
-	// Work out whether the cap cuts the export before writing anything,
-	// so request errors still get the §13.1 envelope and the truncation
-	// flag can go in a header. CSV needs a first pass anyway to collect
-	// its attribute columns; NDJSON uses the cheap count.
-	var truncated bool
+	// Choose the export's rows before writing anything (#230), so
+	// request errors still get the §13.1 envelope and the truncation
+	// flag can go in a header. The CSV's first pass, which collects its
+	// attribute columns, also runs before the headers. Both passes read
+	// the rows chosen here, so the second writes exactly the rows whose
+	// attributes the first collected (#217).
+	x, err := s.executor.PrepareExport(r.Context(), req)
+	if err != nil {
+		s.writeQueryError(w, err)
+		return
+	}
+	defer x.Close()
 	var attrKeys []string
 	if format == "csv" {
-		// Both passes read one snapshot, so the second writes exactly
-		// the rows whose attributes the first collected (#217).
-		req.Snapshot = &query.Snapshot{}
-		keys, n, err := s.exportCSVKeys(r, req)
+		attrKeys, err = exportCSVKeys(r, x)
 		if err != nil {
 			s.writeQueryError(w, err)
 			return
 		}
-		attrKeys, truncated = keys, n > query.ExportMaxRows
 		if afterCSVKeys != nil {
 			afterCSVKeys()
 		}
-	} else {
-		_, exact, _, _, err := s.executor.Count(r.Context(), req, query.ExportMaxRows+1)
-		if err != nil {
-			s.writeQueryError(w, err)
-			return
-		}
-		truncated = !exact
 	}
 
 	h := w.Header()
-	h.Set(exportTruncatedHeader, strconv.FormatBool(truncated))
+	h.Set(exportTruncatedHeader, strconv.FormatBool(x.Truncated()))
 	h.Set(exportRowCapHeader, strconv.Itoa(query.ExportMaxRows))
-	if len(unavailable) > 0 {
-		h.Set(exportWarningHeader, "segment_unavailable; segments="+strings.Join(unavailable, ","))
+	if skipped := exportSkipped(unavailable, x.Skipped()); len(skipped) > 0 {
+		h.Set(exportWarningHeader, "segment_unavailable; segments="+strings.Join(skipped, ","))
 	}
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -168,8 +169,23 @@ func (s *Server) handleQueryExport(w http.ResponseWriter, r *http.Request) {
 
 	bw := bufio.NewWriterSize(w, 32<<10)
 	rc := http.NewResponseController(w)
+	// A client that stops reading would block the export, and the
+	// segments it holds, for as long as its connection lives; each write
+	// deadline gives the next chunk exportWriteTimeout (#230).
+	deadline := func() error {
+		if err := rc.SetWriteDeadline(time.Now().Add(exportWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return err
+		}
+		return nil
+	}
+	if err := deadline(); err != nil {
+		s.abortExport(err)
+	}
 	written := 0
 	flush := func() error {
+		if err := deadline(); err != nil {
+			return err
+		}
 		if err := bw.Flush(); err != nil {
 			return err
 		}
@@ -203,7 +219,7 @@ func (s *Server) handleQueryExport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	_, err := s.executor.Stream(r.Context(), req, query.StreamAll, func(ev query.ResultEvent) error {
+	_, err = x.Stream(r.Context(), query.StreamAll, func(ev query.ResultEvent) error {
 		if err := emit(ev); err != nil {
 			return err
 		}
@@ -242,33 +258,25 @@ func (s *Server) abortExport(err error) {
 var afterCSVKeys func()
 
 // exportCSVKeys is the CSV export's first pass: it reads the attributes
-// of the rows the export will hold, plus one more row to tell whether
-// the cap cuts the export, and returns the sorted union of their
-// flattened attribute keys and the number of rows read.
-func (s *Server) exportCSVKeys(r *http.Request, req query.Request) ([]string, int, error) {
+// of the rows the export holds, in no particular order, and returns the
+// sorted union of their flattened attribute keys.
+func exportCSVKeys(r *http.Request, x *query.Export) ([]string, error) {
 	seen := map[string]bool{}
-	first := req
-	first.Limit = query.ExportMaxRows + 1
-	n := 0
-	_, err := s.executor.Stream(r.Context(), first, query.StreamAttributes, func(ev query.ResultEvent) error {
-		n++
-		if n > query.ExportMaxRows {
-			return nil
-		}
+	err := x.EachAttributes(r.Context(), func(ev query.ResultEvent) error {
 		for k := range exportFlatAttributes(ev.Attributes) {
 			seen[k] = true
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	keys := make([]string, 0, len(seen))
 	for k := range seen {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return keys, n, nil
+	return keys, nil
 }
 
 // exportFlatAttributes flattens an attributes object into dotted paths
@@ -384,4 +392,21 @@ func toExportEvent(ev query.ResultEvent) exportEvent {
 func exportFilename(from, to time.Time, format string) string {
 	const layout = "20060102T150405Z"
 	return fmt.Sprintf("logpond-%s-%s.%s", from.UTC().Format(layout), to.UTC().Format(layout), format)
+}
+
+// exportSkipped is the sorted union of the segments unavailable when the
+// export started and those it left out because the segment manager does
+// not hold them (#230).
+func exportSkipped(unavailable, skipped []string) []string {
+	if len(skipped) == 0 {
+		return unavailable
+	}
+	out := slices.Clone(unavailable)
+	for _, id := range skipped {
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
 }

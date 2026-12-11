@@ -677,30 +677,8 @@ func (s *Server) handleAdminRehydratedDelete(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "segment is not rehydrated", http.StatusConflict)
 		return
 	}
-	if s.executor != nil && s.executor.IsSegmentBusy(id) {
-		http.Error(w, "segment busy", http.StatusConflict)
-		return
-	}
-	// A rehydrate job or the evictor holds the segment.
-	unlock, ok := segmentlock.TryLock(id)
-	if !ok {
-		http.Error(w, "segment is busy", http.StatusConflict)
-		return
-	}
-	defer unlock()
-	// Re-read under the lock: the evictor or a rehydrate may have
-	// changed the row since the first read.
-	seg, err = s.catalog.GetSegment(r.Context(), id)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if err != nil || seg.State != catalog.StateRehydrated {
-		http.Error(w, "segment is not rehydrated", http.StatusConflict)
-		return
-	}
-	if err := rehydration.Evict(r.Context(), s.catalog, seg); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	if code, msg := s.evictRehydrated(r.Context(), id); code != 0 {
+		http.Error(w, msg, code)
 		return
 	}
 	// Re-fetch and render the row in its new state.
@@ -710,6 +688,40 @@ func (s *Server) handleAdminRehydratedDelete(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	s.renderHTML(w, "fragments/admin_segment_row.html", toSegmentRow(fresh), http.StatusOK)
+}
+
+// evictRehydrated removes rehydrated segment id's local copy. It
+// returns 0, or the status and message of a refusal. The removal hold
+// and the segment lock are given back before the caller renders, so
+// queries of the segment do not wait on the response (#230).
+func (s *Server) evictRehydrated(ctx context.Context, id string) (int, string) {
+	// The query check and the removal are one step (#230).
+	if s.executor != nil {
+		release, ok := s.executor.HoldForRemoval(id)
+		if !ok {
+			return http.StatusConflict, "segment busy"
+		}
+		defer release()
+	}
+	// A rehydrate job or the evictor holds the segment.
+	unlock, ok := segmentlock.TryLock(id)
+	if !ok {
+		return http.StatusConflict, "segment is busy"
+	}
+	defer unlock()
+	// Re-read under the lock: the evictor or a rehydrate may have
+	// changed the row since the first read.
+	seg, err := s.catalog.GetSegment(ctx, id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return http.StatusInternalServerError, err.Error()
+	}
+	if err != nil || seg.State != catalog.StateRehydrated {
+		return http.StatusConflict, "segment is not rehydrated"
+	}
+	if err := rehydration.Evict(ctx, s.catalog, seg); err != nil {
+		return http.StatusInternalServerError, err.Error()
+	}
+	return 0, ""
 }
 
 // handleAdminJob renders a small fragment with the current progress of
@@ -1025,7 +1037,7 @@ func (s *Server) runSegmentRehydrate(ctx context.Context, backend archive.Backen
 	}
 	opts := rehydration.SettleOptions{Logger: s.logger, Dir: rehydratedDir}
 	if s.executor != nil {
-		opts.Busy = s.executor.IsSegmentBusy
+		opts.Hold = s.executor.HoldForRemoval
 	}
 	if _, err := rehydration.Settle(ctx, s.catalog, seg.ID, keep, retrieve, opts); err != nil {
 		return err

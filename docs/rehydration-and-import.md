@@ -75,7 +75,7 @@ The `Authorization` header is needed only when sign-in is on, with an admin's to
 
 ### Time limits and persistence
 
-Each rehydrated segment has its own time limit. When you rehydrate, you choose it: a number of days from 1 to 365, or until removed. The dialog offers 1, 7 and 30 days and **Until removed**; the API takes `ttl_days` (1 to 365) or `persistent: true`. Without a choice, the default is `rehydration.ttl_days` (7 days unless you change it; see [Configuration](configuration.md)). When the limit passes, the evictor removes the local copy. The original archive is untouched.
+Each rehydrated segment has its own time limit. When you rehydrate, you choose it: a number of days from 1 to 365, or until removed. The dialog offers 1, 7 and 30 days and **Until removed**; the API takes `ttl_days` (1 to 365) or `persistent: true`. Without a choice, the default is `rehydration.ttl_days` (7 days unless you change it; see [Configuration](configuration.md)). When the limit passes, the evictor removes the local copy. One that a search or export is reading then is left for the evictor's next pass. The original archive is untouched.
 
 Rehydrating a segment that is already rehydrated never shortens its limit: a longer choice lengthens it, a shorter one leaves it as it is, and a segment kept until removed stays that way.
 
@@ -118,7 +118,7 @@ curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X DELETE http://localhost:8080/a
 
 The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
-This deletes the local Parquet copy. The archive is untouched and you can rehydrate again later. The Segments tab's **Evict** button does the same. While a rehydrate job is working on the segment, evicting it answers `409 segment_busy`; try again when the job is done.
+This deletes the local Parquet copy. The archive is untouched and you can rehydrate again later. The Segments tab's **Evict** button does the same. While a rehydrate job is working on the segment, or a search or export is reading it, evicting it answers `409 segment_busy`; try again when the job or the read is done.
 
 ### When the backend cannot retrieve
 
