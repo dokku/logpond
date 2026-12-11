@@ -190,6 +190,25 @@ type activeSegment struct {
 	timeEnd   time.Time
 	conn      *duckdb.Connection
 	shrunk    bool // shrinkClosed has run on it; guarded by Manager.mu
+	// lo and hi are the segment's event-time bounds: its window widened
+	// to every row written to it, late events included, so search finds
+	// them by their own time while the segment is open (#210). Guarded
+	// by Manager.mu; they only ever widen.
+	lo, hi time.Time
+}
+
+// unboundedHi is the upper bound of a segment whose event times could
+// not be read: far enough ahead that every search selects it.
+var unboundedHi = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+
+// widen extends s's bounds to [lo, hi]. The caller holds Manager.mu.
+func (s *activeSegment) widen(lo, hi time.Time) {
+	if lo.Before(s.lo) {
+		s.lo = lo
+	}
+	if hi.After(s.hi) {
+		s.hi = hi
+	}
 }
 
 // New constructs a Manager. The data layout (active/sealed/orphans/tmp
@@ -386,6 +405,7 @@ func (m *Manager) insert(ctx context.Context, seg *activeSegment, rows []ingest.
 			return fmt.Errorf("writing %d events to segment %s: %w", len(rows), seg.id, err)
 		}
 	}
+	m.widenFor(seg, rows)
 	if err := seg.conn.InsertBatch(ctx, rows); err != nil {
 		if errors.Is(err, duckdb.ErrFrozen) {
 			return fmt.Errorf("writing %d events to segment %s: %w", len(rows), seg.id, errSealing)
@@ -393,6 +413,44 @@ func (m *Manager) insert(ctx context.Context, seg *activeSegment, rows []ingest.
 		return fmt.Errorf("writing %d events to segment %s: %w", len(rows), seg.id, err)
 	}
 	return nil
+}
+
+// widenFor extends seg's bounds to the timestamps of rows before they
+// are written, so a stored event is never outside the bounds a search
+// sees (#210). An insert that then fails leaves them a little wider,
+// which only costs a read.
+func (m *Manager) widenFor(seg *activeSegment, rows []ingest.Event) {
+	if len(rows) == 0 {
+		return
+	}
+	lo, hi := rows[0].Timestamp, rows[0].Timestamp
+	for _, ev := range rows[1:] {
+		if ev.Timestamp.Before(lo) {
+			lo = ev.Timestamp
+		}
+		if ev.Timestamp.After(hi) {
+			hi = ev.Timestamp
+		}
+	}
+	m.mu.Lock()
+	seg.widen(lo.UTC(), hi.UTC())
+	m.mu.Unlock()
+}
+
+// ActiveBounds returns the event-time bounds of a segment the manager
+// holds: open, sealing, waiting for a reopen, or with an unresolved
+// seal. Search selects such a segment by these bounds rather than its
+// catalog row's window, so late events stored in it are found by their
+// own time (#210). ok is false for any other id.
+func (m *Manager) ActiveBounds(id string) (lo, hi time.Time, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, set := range []map[string]*activeSegment{m.active, m.sealing, m.reopenPending, m.sealUnresolved} {
+		if s, found := set[id]; found {
+			return s.lo, s.hi, true
+		}
+	}
+	return time.Time{}, time.Time{}, false
 }
 
 // startShrinkClosed runs shrinkClosed in the background, unless a pass
@@ -560,7 +618,8 @@ func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSeg
 		return nil, fmt.Errorf("opening active segment %s: %w", id, err)
 	}
 
-	seg := &activeSegment{id: id, timeStart: start, timeEnd: end, conn: conn}
+	seg := &activeSegment{id: id, timeStart: start, timeEnd: end, conn: conn, lo: start, hi: end}
+	m.loadBounds(ctx, seg)
 
 	if withRow {
 		if err := m.ensureCatalogRow(ctx, id, start, end, path); err != nil {
@@ -585,6 +644,33 @@ func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSeg
 		m.logger.Info("reopened a segment whose reopen was deferred for a full disk; it is searchable again", "id", id)
 	}
 	return seg, nil
+}
+
+// loadBounds widens a segment just opened to the event times already
+// in its files, late events written before a restart included (#210).
+// It runs before the segment takes writes. When they cannot be read the
+// segment is left unbounded, so every search selects it until it seals,
+// rather than failing the open.
+func (m *Manager) loadBounds(ctx context.Context, seg *activeSegment) {
+	var lo, hi time.Time
+	var ok bool
+	var err error
+	if m.hooks.timeRange != nil {
+		err = m.hooks.timeRange(seg.id)
+	}
+	if err == nil {
+		lo, hi, ok, err = seg.conn.TimeRange(ctx)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case err != nil:
+		m.logger.Warn("reading an open segment's event times; every search reads it until it seals",
+			"id", seg.id, "err", err)
+		seg.lo, seg.hi = time.Time{}, unboundedHi
+	case ok:
+		seg.widen(lo, hi)
+	}
 }
 
 // openFile opens a segment's files; tests replace it.

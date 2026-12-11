@@ -18,6 +18,9 @@ type TestHooks struct {
 	// BeforeCheckpoint runs just before each checkpoint of a segment
 	// opened after it is set.
 	BeforeCheckpoint func(id string)
+	// TimeRangeFails runs as an open reads the segment's event times;
+	// an error fails that read (#210).
+	TimeRangeFails func(id string) error
 }
 
 // WaitForShrink waits for a shrinkClosed pass that Flush started in
@@ -34,6 +37,7 @@ func SetTestHooks(m *Manager, h TestHooks) {
 		beforeOpen:       h.BeforeOpen,
 		afterExport:      h.AfterExport,
 		beforeCheckpoint: h.BeforeCheckpoint,
+		timeRange:        h.TimeRangeFails,
 	}
 }
 

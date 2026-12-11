@@ -157,7 +157,7 @@ This is a deliberate exception to §3.2's "auth is the reverse proxy's problem" 
 
 **Late arrivals.** Events whose event time falls outside the windows Logpond has open (one that has sealed or is sealing, or one that is not open, for example a timestamp ahead of the server's clock) go to the current active segment with `attributes.logpond_late = true` and `attributes.logpond_intended_segment = "<id>"`.
 
-> **⚖ Trade-off.** Reopening sealed segments would defeat their immutability. We accept that late arrivals live in a different file than the rest of their time window, and are queryable by event time once the segment they landed in has sealed (until then only by a range that also covers that segment's window; #210).
+> **⚖ Trade-off.** Reopening sealed segments would defeat their immutability. We accept that late arrivals live in a different file than the rest of their time window. They are still found by their own event time, whether the segment they landed in is open or sealed (#210): Logpond keeps an open segment's event-time bounds (its window, widened to every late event written to it) in memory, reads them again from its files when it reopens the segment, and searches select an open segment by them; a sealed segment's catalog row holds its events' earliest and latest times.
 
 **Sealing.** A goroutine wakes every 60s (configurable) and seals segments whose window closed at least 60s ago. A segment takes no writes once its seal starts; late events for its window go to the current segment (#208). Sealing exports to Parquet (zstd-3), writes atomically (temp → fsync → rename), updates the catalog, deletes the source DuckDB file. Sealing runs under a 64MB DuckDB `memory_limit` (the configured limit when that is lower; a seal that runs out of memory is retried under the configured limit): it runs on one thread, sorts the window by timestamp one time slice at a time (spilling to disk), then streams the sorted rows to Parquet in row groups of at most 8MB. A segment drops to that limit, after a checkpoint that frees its cached blocks, at the first flush after its window closes. Active segment files use 16,384-row row groups, so a checkpoint never recompresses more than about 8MB of events, and the open segments hold their checkpoints until a seal ends (§8.2).
 
@@ -1306,6 +1306,8 @@ CREATE TABLE saved_query_alerts (
 
 #157 (§7.14, §7.15) adds migration 7 (6 is #154's promoted attributes): `users`, `sessions` (keyed by a hash of the session id), `api_tokens` (keyed by id, with a unique hash of the token), `auth_secrets` (the generated session signing key) and `audit_events`, with indexes on `audit_events(at)`, `(actor_user_id, at)`, `(action, at)` and `(outcome, at)`. `saved_queries`, `saved_query_alerts` and `facet_sets` gain a nullable `created_by` user id with no foreign key, so a creator who was deleted reads as "deleted user" and a `NULL` as made before sign-in. The full statements are in `internal/catalog/auth.go`.
 
+`segments.time_start` and `time_end` are the window while a segment is active, and its events' earliest and latest times once it is sealed. Searches select an active segment by its window widened to the late events stored in it, which Logpond tracks in memory rather than in the catalog (#210).
+
 ### 10.3 Manifest format
 
 ```json
@@ -1841,6 +1843,8 @@ The Go server also exposes HTML-fragment-returning sibling endpoints under `/ui/
 ```
 
 **Other responses.** 400 (`invalid_filter`, `invalid_query_syntax`, `time_range_too_large`, `filter_too_deep`), 410 (`cursor_invalidated`).
+
+**Overlapping segments (#210).** For a sort on `timestamp`, each page holds the newest (or oldest) matching events across all segments, including segments whose time ranges overlap because they hold late events.
 
 **Warnings (#144).** An open segment that cannot be read while the disk is full is skipped and named in `warnings: [{"code": "segment_unavailable", "message": "...", "segments": ["<id>"]}]`, also on `/api/query/count` and `/api/query/histogram`. An export skips one unavailable when it starts and names it in `X-Logpond-Warning`; one that becomes unavailable during it fails the export. A saved-query alert check that skipped one fails, keeping the alert's state.
 

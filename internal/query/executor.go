@@ -126,6 +126,40 @@ type ActiveSegmentSource interface {
 	QueryActive(ctx context.Context, id, sqlText string, args ...any) (*sql.Rows, bool, error)
 }
 
+// activeBounds is implemented by an ActiveSegmentSource that tracks the
+// event times of the segments it holds (segments.Manager). Without it,
+// active segments are selected by their catalog window.
+type activeBounds interface {
+	ActiveBounds(id string) (lo, hi time.Time, ok bool)
+}
+
+// segmentsFor returns the segments a query over [from, to] reads. An
+// active segment is selected by the event times its manager tracks,
+// which take in late events stored in it, rather than its catalog
+// window, and its TimeStart/TimeEnd in the result are those bounds
+// (#210). Sealed segments' catalog rows already hold their events' min
+// and max.
+func (e *Executor) segmentsFor(ctx context.Context, from, to time.Time) ([]catalog.Segment, error) {
+	segs, err := e.cat.SegmentsForSearch(ctx, from, to)
+	if err != nil {
+		return nil, err
+	}
+	b, _ := e.active.(activeBounds)
+	out := segs[:0]
+	for _, s := range segs {
+		if s.State == catalog.StateActive && b != nil {
+			if lo, hi, ok := b.ActiveBounds(s.ID); ok {
+				s.TimeStart, s.TimeEnd = lo, hi
+			}
+		}
+		if s.TimeStart.After(to) || s.TimeEnd.Before(from) {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
 // Executor orchestrates a single query across active and sealed
 // segments.
 type Executor struct {
@@ -257,7 +291,7 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 		return Response{}, err
 	}
 
-	segs, err := e.cat.SegmentsInRange(ctx, req.From, req.To)
+	segs, err := e.segmentsFor(ctx, req.From, req.To)
 	if err != nil {
 		return Response{}, fmt.Errorf("listing segments: %w", err)
 	}
@@ -282,13 +316,23 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 	resp := Response{}
 	resp.Events = make([]ResultEvent, 0, needed)
 
+	// For a sort on timestamp, segments can overlap in time (late
+	// events), so each one is read for a full page and the loop stops
+	// only once the next segment cannot hold an event that beats the
+	// page's last one (#210). For disjoint segments that is where it
+	// stopped before. Other sorts keep the approximate merge.
+	byTime := sortKeys[0].Field == "timestamp"
+	desc := strings.EqualFold(sortKeys[0].Order, "desc")
 	var rowsScanned int64
 	var segsTouched int
-	for _, s := range segs {
-		if len(resp.Events) >= needed {
+	for i, s := range segs {
+		if len(resp.Events) >= needed && !byTime {
 			break
 		}
 		batchLimit := needed - len(resp.Events)
+		if byTime {
+			batchLimit = needed
+		}
 		evs, scanned, err := e.querySegment(ctx, s, where, orderBy, batchLimit)
 		if err != nil {
 			return Response{}, fmt.Errorf("segment %s: %w", s.ID, err)
@@ -298,6 +342,17 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 			segsTouched++
 		}
 		resp.Events = append(resp.Events, evs...)
+		if !byTime || len(resp.Events) < needed {
+			continue
+		}
+		sortEvents(resp.Events, sortKeys)
+		resp.Events = resp.Events[:needed]
+		if i+1 < len(segs) {
+			kth, next := resp.Events[needed-1].Timestamp, segs[i+1]
+			if (desc && next.TimeEnd.Before(kth)) || (!desc && next.TimeStart.After(kth)) {
+				break
+			}
+		}
 	}
 
 	sortEvents(resp.Events, sortKeys)
@@ -363,7 +418,7 @@ func (e *Executor) Count(ctx context.Context, req Request, limitGuard int) (int6
 		return 0, false, 0, 0, err
 	}
 
-	segs, err := e.cat.SegmentsInRange(ctx, req.From, req.To)
+	segs, err := e.segmentsFor(ctx, req.From, req.To)
 	if err != nil {
 		return 0, false, 0, 0, fmt.Errorf("listing segments: %w", err)
 	}
@@ -475,8 +530,13 @@ func selectFacetSample(segs []catalog.Segment, n int) []catalog.Segment {
 			candidates = append(candidates, s)
 		}
 	}
+	// Most recent by the newest event a segment can hold, so one whose
+	// range an old late event widened still counts as recent (#210).
 	sort.SliceStable(candidates, func(i, j int) bool {
-		return candidates[i].TimeStart.After(candidates[j].TimeStart)
+		if !candidates[i].TimeEnd.Equal(candidates[j].TimeEnd) {
+			return candidates[i].TimeEnd.After(candidates[j].TimeEnd)
+		}
+		return candidates[i].ID > candidates[j].ID
 	})
 	if len(candidates) > n {
 		candidates = candidates[:n]
@@ -836,19 +896,35 @@ func compareField(a, b ResultEvent, field string) int {
 }
 
 // orderSegments sorts the catalog list so that querying segments in
-// this order yields results in (roughly) the requested sort order
-// without needing a global re-sort across a huge set.
+// this order yields results in the requested sort order without needing
+// a global re-sort across a huge set. Newest first is by the newest
+// event a segment can hold (TimeEnd), oldest first by the oldest
+// (TimeStart), which is what lets Run stop early when segments overlap
+// in time (#210).
 func orderSegments(segs []catalog.Segment, keys []SortKey) []catalog.Segment {
 	desc := len(keys) > 0 && strings.EqualFold(keys[0].Order, "desc") && keys[0].Field == "timestamp"
 	asc := len(keys) > 0 && !strings.EqualFold(keys[0].Order, "desc") && keys[0].Field == "timestamp"
 	out := make([]catalog.Segment, len(segs))
 	copy(out, segs)
 	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
 		if desc {
-			return out[i].TimeStart.After(out[j].TimeStart)
+			if !a.TimeEnd.Equal(b.TimeEnd) {
+				return a.TimeEnd.After(b.TimeEnd)
+			}
+			if !a.TimeStart.Equal(b.TimeStart) {
+				return a.TimeStart.After(b.TimeStart)
+			}
+			return a.ID > b.ID
 		}
 		if asc {
-			return out[i].TimeStart.Before(out[j].TimeStart)
+			if !a.TimeStart.Equal(b.TimeStart) {
+				return a.TimeStart.Before(b.TimeStart)
+			}
+			if !a.TimeEnd.Equal(b.TimeEnd) {
+				return a.TimeEnd.Before(b.TimeEnd)
+			}
+			return a.ID < b.ID
 		}
 		return false
 	})

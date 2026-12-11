@@ -16,8 +16,8 @@ import (
 
 // The queries docs/search-syntax.md gives for late events (#208): an
 // event outside the windows Logpond has open is stored in the current
-// segment, marked late, and is found by its own time range only once
-// that segment has sealed (#210 changes that).
+// segment, marked late, and is found by its own time range whether that
+// segment is open or sealed (#210).
 func TestLateEvents_SearchSyntaxExamples(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -95,11 +95,13 @@ func TestLateEvents_SearchSyntaxExamples(t *testing.T) {
 	check("late over both windows", search("@logpond_late:true", at(14, 0), at(18, 0)), "past", "future")
 	check("one window's late events", search(`@logpond_intended_segment:"202605121400"`, at(14, 0), at(16, 0)), "past")
 	check("a future window's", search(`@logpond_intended_segment:"202605121700"`, at(15, 0), at(18, 0)), "future")
-	check("own range while the segment is open", search("@logpond_late:true", at(14, 40), at(14, 50)))
+	check("own range while the segment is open", search("@logpond_late:true", at(14, 40), at(14, 50)), "past")
+	check("a future event's own range while open", search("@logpond_late:true", at(17, 5), at(17, 15)), "future")
 
 	clock = at(16, 2)
 	if ids, err := mgr.SealOnce(ctx); err != nil || len(ids) != 1 || ids[0] != "202605121500" {
 		t.Fatalf("seal: %v, %v", ids, err)
 	}
 	check("own range once the segment sealed", search("@logpond_late:true", at(14, 40), at(14, 50)), "past")
+	check("a future event's own range once sealed", search("@logpond_late:true", at(17, 5), at(17, 15)), "future")
 }

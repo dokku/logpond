@@ -295,6 +295,36 @@ func (c *Catalog) SegmentsInRange(ctx context.Context, from, to time.Time) ([]Se
 	return out, rows.Err()
 }
 
+// SegmentsForSearch returns the segments SegmentsInRange returns plus
+// every active one, each once, ordered by time_start descending. An
+// active row keeps its window, but late events stored in it can lie
+// outside that window; the executor selects active rows by the event
+// times the segment manager tracks for them instead (#210).
+func (c *Catalog) SegmentsForSearch(ctx context.Context, from, to time.Time) ([]Segment, error) {
+	rows, err := c.db.QueryContext(ctx, `
+        SELECT `+segmentColumns+` FROM segments
+        WHERE state != ? AND time_start <= ? AND time_end >= ?
+        UNION
+        SELECT `+segmentColumns+` FROM segments
+        WHERE state = ?
+        ORDER BY time_start DESC`,
+		StateLost, to.UTC(), from.UTC(), StateActive,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("listing segments for search: %w", err)
+	}
+	defer rows.Close()
+	var out []Segment
+	for rows.Next() {
+		s, err := scanSegment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
 // ListSegmentsByState returns segments in the given state ordered by
 // time_start ascending so callers process them oldest-first.
 func (c *Catalog) ListSegmentsByState(ctx context.Context, state string) ([]Segment, error) {

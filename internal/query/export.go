@@ -79,7 +79,7 @@ func (e *Executor) Stream(ctx context.Context, req Request, cols StreamColumns, 
 	}
 	orderBy := orderBySQL(sortKeys)
 
-	segs, err := e.cat.SegmentsInRange(ctx, req.From, req.To)
+	segs, err := e.segmentsFor(ctx, req.From, req.To)
 	if err != nil {
 		return 0, fmt.Errorf("listing segments: %w", err)
 	}
