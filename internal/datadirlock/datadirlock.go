@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"time"
 )
 
@@ -43,10 +44,10 @@ func (o *Options) defaults() {
 // holder is the line the lock's holder writes to the file. It is only
 // logged by a waiting process, never trusted for the decision.
 type holder struct {
-	PID     int       `json:"pid"`
-	Host    string    `json:"host"`
-	Started time.Time `json:"started"`
-	Version string    `json:"version"`
+	PID      int       `json:"pid"`
+	Host     string    `json:"host"`
+	LockedAt time.Time `json:"locked_at"`
+	Version  string    `json:"version"`
 }
 
 // holderAttrs turns the file's contents into log attributes.
@@ -60,7 +61,7 @@ func holderAttrs(b []byte) []any {
 		if len(b) > 200 {
 			b = b[:200]
 		}
-		return []any{"holder", string(b)}
+		return []any{"holder", strings.ToValidUTF8(string(b), "")}
 	}
-	return []any{"holder_pid", h.PID, "holder_host", h.Host, "holder_started", h.Started, "holder_version", h.Version}
+	return []any{"holder_pid", h.PID, "holder_host", h.Host, "holder_locked_at", h.LockedAt, "holder_version", h.Version}
 }

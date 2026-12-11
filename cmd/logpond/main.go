@@ -130,7 +130,7 @@ func run() error {
 	}
 	defer func() {
 		if err := dirLock.Release(); err != nil {
-			logger.Warn("releasing the data directory lock", "err", err)
+			logger.Warn("releasing the data directory lock failed", "err", err)
 		}
 	}()
 

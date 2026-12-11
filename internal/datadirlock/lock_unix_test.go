@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 )
@@ -178,7 +179,7 @@ func TestRelease_KeepsFileAndHolderLine(t *testing.T) {
 	if err := json.Unmarshal(b, &h); err != nil {
 		t.Fatalf("holder line %q: %v", b, err)
 	}
-	if h.PID != os.Getpid() || h.Version != "v9" || h.Started.IsZero() {
+	if h.PID != os.Getpid() || h.Version != "v9" || h.LockedAt.IsZero() {
 		t.Fatalf("holder = %+v", h)
 	}
 	if err := l.Release(); err != nil {
@@ -362,4 +363,15 @@ func TestAcquire_RetriesEINTR(t *testing.T) {
 		t.Fatal("EINTR was taken as an unsupported filesystem")
 	}
 	_ = l.Release()
+}
+
+// A holder line that is not JSON is logged cut to 200 bytes, never
+// splitting a UTF-8 character.
+func TestHolderAttrs_TruncatesValidUTF8(t *testing.T) {
+	line := strings.Repeat("a", 199) + "é" + strings.Repeat("b", 50)
+	attrs := holderAttrs([]byte(line))
+	got, ok := attrs[1].(string)
+	if !ok || !utf8.ValidString(got) || got != strings.Repeat("a", 199) {
+		t.Fatalf("holder attr = %q", attrs[1])
+	}
 }

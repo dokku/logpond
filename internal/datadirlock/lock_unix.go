@@ -63,7 +63,7 @@ func Acquire(ctx context.Context, dir string, opts Options) (*Lock, error) {
 				}
 				continue
 			}
-			if err := writeHolder(f, opts.Version, start); err != nil {
+			if err := writeHolder(f, opts.Version); err != nil {
 				logger.Warn("writing the data directory lock's holder failed", "path", path, "err", err)
 			}
 			if lastLog.IsZero() {
@@ -139,9 +139,9 @@ func samePath(f *os.File, path string) (bool, error) {
 // writeHolder replaces the file's contents with the holder's line,
 // through the descriptor that holds the lock: on NFS, closing any other
 // descriptor for the file would drop the emulated lock.
-func writeHolder(f *os.File, version string, started time.Time) error {
+func writeHolder(f *os.File, version string) error {
 	host, _ := os.Hostname()
-	b, err := json.Marshal(holder{PID: os.Getpid(), Host: host, Started: started.UTC(), Version: version})
+	b, err := json.Marshal(holder{PID: os.Getpid(), Host: host, LockedAt: time.Now().UTC(), Version: version})
 	if err != nil {
 		return err
 	}

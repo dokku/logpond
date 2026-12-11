@@ -74,7 +74,9 @@ func startLogpond(t *testing.T, dataDir string, port int) *logpondProc {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	scanDone := make(chan struct{})
 	go func() {
+		defer close(scanDone)
 		sc := bufio.NewScanner(pr)
 		sc.Buffer(make([]byte, 1<<20), 1<<20)
 		for sc.Scan() {
@@ -83,9 +85,11 @@ func startLogpond(t *testing.T, dataDir string, port int) *logpondProc {
 			p.mu.Unlock()
 		}
 	}()
+	// done closes only once every line the process wrote is in logs.
 	go func() {
 		p.exitErr = cmd.Wait()
 		_ = pw.Close()
+		<-scanDone
 		close(p.done)
 	}()
 	t.Cleanup(func() {
