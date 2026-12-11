@@ -8,7 +8,6 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -840,7 +839,7 @@ func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event, ca
 			nullableString(ev.Message),
 			nullableString(ev.Host),
 			ev.Source,
-			encodeAttributes(ev.Attributes),
+			ingest.EncodeAttributes(ev.Attributes),
 			ev.Raw,
 		); err != nil {
 			// Close flushes what was appended into the open transaction,
@@ -1559,21 +1558,6 @@ func (c *Connection) closeHandlesLocked() (*sql.DB, error) {
 		}
 	}
 	return db, firstErr
-}
-
-// encodeAttributes is the attributes column's JSON. Attributes that do
-// not encode (a NaN parsed from a logfmt value, say) are replaced by an
-// object naming the error, so the event is still stored, with its raw
-// line intact, instead of failing its whole batch on every retry.
-func encodeAttributes(attrs map[string]any) string {
-	if len(attrs) == 0 {
-		return "{}"
-	}
-	b, err := json.Marshal(attrs)
-	if err != nil {
-		b, _ = json.Marshal(map[string]string{"logpond_attributes_error": err.Error()})
-	}
-	return string(b)
 }
 
 func nullableString(s string) any {
