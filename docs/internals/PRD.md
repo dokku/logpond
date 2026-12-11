@@ -127,7 +127,7 @@ The ingest endpoint accepts an optional, opt-in `Authorization: Bearer <token>` 
 
 This is a deliberate exception to §3.2's "auth is the reverse proxy's problem" stance. Ingest's trust boundary is different from the UI's — operators may want to accept logs from a CI runner or a remote app on a public URL while keeping the rest of the service on a per-host listener. Per-source rather than global lets a leaked token bounded to one source not write to others, and lets each source rotate on its own schedule.
 
-**Token storage.** Inline on the source config (`sources[i].ingest_tokens: [string]`). A flat env-var sidecar `LOGPOND_INGEST_TOKEN__<source_name>=<comma-separated tokens>` appends to the YAML list at startup (deduped). The YAML list is reloadable via `POST /api/admin/reload`; the env-var sidecar is set-at-startup-only because Docker / Dokku containers do not re-read their environment after `execve`.
+**Token storage.** Inline on the source config (`sources[i].ingest_tokens: [string]`). A flat env-var sidecar `LOGPOND_INGEST_TOKEN__<source_name>=<comma-separated tokens>` appends to the YAML list at startup (deduped). The suffix must be the exact name of a configured source; a variable naming any other source is a config error at startup and on reload (#237). The YAML list is reloadable via `POST /api/admin/reload`; the env-var sidecar is set-at-startup-only because Docker / Dokku containers do not re-read their environment after `execve`.
 
 **Comparison.** Constant-time (`crypto/subtle.ConstantTimeCompare`) against each configured token; first match wins. Tokens are arbitrary non-empty strings with no internal whitespace; the documentation recommends a `lpk_live_` prefix plus 32 base64-url characters so leaked credentials are searchable.
 

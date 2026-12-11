@@ -213,6 +213,8 @@ dokku config:set logpond LOGPOND_INGEST_TOKEN__public=lpk_live_4f8a...
 dokku config:set logpond LOGPOND_INGEST_TOKEN__public=lpk_live_4f8a,lpk_live_9c3b   # comma-separated
 ```
 
+The part after `LOGPOND_INGEST_TOKEN__` is the exact, lowercase name of a source that is already configured. A variable for any other name stops Logpond from starting with an error that names the variable.
+
 **Rotation, hot.** Tokens live in the YAML file's `sources[].ingest_tokens` list. Edit the file (the recommended Dokku setup mounts it via `dokku storage:mount` so the host path is the same as the container path), add a new token alongside the old, then:
 
 ```bash
@@ -239,7 +241,7 @@ curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api
 
 The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
-The response's `changed_fields` lists `sources` when the file's sources changed. New sources accept events from the next request, and removed sources answer `404 unknown_source`. A request already in progress finishes with the old rules. Existing segments are not rewritten - the source's old field-extraction rules are baked into rows already stored, so changing `extract` only affects events ingested from this moment on.
+The response's `changed_fields` lists `sources` when the file's sources changed. New sources accept events from the next request, and removed sources answer `404 unknown_source`. A source whose `LOGPOND_INGEST_TOKEN__<source>` env var is set cannot be removed by a reload: the whole reload is refused, the running config stays as it was, and the error names the variable. Remove the source from the file and unset the variable, which takes a restart. A request already in progress finishes with the old rules. Existing segments are not rewritten - the source's old field-extraction rules are baked into rows already stored, so changing `extract` only affects events ingested from this moment on.
 
 `LOGPOND_SOURCES_JSON` replaces the file's sources and, like every env var, changes only with a restart; while it is set, editing the sources in the file changes nothing. See [What a reload changes](configuration.md#what-a-reload-changes).
 
