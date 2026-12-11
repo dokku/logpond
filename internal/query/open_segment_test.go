@@ -378,7 +378,9 @@ func runOrder(t *testing.T, mgr *segments.Manager, keys []query.SortKey, n int) 
 	for _, k := range keys {
 		order = append(order, fmt.Sprintf("%q %s NULLS LAST", k.Field, strings.ToUpper(k.Order)))
 	}
-	order = append(order, duckdb.KeyFileColumn, duckdb.KeyRowColumn)
+	// Ties go by file and rowid in the first key's direction (#232).
+	tie := strings.ToUpper(keys[0].Order)
+	order = append(order, duckdb.KeyFileColumn+" "+tie, duckdb.KeyRowColumn+" "+tie)
 	rows, ok, err := mgr.QueryActive(context.Background(), mgr.CurrentSegmentID(), fmt.Sprintf(
 		`SELECT message, epoch_us("timestamp"), COALESCE(service, ''), COALESCE(level, ''), COALESCE(host, '') FROM %s ORDER BY %s LIMIT %d`,
 		duckdb.KeyedEventsView, strings.Join(order, ", "), n+1))

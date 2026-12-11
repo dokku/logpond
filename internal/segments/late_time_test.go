@@ -251,8 +251,23 @@ func TestLateEvents_CursorDuringSeal(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if _, got := searchRaw(t, ctx, exec, at12(0), at12(30), resp.NextCursor); fmt.Sprint(got) != "[late-10]" {
-		t.Fatalf("page 2 after the seal: %v", got)
+	// The cursor's position was in the open segment, which no longer
+	// fits the Parquet, so the resume keeps the segment's rows at the
+	// cursor's timestamp: late-20 itself comes back once (#232).
+	seen := map[string]int{}
+	for cursor, i := resp.NextCursor, 0; cursor != ""; i++ {
+		if i > 5 {
+			t.Fatal("too many pages after the seal")
+		}
+		var got []string
+		resp, got = searchRaw(t, ctx, exec, at12(0), at12(30), cursor)
+		for _, r := range got {
+			seen[r]++
+		}
+		cursor = resp.NextCursor
+	}
+	if seen["late-10"] != 1 || seen["late-20"] != 1 || len(seen) != 2 {
+		t.Fatalf("pages after the seal: %v", seen)
 	}
 }
 

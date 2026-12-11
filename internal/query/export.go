@@ -132,7 +132,9 @@ func (e *Executor) streamSegment(ctx context.Context, ss snapSegment, w *segment
 		if where.SQL != "" {
 			tail = " WHERE " + where.SQL
 		}
-		return tail + " ORDER BY " + orderBy + fmt.Sprintf(" LIMIT %d", limit)
+		// Ties go in the order Run pages them in (#232).
+		desc := strings.EqualFold(sortKeys[0].Order, "desc")
+		return tail + " ORDER BY " + orderBy + ", " + parquetRowOrder(desc) + fmt.Sprintf(" LIMIT %d", limit)
 	}
 
 	if s.State == catalog.StateActive {
@@ -153,8 +155,7 @@ func (e *Executor) streamSegment(ctx context.Context, ss snapSegment, w *segment
 	if err != nil {
 		return 0, err
 	}
-	src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(s.LocalPath.String))
-	rows, err := conn.DB().QueryContext(ctx, "SELECT "+columns+" FROM "+src+tailFor(where), where.Args...)
+	rows, err := conn.DB().QueryContext(ctx, "SELECT "+columns+" FROM "+parquetSource(s.LocalPath.String)+tailFor(where), where.Args...)
 	if err != nil {
 		return 0, fmt.Errorf("segment %s: querying sealed: %w", s.ID, err)
 	}
@@ -347,13 +348,18 @@ func afterKeys(id string, keys [][]any) {
 
 // activeKeys returns the keys of the first limit rows of an open
 // segment that match where, in the order sortKeys give, then file and
-// rowid: each key is the sort key values, the file and the rowid. With
-// marks, only rows at or under them are read. open is false when the
-// segment is no longer open, or sealing.
+// rowid in the direction of the first sort key (#232): each key is the
+// sort key values, the file and the rowid. With marks, only rows at or
+// under them are read. open is false when the segment is no longer
+// open, or sealing.
 func (e *Executor) activeKeys(ctx context.Context, id string, where Compiled, sortKeys []SortKey, limit int, marks *[2]int64) ([][]any, bool, error) {
+	tie := "asc"
+	if strings.EqualFold(sortKeys[0].Order, "desc") {
+		tie = "desc"
+	}
 	keys := append(append([]SortKey(nil), sortKeys...),
-		SortKey{Field: duckdb.KeyFileColumn, Order: "asc"},
-		SortKey{Field: duckdb.KeyRowColumn, Order: "asc"})
+		SortKey{Field: duckdb.KeyFileColumn, Order: tie},
+		SortKey{Field: duckdb.KeyRowColumn, Order: tie})
 	order := make([]string, len(keys))
 	keyCols := make([]string, len(keys))
 	for i, k := range keys {
@@ -450,6 +456,7 @@ func (e *Executor) fetchActivePage(ctx context.Context, segmentID string, cols S
 			return nil, nil, open, err
 		}
 		err = scanRows(rows, segmentID, cols, func(ev ResultEvent, rowid int64) {
+			ev.row = rowPos{kind: rowOpen, file: int64(f), num: rowid}
 			got[rowKey{int64(f), rowid}] = ev
 		})
 		_ = rows.Close()

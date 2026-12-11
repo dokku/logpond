@@ -3,8 +3,6 @@ package query
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -86,6 +84,45 @@ type ResultEvent struct {
 	Raw        string
 
 	SegmentID string
+
+	// row tells the event apart from every other one in its segment
+	// (#232). Run fills it in; the page's last event's goes into the
+	// cursor.
+	row rowPos
+}
+
+// rowPos is where an event is in its segment: in an open segment, its
+// file (0 for A, 1 for B) and its rowid there; in a sealed Parquet, its
+// file_row_number. Rows of an open segment never move while it is open,
+// and a Parquet is never rewritten, so a position does not change while
+// the segment stays in the same state.
+type rowPos struct {
+	kind byte // rowOpen or rowParquet; 0 when unknown
+	file int64
+	num  int64
+}
+
+const (
+	rowOpen    = 'a'
+	rowParquet = 'p'
+)
+
+// compareRows orders two positions in one segment: by file, then by
+// rowid or row number.
+func compareRows(a, b rowPos) int {
+	if a.file != b.file {
+		if a.file < b.file {
+			return -1
+		}
+		return 1
+	}
+	switch {
+	case a.num < b.num:
+		return -1
+	case a.num > b.num:
+		return 1
+	}
+	return 0
 }
 
 // Stats mirrors §13.4's `stats` block. FacetDurationMs is an internal
@@ -289,11 +326,7 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 	if err != nil {
 		return Response{}, err
 	}
-	cursorC, cursor, err := compileCursor(req.Cursor, sortKeys)
-	if err != nil {
-		return Response{}, err
-	}
-	where, err := newSegmentWhere(req.Filter, promoted, []Compiled{timeC}, searchC, cursorC)
+	cursor, err := compileCursor(req.Cursor, sortKeys)
 	if err != nil {
 		return Response{}, err
 	}
@@ -340,7 +373,7 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 		if byTime {
 			batchLimit = needed
 		}
-		evs, scanned, err := e.querySegment(ctx, s, where, sortKeys, orderBy, batchLimit)
+		evs, scanned, err := e.querySegment(ctx, s, baseWhere, cursor, sortKeys, orderBy, batchLimit)
 		if err != nil {
 			return Response{}, fmt.Errorf("segment %s: %w", s.ID, err)
 		}
@@ -365,11 +398,14 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 	sortEvents(resp.Events, sortKeys)
 
 	if len(resp.Events) > limit {
-		last := resp.Events[limit-1]
-		resp.NextCursor = encodeCursor(cursorState{
-			Timestamp: last.Timestamp,
-			SegmentID: last.SegmentID,
-		})
+		// A cursor moves only a single sort on timestamp: it is refused
+		// with more than one sort key and ignored on another field, so
+		// none is offered for those (#232, #245).
+		if len(sortKeys) == 1 && sortKeys[0].Field == "timestamp" {
+			if c, ok := cursorAfter(resp.Events[limit-1], sortKeys); ok {
+				resp.NextCursor = encodeCursor(c)
+			}
+		}
 		resp.Events = resp.Events[:limit]
 	}
 
@@ -722,9 +758,13 @@ func buildFacetResult(spec FacetSpec, counts map[string]int64, sampleHit int) Fa
 	return res
 }
 
-func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segmentWhere, sortKeys []SortKey, orderBy string, limit int) ([]ResultEvent, int64, error) {
+// querySegment reads the first limit rows of segment s that match w and
+// come after cursor (which may be nil), in the order sortKeys give, ties
+// broken by the row's position in the segment (#232).
+func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segmentWhere, cursor *cursorState, sortKeys []SortKey, orderBy string, limit int) ([]ResultEvent, int64, error) {
 	release := e.acquireSegment(s.ID)
 	defer release()
+	desc := strings.EqualFold(sortKeys[0].Order, "desc")
 	if s.State == catalog.StateActive {
 		if e.active == nil {
 			return nil, 0, nil
@@ -733,12 +773,43 @@ func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segme
 		if err != nil {
 			return nil, 0, err
 		}
+		where = andCompiled(where, cursor.clause(s.ID, rowOpen, desc))
 		return e.queryActive(ctx, s.ID, where, sortKeys, limit)
 	}
 	if !s.LocalPath.Valid {
 		return nil, 0, nil
 	}
-	return e.querySealed(ctx, s, w, orderBy, limit)
+	return e.querySealed(ctx, s, w, cursor.clause(s.ID, rowParquet, desc), orderBy+", "+parquetRowOrder(desc), limit)
+}
+
+// parquetRowOrder is the ORDER BY term that breaks ties inside a sealed
+// segment: the row's position in the Parquet, in the direction of the
+// first sort key (#232).
+func parquetRowOrder(desc bool) string {
+	if desc {
+		return "file_row_number DESC"
+	}
+	return "file_row_number ASC"
+}
+
+// parquetSource is the table function that reads a sealed segment's
+// Parquet with each row's position in it, file_row_number.
+func parquetSource(path string) string {
+	return fmt.Sprintf("read_parquet('%s', file_row_number = true)", escapeSingleQuotes(path))
+}
+
+// andCompiled joins two clauses with AND; either may be empty.
+func andCompiled(a, b Compiled) Compiled {
+	switch {
+	case b.SQL == "":
+		return a
+	case a.SQL == "":
+		return b
+	}
+	return Compiled{
+		SQL:  "(" + a.SQL + ") AND (" + b.SQL + ")",
+		Args: append(append([]any(nil), a.Args...), b.Args...),
+	}
 }
 
 // sealedWhere returns w's clause for sealed segment s, reading the
@@ -813,7 +884,7 @@ func (e *Executor) queryActive(ctx context.Context, id string, where Compiled, s
 	}
 }
 
-func (e *Executor) querySealed(ctx context.Context, s catalog.Segment, w *segmentWhere, orderBy string, limit int) ([]ResultEvent, int64, error) {
+func (e *Executor) querySealed(ctx context.Context, s catalog.Segment, w *segmentWhere, cursorC Compiled, orderBy string, limit int) ([]ResultEvent, int64, error) {
 	conn, err := duckdb.Open(ctx, "", "")
 	if err != nil {
 		return nil, 0, fmt.Errorf("opening sealed reader: %w", err)
@@ -823,9 +894,9 @@ func (e *Executor) querySealed(ctx context.Context, s catalog.Segment, w *segmen
 	if err != nil {
 		return nil, 0, err
 	}
+	where = andCompiled(where, cursorC)
 
-	src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(s.LocalPath.String))
-	sqlText := "SELECT " + selectColumns + " FROM " + src
+	sqlText := "SELECT " + selectColumns + ", file_row_number FROM " + parquetSource(s.LocalPath.String)
 	if where.SQL != "" {
 		sqlText += " WHERE " + where.SQL
 	}
@@ -839,6 +910,8 @@ func (e *Executor) querySealed(ctx context.Context, s catalog.Segment, w *segmen
 	return scanEvents(rows, s.ID)
 }
 
+// scanEvents reads the rows of a sealed segment's query: the event's
+// columns, then its file_row_number.
 func scanEvents(rows *sql.Rows, segmentID string) ([]ResultEvent, int64, error) {
 	var out []ResultEvent
 	var n int64
@@ -855,6 +928,7 @@ func scanEvents(rows *sql.Rows, segmentID string) ([]ResultEvent, int64, error) 
 			&ev.Source,
 			&attrs,
 			&raw,
+			&ev.row.num,
 		); err != nil {
 			return nil, n, fmt.Errorf("scan: %w", err)
 		}
@@ -867,6 +941,7 @@ func scanEvents(rows *sql.Rows, segmentID string) ([]ResultEvent, int64, error) 
 			ev.Raw = raw.String
 		}
 		ev.SegmentID = segmentID
+		ev.row.kind = rowParquet
 		ev.Timestamp = ev.Timestamp.UTC()
 		out = append(out, ev)
 		n++
@@ -896,6 +971,10 @@ func sortEvents(evs []ResultEvent, keys []SortKey) {
 	})
 }
 
+// compareEvents orders two events by keys, then, so that no two events
+// tie, by segment id and then position in the segment, both in the
+// direction of the first key (#232). Each segment's query breaks ties
+// the same way.
 func compareEvents(a, b ResultEvent, keys []SortKey) int {
 	for _, k := range keys {
 		cmp := compareField(a, b, k.Field)
@@ -907,7 +986,14 @@ func compareEvents(a, b ResultEvent, keys []SortKey) int {
 		}
 		return cmp
 	}
-	return 0
+	cmp := strings.Compare(a.SegmentID, b.SegmentID)
+	if cmp == 0 {
+		cmp = compareRows(a.row, b.row)
+	}
+	if len(keys) > 0 && strings.EqualFold(keys[0].Order, "desc") {
+		return -cmp
+	}
+	return cmp
 }
 
 func compareField(a, b ResultEvent, field string) int {
@@ -966,55 +1052,4 @@ func orderSegments(segs []catalog.Segment, keys []SortKey) []catalog.Segment {
 		return false
 	})
 	return out
-}
-
-// cursorState is the structure encoded into the opaque cursor token.
-type cursorState struct {
-	Timestamp time.Time `json:"ts"`
-	SegmentID string    `json:"seg"`
-}
-
-func encodeCursor(c cursorState) string {
-	b, _ := json.Marshal(c)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-func decodeCursor(s string) (*cursorState, error) {
-	b, err := base64.RawURLEncoding.DecodeString(s)
-	if err != nil {
-		return nil, ErrCursorInvalidated
-	}
-	var c cursorState
-	if err := json.Unmarshal(b, &c); err != nil {
-		return nil, ErrCursorInvalidated
-	}
-	c.Timestamp = c.Timestamp.UTC()
-	return &c, nil
-}
-
-// compileCursor turns the cursor string into an extra WHERE fragment
-// and returns the decoded state for catalog cross-checks. Empty cursor
-// → empty Compiled, nil state.
-func compileCursor(token string, keys []SortKey) (Compiled, *cursorState, error) {
-	if token == "" {
-		return Compiled{}, nil, nil
-	}
-	c, err := decodeCursor(token)
-	if err != nil {
-		return Compiled{}, nil, err
-	}
-	if len(keys) == 0 || keys[0].Field != "timestamp" {
-		return Compiled{}, c, nil
-	}
-	desc := strings.EqualFold(keys[0].Order, "desc")
-	if desc {
-		return Compiled{
-			SQL:  `("timestamp" < ? OR ("timestamp" = ? AND ? > ?))`,
-			Args: []any{c.Timestamp, c.Timestamp, c.SegmentID, c.SegmentID},
-		}, c, nil
-	}
-	return Compiled{
-		SQL:  `("timestamp" > ? OR ("timestamp" = ? AND ? > ?))`,
-		Args: []any{c.Timestamp, c.Timestamp, c.SegmentID, c.SegmentID},
-	}, c, nil
 }
