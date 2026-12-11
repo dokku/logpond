@@ -63,6 +63,10 @@ type Connection struct {
 	mu     sync.Mutex // serializes writes, operation starts and reopens
 	closed bool
 	broken bool // db and conn are closed: a reopen is under way or failed
+	// reopenErr is the error of the last attach that failed, nil once
+	// one succeeds (#233). With broken and no reopen in progress, it is
+	// why the connection cannot be read.
+	reopenErr error
 	// set holds the memory_limit and threads in effect, which the
 	// connector applies on every new connection and a reopen keeps
 	// (#217).
@@ -81,6 +85,9 @@ type Connection struct {
 	// testCheckpoint, when set by a test, holds seams inside a
 	// background checkpoint (checkpointTestHooks).
 	testCheckpoint atomic.Pointer[checkpointTestHooks]
+	// testWaitReopen, when set by a test, runs as Query starts to wait
+	// for a reopen in progress.
+	testWaitReopen atomic.Pointer[func()]
 	// readRetries counts the reads Query discarded and ran again.
 	readRetries atomic.Int64
 	// loopTurns counts the checkpointer loop's turns, for tests that
@@ -127,6 +134,10 @@ type OpenOptions struct {
 	// open and on every reopen. Tests use it to check that no
 	// checkpoint of the previous instance is still running.
 	OnAttach func()
+	// BeforeAttach, when set, runs before each reopen opens the files
+	// again; an error fails that attach as a failed open would. Tests
+	// use it to fail a reopen (#233).
+	BeforeAttach func() error
 }
 
 func (o OpenOptions) withDefaults() OpenOptions {
@@ -394,6 +405,11 @@ func (c *Connection) Path() string { return c.path }
 // database. A read that fails because the database was invalidated or
 // reopened under it is retried the same way.
 //
+// A retry that waited out a reopen, or ran across one, is not one of
+// the read's maxReadAttempts: it counts against maxReopenRetries, and
+// the time spent waiting for reopens in progress against maxReopenWait,
+// past which the read fails with ErrReopening (#233).
+//
 // The rows hold a connection to the instance until they are closed, and
 // a reopen waits for that before it opens the files again, so close
 // them promptly: copy what a slow consumer needs first. While it holds
@@ -404,7 +420,9 @@ func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql
 	if c.path == "" {
 		return c.DB().QueryContext(ctx, query, args...)
 	}
-	for attempt := 0; ; attempt++ {
+	var reads, reopens int
+	budget := maxReopenWait
+	for {
 		first, gen := c.rt.start()
 		started := time.Now()
 		rows, err := c.DB().QueryContext(ctx, query, args...)
@@ -428,21 +446,58 @@ func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql
 		if rows != nil {
 			_ = rows.Close()
 		}
-		if attempt >= maxReadAttempts-1 {
-			if err == nil {
-				err = errTornRead
+		if err == nil {
+			err = errTornRead
+		}
+		// A reopen ran across this attempt, or one is in progress that the
+		// next attempt waits for; otherwise the retry is one of the read's
+		// own attempts. Both bounds are checked before any wait.
+		reopen := regen || c.reopenedSince(gen)
+		if reopen {
+			if reopens >= maxReopenRetries {
+				return nil, errTornRead
 			}
-			return nil, err
+		} else {
+			reads++
+			if reads >= maxReadAttempts {
+				return nil, err
+			}
+		}
+		waited, werr := c.waitReopen(ctx, &budget)
+		if werr != nil {
+			return nil, werr
+		}
+		if waited && !reopen {
+			reopen = true
+			reads--
+		}
+		if reopen {
+			reopens++
 		}
 		c.readRetries.Add(1)
-		if err := c.waitReopen(ctx); err != nil {
-			return nil, err
-		}
 	}
 }
 
-// maxReadAttempts bounds how often Query reads again.
+// maxReadAttempts bounds how often Query reads again for reasons other
+// than a reopen: beside a checkpoint that failed without invalidating
+// the database, or after a reopen that failed.
 const maxReadAttempts = 4
+
+// maxReopenRetries bounds how often Query reads again after a reopen;
+// at the bound it returns errTornRead.
+// Failing checkpoints were seen to reopen a segment about once a second
+// (12 in 14s at 64MB in CI, #233): checkpoints a seal or a release asks
+// for, reopens a write starts and the seal's reopens are not backed
+// off. So 16 is roughly 10-20 seconds of reopens.
+const maxReopenRetries = 16
+
+// maxReopenWait bounds the time one Query waits, in all, for reopens in
+// progress (#233). A variable so tests can shorten it.
+var maxReopenWait = 30 * time.Second
+
+// ErrReopening is Query's error when it waited maxReopenWait for reopens
+// of the database and one is still in progress.
+var ErrReopening = errors.New("the open segment is being reopened; try again")
 
 // isClosedDB reports whether err came from a sql.DB or connection that
 // was closed, as a reopen closes the old one.
@@ -457,6 +512,16 @@ func (c *Connection) reopening() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return !c.closed && (c.ck.stopping || c.broken)
+}
+
+// reopenedSince reports whether a reopen (or a Close) is in progress or
+// one has run since generation gen, read under one lock: detachLocked
+// moves ck.gen and the read tracker's generation together under mu, so
+// a whole reopen between two separate reads cannot be missed (#233).
+func (c *Connection) reopenedSince(gen uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed && (c.ck.stopping || c.ck.gen != gen)
 }
 
 // errTornRead is Query's error when every attempt ran beside a
@@ -644,18 +709,20 @@ func (h *heldReads) describe(gen uint64) []string {
 }
 
 // waitReopen waits for a reopen in progress, or pauses briefly after
-// one that failed.
-func (c *Connection) waitReopen(ctx context.Context) error {
+// one that failed. It reports whether it waited for a reopen. The time
+// it waits for reopens comes out of *budget; once that is spent it
+// returns ErrReopening.
+func (c *Connection) waitReopen(ctx context.Context, budget *time.Duration) (bool, error) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
-		return errClosed
+		return false, errClosed
 	}
 	if !c.ck.stopping {
 		broken := c.broken
 		c.mu.Unlock()
 		if !broken {
-			return nil
+			return false, nil
 		}
 		// The last reopen failed; the next write tries again. A short
 		// pause gives it the chance before the read does.
@@ -663,14 +730,34 @@ func (c *Connection) waitReopen(ctx context.Context) error {
 		defer t.Stop()
 		select {
 		case <-t.C:
-			return nil
+			return false, nil
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		}
 	}
 	ch := c.ck.stopDone
 	c.mu.Unlock()
-	return c.waitStop(ctx, ch)
+	if fn := c.testWaitReopen.Load(); fn != nil {
+		(*fn)()
+	}
+	if *budget <= 0 {
+		return true, ErrReopening
+	}
+	start := time.Now()
+	t := time.NewTimer(*budget)
+	defer t.Stop()
+	select {
+	case <-ch:
+	case <-c.ck.quit:
+		return true, errClosed
+	case <-ctx.Done():
+		return true, ctx.Err()
+	case <-t.C:
+		*budget = 0
+		return true, ErrReopening
+	}
+	*budget -= time.Since(start)
+	return true, nil
 }
 
 // failedReopenPause is how long a read waits before it reads again after
@@ -906,10 +993,19 @@ func (c *Connection) detachLocked() (*sql.DB, uint64) {
 // row is back. If the files do not open, the connection stays broken
 // and the next write tries again.
 func (c *Connection) attachLocked(ctx context.Context) error {
-	h, err := openDB(ctx, c.path, c.set, c.opts.withDefaults().RowGroupSize)
-	if err != nil {
-		return fmt.Errorf("reopening %s: %w", c.path, err)
+	var h handles
+	var err error
+	if c.opts.BeforeAttach != nil {
+		err = c.opts.BeforeAttach()
 	}
+	if err == nil {
+		h, err = openDB(ctx, c.path, c.set, c.opts.withDefaults().RowGroupSize)
+	}
+	if err != nil {
+		c.reopenErr = fmt.Errorf("reopening %s: %w", c.path, err)
+		return c.reopenErr
+	}
+	c.reopenErr = nil
 	c.hmu.Lock()
 	c.db, c.conn, c.ckptConn, c.broken = h.db, h.conn, h.ckptConn, false
 	c.hmu.Unlock()

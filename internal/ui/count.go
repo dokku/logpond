@@ -1,7 +1,10 @@
 package ui
 
 import (
+	"errors"
 	"net/http"
+
+	"github.com/dokku/logpond/internal/segments"
 )
 
 const uiCountLimitGuard = 10001
@@ -20,6 +23,10 @@ func (s *Server) handleCount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	count, exact, _, durationMs, err := s.executor.Count(r.Context(), req, uiCountLimitGuard)
+	if errors.Is(err, segments.ErrSegmentReopening) {
+		s.renderReopening(w, err)
+		return
+	}
 	if err != nil {
 		s.renderHTML(w, "fragments/count_indicator.html", countView{}, http.StatusOK)
 		return

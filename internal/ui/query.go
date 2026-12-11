@@ -13,6 +13,7 @@ import (
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/query/parser"
+	"github.com/dokku/logpond/internal/segments"
 )
 
 // queryFormInput is the wire shape of the HTMX-submitted search form.
@@ -292,10 +293,26 @@ func (s *Server) renderQueryError(w http.ResponseWriter, err error) {
 		s.renderError(w, http.StatusBadRequest, "filter_too_deep", err.Error())
 	case errors.Is(err, query.ErrInvalidFilter):
 		s.renderError(w, http.StatusBadRequest, "invalid_filter", err.Error())
+	case errors.Is(err, segments.ErrSegmentReopening):
+		s.renderReopening(w, err)
 	default:
 		s.logger.Error("ui query failed", "err", err)
 		s.renderError(w, http.StatusInternalServerError, "internal_error", err.Error())
 	}
+}
+
+// segmentReopeningMessage is what the Search view shows in place of
+// results, the count or the histogram when a read waited its limit for
+// the open hour's reopen (#233).
+const segmentReopeningMessage = "the open hour's database is being reopened; search again in a few seconds"
+
+// renderReopening shows segmentReopeningMessage. It answers 200, since
+// htmx swaps only a successful response into the page, with the API's
+// Retry-After (#233).
+func (s *Server) renderReopening(w http.ResponseWriter, err error) {
+	s.logger.Warn("ui query waited for an open segment's reopen", "err", err)
+	w.Header().Set("Retry-After", "5")
+	s.renderError(w, http.StatusOK, "segment_reopening", segmentReopeningMessage)
 }
 
 func (s *Server) renderError(w http.ResponseWriter, status int, code, msg string) {

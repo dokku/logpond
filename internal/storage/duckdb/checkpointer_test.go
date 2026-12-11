@@ -47,6 +47,19 @@ type ckptRecorder struct {
 	warns                      int
 	files                      []string
 	held                       [][]string
+	reopenFailed               []error
+}
+
+func (r *ckptRecorder) ObserveReopenFailed(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reopenFailed = append(r.reopenFailed, err)
+}
+
+func (r *ckptRecorder) reopenFailures() []error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]error(nil), r.reopenFailed...)
 }
 
 func (r *ckptRecorder) ObserveHeldReads(_ int, reads []string, _ time.Duration) {

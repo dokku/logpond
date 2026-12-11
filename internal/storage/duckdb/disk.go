@@ -110,12 +110,42 @@ func (c *Connection) Reopen(ctx context.Context) error {
 	return err
 }
 
-// Broken reports whether the connection's handles are closed because a
-// reopen is in progress or failed.
+// Broken reports whether the last reopen failed and none is in
+// progress, so the connection cannot be read until the next write
+// reopens it. A reopen in progress is not broken: Query waits for it
+// (#233). Tests use it; the segment manager reads ReopenState, which
+// also gives the cause.
 func (c *Connection) Broken() bool {
+	broken, _ := c.ReopenState()
+	return broken
+}
+
+// ReopenState is Broken and, when it holds, the failed attach's error,
+// read under one lock. The caller classifies the error (a full disk or
+// not); it names the database file.
+func (c *Connection) ReopenState() (broken bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return !c.closed && (c.broken || c.ck.stopping)
+	if c.closed || !c.broken || c.ck.stopping {
+		return false, nil
+	}
+	return true, c.reopenErr
+}
+
+// Reopening reports whether a reopen is in progress; a Close in
+// progress is not one. Tests use it to wait for a reopen to start.
+func (c *Connection) Reopening() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || !c.ck.stopping {
+		return false
+	}
+	select {
+	case <-c.ck.quit:
+		return false
+	default:
+		return true
+	}
 }
 
 // SetMaxTempDirectorySize caps how much the database may spill, for a

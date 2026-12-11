@@ -19,6 +19,7 @@ type testHooks struct {
 	getSegment    func(id string) error
 	deleteSegment func(id string, del func() error) error
 	beforeReopen  func(id string) error                 // the failure branch's Reopen; an error fails it
+	beforeAttach  func(id string) error                 // each reopen's attach of a segment's files; an error fails it (#233)
 	queueJob      func(j leftoverJob)                   // the runner, as a job starts
 	openFile      func(path string) error               // before a segment's files are opened; an error fails the open
 	fold          func(path string)                     // before a leftover file's WAL is folded

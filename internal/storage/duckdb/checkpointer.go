@@ -87,6 +87,15 @@ type CheckpointObserver interface {
 	ObserveHeldReads(open int, reads []string, d time.Duration)
 }
 
+// ReopenObserver is an optional part of a CheckpointObserver: it is told
+// when the reopen after a background checkpoint that invalidated the
+// database fails to attach the files, with the attach's error, which
+// names the file (#233). The connection stays broken until the next
+// write reopens it.
+type ReopenObserver interface {
+	ObserveReopenFailed(err error)
+}
+
 // walCapFactor times the checkpoint threshold is the WAL cap: past it a
 // write waits, for a bounded time, for the other file's checkpoint to
 // end.
@@ -276,6 +285,9 @@ func (c *Connection) runOp() error {
 	c.observeCheckpoint(f, wal, d, err)
 	if stopDone != nil {
 		if rerr := c.finishReopen(context.Background(), stopDone); rerr != nil {
+			if obs, ok := c.opts.Observer.(ReopenObserver); ok {
+				obs.ObserveReopenFailed(rerr)
+			}
 			err = errors.Join(err, rerr)
 		}
 	}

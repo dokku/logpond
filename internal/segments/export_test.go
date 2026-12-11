@@ -86,6 +86,7 @@ type DiskHooks struct {
 	GetSegment    func(id string) error
 	DeleteSegment func(id string, del func() error) error
 	BeforeReopen  func(id string) error
+	BeforeAttach  func(id string) error
 	OpenFile      func(path string) error
 	Fold          func(path string)
 	QueueJob      func(kind string)
@@ -98,6 +99,7 @@ func SetDiskHooks(m *Manager, h DiskHooks) {
 	m.hooks.getSegment = h.GetSegment
 	m.hooks.deleteSegment = h.DeleteSegment
 	m.hooks.beforeReopen = h.BeforeReopen
+	m.hooks.beforeAttach = h.BeforeAttach
 	m.hooks.openFile = h.OpenFile
 	m.hooks.fold = h.Fold
 	m.hooks.tempCap = h.TempCap
