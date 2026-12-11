@@ -109,6 +109,10 @@ func run() error {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+	// #197: SIGHUP is caught from here on, so one that arrives during
+	// startup waits for the reload loop instead of ending the process.
+	hupCh := notifySIGHUP()
+	defer signal.Stop(hupCh)
 
 	catalogPath := filepath.Join(cfg.DataDir, "catalog.db")
 	cat, err := catalog.Open(ctx, catalogPath, nil)
@@ -146,10 +150,7 @@ func run() error {
 	})
 	m.SetLimits(lim)
 
-	extractors := make(map[string]*ingest.Extractor, len(cfg.Sources))
-	for _, src := range cfg.Sources {
-		extractors[src.Name] = ingest.NewExtractor(ingest.SourceFromConfig(src.Name, src.Extract))
-	}
+	extractors := buildExtractors(cfg)
 	initialTokens := buildTokenMap(cfg)
 
 	window, err := config.ParseDuration(cfg.SegmentWindow)
@@ -507,21 +508,9 @@ func run() error {
 		watchdog.Run(ctx)
 	}()
 
-	hupCh := make(chan os.Signal, 1)
-	signal.Notify(hupCh, syscall.SIGHUP)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		defer signal.Stop(hupCh)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-hupCh:
-				reloader.ReloadFromSignal(ctx)
-			}
-		}
-	}()
+	// Every reload sink must be wired before this; a SIGHUP queued
+	// during startup is handled as soon as the loop starts.
+	watchSIGHUP(ctx, &wg, hupCh, reloader)
 
 	wg.Add(1)
 	httpErr := make(chan error, 1)
@@ -1182,6 +1171,15 @@ func (r *reloader) limitWarnings(apply bool) []string {
 	return append(warnings, w...)
 }
 
+// buildExtractors builds one extractor per configured source.
+func buildExtractors(cfg *config.Config) map[string]*ingest.Extractor {
+	out := make(map[string]*ingest.Extractor, len(cfg.Sources))
+	for _, src := range cfg.Sources {
+		out[src.Name] = ingest.NewExtractor(ingest.SourceFromConfig(src.Name, src.Extract))
+	}
+	return out
+}
+
 // buildTokenMap projects the source-list config into the per-source
 // token map the API server's auth checker consumes. Sources without
 // any tokens are omitted so the checker treats them as unauthenticated.
@@ -1266,6 +1264,36 @@ func runGenToken(args []string) error {
 	}
 	fmt.Println(*prefix + base64.RawURLEncoding.EncodeToString(buf))
 	return nil
+}
+
+// notifySIGHUP starts catching SIGHUP and returns the channel it is
+// delivered on. It registers before it returns, so a SIGHUP sent after
+// the call is never handled by the default action (which ends the
+// process). The caller stops delivery with signal.Stop; the loop in
+// watchSIGHUP never does, so SIGHUP stays caught during shutdown (#197).
+func notifySIGHUP() chan os.Signal {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGHUP)
+	return ch
+}
+
+// watchSIGHUP reloads the config on every SIGHUP delivered on ch until
+// ctx ends (PRD §7.11.2). It does not call signal.Stop: after ctx ends,
+// a SIGHUP lands in ch's buffer and is dropped, so one sent while the
+// process shuts down does not end it.
+func watchSIGHUP(ctx context.Context, wg *sync.WaitGroup, ch <-chan os.Signal, r *reloader) {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ch:
+				r.ReloadFromSignal(ctx)
+			}
+		}
+	}()
 }
 
 // ReloadFromSignal is the SIGHUP path: it reloads and records a
