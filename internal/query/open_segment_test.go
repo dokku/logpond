@@ -3,6 +3,7 @@ package query_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -29,16 +30,22 @@ type sealingSource struct {
 	mu          sync.Mutex
 	sealing     map[string]bool
 	unavailable map[string]bool
-	keyQueries  map[string]int
+	// gone segments are not held by the manager at all: not open and no
+	// bounds, as one whose recovery waits for disk space (#230).
+	gone       map[string]bool
+	keyQueries map[string]int
+	// notOpen, when set, runs before a sealing or gone segment answers
+	// not open.
+	notOpen func(id string)
 }
 
 func newSealingSource(next *segments.Manager) *sealingSource {
-	return &sealingSource{next: next, sealing: map[string]bool{}, unavailable: map[string]bool{}, keyQueries: map[string]int{}}
+	return &sealingSource{next: next, sealing: map[string]bool{}, unavailable: map[string]bool{}, gone: map[string]bool{}, keyQueries: map[string]int{}}
 }
 
 func (s *sealingSource) QueryActive(ctx context.Context, id, sqlText string, args ...any) (*sql.Rows, bool, error) {
 	s.mu.Lock()
-	sealing, unavailable := s.sealing[id], s.unavailable[id]
+	sealing, unavailable, gone, notOpen := s.sealing[id], s.unavailable[id], s.gone[id], s.notOpen
 	if strings.Contains(sqlText, "FROM "+duckdb.KeyedEventsView) {
 		s.keyQueries[id]++
 	}
@@ -46,7 +53,10 @@ func (s *sealingSource) QueryActive(ctx context.Context, id, sqlText string, arg
 	if unavailable {
 		return nil, true, fmt.Errorf("querying active segment %s: %w", id, diskspace.ErrSegmentUnavailable)
 	}
-	if sealing {
+	if sealing || gone {
+		if notOpen != nil {
+			notOpen(id)
+		}
 		return nil, false, nil
 	}
 	return s.next.QueryActive(ctx, id, sqlText, args...)
@@ -55,6 +65,12 @@ func (s *sealingSource) QueryActive(ctx context.Context, id, sqlText string, arg
 // ActiveBounds forwards to the manager, so segments are selected as in
 // production (#210).
 func (s *sealingSource) ActiveBounds(id string) (time.Time, time.Time, bool) {
+	s.mu.Lock()
+	gone := s.gone[id]
+	s.mu.Unlock()
+	if gone {
+		return time.Time{}, time.Time{}, false
+	}
 	return s.next.ActiveBounds(id)
 }
 
@@ -127,8 +143,20 @@ var snapshotRange = query.Request{
 // stream exports req and returns the messages, by prefix.
 func stream(t *testing.T, exec *query.Executor, req query.Request, cols query.StreamColumns, each func(query.ResultEvent)) (map[string]int, error) {
 	t.Helper()
+	x, err := exec.PrepareExport(context.Background(), req)
+	if err != nil {
+		return nil, err
+	}
+	defer x.Close()
+	return streamPrepared(t, x, cols, each)
+}
+
+// streamPrepared is stream for an export already prepared, which the
+// CSV export's two passes share.
+func streamPrepared(t *testing.T, x *query.Export, cols query.StreamColumns, each func(query.ResultEvent)) (map[string]int, error) {
+	t.Helper()
 	got := map[string]int{}
-	_, err := exec.Stream(context.Background(), req, cols, func(ev query.ResultEvent) error {
+	_, err := x.Stream(context.Background(), cols, func(ev query.ResultEvent) error {
 		if cols == query.StreamAll {
 			prefix, _, _ := strings.Cut(ev.Message.String, "-")
 			got[prefix]++
@@ -190,20 +218,23 @@ func TestStream_SnapshotOfOpenSegments(t *testing.T) {
 // starts sealing between them fails the second pass rather than leave
 // its rows out.
 func TestStream_PassesShareASnapshot(t *testing.T) {
-	setup := func(t *testing.T) (*hourFixture, *sealingSource, *query.Executor, query.Request) {
+	setup := func(t *testing.T) (*hourFixture, *sealingSource, *query.Export) {
 		fx := newHourFixture(t, 0)
 		fx.write(t, 13, 10, "old13", map[string]any{"k": "a"})
 		fx.clock = time.Date(2026, 5, 12, 14, 5, 0, 0, time.UTC)
 		fx.write(t, 14, 10, "old14", map[string]any{"k": "a"})
 		src := newSealingSource(fx.mgr)
-		req := snapshotRange
-		req.Snapshot = &query.Snapshot{}
-		return fx, src, query.NewExecutor(fx.cat, src, nil), req
+		x, err := query.NewExecutor(fx.cat, src, nil).PrepareExport(context.Background(), snapshotRange)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(x.Close)
+		return fx, src, x
 	}
 
 	t.Run("rows and segments written between the passes", func(t *testing.T) {
-		fx, _, exec, req := setup(t)
-		first, err := stream(t, exec, req, query.StreamAttributes, nil)
+		fx, _, x := setup(t)
+		first, err := streamPrepared(t, x, query.StreamAttributes, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -211,7 +242,7 @@ func TestStream_PassesShareASnapshot(t *testing.T) {
 		fx.write(t, 14, 5, "late14", map[string]any{"late_key": "x"})
 		fx.clock = time.Date(2026, 5, 12, 15, 5, 0, 0, time.UTC)
 		fx.write(t, 15, 5, "new15", map[string]any{"k": "a"})
-		second, err := stream(t, exec, req, query.StreamAll, nil)
+		second, err := streamPrepared(t, x, query.StreamAll, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -224,38 +255,78 @@ func TestStream_PassesShareASnapshot(t *testing.T) {
 	})
 
 	t.Run("a segment that starts sealing between the passes", func(t *testing.T) {
-		_, src, exec, req := setup(t)
-		if _, err := stream(t, exec, req, query.StreamAttributes, nil); err != nil {
+		_, src, x := setup(t)
+		if _, err := streamPrepared(t, x, query.StreamAttributes, nil); err != nil {
 			t.Fatal(err)
 		}
 		src.set(src.sealing, "202605121300")
-		_, err := stream(t, exec, req, query.StreamAll, nil)
+		_, err := streamPrepared(t, x, query.StreamAll, nil)
 		if err == nil || !strings.Contains(err.Error(), "started sealing during the export") {
 			t.Fatalf("second pass = %v, want the retry error", err)
 		}
 	})
 }
 
-// A segment already sealing when the export starts is left out, as a
-// search leaves it out, and the export of the rest succeeds (#217, #209).
-func TestStream_SegmentSealingAtTheStartIsSkipped(t *testing.T) {
+// A segment already sealing when the export starts fails it with
+// ErrSegmentSealing, to be retried once the seal ends, rather than
+// leave its rows out without a word (#230). A search still leaves it
+// out (#209).
+func TestStream_SegmentSealingAtTheStartFails(t *testing.T) {
 	fx := newHourFixture(t, 0)
 	fx.write(t, 13, 10, "old13", map[string]any{})
 	fx.clock = time.Date(2026, 5, 12, 14, 5, 0, 0, time.UTC)
 	fx.write(t, 14, 10, "old14", map[string]any{})
 	src := newSealingSource(fx.mgr)
 	src.set(src.sealing, "202605121300")
-	req := snapshotRange
-	req.Snapshot = &query.Snapshot{}
 	exec := query.NewExecutor(fx.cat, src, nil)
-	for pass := range 2 {
-		got, err := stream(t, exec, req, query.StreamAll, nil)
-		if err != nil {
-			t.Fatalf("pass %d: %v", pass, err)
-		}
-		if fmt.Sprint(got) != "map[old14:10]" {
-			t.Errorf("pass %d exported %v, want the 14:00 rows only", pass, got)
-		}
+	_, err := exec.PrepareExport(context.Background(), snapshotRange)
+	if !errors.Is(err, query.ErrSegmentSealing) {
+		t.Fatalf("PrepareExport = %v, want ErrSegmentSealing", err)
+	}
+	if exec.IsSegmentBusy("202605121400") || exec.IsSegmentBusy("202605121300") {
+		t.Error("a failed PrepareExport left a segment held")
+	}
+}
+
+// An open segment whose catalog row is active but which the segment
+// manager does not hold (recovery waiting for disk space) is left out
+// and named, as a search leaves it out, not answered as sealing; one
+// whose row is gone (an empty segment's seal removes it) is left out
+// (#230 review).
+func TestStream_SegmentNotHeldIsSkipped(t *testing.T) {
+	for _, tc := range []string{"not held", "row gone"} {
+		t.Run(tc, func(t *testing.T) {
+			fx := newHourFixture(t, 0)
+			fx.write(t, 13, 10, "old13", map[string]any{})
+			fx.clock = time.Date(2026, 5, 12, 14, 5, 0, 0, time.UTC)
+			fx.write(t, 14, 10, "old14", map[string]any{})
+			src := newSealingSource(fx.mgr)
+			src.set(src.gone, "202605121300")
+			if tc == "row gone" {
+				src.notOpen = func(id string) {
+					if err := fx.cat.DeleteSegment(context.Background(), id); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			exec := query.NewExecutor(fx.cat, src, nil)
+			x, err := exec.PrepareExport(context.Background(), snapshotRange)
+			if err != nil {
+				t.Fatalf("PrepareExport = %v", err)
+			}
+			defer x.Close()
+			want := "[202605121300]"
+			if tc == "row gone" {
+				want = "[]"
+			}
+			if got := fmt.Sprint(x.Skipped()); got != want {
+				t.Errorf("Skipped = %s, want %s", got, want)
+			}
+			got, err := streamPrepared(t, x, query.StreamAll, nil)
+			if err != nil || fmt.Sprint(got) != "map[old14:10]" {
+				t.Fatalf("export = %v, %v", got, err)
+			}
+		})
 	}
 }
 
@@ -267,10 +338,12 @@ func TestStream_SnapshotOfAnEmptyFile(t *testing.T) {
 	// 600 rows of about 2KB pass the 1MB threshold: the next write goes
 	// to file B.
 	fx.write(t, 14, 600, "a", map[string]any{})
-	req := snapshotRange
-	req.Snapshot = &query.Snapshot{}
-	exec := query.NewExecutor(fx.cat, fx.mgr, nil)
-	if got, err := stream(t, exec, req, query.StreamAll, nil); err != nil || fmt.Sprint(got) != "map[a:600]" {
+	x, err := query.NewExecutor(fx.cat, fx.mgr, nil).PrepareExport(context.Background(), snapshotRange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.Close()
+	if got, err := streamPrepared(t, x, query.StreamAll, nil); err != nil || fmt.Sprint(got) != "map[a:600]" {
 		t.Fatalf("first pass = %v, %v", got, err)
 	}
 	fx.write(t, 14, 50, "b", map[string]any{})
@@ -287,7 +360,7 @@ func TestStream_SnapshotOfAnEmptyFile(t *testing.T) {
 	if inB == 0 {
 		t.Fatal("the later rows did not go to file B")
 	}
-	if got, err := stream(t, exec, req, query.StreamAll, nil); err != nil || fmt.Sprint(got) != "map[a:600]" {
+	if got, err := streamPrepared(t, x, query.StreamAll, nil); err != nil || fmt.Sprint(got) != "map[a:600]" {
 		t.Errorf("second pass = %v, %v; want the 600 rows of file A", got, err)
 	}
 }

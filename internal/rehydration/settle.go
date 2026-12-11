@@ -20,10 +20,12 @@ type Retrieve func(ctx context.Context, seg catalog.Segment) (catalog.RehydrateU
 
 // SettleOptions are Settle's optional hooks.
 type SettleOptions struct {
-	// Busy reports whether a query is reading the segment. When it is,
-	// Settle leaves an "archived, local copy kept" segment's old file in
-	// place instead of removing it under the query (like the evictor).
-	Busy func(id string) bool
+	// Hold is query.Executor.HoldForRemoval: it refuses while a query
+	// reads the segment, and otherwise keeps new reads waiting until
+	// release (#230). When it refuses, Settle leaves an "archived, local
+	// copy kept" segment's old file in place instead of removing it under
+	// the query (like the evictor).
+	Hold func(id string) (release func(), ok bool)
 	// Now defaults to time.Now.
 	Now func() time.Time
 	// Dir is the rehydrated directory retrieve downloads into. When set,
@@ -142,15 +144,37 @@ func Settle(ctx context.Context, cat *catalog.Catalog, id string, keep Keep, ret
 	// An "archived, local copy kept" segment now points at the
 	// rehydrated/ copy; its old file would otherwise be left untracked.
 	if !restore && seg.LocalPath.Valid && seg.LocalPath.String != "" && seg.LocalPath.String != u.LocalPath {
-		if opts.Busy != nil && opts.Busy(id) {
-			if opts.Logger != nil {
-				opts.Logger.Warn("rehydrate: leaving the previous local file of a busy segment", "id", id, "path", seg.LocalPath.String)
-			}
-		} else if err := os.Remove(seg.LocalPath.String); err != nil && !errors.Is(err, os.ErrNotExist) && opts.Logger != nil {
-			opts.Logger.Warn("rehydrate: removing the previous local file", "id", id, "path", seg.LocalPath.String, "err", err)
-		}
+		removeOldCopy(id, seg.LocalPath.String, opts)
 	}
 	return res, nil
+}
+
+// holdRetry is how long a refused hold waits before its one retry.
+var holdRetry = 100 * time.Millisecond
+
+// removeOldCopy removes a segment's previous local file unless a query
+// reads the segment; the check and the removal are one step (#230).
+func removeOldCopy(id, path string, opts SettleOptions) {
+	if opts.Hold != nil {
+		release, ok := opts.Hold(id)
+		if !ok {
+			// Another remover gives the hold back at once: it takes the
+			// hold and then tries the segment lock, which Settle's
+			// caller holds. One retry tells that apart from a query.
+			time.Sleep(holdRetry)
+			release, ok = opts.Hold(id)
+		}
+		if !ok {
+			if opts.Logger != nil {
+				opts.Logger.Warn("rehydrate: leaving the previous local file of a busy segment", "id", id, "path", path)
+			}
+			return
+		}
+		defer release()
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) && opts.Logger != nil {
+		opts.Logger.Warn("rehydrate: removing the previous local file", "id", id, "path", path, "err", err)
+	}
 }
 
 // pendingDownload is a retrieve in progress (#144): the files it may

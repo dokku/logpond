@@ -89,24 +89,10 @@ func (e *Evictor) Sweep(ctx context.Context) (int, error) {
 		if seg.EvictAfter.Time.After(now) {
 			continue
 		}
-		if e.executor != nil && e.executor.IsSegmentBusy(seg.ID) {
-			if e.logger != nil {
-				e.logger.Warn("evictor: skipping busy segment", "id", seg.ID)
-			}
+		claimed, skipped, err := e.evictOne(ctx, seg)
+		if skipped {
 			continue
 		}
-		// A rehydrate job holding the segment (#156) wins; retry next pass.
-		unlock, ok := segmentlock.TryLock(seg.ID)
-		if !ok {
-			if e.logger != nil {
-				e.logger.Info("evictor: skipping segment being rehydrated", "id", seg.ID)
-			}
-			continue
-		}
-		// Claims only if evict_after still holds the value read above, so
-		// an Extend that landed since keeps the segment.
-		claimed, err := rehydration.EvictExpired(ctx, e.catalog, seg)
-		unlock()
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -131,4 +117,34 @@ func (e *Evictor) Sweep(ctx context.Context) (int, error) {
 		evicted++
 	}
 	return evicted, firstErr
+}
+
+// evictOne evicts one expired segment unless a query reads it or a
+// rehydrate job holds it (skipped, retried next pass). The query check
+// and the removal are one step (HoldForRemoval, #230), so a query that
+// starts meanwhile waits and then finds the segment gone.
+func (e *Evictor) evictOne(ctx context.Context, seg catalog.Segment) (claimed, skipped bool, err error) {
+	if e.executor != nil {
+		release, ok := e.executor.HoldForRemoval(seg.ID)
+		if !ok {
+			if e.logger != nil {
+				e.logger.Warn("evictor: skipping busy segment", "id", seg.ID)
+			}
+			return false, true, nil
+		}
+		defer release()
+	}
+	// A rehydrate job holding the segment (#156) wins; retry next pass.
+	unlock, ok := segmentlock.TryLock(seg.ID)
+	if !ok {
+		if e.logger != nil {
+			e.logger.Info("evictor: skipping segment being rehydrated", "id", seg.ID)
+		}
+		return false, true, nil
+	}
+	defer unlock()
+	// Claims only if evict_after still holds the value read above, so
+	// an Extend that landed since keeps the segment.
+	claimed, err = rehydration.EvictExpired(ctx, e.catalog, seg)
+	return claimed, false, err
 }

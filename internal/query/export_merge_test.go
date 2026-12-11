@@ -74,39 +74,46 @@ func TestStream_OrderAcrossOverlappingSegments(t *testing.T) {
 				if got := e.pagesOf(from, to, order, 2); fmt.Sprint(got) != fmt.Sprint(want[order]) {
 					t.Fatalf("pages %v, want %v", got, want[order])
 				}
-				if got := e.export(from, to, order, 100, query.StreamAll); fmt.Sprint(got) != fmt.Sprint(want[order]) {
-					t.Errorf("export %v, want %v", got, want[order])
-				}
-				for _, limit := range []int{1, 3, 4} {
-					if got := e.export(from, to, order, limit, query.StreamAll); fmt.Sprint(got) != fmt.Sprint(want[order][:limit]) {
-						t.Errorf("export capped at %d: %v, want %v", limit, got, want[order][:limit])
+				// Rows are read in buffered windows (the default here:
+				// every run is short), streamed run by run, and in
+				// windows of one row.
+				for _, mode := range []struct {
+					name  string
+					run   int
+					bytes int64
+				}{{"windows", 256, 16 << 20}, {"streamed", 1, 16 << 20}, {"one-row windows", 1 << 20, 1}} {
+					restore := query.SetExportWindowForTest(mode.run, mode.bytes)
+					if got := e.export(from, to, order, 100, query.StreamAll); fmt.Sprint(got) != fmt.Sprint(want[order]) {
+						t.Errorf("%s: export %v, want %v", mode.name, got, want[order])
 					}
+					for _, limit := range []int{1, 3, 4} {
+						if got := e.export(from, to, order, limit, query.StreamAll); fmt.Sprint(got) != fmt.Sprint(want[order][:limit]) {
+							t.Errorf("%s: export capped at %d: %v, want %v", mode.name, limit, got, want[order][:limit])
+						}
+					}
+					restore()
 				}
 				// The CSV export's first pass reads timestamps and
-				// attributes only; it must pick the same rows in the
-				// same order as the second.
-				var all, attrs []time.Time
-				for _, c := range []struct {
-					cols query.StreamColumns
-					out  *[]time.Time
-				}{{query.StreamAll, &all}, {query.StreamAttributes, &attrs}} {
-					if _, err := e.exec.Stream(e.ctx, query.Request{
-						From: from, To: to, Limit: 3, MaxTimeRange: 24 * time.Hour,
-						Sort: []query.SortKey{{Field: "timestamp", Order: order}},
-					}, c.cols, func(ev query.ResultEvent) error {
-						*c.out = append(*c.out, ev.Timestamp)
-						return nil
-					}); err != nil {
-						t.Fatalf("export: %v", err)
+				// attributes only; it must pick the same rows, ties
+				// included (the first 5 and 7 hold the a45/b45 tie).
+				for _, limit := range []int{5, 7} {
+					var all, attrs []string
+					for _, c := range []struct {
+						cols query.StreamColumns
+						out  *[]string
+					}{{query.StreamAll, &all}, {query.StreamAttributes, &attrs}} {
+						if _, err := e.exec.Stream(e.ctx, query.Request{
+							From: from, To: to, Limit: limit, MaxTimeRange: 24 * time.Hour,
+							Sort: []query.SortKey{{Field: "timestamp", Order: order}},
+						}, c.cols, func(ev query.ResultEvent) error {
+							*c.out = append(*c.out, ev.SegmentID+"@"+ev.Timestamp.Format("15:04"))
+							return nil
+						}); err != nil {
+							t.Fatalf("export: %v", err)
+						}
 					}
-				}
-				if fmt.Sprint(all) != fmt.Sprint(attrs) {
-					t.Errorf("passes disagree: all %v, attributes %v", all, attrs)
-				}
-				for i := 1; i < len(all); i++ {
-					if (order == "desc" && all[i].After(all[i-1])) || (order == "asc" && all[i].Before(all[i-1])) {
-						t.Errorf("capped export out of order: %v", all)
-						break
+					if fmt.Sprint(all) != fmt.Sprint(attrs) {
+						t.Errorf("limit %d: passes disagree: all %v, attributes %v", limit, all, attrs)
 					}
 				}
 			})

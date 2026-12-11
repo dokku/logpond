@@ -78,6 +78,43 @@ const SkippedRehydrating = "segment is being rehydrated"
 // that finished in between (#156). The next run plans it afresh.
 const SkippedChanged = "segment changed since planning"
 
+// SkippedBusy is Action.Skipped for a segment a query reads, an export
+// among them (#230). For archive_then_delete the archive is done and the
+// local copy kept; a later pass deletes it.
+const SkippedBusy = "segment is being read by a query"
+
+// errBusy is a removal's answer when a query holds the segment.
+var errBusy = errors.New(SkippedBusy)
+
+// SetHold sets Options.Hold. Call it before the first pass.
+func (e *Evaluator) SetHold(hold func(id string) (release func(), ok bool)) {
+	e.opts.Hold = hold
+}
+
+// holdRetry is how long a refused hold waits before its one retry.
+var holdRetry = 100 * time.Millisecond
+
+// hold takes the removal hold on id (Options.Hold), or errBusy when a
+// query reads it. The returned release is never nil. The hold is also
+// refused while another remover holds it, but only for a moment: the
+// evictor and the rehydrated deletes take it and then try the segment
+// lock, which the pass holds, so they give it back at once. One retry
+// after holdRetry tells the two apart.
+func (e *Evaluator) hold(id string) (func(), error) {
+	if e.opts.Hold == nil {
+		return func() {}, nil
+	}
+	release, ok := e.opts.Hold(id)
+	if !ok {
+		time.Sleep(holdRetry)
+		release, ok = e.opts.Hold(id)
+	}
+	if !ok {
+		return nil, errBusy
+	}
+	return release, nil
+}
+
 // Result is the response envelope returned by Plan and Run.
 type Result struct {
 	Evaluated int      `json:"evaluated"`
@@ -150,6 +187,13 @@ type Options struct {
 	// action; Run skips the segment). An *archive.Live is resolved once
 	// per pass, so a pass keeps the backend it started with (#207).
 	Backend archive.Backend
+
+	// Hold is query.Executor.HoldForRemoval. When set, a segment a query
+	// reads (an export holds its segments for the whole download) is not
+	// removed: the pass skips it (SkippedBusy) and a later pass deletes
+	// it (#230). Under max_size the skipped bytes are not made up from
+	// other segments in that pass. Nil removes without checking.
+	Hold func(id string) (release func(), ok bool)
 
 	Now    func() time.Time
 	Logger *slog.Logger
@@ -333,6 +377,11 @@ func (e *Evaluator) runAction(ctx context.Context, snap snapshot, a *Action) {
 	switch a.Action {
 	case ActionDelete:
 		if err := e.execute(ctx, a); err != nil {
+			if errors.Is(err, errBusy) {
+				a.Skipped = SkippedBusy
+				e.opts.Logger.Info("retention: skipping segment a query reads", "segment_id", a.SegmentID)
+				return
+			}
 			a.Error = err.Error()
 			e.opts.Logger.Warn("retention: delete failed",
 				"segment_id", a.SegmentID, "err", err)
@@ -346,6 +395,12 @@ func (e *Evaluator) runAction(ctx context.Context, snap snapshot, a *Action) {
 			return
 		}
 		if err := e.archiveThenDelete(ctx, snap.backend, a); err != nil {
+			if errors.Is(err, errBusy) {
+				a.Skipped = SkippedBusy
+				a.NextState = catalog.StateArchived
+				e.opts.Logger.Info("retention: archived, keeping the local copy a query reads", "segment_id", a.SegmentID)
+				return
+			}
 			a.Error = err.Error()
 			e.opts.Logger.Warn("retention: archive_then_delete failed",
 				"segment_id", a.SegmentID, "err", err)
@@ -403,8 +458,15 @@ func (e *Evaluator) archiveThenDelete(ctx context.Context, backend archive.Backe
 	if err := e.opts.Catalog.MarkSegmentArchived(ctx, seg.ID, upd); err != nil {
 		return fmt.Errorf("catalog archive update: %w", err)
 	}
-	// Now drop the local file. Failure here is logged but doesn't roll
-	// back the archive — the segment is safely in S3.
+	// Now drop the local file, unless a query reads it: the row is then
+	// "archived, local copy kept", which a later pass deletes (#230).
+	// Failure here is logged but doesn't roll back the archive — the
+	// segment is safely in S3.
+	release, err := e.hold(seg.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := os.Remove(seg.LocalPath.String); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("removing %s: %w", seg.LocalPath.String, err)
 	}
@@ -546,6 +608,11 @@ func (e *Evaluator) execute(ctx context.Context, a *Action) error {
 	if err != nil {
 		return fmt.Errorf("loading segment: %w", err)
 	}
+	release, err := e.hold(a.SegmentID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if seg.LocalPath.Valid && seg.LocalPath.String != "" {
 		if err := os.Remove(seg.LocalPath.String); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("removing %s: %w", seg.LocalPath.String, err)

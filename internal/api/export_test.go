@@ -43,6 +43,13 @@ func newExportServer(t testing.TB, events []ingest.Event) *Server {
 // clock starts at 2026-05-12T14:30Z, and a function that moves the clock.
 func newExportFixture(t testing.TB) (*Server, *segments.Manager, func(time.Time)) {
 	t.Helper()
+	return newExportFixtureWith(t, nil)
+}
+
+// newExportFixtureWith is newExportFixture whose executor reads open
+// segments through wrap(manager) when wrap is set.
+func newExportFixtureWith(t testing.TB, wrap func(*segments.Manager) query.ActiveSegmentSource) (*Server, *segments.Manager, func(time.Time)) {
+	t.Helper()
 	dir := t.TempDir()
 	ctx := context.Background()
 	cat, err := catalog.Open(ctx, filepath.Join(dir, "catalog.db"), nil)
@@ -68,12 +75,16 @@ func newExportFixture(t testing.TB) (*Server, *segments.Manager, func(time.Time)
 		t.Fatalf("new manager: %v", err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
+	var src query.ActiveSegmentSource = mgr
+	if wrap != nil {
+		src = wrap(mgr)
+	}
 	buf := ingest.NewBuffer(1 << 20)
 	srv := New(Options{
 		Buffer:       buf,
 		Metrics:      metrics.New(metrics.Options{FillRatio: buf.FillRatio}),
 		Extractors:   map[string]*ingest.Extractor{},
-		Executor:     query.NewExecutor(cat, mgr, nil),
+		Executor:     query.NewExecutor(cat, src, nil),
 		MaxTimeRange: 24 * time.Hour,
 	})
 	return srv, mgr, func(t time.Time) {

@@ -18,7 +18,7 @@
           <td>{{.Reason}}</td>
           <td>
             {{if .Error}}<span class="status-bad">{{.Error}}</span>
-            {{else if .Skipped}}<span class="muted" title="{{.Skipped}}">skipped: {{if eq .Skipped "segment is being rehydrated"}}being rehydrated{{else}}changed since planning{{end}}</span>
+            {{else if .Skipped}}<span class="muted" title="{{.Skipped}}">skipped: {{if eq .Skipped "segment is being rehydrated"}}being rehydrated{{else if eq .Skipped "segment is being read by a query"}}being read{{else}}changed since planning{{end}}</span>
             {{else if .Executed}}<span class="status-ok">executed</span>
             {{else}}<span class="muted">planned</span>{{end}}
           </td>

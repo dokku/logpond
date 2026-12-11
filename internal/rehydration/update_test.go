@@ -255,7 +255,7 @@ func TestSettle(t *testing.T) {
 	_ = os.WriteFile(old2, []byte("PAR1"), 0o644)
 	addArchived(t, cat, "busy", old2)
 	busyOpts := opts
-	busyOpts.Busy = func(string) bool { return true }
+	busyOpts.Hold = func(string) (func(), bool) { return nil, false }
 	if _, err := Settle(ctx, cat, "busy", Keep{Days: 7}, fakeRetrieve(dir, &calls, nil), busyOpts); err != nil {
 		t.Fatal(err)
 	}

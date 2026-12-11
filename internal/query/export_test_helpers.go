@@ -16,6 +16,22 @@ func SetActiveExportPageForTest(n int) func() {
 	return func() { activeExportPage = old }
 }
 
+// SetExportQueriesForTest sets the function told of each keys ("keys")
+// and row ("fetch") query an export runs, with the segment's id, and
+// returns a function that removes it.
+func SetExportQueriesForTest(fn func(kind, id string)) func() {
+	exportQueries = fn
+	return func() { exportQueries = nil }
+}
+
+// SetExportWindowForTest sets the shortest streamed run and the bytes
+// of a buffered window, and returns a function that restores them.
+func SetExportWindowForTest(streamRun int, windowBytes int64) func() {
+	oldRun, oldBytes := exportStreamRun, exportWindowBytes
+	exportStreamRun, exportWindowBytes = streamRun, windowBytes
+	return func() { exportStreamRun, exportWindowBytes = oldRun, oldBytes }
+}
+
 // SetAfterActiveKeysForTest sets the function run between an open
 // segment's keys query and its fetches by rowid, which may change the
 // keys (the file and rowid are the last two values of each), and

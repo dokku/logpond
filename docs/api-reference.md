@@ -20,7 +20,7 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   }
   ```
 
-  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `internal_error`.
+  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `internal_error`.
 - **Redirects.** Trailing slashes redirect with `308`. Wrong method returns `405` with `Allow`.
 - **CORS.** `GET` and `OPTIONS` allow any origin. Mutations are same-origin only.
 - **Authentication.** With sign-in on (see [Authentication](authentication.md)), every route except `POST /ingest/:source_name` and `GET /healthz` needs a principal: a browser session cookie, a trusted proxy's user header, or `Authorization: Bearer lp_...`. A request with none gets `401 unauthorized`; one without the role gets `403 forbidden`; a read-only token on a write gets `403 forbidden`; a user who must change their password gets `403 password_change_required`; a cross-site browser write gets `403 cross_origin`. `GET /metrics` takes a token only. The roles:
@@ -187,7 +187,7 @@ An open segment that cannot be read while the disk is full is skipped, and the r
 
 ## `GET /api/query/export`
 
-Download the events matching a search as NDJSON or CSV. The response streams rows as they are read, so it starts quickly and does not hold the whole result in memory, and it stops at a hard cap of 10,000 rows.
+Download the events matching a search as NDJSON or CSV. Logpond first chooses which rows the export holds, so the first byte waits until that is done, then streams the rows without holding the whole result in memory. It stops at a hard cap of 10,000 rows.
 
 **Query parameters:**
 
@@ -215,7 +215,7 @@ X-Logpond-Export-Row-Cap: 10000
 
 An open segment that cannot be read while the disk is full when the export starts is skipped and named in a header, `X-Logpond-Warning: segment_unavailable; segments=202605121300`. One that becomes unreadable during the export fails it like any other read error.
 
-`X-Logpond-Export-Truncated` is `true` when the search matched more than 10,000 rows, so the file holds only the first 10,000 in sort order. It is worked out before the first row is sent. Rows ingested into the time range while the export runs can make an export that reported `false` stop at the cap; use a range that ends in the past for an exact export.
+`X-Logpond-Export-Truncated` is `true` when the search matched more than 10,000 rows, so the file holds only the first 10,000 in sort order. It is worked out before the first row is sent, from the rows stored when the export started: rows ingested while it runs are not exported and do not change it. A segment that retention or a rehydrated delete removes in the moment before the export reads it is left out; once the export reads a segment, the segment is kept until the export ends.
 
 **NDJSON.** One event per line, the same object as an element of `events` in `/api/query`, with `attributes` copied through as stored:
 
@@ -230,9 +230,9 @@ timestamp,level,service,host,source,message,attributes.http.status_code,attribut
 2026-05-12T10:58:14.221Z,error,api,app-1,default,db connection refused,503,42
 ```
 
-Rows come out in the requested order within each segment, rows with the same timestamp in the order search pages show them, and segments are read in time order, so the file is fully sorted unless segments overlap in time (for example after an [import](rehydration-and-import.md)). A CSV export reads the rows twice, once to find its columns and once to write them.
+Rows come out in the requested order across all segments, including segments whose time ranges overlap (late events, an [import](rehydration-and-import.md)), and rows with the same timestamp in the order search pages show them. A CSV export reads the rows twice, once to find its columns and once to write them.
 
-**Errors:** returned with the usual envelope before any row is sent: `400 bad_request` (unknown `format` or `sort`), `400 invalid_time_range`, `400 time_range_too_large`, `400 invalid_query_syntax`, `400 invalid_filter`, `400 filter_too_deep`. A failure after rows have been sent, such as a segment that cannot be read, closes the connection without finishing the body, so the download fails instead of ending early as if it were complete.
+**Errors:** returned with the usual envelope before any row is sent: `400 bad_request` (unknown `format` or `sort`), `400 invalid_time_range`, `400 time_range_too_large`, `400 invalid_query_syntax`, `400 invalid_filter`, `400 filter_too_deep`, `503 segment_reopening` (an open segment's database is being reopened, as for `/api/query`), and `503 segment_sealing` (an open segment in the range is being sealed; its rows can be read once the seal ends). Both `503`s carry `Retry-After: 5`. A failure after rows have been sent, such as a segment that cannot be read, an open segment that starts sealing, or a client that stops reading for 5 minutes, closes the connection without finishing the body, so the download fails instead of ending early as if it were complete.
 
 ## `POST /api/query/count`
 

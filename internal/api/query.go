@@ -293,6 +293,12 @@ func (s *Server) writeQueryError(w http.ResponseWriter, err error) {
 		// of the read's wait (#233).
 		w.Header().Set("Retry-After", segmentReopeningRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "segment_reopening", err.Error(), nil)
+	case errors.Is(err, query.ErrSegmentSealing):
+		// An export's open segment is sealing; its rows can be read once
+		// the seal ends (#230).
+		s.logger.Warn("export refused while a segment seals", "err", err)
+		w.Header().Set("Retry-After", segmentReopeningRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "segment_sealing", err.Error(), nil)
 	default:
 		s.logger.Error("query failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
