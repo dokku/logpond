@@ -21,7 +21,7 @@ Returns `200 OK` when the service is healthy:
 
 Returns `503` with a `reason` when the health probe fails. The probe fails when the catalog cannot be read, the ingest buffer is full (`ingest ring buffer full`, or `ingest ring buffer full: replaying N journalled events` while a start stores the [ingest journal](troubleshooting.md#the-ingest-journal)), free disk space is at the reserve (`disk full: ingest paused (<free> bytes free, <reserve> reserved)`, where `<reserve>` is the reserve), startup put off catalog writes on a full disk (`recovery deferred: disk full`), or a similar fatal-but-recoverable condition holds. See [Free disk space](configuration.md#free-disk-space). A `503` from `/healthz` should take the instance out of rotation, not page someone immediately - retention and similar background work continues, and the service often recovers on the next cycle.
 
-For Dokku's `CHECKS` health-check plugin, `/healthz` is the right URL.
+`/healthz` is for monitoring and load balancers. Do not add it as a Dokku `app.json` healthcheck: with checks disabled (the [recommended setup](dokku-deployment.md#step-1-create-the-app-and-persistent-storage)) Dokku does not run it at deploy, and with checks enabled a new container waiting for the [data directory lock](troubleshooting.md#waiting-for-the-data-directory-lock) cannot pass it, so the deploy fails and the old container keeps running.
 
 ## `/metrics`
 
