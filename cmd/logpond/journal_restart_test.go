@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -53,14 +54,13 @@ func restartEvents(start, n int, clock time.Time) []ingest.Event {
 func TestRestart_HeldEventsStoredAfterRestart(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	logger := slog.New(slog.DiscardHandler)
 	clock := time.Date(2026, 5, 12, 10, 30, 0, 0, time.UTC)
 	cat, err := catalog.Open(ctx, filepath.Join(dir, "catalog.db"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cat.Close() })
-	newMgr := func() *segments.Manager {
+	newMgr := func(logger *slog.Logger) *segments.Manager {
 		mgr, err := segments.New(segments.Options{
 			DataDir: dir, Window: time.Hour, SealGrace: time.Second, MemoryLimit: "256MB",
 			Catalog: cat, Now: func() time.Time { return clock }, Logger: logger,
@@ -73,11 +73,21 @@ func TestRestart_HeldEventsStoredAfterRestart(t *testing.T) {
 		}
 		return mgr
 	}
-	jopts := ingest.JournalOptions{Dir: filepath.Join(dir, "ingest-journal"), RingBufferBytes: 64 << 20, Logger: logger}
+	const (
+		heldMsg     = "storing events failed; holding them for a retry"
+		replayedMsg = "stored every journalled event; removed the ingest journal"
+	)
 
 	// First run: 10 stored, then the segment refuses 10 (held) and 5
-	// more wait in the buffer behind them; then Logpond stops.
-	mgr := newMgr()
+	// more wait in the buffer behind them; then Logpond stops. Each step
+	// waits on what the flusher does (live tail gets only stored events,
+	// and holding a batch is logged), not on the buffer's counters: the
+	// buffer is empty as soon as a batch is drained, before it is stored,
+	// so refusing from then on could hold the first batch instead (#250).
+	sig := newLogSignal(heldMsg)
+	logger := slog.New(sig)
+	jopts := ingest.JournalOptions{Dir: filepath.Join(dir, "ingest-journal"), RingBufferBytes: 64 << 20, Logger: logger}
+	mgr := newMgr(logger)
 	m := metrics.New(metrics.Options{})
 	buf := ingest.NewBuffer(64 << 20)
 	ff := &failingFlusher{mgr: mgr}
@@ -85,7 +95,9 @@ func TestRestart_HeldEventsStoredAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fl := newIngestFlusher(buf, ff, ingest.NewFanout(), m, logger)
+	fanout := ingest.NewFanout()
+	stored := fanout.Subscribe(64)
+	fl := newIngestFlusher(buf, ff, fanout, m, logger)
 	fl.SetRetry(time.Hour, time.Hour)
 	fl.SetJournal(j)
 	runCtx, stop := context.WithCancel(ctx)
@@ -94,12 +106,18 @@ func TestRestart_HeldEventsStoredAfterRestart(t *testing.T) {
 	if err := buf.Append(restartEvents(0, 10, clock)); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, "the first batch stored", func() bool { return buf.Bytes() == 0 })
+	for range 10 {
+		waitFor(t, "the first batch stored", stored.Events)
+	}
+	stored.Cancel()
 	ff.failing.Store(true)
 	if err := buf.Append(restartEvents(10, 10, clock)); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, "the batch held", func() bool { return buf.Bytes() > 0 && buf.Len() == 0 })
+	waitFor(t, "the batch held", sig.ch(heldMsg))
+	if buf.Len() != 0 {
+		t.Fatalf("%d events still buffered after the batch was held, want 0", buf.Len())
+	}
 	if err := buf.Append(restartEvents(20, 5, clock)); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +132,10 @@ func TestRestart_HeldEventsStoredAfterRestart(t *testing.T) {
 	}
 
 	// Second run: the journal is replayed into the real segment.
-	mgr = newMgr()
+	sig = newLogSignal(replayedMsg)
+	logger = slog.New(sig)
+	jopts.Logger = logger
+	mgr = newMgr(logger)
 	t.Cleanup(func() { _ = mgr.Close() })
 	m2 := metrics.New(metrics.Options{})
 	jopts.Observer = metrics.JournalObserver{M: m2}
@@ -128,7 +149,10 @@ func TestRestart_HeldEventsStoredAfterRestart(t *testing.T) {
 	runCtx, stop = context.WithCancel(ctx)
 	done = make(chan struct{})
 	go func() { fl.Run(runCtx); close(done) }()
-	waitUntil(t, "the journal replayed", func() bool { return j.Pending() == 0 })
+	waitFor(t, "the journal replayed", sig.ch(replayedMsg))
+	if j.Pending() != 0 {
+		t.Fatalf("%d journalled events still pending after the replay, want 0", j.Pending())
+	}
 	stop()
 	<-done
 
@@ -156,14 +180,51 @@ func TestRestart_HeldEventsStoredAfterRestart(t *testing.T) {
 	}
 }
 
-func waitUntil(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
+// logSignal is a slog handler that discards every record and closes a
+// channel the first time a record with one of its messages is logged, so
+// a test can wait for what Logpond already logs instead of polling.
+type logSignal struct {
+	mu   sync.Mutex
+	want map[string]chan struct{}
+}
+
+func newLogSignal(msgs ...string) *logSignal {
+	h := &logSignal{want: map[string]chan struct{}{}}
+	for _, msg := range msgs {
+		h.want[msg] = make(chan struct{})
+	}
+	return h
+}
+
+// ch is closed once msg has been logged.
+func (h *logSignal) ch(msg string) <-chan struct{} { return h.want[msg] }
+
+func (h *logSignal) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *logSignal) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ch, ok := h.want[r.Message]; ok {
+		select {
+		case <-ch:
+		default:
+			close(ch)
 		}
-		time.Sleep(5 * time.Millisecond)
+	}
+	return nil
+}
+
+func (h *logSignal) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *logSignal) WithGroup(string) slog.Handler      { return h }
+
+// waitFor waits for a receive from ch. The bound only turns a hang into a
+// failure; the wait ends as soon as the signal comes.
+func waitFor[T any](t *testing.T, what string, ch <-chan T) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Minute):
+		t.Fatalf("timed out waiting for %s", what)
 	}
 }
 
