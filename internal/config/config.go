@@ -317,7 +317,8 @@ func applyEnv(c *Config) error {
 		return err
 	}
 
-	if v, ok := os.LookupEnv(EnvPrefix + "SOURCES_JSON"); ok {
+	v, sourcesFromJSON := os.LookupEnv(EnvPrefix + "SOURCES_JSON")
+	if sourcesFromJSON {
 		var srcs []Source
 		if err := json.Unmarshal([]byte(v), &srcs); err != nil {
 			return fmt.Errorf("LOGPOND_SOURCES_JSON: %w", err)
@@ -359,21 +360,27 @@ func applyEnv(c *Config) error {
 		c.Archive.Script.Env[key] = val
 	}
 
+	return applyIngestTokenEnv(c, sourcesFromJSON)
+}
+
+// applyIngestTokenEnv merges LOGPOND_INGEST_TOKEN__<source> into the
+// sources. PRD §7.1.5: env-supplied tokens are a comma-separated list
+// that appends to the YAML list (deduped). The suffix must be the exact
+// name of a configured source (#237); any other suffix is an error,
+// which never includes the variable's value.
+func applyIngestTokenEnv(c *Config, sourcesFromJSON bool) error {
 	const ingestTokenPrefix = EnvPrefix + "INGEST_TOKEN__"
+	var unknown []string
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, ingestTokenPrefix) {
 			continue
 		}
 		rest := kv[len(ingestTokenPrefix):]
 		eq := strings.IndexByte(rest, '=')
-		if eq <= 0 {
+		if eq < 0 {
 			continue
 		}
 		sourceName, val := rest[:eq], rest[eq+1:]
-		// PRD §7.1.5: env-supplied tokens are a comma-separated list
-		// that appends to the YAML list (deduped). The source must
-		// already exist in the config; an env var for an unknown
-		// source is ignored at load time and surfaced in validation.
 		var tokens []string
 		for _, t := range strings.Split(val, ",") {
 			t = strings.TrimSpace(t)
@@ -389,14 +396,39 @@ func applyEnv(c *Config) error {
 			}
 		}
 		if idx < 0 {
-			// Stage as a phantom source so Validate() can complain
-			// with a clear message rather than silently dropping.
-			c.Sources = append(c.Sources, Source{Name: sourceName, IngestTokens: tokens})
+			unknown = append(unknown, sourceName)
 			continue
 		}
 		c.Sources[idx].IngestTokens = mergeTokens(c.Sources[idx].IngestTokens, tokens)
 	}
-	return nil
+	if len(unknown) == 0 {
+		return nil
+	}
+	// os.Environ's order is not fixed; sort so the error is stable.
+	slices.Sort(unknown)
+	names := make([]string, len(c.Sources))
+	for i := range c.Sources {
+		names[i] = c.Sources[i].Name
+	}
+	from := "configured"
+	if sourcesFromJSON {
+		from = "in LOGPOND_SOURCES_JSON"
+	}
+	msgs := make([]string, 0, len(unknown))
+	for _, name := range unknown {
+		var msg string
+		if name == "" {
+			msg = fmt.Sprintf("%s: the variable names no source", ingestTokenPrefix)
+		} else {
+			msg = fmt.Sprintf("%s%s: no source named %q is %s", ingestTokenPrefix, name, name, from)
+			if lower := strings.ToLower(name); lower != name && slices.Contains(names, lower) {
+				msg += fmt.Sprintf(" (did you mean %s%s? the suffix is the source name, which is lowercase)", ingestTokenPrefix, lower)
+			}
+		}
+		msgs = append(msgs, msg)
+	}
+	return fmt.Errorf("%s (sources: %s); add the source to the config or unset the variable",
+		strings.Join(msgs, "; "), strings.Join(names, ", "))
 }
 
 // mergeTokens appends b to a while dropping any token already present

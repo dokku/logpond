@@ -79,6 +79,14 @@ The source is not in the config Logpond is running with. After adding it to the 
 
 The `logpond starting` line in the startup log shows the config Logpond started with, with secrets redacted; it does not reflect later reloads.
 
+### `LOGPOND_INGEST_TOKEN__<name>: no source named "<name>" is configured`
+
+Logpond refuses to start, or a reload fails, because a `LOGPOND_INGEST_TOKEN__<name>` env var names a source the config does not define. The suffix must be the exact name of a configured source: one in the config file, or in `LOGPOND_SOURCES_JSON` when that is set (the error then says `is in LOGPOND_SOURCES_JSON`). The error lists the configured sources and never shows the token. Common causes:
+
+- **The source was removed or renamed in the file.** The reload is refused and the running config is unchanged. Put the source back and reload, or unset the variable. Unsetting an env var takes a restart (`dokku config:unset` restarts the app), and the edited file applies at that start.
+- **The suffix is uppercase.** Source names are lowercase; the error suggests the matching variable, for example `did you mean LOGPOND_INGEST_TOKEN__public?`.
+- **`LOGPOND_SOURCES_JSON` is set without the source.** It replaces the file's sources, including the built-in `default`.
+
 ### Events accepted but missing from the UI
 
 The endpoint returns `{"accepted": N, "skipped": 0}` but the UI shows nothing in the time range. Likely causes:
