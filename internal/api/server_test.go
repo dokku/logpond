@@ -286,3 +286,57 @@ func mustErrorCode(t *testing.T, rr *httptest.ResponseRecorder, want string) {
 		t.Errorf("error code: got %q want %q", env.Error.Code, want)
 	}
 }
+
+// TestIngest_ShutdownAnswers503 guards #166: once Logpond is stopping
+// the buffer is closed and ingest answers 503 shutting_down, before the
+// body is read, and counts the refusal.
+// A request that passed the closed-buffer check before the stop began
+// is refused when its events reach the closed buffer (#166): the race
+// the second check closes.
+func TestIngest_ClosedWhileReadingAnswers503(t *testing.T) {
+	srv, buf := newTestServer(t, 1<<20)
+	pr, pw := io.Pipe()
+	req := httptest.NewRequest(http.MethodPost, "/ingest/default", pr)
+	req.Header.Set("Content-Type", "application/x-ndjson")
+	rr := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { srv.Handler().ServeHTTP(rr, req); close(done) }()
+	// Once the handler takes the first bytes it is past the check.
+	if _, err := io.WriteString(pw, `{"timestamp":"2026-05-12T14:32:01Z",`); err != nil {
+		t.Fatal(err)
+	}
+	buf.Close()
+	_, _ = io.WriteString(pw, `"level":"info","message":"x"}`+"\n")
+	_ = pw.Close()
+	<-done
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503: %s", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get("Retry-After"); got != "5" {
+		t.Errorf("Retry-After %q, want 5", got)
+	}
+	mustErrorCode(t, rr, "shutting_down")
+	if buf.Len() != 0 {
+		t.Fatalf("the closed buffer took %d events", buf.Len())
+	}
+}
+
+func TestIngest_ShutdownAnswers503(t *testing.T) {
+	srv, buf := newTestServer(t, 1<<20)
+	buf.Close()
+	body := `{"timestamp":"2026-05-12T14:32:01Z","level":"info","message":"x"}`
+	rr := postIngest(srv, "default", "application/x-ndjson", "", body)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503", rr.Code)
+	}
+	if got := rr.Header().Get("Retry-After"); got != "5" {
+		t.Errorf("Retry-After %q, want 5", got)
+	}
+	mustErrorCode(t, rr, "shutting_down")
+	if n := counterValue(t, srv.metrics.IngestRefusedTotal.WithLabelValues(metrics.RefusedShuttingDown)); n != 1 {
+		t.Fatalf("shutting_down refusals counted %v", n)
+	}
+	if srv.inflight != nil && srv.inflight.Bytes() != 0 {
+		t.Fatalf("a refused request reserved %d bytes", srv.inflight.Bytes())
+	}
+}

@@ -19,7 +19,7 @@ Returns `200 OK` when the service is healthy:
 { "status": "ok", "uptime_seconds": 84221, "version": "1.0.0" }
 ```
 
-Returns `503` with a `reason` when the health probe fails. The probe fails when the catalog cannot be read, the ingest buffer is full, free disk space is at the reserve (`disk full: ingest paused (<free> bytes free, <reserve> reserved)`, where `<reserve>` is the reserve), startup put off catalog writes on a full disk (`recovery deferred: disk full`), or a similar fatal-but-recoverable condition holds. See [Free disk space](configuration.md#free-disk-space). A `503` from `/healthz` should take the instance out of rotation, not page someone immediately - retention and similar background work continues, and the service often recovers on the next cycle.
+Returns `503` with a `reason` when the health probe fails. The probe fails when the catalog cannot be read, the ingest buffer is full (`ingest ring buffer full`, or `ingest ring buffer full: replaying N journalled events` while a start stores the [ingest journal](troubleshooting.md#the-ingest-journal)), free disk space is at the reserve (`disk full: ingest paused (<free> bytes free, <reserve> reserved)`, where `<reserve>` is the reserve), startup put off catalog writes on a full disk (`recovery deferred: disk full`), or a similar fatal-but-recoverable condition holds. See [Free disk space](configuration.md#free-disk-space). A `503` from `/healthz` should take the instance out of rotation, not page someone immediately - retention and similar background work continues, and the service often recovers on the next cycle.
 
 For Dokku's `CHECKS` health-check plugin, `/healthz` is the right URL.
 
@@ -45,12 +45,17 @@ The metrics divide cleanly into a few groups:
 | ------------------------------------------------ | ---------------------------------------------------------------------------------- |
 | `logpond_ingest_events_total{source}`            | Counter, total events accepted. Rises with traffic; the rate is your QPS.          |
 | `logpond_ingest_skipped_lines_total{source,reason}` | Counter, lines that failed to parse. A growing value means a producer is broken. |
-| `logpond_ingest_events_dropped_total`            | Counter, events answered `202` that could not be stored and were dropped. When a write to the active segment fails, Logpond keeps the events and retries them, answering `429 buffer_full` while it waits. It gives up only at shutdown, after three more tries, and logs `dropping accepted events that could not be stored`. Anything above 0 means data was lost. |
+| `logpond_ingest_events_dropped_total`            | Counter, events answered `202` that could not be stored and were dropped. When a write to the active segment fails, Logpond keeps the events and retries them, answering `429 buffer_full` while it waits. At a stop it tries once more and writes what is still held or buffered to the [ingest journal](troubleshooting.md#the-ingest-journal), which the next start stores. It drops only what the journal cannot take (past its cap of twice the ring buffer, or on a full disk) and the events of a journal file that cannot be read back, and logs `dropping accepted events that could not be stored`. Anything above 0 means data was lost. |
 | `logpond_ingest_auth_failures_total{source}`     | Counter, requests rejected with `401` for a missing or wrong token. A steady rate means a producer has a stale token. |
 | `logpond_ingest_request_duration_seconds{code}`  | Histogram per HTTP status code (`202`, `401`, `429`, ...). Watch the `202` p99 - the budget is under 50 ms sustained. |
 | `logpond_ring_buffer_fill_ratio`                 | Gauge, 0-1. Estimated bytes held by the ingest buffer against `memory_limits.ring_buffer`. Anything above ~0.5 sustained means the writer is not keeping up. |
 | `logpond_ingest_inflight_bytes`                  | Gauge, bytes. Decoded request bodies held by ingest requests that are still being read or extracted, against `memory_limits.ingest_requests`. Near the limit means requests are getting `429 ingest_busy`. |
-| `logpond_ingest_refused_total{reason}`           | Counter, ingest requests refused with `429`, by reason: `buffer_full` and `ingest_busy` (rate refusals) or `disk_full` (free disk space at the reserve). |
+| `logpond_ingest_refused_total{reason}`           | Counter, ingest requests refused, by reason: `buffer_full` and `ingest_busy` (rate refusals, `429`), `disk_full` (free disk space at the reserve, `429`) or `shutting_down` (Logpond is stopping, `503`). |
+| `logpond_ingest_journal_pending_events`          | Gauge, events in the [ingest journal](troubleshooting.md#the-ingest-journal) not stored yet. Above 0 after a start that found events a stop could not store; falls to 0 as they are stored. |
+| `logpond_ingest_journal_replayed_events_total`   | Counter, journalled events stored after a restart. |
+| `logpond_ingest_journal_bytes`                   | Gauge, bytes of the ingest journal's files on disk, at most twice `memory_limits.ring_buffer` plus one segment file. |
+| `logpond_ingest_journal_in_doubt_events_total`   | Counter, journalled events replayed again because Logpond was killed while storing them; they may be stored twice. |
+| `logpond_ingest_journal_discarded_bytes_total`   | Counter, bytes of the ingest journal found damaged at startup and set aside. Anything above 0 means events in those bytes were lost. |
 
 ### Query
 

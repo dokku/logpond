@@ -226,29 +226,22 @@ func run() error {
 	)
 
 	fanout := ingest.NewFanout()
-	flushObs := metrics.FlushObserver{M: m}
-	flusher := ingest.NewFlusher(buf, time.Second, 0, func(ctx context.Context, batch []ingest.Event) ([]ingest.Event, error) {
-		flushStart := time.Now()
-		err := mgr.Flush(ctx, batch)
-		flushObs.ObserveFlush(err == nil, time.Since(flushStart))
-		if err == nil {
-			fanout.Publish(batch)
-			return nil, nil
-		}
-		// Live tail only shows stored events; the flusher retries the
-		// rest (#165).
-		var fe *segments.FlushError
-		if !errors.As(err, &fe) {
-			return batch, err
-		}
-		if len(fe.Stored) > 0 {
-			fanout.Publish(fe.Stored)
-		}
-		return fe.Unstored, err
-	}, logger)
-	flusher.OnDrop(func(events []ingest.Event, _ error) {
-		m.IngestEventsDroppedTotal.Add(float64(len(events)))
+	flusher := newIngestFlusher(buf, mgr, fanout, m, logger)
+	// #166: events a stop could not store are in the journal; they are
+	// held now, before ingest is served, and stored before anything new.
+	journal, err := ingest.OpenJournal(ingest.JournalOptions{
+		Dir:             filepath.Join(cfg.DataDir, "ingest-journal"),
+		RingBufferBytes: lim.RingBuffer.Bytes,
+		Logger:          logger,
+		Observer:        metrics.JournalObserver{M: m},
 	})
+	if err != nil {
+		logger.Error("opening the ingest journal failed; events that cannot be stored at a stop will be dropped", "err", err)
+		journal = nil
+	} else {
+		defer func() { _ = journal.Close() }()
+		flusher.SetJournal(journal)
+	}
 	liveTail := ws.New(ws.Options{Fanout: fanout, Logger: logger, Promoted: promoted})
 	liveTailRef.set(liveTail)
 
@@ -341,6 +334,9 @@ func run() error {
 			return errors.New(reason)
 		}
 		if buf != nil && buf.FillRatio() >= 1.0 {
+			if n := journal.Pending(); n > 0 {
+				return fmt.Errorf("ingest ring buffer full: replaying %d journalled events", n)
+			}
 			return fmt.Errorf("ingest ring buffer full")
 		}
 		return nil
@@ -567,6 +563,42 @@ func run() error {
 	// context; wait for its script to stop before returning.
 	reloader.probes.Wait()
 	return nil
+}
+
+// segmentFlusher is the part of the segment manager the flusher writes
+// through.
+type segmentFlusher interface {
+	Flush(ctx context.Context, events []ingest.Event) error
+}
+
+// newIngestFlusher builds the flusher that drains the ring buffer into
+// the segment manager: stored events go to live tail, and what a flush
+// could not store is held and retried (#165).
+func newIngestFlusher(buf *ingest.Buffer, mgr segmentFlusher, fanout *ingest.Fanout, m *metrics.Metrics, logger *slog.Logger) *ingest.Flusher {
+	flushObs := metrics.FlushObserver{M: m}
+	flusher := ingest.NewFlusher(buf, time.Second, 0, func(ctx context.Context, batch []ingest.Event) ([]ingest.Event, error) {
+		flushStart := time.Now()
+		err := mgr.Flush(ctx, batch)
+		flushObs.ObserveFlush(err == nil, time.Since(flushStart))
+		if err == nil {
+			fanout.Publish(batch)
+			return nil, nil
+		}
+		// Live tail only shows stored events; the flusher retries the
+		// rest (#165).
+		var fe *segments.FlushError
+		if !errors.As(err, &fe) {
+			return batch, err
+		}
+		if len(fe.Stored) > 0 {
+			fanout.Publish(fe.Stored)
+		}
+		return fe.Unstored, err
+	}, logger)
+	flusher.OnDrop(func(events []ingest.Event, _ error) {
+		m.IngestEventsDroppedTotal.Add(float64(len(events)))
+	})
+	return flusher
 }
 
 func newLogger(level string) *slog.Logger {

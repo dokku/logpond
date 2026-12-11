@@ -28,6 +28,9 @@ const (
 	RefusedBufferFull = "buffer_full"
 	RefusedIngestBusy = "ingest_busy"
 	RefusedDiskFull   = "disk_full"
+	// RefusedShuttingDown is a request that arrived once Logpond had
+	// begun to stop (#166), answered 503.
+	RefusedShuttingDown = "shutting_down"
 )
 
 func newDiskMetrics(reg *prometheus.Registry) *diskMetrics {
@@ -66,7 +69,7 @@ func newDiskMetrics(reg *prometheus.Registry) *diskMetrics {
 		}, []string{"reason"}),
 		IngestRefusedTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "logpond_ingest_refused_total",
-			Help: "Ingest requests refused, by reason: buffer_full and ingest_busy (rate refusals) or disk_full.",
+			Help: "Ingest requests refused, by reason: buffer_full and ingest_busy (rate refusals), disk_full, or shutting_down.",
 		}, []string{"reason"}),
 	}
 	reg.MustRegister(d.DiskFreeBytes, d.DiskTotalBytes, d.IngestDiskWriteRate, d.DiskWatermarkBytes,

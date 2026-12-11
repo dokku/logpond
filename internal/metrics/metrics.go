@@ -38,6 +38,8 @@ type Metrics struct {
 	limitMetrics
 	// #144: free disk, the level, delayed seals and ingest refusals.
 	*diskMetrics
+	// #166: the ingest journal.
+	journalMetrics
 
 	// Histograms.
 	QueryDuration          prometheus.Histogram
@@ -80,6 +82,7 @@ func New(opts Options) *Metrics {
 	m := &Metrics{Registry: reg}
 	m.limitMetrics = newLimitMetrics(reg)
 	m.diskMetrics = newDiskMetrics(reg)
+	m.journalMetrics = newJournalMetrics(reg)
 
 	m.IngestEventsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "logpond_ingest_events_total",
@@ -88,10 +91,11 @@ func New(opts Options) *Metrics {
 	reg.MustRegister(m.IngestEventsTotal)
 
 	// Accepted events that were never stored (#165): the flusher retries
-	// a failed batch and only gives up at shutdown.
+	// a failed batch, journals what is left at a stop (#166), and drops
+	// only what the journal cannot take.
 	m.IngestEventsDroppedTotal = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "logpond_ingest_events_dropped_total",
-		Help: "Number of accepted events that could not be stored and were dropped.",
+		Help: "Number of accepted events that could not be stored or written to the ingest journal and were dropped.",
 	})
 	reg.MustRegister(m.IngestEventsDroppedTotal)
 
