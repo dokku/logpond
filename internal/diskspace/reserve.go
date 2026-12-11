@@ -15,7 +15,8 @@ type Terms struct {
 	Checkpoint     int64
 	SealCheckpoint int64
 	// OpenLimit and SealLimit are the DuckDB memory limits in bytes as
-	// DuckDB reads them; 0 is unknown.
+	// DuckDB reads them; 0 is unknown. OpenLimit is without its
+	// reader-thread term (#217), which holds no waiting rows.
 	OpenLimit int64
 	SealLimit int64
 	// ExpectedGrowth is α × S × R: the expected load's write rate into
@@ -38,7 +39,7 @@ func TermsFrom(r limits.Result, window time.Duration, explicit int64) Terms {
 		RingBuffer:     r.RingBuffer.Bytes,
 		Checkpoint:     r.Checkpoint.Bytes,
 		SealCheckpoint: r.SealCheckpoint.Bytes,
-		OpenLimit:      r.Open.Bytes,
+		OpenLimit:      r.OpenRowsBytes,
 		SealLimit:      r.Seal.Bytes,
 		ExpectedGrowth: r.Terms.ActiveBytesPerByte(s) * s * float64(r.Load.Rate),
 		Window:         window,

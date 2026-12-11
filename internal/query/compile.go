@@ -182,7 +182,7 @@ func (c *compiler) leaf(l Leaf) (string, error) {
 	case OpIn:
 		return c.in(l, col)
 	case OpContains:
-		return c.like(l, col, "%", "%")
+		return c.contains(l, col)
 	case OpStartsWith:
 		return c.like(l, col, "", "%")
 	case OpGt, OpLt, OpGte, OpLte:
@@ -204,7 +204,7 @@ func (c *compiler) typedLeaf(l Leaf, f promote.Field, expr, text string) (string
 	case OpExists:
 		return expr + " IS NOT NULL", nil
 	case OpContains:
-		return c.like(l, text, "%", "%")
+		return c.contains(l, text)
 	case OpStartsWith:
 		return c.like(l, text, "", "%")
 	case OpGt, OpLt, OpGte, OpLte:
@@ -394,6 +394,26 @@ func (c *compiler) like(l Leaf, col, leftWild, rightWild string) (string, error)
 	return left + " LIKE " + patternExpr + ` ESCAPE '\'`, nil
 }
 
+// contains matches val anywhere in col. It gives the same rows as
+// LIKE '%val%' with val escaped, and runs 2-3 times faster on wide
+// columns (#217).
+func (c *compiler) contains(l Leaf, col string) (string, error) {
+	val, isNil, err := scalarValue(l.Value)
+	if err != nil {
+		return "", err
+	}
+	if isNil {
+		return "", fmt.Errorf("op %q does not accept null", l.Op)
+	}
+	needle := fmt.Sprintf("%v", val)
+	if shouldLower(l) {
+		c.args = append(c.args, strings.ToLower(needle))
+		return "contains(LOWER(" + col + "), LOWER(?))", nil
+	}
+	c.args = append(c.args, needle)
+	return "contains(" + col + ", ?)", nil
+}
+
 func (c *compiler) rangeOp(l Leaf, col string, isAttr bool) (string, error) {
 	val, isNil, err := scalarValue(l.Value)
 	if err != nil {
@@ -517,16 +537,18 @@ func escapeSingleQuotes(s string) string { return strings.ReplaceAll(s, "'", "''
 func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
 // CompileSearch builds a free-text search predicate against `message`
-// and `raw`. Empty input returns an empty Compiled.
+// and `raw`: either contains the text, case-insensitively. Empty input
+// returns an empty Compiled. contains gives the rows LIKE '%text%'
+// gave, 2-3 times faster on wide columns (#217).
 func CompileSearch(text string) Compiled {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return Compiled{}
 	}
-	pattern := "%" + strings.ToLower(escapeLike(text)) + "%"
+	needle := strings.ToLower(text)
 	return Compiled{
-		SQL:  `(LOWER(message) LIKE ? ESCAPE '\' OR LOWER(raw) LIKE ? ESCAPE '\')`,
-		Args: []any{pattern, pattern},
+		SQL:  `(contains(LOWER(message), ?) OR contains(LOWER(raw), ?))`,
+		Args: []any{needle, needle},
 	}
 }
 

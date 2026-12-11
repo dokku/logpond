@@ -102,3 +102,21 @@ func SetBrokenForTest(c *Connection, broken bool) {
 		c.afterAttachLocked()
 	}
 }
+
+// MaxIdleConnsForTest is the idle connections the pool keeps.
+func MaxIdleConnsForTest(c *Connection) int {
+	if c.path == "" {
+		return maxConns - 1
+	}
+	return maxConns
+}
+
+// ConnectorRuns is how many connections the pool's connector has set up.
+func ConnectorRuns(c *Connection) int64 { return c.set.connectorRuns.Load() }
+
+// SetSealStepHook sets the function ExportParquet runs at its sort and
+// after its COPY step, and returns a function that removes it.
+func SetSealStepHook(fn func(step string) error) func() {
+	sealStepHook = fn
+	return func() { sealStepHook = nil }
+}

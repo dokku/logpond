@@ -49,6 +49,9 @@ func TestApplyLimitsDefaults(t *testing.T) {
 	if m.rowGroupSize != duckdb.ActiveRowGroupSize {
 		t.Errorf("row group = %d", m.rowGroupSize)
 	}
+	if m.eventSize != 1024 || m.maxThreads != limits.MaxThreads(0) {
+		t.Errorf("event size %d, max threads %d", m.eventSize, m.maxThreads)
+	}
 	if got := seg.conn.CheckpointThreshold(); got != duckdb.DefaultCheckpointBytes {
 		t.Errorf("checkpoint = %d", got)
 	}

@@ -1107,7 +1107,7 @@ The disk budgets assume random filler; fixed-filler figures are lower bounds for
 
 Before a seal Logpond checks that `3A + growth × T` plus the reserve fits in free space (§8.3), and it keeps the reserve (1GiB at 1KB and 2KB and 1,000/s, about 1.14GiB at 4KB, 1.77GiB at 8KB and 6.9GiB at 32KB with one open segment, the ring buffer counted twice for the ingest journal since #166) free, so the data directory needs the figures above plus that much.
 
-**Query latency.** The data is too thin to fit. Every query measurement used `demodata seed -per-minute 1000`, about 950,000 events a day, a sixtieth of a day at 1,000 events/s. On the droplets the 1h core-column query took about 0.9-1.1s p95 over about 500,000 rows (#116's figures times #129's factor), and the 24h one 7.6-11.5s over about 2.1M rows (#129: 0.95M sealed plus 1.07-1.35M in the active segment). If the time is all per-query cost, those hold at any rate; if it is all per row, they grow with the rows in range (3.6M an hour and 86.4M a day at 1,000/s). So at `R` events/s the 1h query is estimated at 0.9s to `7.9 × R / 1,000` s and the 24h query at 7.6s to `470 × R / 1,000` s. Core-column filters do not read event bodies, so the event size matters only through rows returned and through `L_open`, which must hold a 2,048-row vector of `raw` and `message`: every query that returned rows from a 32KB active segment ran out of memory at 128MB (#138).
+**Query latency.** The data is too thin to fit. Every query measurement used `demodata seed -per-minute 1000`, about 950,000 events a day, a sixtieth of a day at 1,000 events/s. On the droplets the 1h core-column query took about 0.9-1.1s p95 over about 500,000 rows (#116's figures times #129's factor), and the 24h one 7.6-11.5s over about 2.1M rows (#129: 0.95M sealed plus 1.07-1.35M in the active segment). If the time is all per-query cost, those hold at any rate; if it is all per row, they grow with the rows in range (3.6M an hour and 86.4M a day at 1,000/s). So at `R` events/s the 1h query is estimated at 0.9s to `7.9 × R / 1,000` s and the 24h query at 7.6s to `470 × R / 1,000` s. Core-column filters do not read event bodies, so the event size matters only through rows returned and through `L_open`, which must hold a 2,048-row vector of `raw` and `message`: every query that returned rows from a 32KB active segment ran out of memory at 128MB (#138). Every DuckDB thread that reads the open segment holds its own vectors, so a search needs about `8,192 × S` bytes a thread: at 2KB and 128MB, 1-6 threads passed every query and 8 or more ran out of memory, and at 32KB one thread needed 537MB (#217). The open segment's threads are capped by its limit (§8.6.3).
 
 #### 8.6.3 Internal limits
 
@@ -1116,28 +1116,31 @@ Before a seal Logpond checks that `3A + growth × T` plus the reserve fits in fr
 | Limit | Today | Formula | Why |
 | --- | --- | --- | --- |
 | Active row group | 16,384 rows | `clamp(32MiB / (2 × S), 2,048, 16,384)` rows | Keeps the row group a checkpoint rewrites at about 32MiB of `raw` and `message` (#116, #139). 2,048 rows is DuckDB's minimum (#165), so from 8KB the floor sets it, at 128MiB for 32KB. |
-| Open-segment DuckDB limit (`memory_limits.duckdb`) | 128MB | `max(128MB, 2 × rows × 2 × S)` | Commits and checkpoints failed once the partly filled row group's strings reached 1-1.5 times the limit (#165), and queries need a 2,048-row vector of both bodies (#138). 268MB at 32KB. |
+| Open-segment DuckDB limit (`memory_limits.duckdb`) | 128MB | `max(128MB, 2 × rows × 2 × S, 16,384 × S)` | Commits and checkpoints failed once the partly filled row group's strings reached 1-1.5 times the limit (#165), and queries need a 2,048-row vector of both bodies (#138). The last term is one reader thread (#217): 32KB searches ran out of memory at 268MB on one thread and passed at 537MB. 134MB at 8KB, 537MB at 32KB. |
+| Reader threads | one a core | `clamp(floor(L / P), 1, ceil(CPUs))`, with `P = max(16,384 × S, 16MiB)` and `L` the limit the segment runs under | A reader thread holds about `8,192 × S` (§8.6.2); `P` doubles it for the rows waiting for a checkpoint. Applied whenever the limit changes, so a closed window under `min(L_open, L_seal)` runs fewer; a sealing segment runs one. No setting; without an expected size DuckDB picks (#217). |
 | Seal memory limit | 64MB | `max(64MB, 32,768 × S)`, eight 2,048-row vectors of both bodies; the 64MB floor is `L_open` when that is lower, as before #192 | Counted in bytes, a vector of 4KB events is 16.8MB: 4KB random-filler seals failed at 64MB, 3.8 vectors, and passed at 128MB, 7.6 (#171); a 32KB vector is 134MB, and 32KB failed at 128MB and passed at 1GB, 7.45 (#138); 8KB fixed filler passed at 128MB (#116). 64MB up to 1KB, 67MB at 2KB, 134MB at 4KB, 268MB at 8KB, 1.07GB at 32KB. Removes the failed first attempt. |
 | Ring buffer | 50MiB | `max(50MiB, 10s × 2 × S × R)` | Ten seconds of ingest, counted about twice per event (#135), covers the longest checkpoint stalls measured (6-10s, #161), so a stall does not refuse requests. Today's 50MiB is 25s at 1KB and 1,000/s, but about 6s at 4KB, which #171 ran out of. |
 | In-flight ingest requests | 32MiB | `max(32MiB, 1s × S × R)` | A second of request bodies covers request latency up to 1s at the target rate; #138's 32KB runs at 5,000/s filled 28-31MiB and got `ingest_busy`. The 32MB body cap stays. |
-| Checkpoint threshold `C` | 16MiB | `clamp(16 × B MB, 16MiB, L_open / 2)` | A checkpoint about every 8s of WAL, as today at 1KB; at 4KB a 16MiB threshold checkpoints every 2s (#189). Capped because rows not yet checkpointed stay in memory (#129, #161). |
-| Checkpoint threshold during a seal | 32MiB | `min(2 × C, max(32MiB, min(L_open, L_seal) / 2))` | #161's doubling, capped at half the memory limit the open segments run under during a seal (the seal limit when it is lower, as today), so the held rows never approach the limit (#165). The 32MiB floor keeps today's value, 0.52 of the 61MiB seal limit. |
+| Checkpoint threshold `C` | 16MiB | `clamp(16 × B MB, 16MiB, L_open / 2)`, with `L_open` before its reader-thread term | A checkpoint about every 8s of WAL, as today at 1KB; at 4KB a 16MiB threshold checkpoints every 2s (#189). Capped because rows not yet checkpointed stay in memory (#129, #161). |
+| Checkpoint threshold during a seal | 32MiB | `min(2 × C, max(32MiB, min(L_open, L_seal) / 2))`, with `L_open` as for `C` | #161's doubling, capped at half the memory limit the open segments run under during a seal (the seal limit when it is lower, as today), so the held rows never approach the limit (#165). The 32MiB floor keeps today's value, 0.52 of the 61MiB seal limit. |
 | `GOMEMLIMIT` | 240MiB, from the container's environment | `max(240MiB, 30MiB + 2 × ring buffer + 3 × in-flight)` | A full ring buffer, a drained batch being written and in-flight bodies at about three times their size while extracted (#136). Gives 226MiB with today's limits; #138 measured a 228MiB Go heap with both full. Logpond sets it with `debug.SetMemoryLimit` when the environment does not (#192). An explicit `GOMEMLIMIT` is kept, and the derived ring buffer and in-flight limits are lowered to fit inside it, with a warning. |
 
-At 32KB the open-segment limit (268MB) holds the checkpoint threshold's 128MiB of rows not yet checkpointed plus a 134MB query vector at about 1.0 times the limit, inside the range where #165 saw failures. That is not verified; a 32KB soak after #192 checks it.
+At 32KB the open-segment limit (537MB since #217) holds the checkpoint threshold's 128MiB of rows not yet checkpointed plus a 134MB query vector at about 0.5 times the limit. The checkpoint thresholds keep the values they had before the reader-thread term, which adds room for a reader and not for waiting rows. Not verified under load; a 32KB soak checks it.
 
 **The host cap.** The derived values never exceed what the container has. #192 reads the memory available to Logpond (the cgroup limit, or the host's memory without one) and keeps the model's worst case times 1.25 under it. When the expected size and rate need more, it lowers the ring buffer and in-flight limits first, down to their floors, and derives `GOMEMLIMIT` from the lowered values. It never sets `GOMEMLIMIT` above 90% of the memory available, so the watchdog (95% of `GOMEMLIMIT`) still acts before the kernel does. It does not lower the DuckDB limits below their derived values, since a seal or checkpoint under them fails (#165, #171, #138). If the floors and the DuckDB limits alone do not fit, Logpond keeps them and may be killed for memory. When the lowered limits fit, it logs what it lowered at info. When they do not, or the load needs more CPUs than the host has or more than 0.7 of a core for ingest, it warns at startup and on reload, naming the CPU, memory and disk the expected size and rate need from §8.6.4. Until #205 refits the memory model, the cap and the warning use a stopgap Logpond memory term `N = max(230MiB, 43 + 34 × B)` (#170 measured the 2KB terms 54-66% under), which never needs less memory than §8.6's model; at the defaults it warns on hosts under about 875MiB. A reload reads the host again and reports the warnings, without changing the limits. A host that does not fit the expected size and rate is not expected to meet the two hard budgets: with the lowered buffers it refuses requests with `429` when the writer stalls, rather than being killed.
 
 Derived limits at 1,000 events/s, before the host cap (ring buffer, in-flight, checkpoint and `GOMEMLIMIT` grow with the rate):
 
-| Size | Row group | Open-segment limit | Seal limit | Ring buffer | In-flight | Checkpoint / during a seal | `GOMEMLIMIT` |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 500B | 16,384 | 128MB | 64MB | 50MiB | 32MiB | 16 / 32MiB | 240MiB |
-| 1KB | 16,384 | 128MB | 64MB | 50MiB | 32MiB | 16 / 32MiB | 240MiB |
-| 2KB | 8,192 | 128MB | 67MB | 50MiB | 32MiB | 31 / 32MiB | 240MiB |
-| 4KB | 4,096 | 128MB | 134MB | 78MiB | 32MiB | 61 / 61MiB | 282MiB |
-| 8KB | 2,048 | 128MB | 268MB | 156MiB | 32MiB | 61 / 61MiB | 438MiB |
-| 32KB | 2,048 | 268MB | 1.07GB | 625MiB | 32MiB | 128 / 128MiB | 1.3GiB |
+| Size | Row group | Open-segment limit | Reader threads, open / closed window | Seal limit | Ring buffer | In-flight | Checkpoint / during a seal | `GOMEMLIMIT` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 500B | 16,384 | 128MB | 7 / 3 | 64MB | 50MiB | 32MiB | 16 / 32MiB | 240MiB |
+| 1KB | 16,384 | 128MB | 7 / 3 | 64MB | 50MiB | 32MiB | 16 / 32MiB | 240MiB |
+| 2KB | 8,192 | 128MB | 3 / 2 | 67MB | 50MiB | 32MiB | 31 / 32MiB | 240MiB |
+| 4KB | 4,096 | 128MB | 1 / 1 | 134MB | 78MiB | 32MiB | 61 / 61MiB | 282MiB |
+| 8KB | 2,048 | 134MB | 1 | 268MB | 156MiB | 32MiB | 61 / 61MiB | 438MiB |
+| 32KB | 2,048 | 537MB | 1 | 1.07GB | 625MiB | 32MiB | 128 / 128MiB | 1.3GiB |
+
+Reader threads are for a host with at least 7 CPUs; fewer CPUs cap them.
 
 #### 8.6.4 Budgets by size and rate
 
@@ -1163,14 +1166,14 @@ Times and CPU are on the reference host. Memory, seal time and CPU use random fi
 | 4KB | 2,000 | 8.2 | **unsupported** (CPU) | 1.55 | over an hour | 480 / 776MiB | 68ms | 7.9x, 64MB/s | 4 cores, 2GB, 639GB, 64MB/s | estimated |
 | 4KB | 5,000 | 20.5 | **unsupported** (CPU) | 3.88 | over an hour | 996MiB / 1.3GiB | 68ms | 7.9x, 161MB/s | 8 cores, 4GB, 1,597GB, 161MB/s | estimated |
 | 4KB | 10,000 | 41.0 | **unsupported** (CPU, RAM) | 7.75 | over an hour | 1.8 / 2.3GiB | 68ms | 7.9x, 322MB/s | 16 cores, 8GB, 3,193GB, 322MB/s | estimated |
-| 8KB | 1,000 | 8.2 | **unsupported** (CPU) | 1.50 | over an hour | 480MiB / 1.0GiB | 136ms | 8.4x, 69MB/s | 4 cores, 2GB, 656GB, 69MB/s | estimated |
-| 8KB | 2,000 | 16.4 | **unsupported** (CPU) | 2.99 | over an hour | 824MiB / 1.4GiB | 136ms | 8.4x, 137MB/s | 8 cores, 4GB, 1,312GB, 137MB/s | estimated |
+| 8KB | 1,000 | 8.2 | **unsupported** (CPU) | 1.50 | over an hour | 483MiB / 1.0GiB | 136ms | 8.4x, 69MB/s | 4 cores, 2GB, 656GB, 69MB/s | estimated |
+| 8KB | 2,000 | 16.4 | **unsupported** (CPU) | 2.99 | over an hour | 828MiB / 1.4GiB | 136ms | 8.4x, 137MB/s | 8 cores, 4GB, 1,312GB, 137MB/s | estimated |
 | 8KB | 5,000 | 41.0 | **unsupported** (CPU, RAM) | 7.48 | over an hour | 1.8 / 2.5GiB | 136ms | 8.4x, 343MB/s | 16 cores, 8GB, 3,281GB, 343MB/s | estimated |
 | 8KB | 10,000 | 81.9 | **unsupported** (CPU, RAM) | 14.95 | over an hour | 3.5 / 4.5GiB | 136ms | 8.4x, 686MB/s | 32 cores, 16GB, 6,562GB, 686MB/s | estimated |
-| 32KB | 1,000 | 32.8 | **unsupported** (CPU, RAM) | 5.82 | over an hour | 1.5 / 3.5GiB | 544ms | 10.5x, 342MB/s | 16 cores, 8GB, 2,831GB, 342MB/s | measured (#138) on today's limits: 162-208/s accepted, 0.91 cores, 486-491MiB median, 17-21x writes, 505ms; no seal at the default limits |
-| 32KB | 2,000 | 65.5 | **unsupported** (CPU, RAM) | 11.63 | over an hour | 2.9 / 5.1GiB | 544ms | 10.5x, 685MB/s | 32 cores, 16GB, 5,662GB, 685MB/s | estimated |
-| 32KB | 5,000 | 163.8 | **unsupported** (CPU, RAM) | 29.08 | over an hour | 6.9 / 9.7GiB | 544ms | 10.5x, 1,712MB/s | 64 cores, 32GB, 14,156GB, 1,712MB/s | measured (#138) on today's limits: 91/s accepted |
-| 32KB | 10,000 | 327.7 | **unsupported** (CPU, RAM) | 58.15 | over an hour | 13.6 / 17.4GiB | 544ms | 10.5x, 3,424MB/s | 128 cores, 64GB, 28,312GB, 3,424MB/s | measured (#138) on today's limits: 71/s accepted |
+| 32KB | 1,000 | 32.8 | **unsupported** (CPU, RAM) | 5.82 | over an hour | 1.7 / 3.7GiB | 544ms | 10.5x, 342MB/s | 16 cores, 8GB, 2,831GB, 342MB/s | measured (#138) on today's limits: 162-208/s accepted, 0.91 cores, 486-491MiB median, 17-21x writes, 505ms; no seal at the default limits |
+| 32KB | 2,000 | 65.5 | **unsupported** (CPU, RAM) | 11.63 | over an hour | 3.0 / 5.2GiB | 544ms | 10.5x, 685MB/s | 32 cores, 16GB, 5,662GB, 685MB/s | estimated |
+| 32KB | 5,000 | 163.8 | **unsupported** (CPU, RAM) | 29.08 | over an hour | 7.1 / 9.9GiB | 544ms | 10.5x, 1,712MB/s | 64 cores, 32GB, 14,156GB, 1,712MB/s | measured (#138) on today's limits: 91/s accepted |
+| 32KB | 10,000 | 327.7 | **unsupported** (CPU, RAM) | 58.15 | over an hour | 13.8 / 17.6GiB | 544ms | 10.5x, 3,424MB/s | 128 cores, 64GB, 28,312GB, 3,424MB/s | measured (#138) on today's limits: 71/s accepted |
 
 So the 1-CPU, 2GB host carries 500B and 1KB events at up to 2,000/s and 2KB events at 1,000/s, with 1KB at 2,000/s and 2KB at 1,000/s depending on the per-event CPU term. CPU is what it runs out of first in every other row; RAM runs out too for 4KB at 10,000/s, 8KB from 5,000/s and 32KB at every rate. The ingest p99 column is per 50-line request and assumes `u_i` under 0.7, which no unsupported row meets on one CPU.
 

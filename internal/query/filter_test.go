@@ -108,7 +108,7 @@ func TestCompile_CoreFields(t *testing.T) {
 		{
 			name:     "contains",
 			node:     query.Leaf{Field: "message", Op: query.OpContains, Value: "refused"},
-			wantSQL:  `LIKE LOWER(?)`,
+			wantSQL:  `contains(LOWER("message"), LOWER(?))`,
 			wantArgs: 1,
 		},
 		{

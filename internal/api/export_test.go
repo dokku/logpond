@@ -228,6 +228,37 @@ func TestExport_CSV(t *testing.T) {
 	}
 }
 
+// The CSV export's two passes read one snapshot (#217): rows written
+// between them, with an attribute key the first pass never saw, are in
+// neither, so the columns and the rows agree.
+func TestExport_CSVPassesShareASnapshot(t *testing.T) {
+	srv, mgr, _ := newExportFixture(t)
+	ctx := context.Background()
+	if err := mgr.Flush(ctx, []ingest.Event{exportEventAt(0, map[string]any{"k": 1}), exportEventAt(1, map[string]any{"k": 2})}); err != nil {
+		t.Fatal(err)
+	}
+	afterCSVKeys = func() {
+		if err := mgr.Flush(ctx, []ingest.Event{exportEventAt(2, map[string]any{"late_key": "x"})}); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterCSVKeys = nil })
+	rr := exportGet(t, srv, url.Values{"format": {"csv"}, "sort": {"asc"}})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d body=%s", rr.Code, rr.Body)
+	}
+	records, err := csv.NewReader(strings.NewReader(rr.Body.String())).ReadAll()
+	if err != nil {
+		t.Fatalf("parse csv: %v\n%s", err, rr.Body)
+	}
+	if got := strings.Join(records[0][6:], "|"); got != "attributes.k" {
+		t.Errorf("attribute columns = %s, want attributes.k", got)
+	}
+	if len(records) != 3 {
+		t.Errorf("records = %d, want the header and the 2 rows written before the export", len(records))
+	}
+}
+
 func TestExport_StopsAtCap(t *testing.T) {
 	events := make([]ingest.Event, query.ExportMaxRows+5)
 	for i := range events {

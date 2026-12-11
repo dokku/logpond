@@ -15,3 +15,12 @@ func SetActiveExportPageForTest(n int) func() {
 	activeExportPage = n
 	return func() { activeExportPage = old }
 }
+
+// SetAfterActiveKeysForTest sets the function run between an open
+// segment's keys query and its fetches by rowid, which may change the
+// keys (the file and rowid are the last two values of each), and
+// returns a function that removes it.
+func SetAfterActiveKeysForTest(fn func(id string, keys [][]any)) func() {
+	afterActiveKeys = fn
+	return func() { afterActiveKeys = nil }
+}

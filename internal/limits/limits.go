@@ -142,8 +142,12 @@ type Result struct {
 	RowGroupSource Source
 	// OpenLimit and SealLimit are the strings handed to DuckDB; their
 	// Bytes are as DuckDB reads them.
-	OpenLimit      string
-	Open           Limit
+	OpenLimit string
+	Open      Limit
+	// OpenRowsBytes is the open limit without its reader-thread term
+	// (#217): what the checkpoint thresholds and the disk reserve's
+	// spill bound follow. An explicit open limit is used as is.
+	OpenRowsBytes  int64
 	SealLimit      string
 	Seal           Limit
 	RingBuffer     Limit
@@ -250,11 +254,18 @@ func Derive(load Load, o Overrides, gm GoMem, host Host, terms FitTerms) Result 
 	if o.RowGroupRows > 0 {
 		r.RowGroupRows, r.RowGroupSource = o.RowGroupRows, Explicit
 	}
+	// ckptBase is the open limit the checkpoint thresholds and the disk
+	// reserve follow: the derived one before the reader floor (#217),
+	// which adds room for a reader thread and not for rows waiting for a
+	// checkpoint.
+	var ckptBase int64
 	if o.OpenLimit != "" {
 		n, _ := config.ParseDuckDBSize(o.OpenLimit)
 		r.OpenLimit, r.Open = o.OpenLimit, Limit{n, Explicit}
+		ckptBase = n
 	} else {
-		n := max(MinOpenLimitBytes, 2*int64(r.RowGroupRows)*2*s)
+		ckptBase = max(MinOpenLimitBytes, 2*int64(r.RowGroupRows)*2*s)
+		n := max(ckptBase, ReaderThreadBytes(s))
 		r.OpenLimit, r.Open = FormatDuckDB(n), Limit{n, Derived}
 	}
 	if o.SealLimit != "" {
@@ -265,17 +276,19 @@ func Derive(load Load, o Overrides, gm GoMem, host Host, terms FitTerms) Result 
 		r.SealLimit, r.Seal = FormatDuckDB(n), Limit{n, Derived}
 	}
 
+	r.OpenRowsBytes = ckptBase
+
 	// Checkpoint thresholds.
 	if o.Checkpoint > 0 {
 		r.Checkpoint = Limit{o.Checkpoint, Explicit}
 	} else {
-		n := min(max(checkpointSeconds*s*rate, MinCheckpointBytes), max(MinCheckpointBytes, r.Open.Bytes/2))
+		n := min(max(checkpointSeconds*s*rate, MinCheckpointBytes), max(MinCheckpointBytes, ckptBase/2))
 		r.Checkpoint = Limit{n, Derived}
 	}
 	if o.SealCheckpoint > 0 {
 		r.SealCheckpoint = Limit{o.SealCheckpoint, Explicit}
 	} else {
-		n := min(2*r.Checkpoint.Bytes, max(MinSealCheckpoint, min(r.Open.Bytes, r.Seal.Bytes)/2))
+		n := min(2*r.Checkpoint.Bytes, max(MinSealCheckpoint, min(ckptBase, r.Seal.Bytes)/2))
 		r.SealCheckpoint = Limit{n, Derived}
 	}
 

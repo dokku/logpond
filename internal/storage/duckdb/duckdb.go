@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -59,11 +60,14 @@ type Connection struct {
 	conn     *sql.Conn
 	ckptConn *sql.Conn // the checkpointer's own connection; nil in memory
 
-	mu              sync.Mutex // serializes writes, operation starts and reopens
-	closed          bool
-	broken          bool   // db and conn are closed: a reopen is under way or failed
-	memoryLimit     string // the memory_limit in effect, reapplied on reopen
-	checkpointBytes int64  // WAL size at which a file is checkpointed
+	mu     sync.Mutex // serializes writes, operation starts and reopens
+	closed bool
+	broken bool // db and conn are closed: a reopen is under way or failed
+	// set holds the memory_limit and threads in effect, which the
+	// connector applies on every new connection and a reopen keeps
+	// (#217).
+	set             *settings
+	checkpointBytes int64 // WAL size at which a file is checkpointed
 	// opts are the options the file was opened with. A reopen attaches
 	// it with the same row group size (#192).
 	opts OpenOptions
@@ -97,6 +101,13 @@ type Connection struct {
 type OpenOptions struct {
 	// MemoryLimit is DuckDB's memory_limit; "" leaves DuckDB's default.
 	MemoryLimit string
+	// EventSize is the expected event size in bytes and MaxThreads the
+	// most threads the host allows (limits.MaxThreads). With both set and
+	// a MemoryLimit, the instance runs as many threads as the limit holds
+	// reader threads (limits.ReaderThreads), re-derived whenever the limit
+	// changes (#217); otherwise DuckDB picks its own thread count.
+	EventSize  int64
+	MaxThreads int
 	// RowGroupSize is the ROW_GROUP_SIZE a database file is attached
 	// with; 0 means ActiveRowGroupSize. DuckDB requires a multiple of
 	// 2,048.
@@ -217,11 +228,12 @@ func Open(ctx context.Context, path string, memoryLimit string) (*Connection, er
 // (#192). The options are kept for reopens.
 func OpenWith(ctx context.Context, path string, opts OpenOptions) (*Connection, error) {
 	opts = opts.withDefaults()
-	h, err := openDB(ctx, path, opts.MemoryLimit, opts.RowGroupSize)
+	set := newSettings(opts)
+	h, err := openDB(ctx, path, set, opts.RowGroupSize)
 	if err != nil {
 		return nil, err
 	}
-	c := &Connection{path: path, db: h.db, conn: h.conn, ckptConn: h.ckptConn, memoryLimit: opts.MemoryLimit, checkpointBytes: opts.CheckpointBytes, opts: opts}
+	c := &Connection{path: path, db: h.db, conn: h.conn, ckptConn: h.ckptConn, set: set, checkpointBytes: opts.CheckpointBytes, opts: opts}
 	if path != "" {
 		if opts.OnAttach != nil {
 			opts.OnAttach()
@@ -261,7 +273,11 @@ const (
 var keyedEventsViewSQL = fmt.Sprintf(`CREATE OR REPLACE VIEW memory.main.%s AS SELECT *, 0 AS %s, rowid AS %s FROM %s.main.events UNION ALL SELECT *, 1, rowid FROM %s.main.events`,
 	KeyedEventsView, KeyFileColumn, KeyRowColumn, quoteIdent(CatalogA), quoteIdent(CatalogB))
 
-func openDB(ctx context.Context, path string, memoryLimit string, rowGroupSize int) (handles, error) {
+// maxConns is the most connections a file-backed database's pool opens;
+// an in-memory database's opens one fewer, having no checkpointer.
+const maxConns = 5
+
+func openDB(ctx context.Context, path string, set *settings, rowGroupSize int) (handles, error) {
 	// The connector runs this for every new connection; the database,
 	// and so the attached file, is shared by all of them. Connections are
 	// also opened long after Open returns, so they do not use its ctx.
@@ -296,11 +312,15 @@ func openDB(ctx context.Context, path string, memoryLimit string, rowGroupSize i
 				return err
 			}
 		}
-		if memoryLimit == "" {
-			return nil
-		}
-		_, err := execer.ExecContext(ctx, fmt.Sprintf("SET memory_limit='%s'", memoryLimit), nil)
-		return err
+		// The settings in effect, not the ones the database was opened
+		// with: a limit lowered since must hold on new connections too.
+		set.mu.Lock()
+		defer set.mu.Unlock()
+		set.connectorRuns.Add(1)
+		return set.applyNewLocked(ctx, func(ctx context.Context, stmt string) error {
+			_, err := execer.ExecContext(ctx, stmt, nil)
+			return err
+		})
 	})
 	if err != nil {
 		return handles{}, fmt.Errorf("opening duckdb %s: %w", path, err)
@@ -311,10 +331,14 @@ func openDB(ctx context.Context, path string, memoryLimit string, rowGroupSize i
 	// of the pool, three connections either way, is for reader queries
 	// (counts, searches, sealing exports), so they never wait on the
 	// writer's conn and never starve a checkpoint of one.
+	// Idle connections are kept up to the same number, so readers rarely
+	// open new ones.
 	if path != "" {
-		db.SetMaxOpenConns(5)
+		db.SetMaxOpenConns(maxConns)
+		db.SetMaxIdleConns(maxConns)
 	} else {
-		db.SetMaxOpenConns(4)
+		db.SetMaxOpenConns(maxConns - 1)
+		db.SetMaxIdleConns(maxConns - 1)
 	}
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
@@ -882,7 +906,7 @@ func (c *Connection) detachLocked() (*sql.DB, uint64) {
 // row is back. If the files do not open, the connection stays broken
 // and the next write tries again.
 func (c *Connection) attachLocked(ctx context.Context) error {
-	h, err := openDB(ctx, c.path, c.memoryLimit, c.opts.withDefaults().RowGroupSize)
+	h, err := openDB(ctx, c.path, c.set, c.opts.withDefaults().RowGroupSize)
 	if err != nil {
 		return fmt.Errorf("reopening %s: %w", c.path, err)
 	}
@@ -1019,19 +1043,13 @@ func (c *Connection) SetMemoryLimit(ctx context.Context, limit string) error {
 	if err := c.ensureOpenLocked(ctx); err != nil {
 		return err
 	}
-	if _, err := c.conn.ExecContext(ctx, "SET memory_limit="+quoteString(limit)); err != nil {
-		return fmt.Errorf("setting memory_limit %s: %w", limit, err)
-	}
-	c.memoryLimit = limit
-	return nil
+	return c.set.setLimit(ctx, limit, connExec(c.conn))
 }
 
 // MemoryLimit returns the memory_limit last set through Open,
 // SetMemoryLimit or ReleaseMemory, "" for DuckDB's default.
 func (c *Connection) MemoryLimit() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.memoryLimit
+	return c.set.Limit()
 }
 
 // ReleaseMemory checkpoints the database, drops the blocks its buffer
@@ -1071,14 +1089,16 @@ func (c *Connection) ReleaseMemory(ctx context.Context, limit string) error {
 // evictLocked drops the blocks the buffer manager caches and sets the
 // memory limit to limit.
 func (c *Connection) evictLocked(ctx context.Context, limit string) error {
+	c.set.mu.Lock()
+	defer c.set.mu.Unlock()
+	c.set.limit, c.set.threads = limit, c.set.threadsFor(limit)
+	// If the SET after this one fails, the instance stays at 1MB while
+	// the struct holds limit; such a failure usually invalidates the
+	// database, and the reopen's attach applies the stored value.
 	if _, err := c.conn.ExecContext(ctx, "SET memory_limit='1MB'"); err != nil {
 		return fmt.Errorf("evicting cached blocks: %w", err)
 	}
-	if _, err := c.conn.ExecContext(ctx, "SET memory_limit="+quoteString(limit)); err != nil {
-		return fmt.Errorf("setting memory_limit %s: %w", limit, err)
-	}
-	c.memoryLimit = limit
-	return nil
+	return c.set.applyLocked(ctx, connExec(c.conn))
 }
 
 // SetCheckpointThreshold sets the WAL size at which CheckpointIfDue
@@ -1121,11 +1141,7 @@ func (c *Connection) ResetMemoryLimit(ctx context.Context) error {
 	if err := c.ensureOpenLocked(ctx); err != nil {
 		return err
 	}
-	if _, err := c.conn.ExecContext(ctx, "RESET memory_limit"); err != nil {
-		return fmt.Errorf("resetting memory_limit: %w", err)
-	}
-	c.memoryLimit = ""
-	return nil
+	return c.set.setLimit(ctx, "", connExec(c.conn))
 }
 
 // Freeze stops the connection taking writes, for a segment that starts
@@ -1181,12 +1197,48 @@ func (c *Connection) Frozen() bool { return c.frozen.Load() }
 // Thaw undoes Freeze, for a segment whose seal failed and that goes back
 // to taking writes (#144). A file that came due while the connection
 // was frozen is checkpointed at once.
+//
+// The seal ran on one thread with preserve_insertion_order off; Thaw
+// stores the thread count for the limit in effect first, so the next
+// connection or attach applies it even if the SET here fails, then sets
+// both back on the instance.
 func (c *Connection) Thaw() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.frozen.Store(false)
+	if !c.closed && !c.broken && c.conn != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		c.set.mu.Lock()
+		c.set.sealThreads = false
+		err := c.set.applyThreadsLocked(ctx, connExec(c.conn))
+		c.set.mu.Unlock()
+		if err == nil {
+			_, err = c.conn.ExecContext(ctx, "SET preserve_insertion_order=true")
+		}
+		cancel()
+		if err != nil {
+			slog.Default().Warn("restoring settings after a failed seal", "path", c.path, "error", err)
+		}
+	} else {
+		c.set.mu.Lock()
+		c.set.sealThreads = false
+		c.set.mu.Unlock()
+	}
 	c.maybeStartLocked()
 	c.pokeLocked()
+}
+
+// sealStepHook, when set by a test, runs as ExportParquet starts its
+// sort step ("sort") and after its COPY step ("copied"), and fails the
+// export with the error it returns. It is an unsynchronized package
+// variable: tests that set it must not run in parallel.
+var sealStepHook func(step string) error
+
+func sealStep(step string) error {
+	if sealStepHook == nil {
+		return nil
+	}
+	return sealStepHook(step)
 }
 
 // sealSliceBytes is about how much event text sealing sorts at once.
@@ -1241,7 +1293,19 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 		tr.statement()
 		return err
 	}
-	if err := exec("SET threads=1"); err != nil {
+	// The seal owns the instance's threads until Thaw or Close: a limit
+	// set meanwhile, or a new pool connection, keeps it at one (#217).
+	c.set.mu.Lock()
+	c.set.sealThreads = true
+	err := c.set.applyThreadsLocked(ctx, func(_ context.Context, stmt string) error { return exec(stmt) })
+	c.set.mu.Unlock()
+	if err != nil {
+		return fail(err)
+	}
+	// The sort below needs insertion order kept. A retry on this instance
+	// finds it off if an earlier attempt got past the COPY step, so it is
+	// set here, never left to the default.
+	if err := exec("SET preserve_insertion_order=true"); err != nil {
 		return fail(err)
 	}
 	tr.step("slices")
@@ -1250,6 +1314,9 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 		return fail(err)
 	}
 	tr.step("sort")
+	if err := sealStep("sort"); err != nil {
+		return fail(err)
+	}
 	if err := exec("CREATE OR REPLACE TEMP TABLE sealing AS FROM events LIMIT 0"); err != nil {
 		return fail(err)
 	}
@@ -1284,6 +1351,9 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 		`COPY (SELECT %s FROM sealing) TO %s (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL 3, ROW_GROUP_SIZE_BYTES '%s')`,
 		cols, quoteString(outPath), SealRowGroupBytes,
 	)); err != nil {
+		return fail(err)
+	}
+	if err := sealStep("copied"); err != nil {
 		return fail(err)
 	}
 	tr.step("drop")

@@ -48,9 +48,15 @@ type Options struct {
 	// SealCheckpointBytes is the WAL size at which the open segments
 	// checkpoint while another seals; 0 is sealCheckpointThreshold.
 	SealCheckpointBytes int64
-	Catalog             *catalog.Catalog
-	Logger              *slog.Logger
-	Now                 func() time.Time // injectable clock for tests
+	// EventSize is the expected event size in bytes and MaxThreads the
+	// most DuckDB threads the host allows: together they cap an open
+	// segment's threads by its memory limit (#217). Either at 0 leaves
+	// DuckDB's own thread count.
+	EventSize  int64
+	MaxThreads int
+	Catalog    *catalog.Catalog
+	Logger     *slog.Logger
+	Now        func() time.Time // injectable clock for tests
 	// Promoted holds the attribute fields sealing writes as columns
 	// (PRD §7.2). Each seal reads the list current at that moment, so a
 	// config reload applies from the next seal on. Nil promotes nothing.
@@ -100,6 +106,8 @@ type Manager struct {
 	sealLimit       string
 	rowGroupSize    int
 	checkpointBytes int64
+	eventSize       int64
+	maxThreads      int
 	catalog         *catalog.Catalog
 	logger          *slog.Logger
 	now             func() time.Time
@@ -271,6 +279,8 @@ func New(opts Options) (*Manager, error) {
 		holdThreshold:   sealCheckpointThreshold,
 		rowGroupSize:    opts.RowGroupSize,
 		checkpointBytes: opts.CheckpointBytes,
+		eventSize:       opts.EventSize,
+		maxThreads:      opts.MaxThreads,
 	}
 	if opts.SealCheckpointBytes > 0 {
 		m.holdThreshold = fmt.Sprintf("%dB", opts.SealCheckpointBytes)
@@ -605,6 +615,8 @@ func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSeg
 		MemoryLimit:     m.memoryLimit,
 		RowGroupSize:    m.rowGroupSize,
 		CheckpointBytes: m.checkpointBytes,
+		EventSize:       m.eventSize,
+		MaxThreads:      m.maxThreads,
 	}
 	if hook := m.hooks.beforeCheckpoint; hook != nil {
 		openOpts.BeforeCheckpoint = func(string) { hook(id) }

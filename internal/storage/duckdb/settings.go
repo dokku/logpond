@@ -1,0 +1,149 @@
+package duckdb
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strconv"
+	"sync"
+	"sync/atomic"
+
+	"github.com/dokku/logpond/internal/config"
+	"github.com/dokku/logpond/internal/limits"
+)
+
+// settings are the instance-wide DuckDB settings a Connection keeps in
+// effect: the memory limit and the thread count (#217). memory_limit and
+// threads apply to the whole instance, and the pool's connector applies
+// them on every new connection, so the connector reads them here rather
+// than from the values the database was opened with: those reset a
+// lowered limit whenever the pool opened another connection.
+//
+// mu is held across "store the new values, then run the SETs", on the
+// connector's side and on every setter's, so a connector never applies
+// values older than the ones stored. It is a leaf lock: nothing is
+// acquired while it is held. A setter takes it only after it holds the
+// connection it runs the SETs on (Conn, which takes hmu, and
+// ensureOpenLocked or lockSettled, which take mu) and after Freeze; it
+// never holds it across an attach, whose ping dials a connection whose
+// connector takes it.
+type settings struct {
+	mu sync.Mutex
+	// limit is the memory_limit in effect, "" for DuckDB's default.
+	limit string
+	// threads is the thread count for limit, 0 for DuckDB's default.
+	threads int
+	// sealThreads is set while a frozen connection seals (ExportParquet):
+	// the seal runs on one thread, whatever limit is set meanwhile, until
+	// Thaw.
+	sealThreads bool
+
+	// eventSize and maxThreads are what threads is derived from
+	// (limits.ReaderThreads); either at 0 leaves DuckDB's default.
+	eventSize  int64
+	maxThreads int
+
+	// connectorRuns counts the connections the connector set up, for
+	// tests.
+	connectorRuns atomic.Int64
+}
+
+func newSettings(opts OpenOptions) *settings {
+	s := &settings{eventSize: opts.EventSize, maxThreads: opts.MaxThreads}
+	s.limit, s.threads = opts.MemoryLimit, s.threadsFor(opts.MemoryLimit)
+	return s
+}
+
+// threadsFor is the thread count for memory limit limit: as many reader
+// threads as it holds, or 0 (DuckDB's default) when there is no limit,
+// no expected event size or no thread cap.
+func (s *settings) threadsFor(limit string) int {
+	if limit == "" || s.eventSize <= 0 || s.maxThreads <= 0 {
+		return 0
+	}
+	n, err := config.ParseDuckDBSize(limit)
+	if err != nil {
+		return 0
+	}
+	return limits.ReaderThreads(n, s.eventSize, s.maxThreads)
+}
+
+// effectiveThreadsLocked is the thread count to apply: one while a seal
+// owns the instance.
+func (s *settings) effectiveThreadsLocked() int {
+	if s.sealThreads {
+		return 1
+	}
+	return s.threads
+}
+
+// execer runs one statement; *sql.Conn's ExecContext and the
+// connector's driver.ExecerContext are both adapted to it.
+type execer func(ctx context.Context, stmt string) error
+
+// applyLocked runs the SETs for the values stored. With s.mu held.
+func (s *settings) applyLocked(ctx context.Context, exec execer) error {
+	if s.limit == "" {
+		if err := exec(ctx, "RESET memory_limit"); err != nil {
+			return fmt.Errorf("resetting memory_limit: %w", err)
+		}
+	} else if err := exec(ctx, "SET memory_limit="+quoteString(s.limit)); err != nil {
+		return fmt.Errorf("setting memory_limit %s: %w", s.limit, err)
+	}
+	return s.applyThreadsLocked(ctx, exec)
+}
+
+// applyNewLocked is applyLocked for a new connection: it sets what is
+// stored and resets nothing. The instance is at DuckDB's defaults until
+// a setter changes it, and a setter that goes back to a default resets
+// it on the instance itself. With s.mu held.
+func (s *settings) applyNewLocked(ctx context.Context, exec execer) error {
+	if s.limit != "" {
+		if err := exec(ctx, "SET memory_limit="+quoteString(s.limit)); err != nil {
+			return fmt.Errorf("setting memory_limit %s: %w", s.limit, err)
+		}
+	}
+	if s.effectiveThreadsLocked() > 0 {
+		return s.applyThreadsLocked(ctx, exec)
+	}
+	return nil
+}
+
+// applyThreadsLocked runs the SET for the thread count. With s.mu held.
+func (s *settings) applyThreadsLocked(ctx context.Context, exec execer) error {
+	t := s.effectiveThreadsLocked()
+	if t <= 0 {
+		if err := exec(ctx, "RESET threads"); err != nil {
+			return fmt.Errorf("resetting threads: %w", err)
+		}
+		return nil
+	}
+	if err := exec(ctx, "SET threads="+strconv.Itoa(t)); err != nil {
+		return fmt.Errorf("setting threads %d: %w", t, err)
+	}
+	return nil
+}
+
+// setLimit stores limit and its thread count and applies them through
+// exec, which runs on a connection the caller holds.
+func (s *settings) setLimit(ctx context.Context, limit string, exec execer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.limit, s.threads = limit, s.threadsFor(limit)
+	return s.applyLocked(ctx, exec)
+}
+
+// Limit returns the memory_limit in effect.
+func (s *settings) Limit() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.limit
+}
+
+// connExec adapts a held connection's ExecContext.
+func connExec(conn *sql.Conn) execer {
+	return func(ctx context.Context, stmt string) error {
+		_, err := conn.ExecContext(ctx, stmt)
+		return err
+	}
+}
