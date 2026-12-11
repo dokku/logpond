@@ -134,6 +134,8 @@ Execute a query across the time range. The body accepts one of three filter form
 
 `q`, `filter`, and `filters` are mutually exclusive (one or none). `facets`, `sort`, `limit`, and `cursor` are optional. Limit defaults to 100, max 1000 (silently clamped). The time range is required and its span cannot exceed `query.max_time_range` (default 7 days).
 
+**Paging.** When more events match than `limit`, the response has a `next_cursor`; send it back as `cursor`, with the same query, time range and sort, for the next page. Events with the same timestamp always come back in the same order, so paging through them returns each event once. Events written after the first page that sort before the cursor are not shown. Paging needs a single sort key on `timestamp` for now: a page sorted on another field or on more than one key has no `next_cursor`, and a `cursor` sent with more than one sort key gets `400 bad_request`. A cursor sent with the other sort direction gets `410 cursor_invalidated`, as does one that does not decode or whose segment was deleted. A cursor held while its hour's segment seals, or one from an older version of Logpond, can return events at its timestamp that an earlier page already showed, once.
+
 **Response `200 OK`:**
 
 ```json
@@ -181,7 +183,7 @@ An open segment that cannot be read while the disk is full is skipped, and the r
 
 `/api/query/count` and `/api/query/histogram` add the same `warnings`.
 
-**Errors:** `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large`, `400 filter_too_deep`, `410 cursor_invalidated`.
+**Errors:** `400 bad_request` (an unknown `sort` field or order, or a `cursor` with more than one sort key), `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large`, `400 filter_too_deep`, `410 cursor_invalidated`.
 
 ## `GET /api/query/export`
 
@@ -228,7 +230,7 @@ timestamp,level,service,host,source,message,attributes.http.status_code,attribut
 2026-05-12T10:58:14.221Z,error,api,app-1,default,db connection refused,503,42
 ```
 
-Rows come out in the requested order within each segment, and segments are read in time order, so the file is fully sorted unless segments overlap in time (for example after an [import](rehydration-and-import.md)). A CSV export reads the rows twice, once to find its columns and once to write them.
+Rows come out in the requested order within each segment, rows with the same timestamp in the order search pages show them, and segments are read in time order, so the file is fully sorted unless segments overlap in time (for example after an [import](rehydration-and-import.md)). A CSV export reads the rows twice, once to find its columns and once to write them.
 
 **Errors:** returned with the usual envelope before any row is sent: `400 bad_request` (unknown `format` or `sort`), `400 invalid_time_range`, `400 time_range_too_large`, `400 invalid_query_syntax`, `400 invalid_filter`, `400 filter_too_deep`. A failure after rows have been sent, such as a segment that cannot be read, closes the connection without finishing the body, so the download fails instead of ending early as if it were complete.
 

@@ -73,7 +73,9 @@ func referenceOrder(t *testing.T, mgr *segments.Manager, keys []query.SortKey) [
 	for _, k := range keys {
 		order = append(order, fmt.Sprintf("%q %s NULLS LAST", k.Field, strings.ToUpper(k.Order)))
 	}
-	order = append(order, duckdb.KeyFileColumn, duckdb.KeyRowColumn)
+	// Ties go by file and rowid in the first key's direction (#232).
+	tie := strings.ToUpper(keys[0].Order)
+	order = append(order, duckdb.KeyFileColumn+" "+tie, duckdb.KeyRowColumn+" "+tie)
 	rows, ok, err := mgr.QueryActive(context.Background(), mgr.CurrentSegmentID(),
 		"SELECT message FROM "+duckdb.KeyedEventsView+" ORDER BY "+strings.Join(order, ", "))
 	if err != nil || !ok {

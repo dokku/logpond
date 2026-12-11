@@ -139,7 +139,7 @@ func readerResults(t *testing.T, exec *query.Executor) map[string]any {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		out[name] = resp.Events
+		out[name] = exportedFields(resp.Events)
 		if len(resp.Facets) > 0 {
 			out[name+"/facets"] = resp.Facets
 		}
@@ -193,7 +193,7 @@ func readerResults(t *testing.T, exec *query.Executor) map[string]any {
 		}
 		cursor = resp.NextCursor
 	}
-	out["paged"] = paged
+	out["paged"] = exportedFields(paged)
 
 	n, exact, _, _, err := exec.Count(ctx, query.Request{
 		From: base.From, To: base.To, MaxTimeRange: base.MaxTimeRange,
@@ -218,7 +218,7 @@ func readerResults(t *testing.T, exec *query.Executor) map[string]any {
 		}); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		out[name] = streamed
+		out[name] = exportedFields(streamed)
 	}
 	return out
 }
@@ -278,4 +278,18 @@ func TestParquetTypes_OldAndNewSegmentsReadTheSame(t *testing.T) {
 	if got := len(fresh["paged"].([]query.ResultEvent)); got != 12 {
 		t.Errorf("paged: %d events, want 12", got)
 	}
+}
+
+// exportedFields copies the exported fields of evs. The rows' positions
+// in their segment (#232) are left out: the old-format fixture rewrites
+// a Parquet, and what is compared is what a client sees.
+func exportedFields(evs []query.ResultEvent) []query.ResultEvent {
+	out := make([]query.ResultEvent, len(evs))
+	for i, ev := range evs {
+		out[i] = query.ResultEvent{
+			Timestamp: ev.Timestamp, Service: ev.Service, Level: ev.Level, Message: ev.Message,
+			Host: ev.Host, Source: ev.Source, Attributes: ev.Attributes, Raw: ev.Raw, SegmentID: ev.SegmentID,
+		}
+	}
+	return out
 }
