@@ -1171,10 +1171,12 @@ func decodeEvent(p []byte) (Event, error) {
 	return ev, nil
 }
 
-// EncodeAttributes is the attributes column's JSON, the same bytes
-// internal/storage/duckdb stores. Attributes that do not encode (a NaN
-// parsed from a logfmt value, say) are replaced by an object naming the
-// error, so the event is still stored with its raw line intact.
+// EncodeAttributes is the attributes column's JSON, used by both the
+// segment write path in internal/storage/duckdb and the held-event
+// journal. Attributes that do not encode (a NaN parsed from a logfmt
+// value, say) are replaced by an object naming the error, so the event
+// is still stored, with its raw line intact, instead of failing its
+// whole batch on every retry.
 func EncodeAttributes(attrs map[string]any) string {
 	if len(attrs) == 0 {
 		return "{}"
