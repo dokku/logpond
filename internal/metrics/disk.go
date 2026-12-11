@@ -18,6 +18,9 @@ type diskMetrics struct {
 	SegmentRemovalsPending prometheus.Gauge
 	SegmentSealsDelayed    *prometheus.CounterVec
 	IngestRefusedTotal     *prometheus.CounterVec
+	// SegmentWindowsReopened counts the late segments opened because the
+	// clock went back into a window that had already sealed (#229).
+	SegmentWindowsReopened prometheus.Counter
 
 	reserveMu     sync.Mutex
 	reserveSource string
@@ -71,9 +74,14 @@ func newDiskMetrics(reg *prometheus.Registry) *diskMetrics {
 			Name: "logpond_ingest_refused_total",
 			Help: "Ingest requests refused, by reason: buffer_full and ingest_busy (rate refusals), disk_full, or shutting_down.",
 		}, []string{"reason"}),
+		SegmentWindowsReopened: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "logpond_segment_windows_reopened_total",
+			Help: "Late segments opened because the clock went back into a window that had already sealed; the window's events go to the late segment.",
+		}),
 	}
 	reg.MustRegister(d.DiskFreeBytes, d.DiskTotalBytes, d.IngestDiskWriteRate, d.DiskWatermarkBytes,
-		d.DiskLevel, d.DiskReservedBytes, d.SegmentRemovalsPending, d.SegmentSealsDelayed, d.IngestRefusedTotal)
+		d.DiskLevel, d.DiskReservedBytes, d.SegmentRemovalsPending, d.SegmentSealsDelayed, d.IngestRefusedTotal,
+		d.SegmentWindowsReopened)
 	return d
 }
 
@@ -116,6 +124,15 @@ func (m *Metrics) ObserveSealDelayed(reason string) {
 		return
 	}
 	m.SegmentSealsDelayed.WithLabelValues(reason).Inc()
+}
+
+// ObserveWindowReopened counts a window the clock went back into after
+// it had sealed (segments.ClockObserver, #229).
+func (m *Metrics) ObserveWindowReopened() {
+	if m == nil {
+		return
+	}
+	m.SegmentWindowsReopened.Inc()
 }
 
 // ObserveRemovalsPending publishes the unfinished removals.

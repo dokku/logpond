@@ -78,6 +78,16 @@ type Options struct {
 	// DiskObserver, when set, counts delayed seals and unfinished
 	// removals.
 	DiskObserver DiskObserver
+	// ClockObserver, when set, counts the windows the clock went back
+	// into after they had sealed (#229).
+	ClockObserver ClockObserver
+}
+
+// ClockObserver receives the segment manager's clock events (#229).
+type ClockObserver interface {
+	// ObserveWindowReopened counts a late segment opened because the
+	// clock went back into a window that had already sealed.
+	ObserveWindowReopened()
 }
 
 // DiskObserver receives the segment manager's disk events (#144).
@@ -114,6 +124,7 @@ type Manager struct {
 	promoted        *promote.Set
 	sealObs         SealObserver
 	ckptObs         duckdb.CheckpointObserver
+	clockObs        ClockObserver
 
 	// shrinking is set while a shrinkClosed pass runs in the background,
 	// so Flush starts at most one; shrinkWG lets Close wait for it.
@@ -169,16 +180,21 @@ type Manager struct {
 	removals map[string]pendingRemoval
 	// queue is the leftover jobs; the seal loop runs them one at a time.
 	queue []leftoverJob
-	// queued is the window ids with a queued or running job on the
-	// window's own files (a copy check or a late seal); open refuses
-	// them. refused records those refusals, for the warning (#221).
-	queued  map[string]bool
-	refused map[string]refusal
-	kick    chan struct{}
-	// queueKick wakes the seal loop to run the current window's job
-	// only, without a seal pass (#221).
-	queueKick chan struct{}
-	stopping  bool // Close has begun stopping the queue; guarded by mu
+	// queued is the file ids (a window id or a late id) with a queued
+	// or running job on their own files (a copy check or a late seal);
+	// open refuses them, and Flush writes such a current window's
+	// events to a late segment (#229).
+	queued   map[string]bool
+	kick     chan struct{}
+	stopping bool // Close has begun stopping the queue; guarded by mu
+	// lateFor maps a window to the late segment that takes its writes
+	// while the window itself is not writable, the clock having gone
+	// back into it after it sealed (#229). Guarded by mu.
+	lateFor map[string]string
+	// lateMu serializes picking a late id's number, in openLate and
+	// reserveLateFile, so two never pick the same one (#229). Taken
+	// before openMu.
+	lateMu sync.Mutex
 	// jobStop and jobDone are the running job's, set under mu and jobMu
 	// when it starts and cleared when it ends, even after its ctx was
 	// cancelled; no job starts while they are set (#221).
@@ -198,6 +214,11 @@ type activeSegment struct {
 	timeEnd   time.Time
 	conn      *duckdb.Connection
 	shrunk    bool // shrinkClosed has run on it; guarded by Manager.mu
+	// aheadShrunk is set when shrinkClosed shrank it because its window
+	// starts after the clock (the clock went back); its limit is put
+	// back once the clock reaches its window (#229). Guarded by
+	// Manager.mu.
+	aheadShrunk bool
 	// lo and hi are the segment's event-time bounds: its window widened
 	// to every row written to it, late events included, so search finds
 	// them by their own time while the segment is open (#210). Guarded
@@ -260,6 +281,7 @@ func New(opts Options) (*Manager, error) {
 		promoted:    opts.Promoted,
 		sealObs:     opts.SealObserver,
 		ckptObs:     opts.CheckpointObserver,
+		clockObs:    opts.ClockObserver,
 		active:      map[string]*activeSegment{},
 		sealing:     map[string]*activeSegment{},
 
@@ -275,9 +297,8 @@ func New(opts Options) (*Manager, error) {
 		delayed:        map[string]time.Time{},
 		removals:       map[string]pendingRemoval{},
 		queued:         map[string]bool{},
-		refused:        map[string]refusal{},
+		lateFor:        map[string]string{},
 		kick:           make(chan struct{}, 1),
-		queueKick:      make(chan struct{}, 1),
 
 		holdThreshold:   sealCheckpointThreshold,
 		rowGroupSize:    opts.RowGroupSize,
@@ -347,7 +368,7 @@ func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 		return nil
 	}
 
-	cur, err := m.openOrCreate(ctx, m.CurrentSegmentID())
+	cur, err := m.currentTarget(ctx)
 	if err != nil {
 		return &FlushError{Unstored: events, Err: err}
 	}
@@ -391,7 +412,17 @@ func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 			continue
 		}
 		err := m.insert(ctx, g.seg, g.rows)
-		if errors.Is(err, errSealing) && g.seg != cur {
+		if errors.Is(err, errSealing) && g.seg == cur {
+			// The current window started sealing after it was resolved
+			// (the clock went back into it): resolve the target once
+			// more, which now gives its late segment (#229).
+			if next, rerr := m.currentTarget(ctx); rerr == nil && next != cur {
+				m.logger.Debug("the current segment started sealing; writing to its late segment",
+					"id", id, "late_id", next.id, "count", len(g.orig))
+				cur = next
+				err = m.insert(ctx, cur, m.annotateFor(cur, g.orig))
+			}
+		} else if errors.Is(err, errSealing) {
 			m.logger.Debug("segment started sealing; writing its late events to the current segment",
 				"id", id, "current", cur.id, "count", len(g.orig))
 			err = m.insert(ctx, cur, annotateAllLate(g.orig, id))
@@ -509,8 +540,13 @@ func (m *Manager) shrinkClosed(ctx context.Context, now time.Time) {
 	var segs []*activeSegment
 	m.mu.Lock()
 	for _, s := range m.active {
-		if !s.shrunk && !s.timeEnd.After(now) {
+		// A window ahead of the clock (it went back) takes only stray
+		// events until the clock catches up, and is put back on its
+		// full limit then (#229).
+		ahead := s.timeStart.After(now)
+		if !s.shrunk && (!s.timeEnd.After(now) || ahead) {
 			s.shrunk = true
+			s.aheadShrunk = ahead
 			segs = append(segs, s)
 		}
 	}
@@ -525,6 +561,12 @@ func (m *Manager) shrinkClosed(ctx context.Context, now time.Time) {
 			continue
 		}
 		m.logger.Info("released a closed segment's memory", "id", s.id, "memory_limit", limit, "duration", time.Since(start))
+		// The clock may have reached an ahead segment's window while it
+		// was shrunk, and restoreAhead put its limit back before the
+		// release applied the cap: put it back again (#229).
+		if !m.isShrunk(s) {
+			m.restoreAhead(ctx, s, true)
+		}
 	}
 }
 
@@ -592,19 +634,14 @@ func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSeg
 	queued := m.queued[id]
 	m.mu.Unlock()
 	if queued {
-		// A leftover job owns this window's files; opening them would
-		// put a live connection under its fold and rename (#219 review).
-		// Ingest waits for it, so the seal loop is woken to run it
-		// first (#221).
-		m.noteRefusal(id)
-		select {
-		case m.queueKick <- struct{}{}:
-		default:
-		}
+		// A leftover job owns these files; opening them would put a live
+		// connection under its fold and rename (#219 review). Flush
+		// writes such a window's events to a late segment instead
+		// (#229), so this is a backstop.
 		return nil, fmt.Errorf("opening segment %s: %w", id, errQueued)
 	}
 
-	start, err := ParseSegmentID(id)
+	start, err := ParseSealedID(id)
 	if err != nil {
 		return nil, err
 	}
@@ -656,6 +693,7 @@ func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSeg
 	}
 	m.active[id] = seg
 	delete(m.openPending, id)
+	m.noteLateOpenLocked(id)
 	m.mu.Unlock()
 	m.holdNew(ctx, seg)
 	if pending {
@@ -894,7 +932,6 @@ func (m *Manager) Kick() {
 // DiskState is what the disk monitor reads (diskspace.Segments).
 func (m *Manager) DiskState() diskspace.SegmentState {
 	now := m.now().UTC()
-	cur := m.SegmentID(now)
 	m.mu.Lock()
 	segs := make([]*activeSegment, 0, len(m.active))
 	for _, s := range m.active {
@@ -907,10 +944,15 @@ func (m *Manager) DiskState() diskspace.SegmentState {
 		fb := s.conn.FileBytes()
 		st.Files[s.id] = fb.Files
 		switch {
-		case s.id == cur:
-			st.Current = fb.Total()
+		case !s.timeStart.After(now) && s.timeEnd.After(now):
+			// The current window, and its late segment when the clock
+			// went back into it after it sealed: both grow with the
+			// window's writes, projected from the window's start (#229).
+			st.Current += fb.Total()
 			st.Elapsed = now.Sub(s.timeStart)
-		case !s.timeEnd.After(now):
+		default:
+			// A closed window waiting for its seal, or one ahead of the
+			// clock (it went back), which still seals some day.
 			st.Pending = max(st.Pending, fb.Total())
 		}
 	}
@@ -961,8 +1003,9 @@ func (m *Manager) SealOnce(ctx context.Context) ([]string, error) {
 	ids := m.SealableNow()
 	var sealed []string
 	for _, id := range ids {
-		// A current window's job goes before each seal: ingest waits
-		// for it, and a seal can take minutes. It runs here, on the seal
+		// A current window's job goes before each seal: its leftover
+		// rows are not searchable until it runs, and a seal can take
+		// minutes. It runs here, on the seal
 		// loop, and not beside a seal, so two seal-sized DuckDB
 		// instances never run at once (#221).
 		m.runCurrentWindowJob(ctx)
@@ -972,6 +1015,9 @@ func (m *Manager) SealOnce(ctx context.Context) ([]string, error) {
 		if err := m.sealOne(ctx, id); err != nil {
 			if errors.Is(err, errSealDelayed) {
 				return sealed, nil
+			}
+			if errors.Is(err, errSealHandedOff) {
+				continue
 			}
 			m.logger.Error("sealing segment failed", "id", id, "err", err)
 			return sealed, err
@@ -1199,11 +1245,6 @@ func (m *Manager) RunSealLoop(ctx context.Context, interval time.Duration) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-m.queueKick:
-			// open refused the current window for a queued job: run
-			// only that job, with no seal or retention pass (#221).
-			m.runCurrentWindowJob(ctx)
-			continue
 		case <-t.C:
 		case <-m.kick:
 		}

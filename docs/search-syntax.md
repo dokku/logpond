@@ -173,6 +173,8 @@ Logpond stores events in time windows (one hour by default). An event whose time
 
 Late events are found by their own time too, whether or not the window they were stored in has sealed. While a window seals, its events are briefly out of search.
 
+When the server's clock goes back into a window that has already sealed, that window's new events are marked the same way and stored in a late segment of the window, `<id>-late-<n>` (see [troubleshooting](troubleshooting.md#the-clock-is-inside-a-window-that-has-already-sealed-writing-its-events-to-a-late-segment)).
+
 ## Free text
 
 Unquoted bare tokens that are not `field:value` predicates are treated as free-text search terms. Multiple terms are AND-combined and matched against the `message` and `raw` columns case-insensitively:

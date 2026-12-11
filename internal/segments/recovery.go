@@ -71,7 +71,10 @@ type RecoverResult struct {
 func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 	var result RecoverResult
 
-	activeFiles, err := scanIDs(m.activeDir, ".duckdb", "", isSegmentID)
+	// A late id's A file is a live late segment's, opened because the
+	// clock went back into a sealed window (#229); a reserved late file
+	// never has one.
+	activeFiles, err := scanIDs(m.activeDir, ".duckdb", "", isFileID)
 	if err != nil {
 		return result, err
 	}
@@ -97,9 +100,17 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 	if err != nil {
 		return result, err
 	}
+	// A late B is a live late segment's when its A is there or its row
+	// is active; only the rest are reserved files (#229).
+	for lid, p := range pending {
+		if _, hasA := activeFiles[lid]; hasA || knownIDs[lid] == catalog.StateActive {
+			activeB[lid] = p
+			delete(pending, lid)
+		}
+	}
 
 	// 1. Tombstones.
-	tombs, err := scanIDs(m.activeDir, ".duckdb"+tombstoneSuffix, "", isSegmentID)
+	tombs, err := scanIDs(m.activeDir, ".duckdb"+tombstoneSuffix, "", isFileID)
 	if err != nil {
 		return result, err
 	}
@@ -107,6 +118,7 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 		m.finishTombstone(id, filepath.Join(m.activeDir, id+".duckdb"))
 		delete(activeFiles, id)
 		delete(activeB, id)
+		delete(pending, id)
 		result.Tombstones = append(result.Tombstones, id)
 	}
 
@@ -134,28 +146,49 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 			m.enqueue(j)
 			result.Queued = append(result.Queued, id)
 		}
-		registerParquet := func() error {
-			if !hasRow || row.State != catalog.StateActive || !hasP {
-				return nil
+		// A Parquet next to the files is registered first: marked sealed
+		// for an active row, or registered as an unknown sealed one for
+		// no row. One that cannot be read goes to orphans/ and the files
+		// are classified as if it were not there, so it never stops the
+		// start nor holds a job that retries forever (#229).
+		if hasP && (!hasRow || row.State == catalog.StateActive) {
+			var err error
+			if hasRow {
+				err = m.markSealedFromDisk(ctx, id, parquet)
+			} else {
+				err = m.registerSealedFromDisk(ctx, id, parquet)
 			}
-			if err := m.markSealedFromDisk(ctx, id, parquet); err != nil {
-				if !diskspace.IsFull(err) {
-					return fmt.Errorf("registering %s's sealed parquet: %w", id, err)
+			switch {
+			case err == nil:
+				knownIDs[id] = catalog.StateSealed
+				if !hasRow {
+					result.SealedRegistered = append(result.SealedRegistered, id)
 				}
-				m.deferAction(deferredAction{kind: deferMarkSealed, id: id, path: parquet}, err)
-				return nil
+			case diskspace.IsFull(err):
+				kind := deferMarkSealed
+				if !hasRow {
+					kind = deferRegisterSealed
+				}
+				m.deferAction(deferredAction{kind: kind, id: id, path: parquet}, err)
+				knownIDs[id] = catalog.StateSealed
+			case !errors.Is(err, errUnreadableParquet):
+				return result, fmt.Errorf("registering %s's sealed parquet: %w", id, err)
+			default:
+				if oerr := m.orphanParquet(id, parquet, err); oerr != nil {
+					return result, oerr
+				}
+				delete(sealedFiles, id)
+				parquet, hasP = "", false
 			}
-			knownIDs[id] = catalog.StateSealed
-			return nil
 		}
 		switch {
-		case hasA && hasP:
-			if err := registerParquet(); err != nil {
-				return result, err
-			}
+		case hasP && (hasA || isLateID(id)):
+			// A late segment's own Parquet next to its files: a crash
+			// after the seal's rename and before its catalog write, or a
+			// parked seal, is checked like a window's (#229). Here the
+			// files can be the source of that very Parquet, so a matching
+			// row count is a copy and a mismatch goes to orphans/ (#219).
 			leave(leftoverJob{kind: jobCopyCheck, id: id, parquet: parquet})
-		case hasA && hasRow && (row.State == catalog.StateArchived || row.State == catalog.StateRehydrated):
-			leave(leftoverJob{kind: jobCopyCheck, id: id, rowCount: row.RowCount})
 		case hasRow && row.State == catalog.StateLost && !m.windowClosed(id):
 			// The window is still open, so its files are the current
 			// hour's, written after the row was marked lost: reopen them
@@ -169,15 +202,14 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 			}
 			knownIDs[id] = catalog.StateActive
 			activeFiles[id] = filepath.Join(m.activeDir, id+".duckdb")
+		case hasA && hasRow && (row.State == catalog.StateArchived || row.State == catalog.StateRehydrated):
+			leave(leftoverJob{kind: jobCopyCheck, id: id, rowCount: row.RowCount})
 		case hasA && hasRow && (row.State == catalog.StateSealed || row.State == catalog.StateLost):
 			leave(leftoverJob{kind: jobLateSeal, id: id})
 		case !hasA:
 			if !m.bIsLeftover(id, knownIDs, sealedFiles) {
 				activeFiles[id] = filepath.Join(m.activeDir, id+".duckdb")
 				continue
-			}
-			if err := registerParquet(); err != nil {
-				return result, err
 			}
 			leave(leftoverJob{kind: jobLateSeal, id: id})
 		}
@@ -188,7 +220,7 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 		if _, ok := knownIDs[id]; ok {
 			continue
 		}
-		start, err := ParseSegmentID(id)
+		start, err := ParseSealedID(id)
 		if err != nil {
 			m.logger.Warn("recovery: ignoring file with unparseable id", "path", ddPath, "err", err)
 			continue
@@ -217,7 +249,16 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 		}
 		if err := m.registerSealedFromDisk(ctx, id, parquetPath); err != nil {
 			if !diskspace.IsFull(err) {
-				return result, fmt.Errorf("registering recovered sealed %s: %w", id, err)
+				if !errors.Is(err, errUnreadableParquet) {
+					return result, fmt.Errorf("registering recovered sealed %s: %w", id, err)
+				}
+				// An unreadable Parquet with no row never stops the start
+				// (#229).
+				if oerr := m.orphanParquet(id, parquetPath, err); oerr != nil {
+					return result, oerr
+				}
+				delete(sealedFiles, id)
+				continue
 			}
 			m.deferAction(deferredAction{kind: deferRegisterSealed, id: id, path: parquetPath}, err)
 		} else {
@@ -397,8 +438,26 @@ func scanIDs(dir, ext, prefix string, valid func(string) bool) (map[string]strin
 	return out, nil
 }
 
+// openInspectConn opens inspectParquet's in-memory instance; tests swap
+// it to fail.
+var openInspectConn = func(ctx context.Context) (*duckdb.Connection, error) {
+	return duckdb.Open(ctx, "", "")
+}
+
+// unreadable marks a failed read_parquet query as errUnreadableParquet,
+// so the file may go to orphans/ (#229). A cancelled context is not the
+// file's fault and is never marked.
+func unreadable(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %w", errUnreadableParquet, err)
+}
+
 func inspectParquet(ctx context.Context, path string) (rows int64, lo, hi time.Time, sources []string, err error) {
-	conn, err := duckdb.Open(ctx, "", "")
+	// A failure to open the in-memory instance is a memory or resource
+	// failure, never the file's: it is not marked unreadable.
+	conn, err := openInspectConn(ctx)
 	if err != nil {
 		return 0, time.Time{}, time.Time{}, nil, fmt.Errorf("opening in-memory duckdb: %w", err)
 	}
@@ -408,7 +467,7 @@ func inspectParquet(ctx context.Context, path string) (rows int64, lo, hi time.T
 	row := conn.Conn().QueryRowContext(ctx, q)
 	var loNT, hiNT sql.NullTime
 	if err := row.Scan(&rows, &loNT, &hiNT); err != nil {
-		return 0, time.Time{}, time.Time{}, nil, fmt.Errorf("inspecting parquet %s: %w", path, err)
+		return 0, time.Time{}, time.Time{}, nil, unreadable(ctx, fmt.Errorf("inspecting parquet %s: %w", path, err))
 	}
 	if loNT.Valid {
 		lo = loNT.Time.UTC()
@@ -419,7 +478,7 @@ func inspectParquet(ctx context.Context, path string) (rows int64, lo, hi time.T
 	q2 := fmt.Sprintf("SELECT DISTINCT source FROM read_parquet('%s') ORDER BY source", escapeSingleQuotes(path))
 	rs, err := conn.Conn().QueryContext(ctx, q2)
 	if err != nil {
-		return 0, time.Time{}, time.Time{}, nil, fmt.Errorf("listing sources in %s: %w", path, err)
+		return 0, time.Time{}, time.Time{}, nil, unreadable(ctx, fmt.Errorf("listing sources in %s: %w", path, err))
 	}
 	defer rs.Close()
 	for rs.Next() {

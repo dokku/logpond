@@ -26,4 +26,14 @@ type testHooks struct {
 	lateSealed    func(lid string)                      // a queue job sealed a late file
 	orphaned      func(id string)                       // a copy check moved a window's files to orphans/
 	tempCap       func(id string, capBytes int64) int64 // the seal's spill cap; returns the cap to set
+
+	// #229: windowLookup runs before Flush reads the current window's
+	// catalog row; sealRow before a seal reads the segment's row, and
+	// its error fails the read; placeParquet before a seal's Parquet is
+	// moved into segments/sealed/.
+	windowLookup func(id string)
+	sealRow      func(id string) error
+	placeParquet func(final string)
+	lateInsert   func(lid string) error // before a late seal's row insert; an error fails it
+	handOff      func(id string)        // a seal's hand-off, before it takes m.mu
 }

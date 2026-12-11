@@ -28,7 +28,22 @@ const (
 	sealFailed sealOutcome = iota
 	sealDone
 	sealParked // moved to m.sealUnresolved
+	// sealHandedOff: the segment is closed and its files handed, kept,
+	// to a leftover job (#229).
+	sealHandedOff
 )
+
+// errSealHandedOff ends a seal whose segment was handed to a leftover
+// job: its row was no longer active, or a Parquet was already at its
+// path (#229). The seal pass goes on.
+var errSealHandedOff = errors.New("segment handed to a leftover job")
+
+// errParquetExists is placeParquet's refusal to replace a Parquet.
+var errParquetExists = errors.New("a Parquet is already at the path")
+
+// errUnreadableParquet is a Parquet that cannot be read to register it
+// (#229).
+var errUnreadableParquet = errors.New("the Parquet cannot be read")
 
 // retentionTimeout bounds the retention pass a seal short of space runs
 // first, including its wait for the retention lock.
@@ -77,6 +92,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	// nothing otherwise.
 	tr := newSealTrace(m.logger, id)
 	out := sealFailed
+	var handoff leftoverJob
 	defer func() {
 		release()
 		switch out {
@@ -85,10 +101,13 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 			m.finishSeal(seg)
 		case sealFailed:
 			m.failSeal(ctx, seg, tmpPath, err)
+		case sealHandedOff:
+			_ = os.Remove(tmpPath)
+			m.handOff(seg, handoff)
 		}
 		tr.done(err)
 		d := time.Since(start)
-		if m.sealObs != nil {
+		if m.sealObs != nil && out != sealHandedOff {
 			m.sealObs.ObserveSeal(out == sealDone, d)
 		}
 		if out == sealDone {
@@ -99,6 +118,22 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	tr.step("freeze")
 	if err := seg.conn.Freeze(ctx); err != nil {
 		return err
+	}
+
+	// A segment whose row is no longer active is never exported under
+	// its own name, which would replace or shadow the Parquet its row
+	// points at: its files are sealed late instead (#229).
+	tr.step("row")
+	switch row, rerr := m.sealRow(context.WithoutCancel(ctx), id); {
+	case errors.Is(rerr, sql.ErrNoRows):
+	case rerr != nil:
+		return fmt.Errorf("reading segment %s's catalog row before its seal: %w", id, rerr)
+	case row.State != catalog.StateActive:
+		m.logger.Error("sealing segment: its catalog row is no longer active; sealing its files late instead",
+			"id", id, "row_state", row.State)
+		handoff = leftoverJob{kind: jobLateSeal, id: id}
+		out = sealHandedOff
+		return errSealHandedOff
 	}
 
 	tr.step("rows")
@@ -191,11 +226,34 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	// commit, so the loop's context no longer applies (#144).
 	wctx := context.WithoutCancel(ctx)
 	tr.step("rename")
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		return fmt.Errorf("renaming %s -> %s: %w", tmpPath, finalPath, err)
+	placed, err := m.placeParquet(tmpPath, finalPath)
+	if errors.Is(err, errParquetExists) {
+		// Never replaced (#229): an identical export finishes the seal;
+		// any other file stays, and the segment's rows, new data, are
+		// sealed late; an unreadable one goes to orphans/ and this seal's
+		// Parquet takes its place.
+		var verdict parquetVerdict
+		verdict, err = m.parquetInTheWay(wctx, id, finalPath, sum)
+		switch {
+		case err != nil:
+			return err
+		case verdict == parquetIdentical:
+			_ = os.Remove(tmpPath)
+			out = sealDone
+			m.logger.Info("sealed segment: an identical Parquet was already at its path", "id", id, "rows", rows, "path", finalPath)
+			return nil
+		case verdict == parquetForeign:
+			handoff = leftoverJob{kind: jobLateSeal, id: id}
+			out = sealHandedOff
+			return errSealHandedOff
+		}
+		placed, err = m.placeParquet(tmpPath, finalPath)
+	}
+	if err != nil {
+		return err
 	}
 	if err := fsyncDir(m.sealedDir); err != nil {
-		m.rollbackParquet(id, finalPath, tmpPath)
+		m.rollbackParquet(id, finalPath, tmpPath, placed)
 		return fmt.Errorf("fsync sealedDir: %w", err)
 	}
 
@@ -219,7 +277,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 		case rerr != nil && !errors.Is(rerr, sql.ErrNoRows):
 			m.logger.Warn("sealing segment: the catalog write failed and the row cannot be read; the seal is resolved on a later pass",
 				"id", id, "path", finalPath, "err", err, "read_err", rerr)
-			m.parkSeal(seg, unresolvedSeal{hash: sum, parquet: finalPath, tmp: tmpPath})
+			m.parkSeal(seg, unresolvedSeal{hash: sum, parquet: finalPath, tmp: tmpPath, placed: placed})
 			out = sealParked
 			return err
 		case rerr == nil && row.State == catalog.StateSealed && row.ParquetSHA256.String == sum:
@@ -231,7 +289,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 			}
 			m.logger.Warn("sealing segment: the catalog write failed; removing the Parquet and putting the segment back",
 				"id", id, "row_state", state, "err", err)
-			m.rollbackParquet(id, finalPath, tmpPath)
+			m.rollbackParquet(id, finalPath, tmpPath, placed)
 			if rerr != nil {
 				if ierr := m.ensureCatalogRow(wctx, id, seg.timeStart, seg.timeEnd, seg.conn.Path()); ierr != nil {
 					m.logger.Warn("re-inserting the catalog row of a segment whose seal failed", "id", id, "err", ierr)
@@ -295,8 +353,16 @@ func (m *Manager) deleteSegment(ctx context.Context, id string) error {
 // rollbackParquet takes a Parquet whose registration failed out of
 // sealed/: renamed back to segments/tmp and removed, or unlinked in
 // place if the rename fails, so a segment that takes writes again never
-// has a Parquet beside it.
-func (m *Manager) rollbackParquet(id, finalPath, tmpPath string) {
+// has a Parquet beside it. Only the file this seal placed (placed) is
+// touched: anything else at the path is left alone (#229).
+func (m *Manager) rollbackParquet(id, finalPath, tmpPath string, placed os.FileInfo) {
+	if st, err := os.Lstat(finalPath); err != nil || placed == nil || !os.SameFile(placed, st) {
+		if err == nil {
+			m.logger.Warn("rolling back a seal: the file at its Parquet's path is not the one it placed; leaving it",
+				"id", id, "path", finalPath)
+		}
+		return
+	}
 	if err := os.Rename(finalPath, tmpPath); err != nil {
 		if rerr := os.Remove(finalPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 			m.logger.Warn("removing the Parquet of a seal that failed", "id", id, "path", finalPath, "err", rerr)
@@ -387,7 +453,136 @@ func (m *Manager) finishSeal(seg *activeSegment) {
 	delete(m.sealUnresolved, seg.id)
 	delete(m.backoff, seg.id)
 	delete(m.delayed, seg.id)
+	m.clearLateLocked(seg.id)
 	m.mu.Unlock()
+}
+
+// handOff ends a seal by handing the segment's files, kept, to leftover
+// job j (#229). The segment leaves m.sealing and its files are marked
+// queued in the same critical section, so a Flush in between never
+// opens them: it sees the segment sealing, or open refuses it.
+func (m *Manager) handOff(seg *activeSegment, j leftoverJob) {
+	_ = seg.conn.Close()
+	if m.hooks.handOff != nil {
+		m.hooks.handOff(seg.id)
+	}
+	m.mu.Lock()
+	delete(m.sealing, seg.id)
+	delete(m.sealUnresolved, seg.id)
+	delete(m.backoff, seg.id)
+	delete(m.delayed, seg.id)
+	m.clearLateLocked(seg.id)
+	m.enqueueLocked(j)
+	m.mu.Unlock()
+}
+
+// parquetVerdict is what a seal does about a Parquet already at its
+// path (#229).
+type parquetVerdict int
+
+const (
+	// parquetIdentical: the file is this seal's export byte for byte
+	// (same SHA-256); it is registered and the seal is done.
+	parquetIdentical parquetVerdict = iota
+	// parquetForeign: another readable Parquet, left in place and
+	// registered when the segment's row is still active; the segment's
+	// rows are new data and are sealed late.
+	parquetForeign
+	// parquetOrphaned: an unreadable file, moved to orphans/; the seal
+	// places its own Parquet.
+	parquetOrphaned
+)
+
+// parquetInTheWay decides what the seal of id, whose export hashes to
+// sum, does about the file already at finalPath. Row counts say nothing
+// here: placeParquet has just shown the file is not this seal's, so the
+// segment's rows are never treated as a copy of it unless the bytes are
+// the same.
+func (m *Manager) parquetInTheWay(ctx context.Context, id, finalPath, sum string) (parquetVerdict, error) {
+	row, rerr := m.sealRow(ctx, id)
+	if rerr != nil && !errors.Is(rerr, sql.ErrNoRows) {
+		return 0, fmt.Errorf("reading segment %s's catalog row: %w", id, rerr)
+	}
+	active := rerr == nil && row.State == catalog.StateActive
+	existing, _, err := hashAndSize(finalPath)
+	if err != nil {
+		return 0, fmt.Errorf("hashing the Parquet already at %s: %w", finalPath, err)
+	}
+	if existing == sum {
+		switch {
+		case active:
+			err = m.markSealedFromDisk(ctx, id, finalPath)
+		case rerr != nil:
+			err = m.registerSealedFromDisk(ctx, id, finalPath)
+		}
+		if err != nil {
+			return 0, fmt.Errorf("registering the identical Parquet at %s: %w", finalPath, err)
+		}
+		return parquetIdentical, nil
+	}
+	if active {
+		if err := m.markSealedFromDisk(ctx, id, finalPath); err != nil {
+			if !errors.Is(err, errUnreadableParquet) {
+				return 0, fmt.Errorf("registering the Parquet already at %s: %w", finalPath, err)
+			}
+			if oerr := m.orphanParquet(id, finalPath, err); oerr != nil {
+				return 0, oerr
+			}
+			return parquetOrphaned, nil
+		}
+	}
+	m.logger.Error("sealing segment: another Parquet is already at its path; leaving it and sealing the segment's rows late",
+		"id", id, "path", finalPath, "row_registered", active)
+	return parquetForeign, nil
+}
+
+// orphanParquet moves a Parquet that cannot be read or registered,
+// found at path, to orphans/ under a name no earlier orphan has, so it
+// neither blocks a seal nor stops a start (#229).
+func (m *Manager) orphanParquet(id, path string, cause error) error {
+	dest := filepath.Join(m.orphansDir, filepath.Base(path)+m.orphanSuffix([]string{path}))
+	if err := os.Rename(path, dest); err != nil {
+		return fmt.Errorf("moving the unreadable Parquet %s to orphans/: %w", path, err)
+	}
+	_ = fsyncDir(filepath.Dir(path))
+	m.logger.Error("a Parquet at a segment's path cannot be read or registered; moved it to orphans/",
+		"id", id, "path", path, "orphan", dest, "err", cause)
+	return nil
+}
+
+// placeParquet moves the Parquet at tmp to final, never over a file
+// already there (errParquetExists), and returns what it placed, for
+// rollbackParquet. Only the seal loop writes segments/sealed/ and the
+// data directory is locked against a second process (#234), so the
+// check and the rename do not race; no hard link is needed, which some
+// filesystems lack.
+func (m *Manager) placeParquet(tmp, final string) (os.FileInfo, error) {
+	if m.hooks.placeParquet != nil {
+		m.hooks.placeParquet(final)
+	}
+	if _, err := os.Lstat(final); err == nil {
+		return nil, fmt.Errorf("placing %s: %w", final, errParquetExists)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("checking %s: %w", final, err)
+	}
+	if err := os.Rename(tmp, final); err != nil {
+		return nil, fmt.Errorf("renaming %s -> %s: %w", tmp, final, err)
+	}
+	st, err := os.Lstat(final)
+	if err != nil {
+		return nil, fmt.Errorf("checking %s: %w", final, err)
+	}
+	return st, nil
+}
+
+// sealRow reads id's catalog row for the seal's check (#229).
+func (m *Manager) sealRow(ctx context.Context, id string) (catalog.Segment, error) {
+	if m.hooks.sealRow != nil {
+		if err := m.hooks.sealRow(id); err != nil {
+			return catalog.Segment{}, err
+		}
+	}
+	return m.catalog.GetSegment(ctx, id)
 }
 
 // failSeal puts a segment whose seal failed back: the partial Parquet
@@ -514,6 +709,7 @@ type unresolvedSeal struct {
 	parquet string
 	tmp     string
 	empty   bool
+	placed  os.FileInfo // the Parquet this seal placed, for the rollback
 }
 
 // parkSeal moves seg from m.sealing to m.sealUnresolved, frozen and
@@ -563,7 +759,7 @@ func (m *Manager) resolveSeals(ctx context.Context) {
 		}
 		m.logger.Warn("resolved a seal whose catalog write had failed: rolling it back", "id", u.seg.id, "row_state", state)
 		if !u.empty {
-			m.rollbackParquet(u.seg.id, u.parquet, u.tmp)
+			m.rollbackParquet(u.seg.id, u.parquet, u.tmp, u.placed)
 		}
 		if errors.Is(err, sql.ErrNoRows) && !u.empty {
 			if ierr := m.ensureCatalogRow(wctx, u.seg.id, u.seg.timeStart, u.seg.timeEnd, u.seg.conn.Path()); ierr != nil {

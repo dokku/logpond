@@ -210,6 +210,7 @@ func run() error {
 		CheckpointObserver: metrics.CheckpointObserver{M: m},
 		Disk:               diskMon,
 		DiskObserver:       m,
+		ClockObserver:      m,
 		RetentionPass: func(ctx context.Context) error {
 			if retentionEval == nil {
 				return nil

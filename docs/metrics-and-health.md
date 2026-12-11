@@ -94,6 +94,7 @@ See [Free disk space](configuration.md#free-disk-space) for the reserve and the 
 | `logpond_disk_reserved_bytes`                 | Gauge, bytes held for running rehydrates, imports, the running seal and recovery's background jobs. |
 | `logpond_ingest_disk_write_rate_bytes`        | Gauge, ingest's write rate into the open segments in bytes a second, as the reserve uses it: the highest one-minute rate in the last `segment_window`. |
 | `logpond_segment_seals_delayed_total{reason}` | Counter, seals not started for lack of free disk (`reason="disk"`). See [troubleshooting](troubleshooting.md#sealing-delayed-not-enough-free-disk). |
+| `logpond_segment_windows_reopened_total`      | Counter, late segments opened because the clock went back into a window that had already sealed; the window's new events go to the late segment. See [troubleshooting](troubleshooting.md#the-clock-is-inside-a-window-that-has-already-sealed-writing-its-events-to-a-late-segment). |
 | `logpond_segment_removals_pending`            | Gauge, sealed segments whose files could not all be removed yet; each holds its disk space until it goes. See [troubleshooting](troubleshooting.md#could-not-finish-removing-a-sealed-segments-files). |
 
 ### Archive
