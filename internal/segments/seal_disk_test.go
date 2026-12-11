@@ -37,12 +37,14 @@ type diskEnv struct {
 }
 
 type diskObs struct {
-	delayed atomic.Int32
-	pending atomic.Int32
+	delayed  atomic.Int32
+	pending  atomic.Int32
+	reopened atomic.Int32 // #229
 }
 
 func (o *diskObs) ObserveSealDelayed(string)    { o.delayed.Add(1) }
 func (o *diskObs) ObserveRemovalsPending(n int) { o.pending.Store(int32(n)) }
+func (o *diskObs) ObserveWindowReopened()       { o.reopened.Add(1) }
 
 func newDiskEnv(t *testing.T, free int64) *diskEnv {
 	t.Helper()
@@ -77,7 +79,7 @@ func (e *diskEnv) newManager(t *testing.T) *segments.Manager {
 	t.Helper()
 	m, err := segments.New(segments.Options{
 		DataDir: e.dir, Window: time.Hour, SealGrace: time.Second, MemoryLimit: "128MB",
-		Catalog: e.cat, Now: e.clock.Now, Disk: e.mon, DiskObserver: e.obs, Logger: e.logger,
+		Catalog: e.cat, Now: e.clock.Now, Disk: e.mon, DiskObserver: e.obs, ClockObserver: e.obs, Logger: e.logger,
 		RetentionPass: func(context.Context) error { e.retained.Add(1); return nil },
 	})
 	if err != nil {

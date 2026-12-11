@@ -74,6 +74,10 @@ func isSealedID(id string) bool {
 	return err == nil
 }
 
+// isFileID reports whether id names an active segment's files: a window
+// id, or a late id (#229).
+func isFileID(id string) bool { return isSegmentID(id) || isLateID(id) }
+
 func isLateID(id string) bool {
 	_, _, ok := ParseLateID(id)
 	return ok
@@ -154,7 +158,7 @@ func (m *Manager) bIsLeftover(id string, known, sealed map[string]string) bool {
 	if state, ok := known[id]; ok {
 		return state != catalog.StateActive
 	}
-	start, err := ParseSegmentID(id)
+	start, err := ParseSealedID(id)
 	if err != nil {
 		return false
 	}
@@ -165,7 +169,7 @@ func (m *Manager) bIsLeftover(id string, known, sealed map[string]string) bool {
 // windowClosed reports whether window id has ended. Flush opens only
 // the current window, so only an open window's files can be raced.
 func (m *Manager) windowClosed(id string) bool {
-	start, err := ParseSegmentID(id)
+	start, err := ParseSealedID(id)
 	if err != nil {
 		return true
 	}
@@ -187,7 +191,7 @@ func (m *Manager) markSealedFromDisk(ctx context.Context, id, path string) error
 	if err != nil {
 		return err
 	}
-	start, err := ParseSegmentID(id)
+	start, err := ParseSealedID(id)
 	if err != nil {
 		return err
 	}
@@ -209,13 +213,17 @@ func (m *Manager) markSealedFromDisk(ctx context.Context, id, path string) error
 	})
 }
 
-// reserveLateFile folds the leftover file at path, window id's A or B,
-// and renames it to its late id, the lowest number no catalog row,
-// sealed Parquet or reserved file uses yet. It returns the late id. The
-// reserved name ends in .duckdb.b whichever file it was; the suffix is
-// only a name. The fold runs in a private instance that spills to
+// reserveLateFile folds the leftover file at path, an A or B of window
+// id or of one of its late ids, and renames it to a late id of the
+// window, the lowest number nothing uses yet (lateIDFree): no catalog
+// row, Parquet, file or segment the manager holds, a live late segment
+// included (#229). It returns the late id. The number is picked and the
+// file renamed under lateMu, from a catalog read taken under it, so a
+// late segment opened meanwhile never gets the same number. The reserved
+// name ends in .duckdb.b whichever file it was; the suffix is only a
+// name. The fold runs in a private instance that spills to
 // segments/tmp/<id>.fold.spill (#144).
-func (m *Manager) reserveLateFile(ctx context.Context, id, path string, known, sealed, pending map[string]string) (string, error) {
+func (m *Manager) reserveLateFile(ctx context.Context, id, path string) (string, error) {
 	o := m.privateOptions(id+".fold", 0)
 	defer func() { _ = os.RemoveAll(o.TempDir) }()
 	if m.hooks.fold != nil {
@@ -232,16 +240,18 @@ func (m *Manager) reserveLateFile(ctx context.Context, id, path string, known, s
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	m.lateMu.Lock()
+	defer m.lateMu.Unlock()
+	known, err := m.knownSegmentIDs(context.WithoutCancel(ctx))
+	if err != nil {
+		return "", err
+	}
+	sealed, err := scanIDs(m.sealedDir, ".parquet", "segment-", isSealedID)
+	if err != nil {
+		return "", err
+	}
 	n := 1
-	for {
-		lid := lateID(id, n)
-		_, inCatalog := known[lid]
-		_, isSealed := sealed[lid]
-		_, isPending := pending[lid]
-		_, statErr := os.Stat(filepath.Join(m.activeDir, lid+".duckdb.b"))
-		if !inCatalog && !isSealed && !isPending && errors.Is(statErr, os.ErrNotExist) {
-			break
-		}
+	for !m.lateIDFree(lateID(id, n), known, sealed) {
 		n++
 	}
 	lid := lateID(id, n)
@@ -303,15 +313,29 @@ func (m *Manager) sealLate(ctx context.Context, lid, path string, o duckdb.Priva
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		return false, fmt.Errorf("renaming %s -> %s: %w", tmpPath, finalPath, err)
+	// Never over an existing Parquet (#229): the job fails and is
+	// retried, and the next start registers what is there.
+	placed, err := m.placeParquet(tmpPath, finalPath)
+	if err != nil {
+		return false, err
 	}
 	if err := fsyncDir(m.sealedDir); err != nil {
-		_ = os.Remove(finalPath)
+		if st, serr := os.Lstat(finalPath); serr == nil && os.SameFile(placed, st) {
+			_ = os.Remove(finalPath)
+		}
 		return false, fmt.Errorf("fsync sealedDir: %w", err)
 	}
 	now := m.now().UTC()
-	if err := m.catalog.InsertSegment(context.WithoutCancel(ctx), catalog.Segment{
+	insert := m.catalog.InsertSegment
+	if m.hooks.lateInsert != nil {
+		insert = func(ctx context.Context, s catalog.Segment) error {
+			if err := m.hooks.lateInsert(s.ID); err != nil {
+				return err
+			}
+			return m.catalog.InsertSegment(ctx, s)
+		}
+	}
+	if err := insert(context.WithoutCancel(ctx), catalog.Segment{
 		ID:             lid,
 		State:          catalog.StateSealed,
 		TimeStart:      res.TimeStart,
@@ -325,7 +349,16 @@ func (m *Manager) sealLate(ctx context.Context, lid, path string, o duckdb.Priva
 		CreatedAt:      now,
 		SealedAt:       sql.NullTime{Time: now, Valid: true},
 	}); err != nil {
-		// The next start registers the Parquet as an unknown sealed one.
+		// With no row, the Parquet this seal placed is taken back, so the
+		// job's retry starts clean rather than meeting it (#229). When
+		// the row cannot be read, the Parquet stays and the next start
+		// registers it as an unknown sealed one.
+		if _, rerr := m.catalog.GetSegment(context.WithoutCancel(ctx), lid); errors.Is(rerr, sql.ErrNoRows) {
+			if st, serr := os.Lstat(finalPath); serr == nil && os.SameFile(placed, st) {
+				_ = os.Remove(finalPath)
+				_ = fsyncDir(m.sealedDir)
+			}
+		}
 		return false, err
 	}
 	m.logger.Info("sealed a leftover file late", "id", window, "late_id", lid, "rows", res.Rows, "path", finalPath)

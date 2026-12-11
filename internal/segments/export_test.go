@@ -182,3 +182,59 @@ func SetJobCloseWait(d time.Duration) func() {
 // EnqueueLateSeal queues a late seal of window id's own files, as
 // recovery does.
 func EnqueueLateSeal(m *Manager, id string) { m.enqueue(leftoverJob{kind: jobLateSeal, id: id}) }
+
+// ClockHooks are the #229 seams; see testHooks.
+type ClockHooks struct {
+	WindowLookup func(id string)
+	SealRow      func(id string) error
+	PlaceParquet func(final string)
+	LateInsert   func(lid string) error
+	HandOff      func(id string)
+}
+
+// SetClockHooks installs h on m, keeping the other hooks.
+func SetClockHooks(m *Manager, h ClockHooks) {
+	m.hooks.windowLookup = h.WindowLookup
+	m.hooks.sealRow = h.SealRow
+	m.hooks.placeParquet = h.PlaceParquet
+	m.hooks.lateInsert = h.LateInsert
+	m.hooks.handOff = h.HandOff
+}
+
+// IsAheadShrunk reports whether open segment id was shrunk while its
+// window was ahead of the clock (#229).
+func IsAheadShrunk(m *Manager, id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.active[id]
+	return ok && s.aheadShrunk
+}
+
+// ReserveLateFile is reserveLateFile for tests.
+func ReserveLateFile(ctx context.Context, m *Manager, window, path string) (string, error) {
+	return m.reserveLateFile(ctx, window, path)
+}
+
+// OpenSegment opens segment id's files as Flush does for the current
+// window, without the #229 check of its row: what an older Logpond, or a
+// file restored by hand, leaves next to a sealed row.
+func OpenSegment(ctx context.Context, m *Manager, id string) error {
+	_, err := m.openOrCreate(ctx, id)
+	return err
+}
+
+// SetInspectOpen runs fn before inspectParquet opens its in-memory
+// instance; an error from fn fails that open. The instance opens on a
+// context that is never cancelled, so fn can cancel the caller's context
+// to fail the read_parquet query instead (#229 R2-1). Undo it with the
+// returned func.
+func SetInspectOpen(fn func(ctx context.Context) error) (undo func()) {
+	orig := openInspectConn
+	openInspectConn = func(ctx context.Context) (*duckdb.Connection, error) {
+		if err := fn(ctx); err != nil {
+			return nil, err
+		}
+		return orig(context.WithoutCancel(ctx))
+	}
+	return func() { openInspectConn = orig }
+}

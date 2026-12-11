@@ -47,11 +47,18 @@ func (k jobKind) String() string {
 // leftoverJob is one queued job.
 type leftoverJob struct {
 	kind jobKind
-	// id is the window id; lid and path the reserved late file, for
-	// jobSealReserved.
+	// id is the file id: the prefix of the files a copy check or late
+	// seal works on, a window id or a late id (#229); it keys m.queued.
+	// For jobSealReserved it is the window id, and lid and path the
+	// reserved late file.
 	id   string
 	lid  string
 	path string
+	// window is the window the files belong to: it names the late ids
+	// the job reserves, so a late id's leftovers become <window>-late-<m>
+	// and never <lid>-late-<m>, and it decides the current window's
+	// priority. enqueue fills it in.
+	window string
 	// The copy check's reference: the window's Parquet, or (parquet "")
 	// the row's row_count.
 	parquet  string
@@ -67,20 +74,10 @@ type leftoverJob struct {
 // a different path, and does not block the window (#221).
 func ownsWindowFiles(k jobKind) bool { return k == jobCopyCheck || k == jobLateSeal }
 
-// errQueued refuses to open a window whose files a leftover job owns.
-// The Flush is retried; the refusal wakes the seal loop, which runs a
-// current window's job ahead of the others (#221).
+// errQueued refuses to open files a leftover job owns. Flush writes a
+// queued current window's events to a late segment (#229), so it is a
+// backstop.
 var errQueued = errors.New("its leftover files are queued for recovery")
-
-// refusalWarnAfter is how long open keeps refusing a window with a
-// queued job before it warns (#221).
-const refusalWarnAfter = 30 * time.Second
-
-// refusal is open's record of refusing a window with a queued job: when
-// the refusals started and when they were last warned about.
-type refusal struct {
-	since, warned time.Time
-}
 
 // errJobDelayed is a job that did not start for lack of disk.
 var errJobDelayed = errors.New("leftover job delayed: not enough free disk")
@@ -95,6 +92,14 @@ var jobCloseWait = 20 * time.Second
 func (m *Manager) enqueue(j leftoverJob) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.enqueueLocked(j)
+}
+
+// enqueueLocked is enqueue with m.mu held.
+func (m *Manager) enqueueLocked(j leftoverJob) {
+	if j.window == "" {
+		j.window = fileWindow(j.id)
+	}
 	m.queue = append(m.queue, j)
 	if ownsWindowFiles(j.kind) {
 		m.queued[j.id] = true
@@ -112,15 +117,15 @@ func (m *Manager) QueueLen() int {
 // recovery actions are deferred, a job is still running, or a closed
 // window is sealable or delayed (the seal pass finishes it first). A
 // due job for the current window's own files goes first and does not
-// wait for closed windows, since ingest is refused until it runs
-// (#221). It reports whether a job ran.
+// wait for closed windows, since the window's leftover rows are not
+// searchable until it runs (#221). It reports whether a job ran.
 func (m *Manager) RunQueueOnce(ctx context.Context) bool {
 	return m.runQueueOnce(ctx, true, false)
 }
 
 // runCurrentWindowJob runs the current window's due job, if there is
-// one, ahead of everything else; the seal loop calls it when open
-// refuses the window, and SealOnce between seals (#221).
+// one, ahead of everything else; SealOnce calls it between seals
+// (#221).
 func (m *Manager) runCurrentWindowJob(ctx context.Context) bool {
 	return m.runQueueOnce(ctx, true, true)
 }
@@ -207,52 +212,16 @@ func (m *Manager) pickJobLocked(now time.Time, current bool) int {
 		if now.Before(j.notBefore) {
 			continue
 		}
-		if !current || (j.id == cur && ownsWindowFiles(j.kind)) {
+		if !current || (j.window == cur && ownsWindowFiles(j.kind)) {
 			return i
 		}
 	}
 	return -1
 }
 
-// noteRefusal records that open refused window id for a queued job, and
-// warns once the refusals have gone on for refusalWarnAfter, then at
-// most every delayWarnEvery. Ingest waits meanwhile (#221).
-func (m *Manager) noteRefusal(id string) {
-	now := m.now()
-	m.mu.Lock()
-	r, ok := m.refused[id]
-	if !ok || now.Before(r.since) || now.Before(r.warned) {
-		// A clock that went backwards starts the count again.
-		r = refusal{since: now}
-	}
-	waited := now.Sub(r.since)
-	warn := waited >= refusalWarnAfter && (r.warned.IsZero() || now.Sub(r.warned) >= delayWarnEvery)
-	if warn {
-		r.warned = now
-	}
-	m.refused[id] = r
-	job, retryIn := "running", time.Duration(0)
-	for _, q := range m.queue {
-		if q.id == id && ownsWindowFiles(q.kind) {
-			job = q.kind.String()
-			retryIn = max(0, q.notBefore.Sub(now))
-			break
-		}
-	}
-	m.mu.Unlock()
-	if !warn {
-		return
-	}
-	args := []any{"id", id, "job", job, "waited", waited}
-	if retryIn > 0 {
-		args = append(args, "retry_in", retryIn)
-	}
-	m.logger.Warn("ingest waiting: the current window's leftover files are queued for recovery", args...)
-}
-
 // finishJob puts a failed or delayed job back with its back-off, and
-// otherwise clears its window from m.queued (and its refusals) once no
-// job on the window's own files remains.
+// otherwise clears its file id from m.queued once no job on those files
+// remains.
 func (m *Manager) finishJob(j leftoverJob, err error) {
 	if err != nil {
 		if errors.Is(err, errJobDelayed) {
@@ -278,7 +247,6 @@ func (m *Manager) finishJob(j leftoverJob, err error) {
 	}
 	if !still {
 		delete(m.queued, j.id)
-		delete(m.refused, j.id)
 	}
 	m.mu.Unlock()
 }
@@ -320,7 +288,7 @@ func (m *Manager) runJob(ctx context.Context, j leftoverJob) error {
 	case jobCopyCheck:
 		return m.copyCheck(ctx, j)
 	case jobLateSeal:
-		return m.reserveLate(ctx, j.id)
+		return m.reserveLate(ctx, j.id, j.window)
 	default:
 		return m.sealReserved(ctx, j)
 	}
@@ -398,7 +366,7 @@ func (m *Manager) copyCheck(ctx context.Context, j leftoverJob) error {
 	case counts[0] == ref:
 		m.logger.Info("recovery: a window's leftover first file is a copy of its sealed rows; sealing its second file late",
 			"id", j.id, "rows", ref, "second_file_rows", counts[1])
-		if err := m.reserveOne(ctx, j.id, paths[2]); err != nil {
+		if err := m.reserveOne(ctx, j.window, paths[2]); err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
@@ -431,14 +399,15 @@ func (m *Manager) copyCheck(ctx context.Context, j leftoverJob) error {
 	default:
 		m.logger.Warn("recovery: a window's leftover files do not match its archived copy; sealing them late (search may show rows twice if they are an older copy)",
 			"id", j.id, "row_count", ref, "first_file_rows", counts[0], "second_file_rows", counts[1])
-		return m.reserveLate(ctx, j.id)
+		return m.reserveLate(ctx, j.id, j.window)
 	}
 }
 
-// reserveLate reserves window id's leftover B, then its A, as late
-// files, and queues each for its late seal. A crash between the two
-// renames leaves A, which the next start classifies again.
-func (m *Manager) reserveLate(ctx context.Context, id string) error {
+// reserveLate reserves the leftover B, then the A, of file id (a window
+// id or a late id) as late files of window, and queues each for its
+// late seal. A crash between the two renames leaves A, which the next
+// start classifies again.
+func (m *Manager) reserveLate(ctx context.Context, id, window string) error {
 	a := filepath.Join(m.activeDir, id+".duckdb")
 	for _, p := range []string{a + ".b", a} {
 		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
@@ -447,7 +416,7 @@ func (m *Manager) reserveLate(ctx context.Context, id string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := m.reserveOne(ctx, id, p); err != nil {
+		if err := m.reserveOne(ctx, window, p); err != nil {
 			return err
 		}
 	}
@@ -455,31 +424,19 @@ func (m *Manager) reserveLate(ctx context.Context, id string) error {
 	return nil
 }
 
-// reserveOne folds the file at path, renames it to the window's next
-// free late id and queues its late seal.
-func (m *Manager) reserveOne(ctx context.Context, id, path string) error {
+// reserveOne folds the file at path, renames it to window's next free
+// late id and queues its late seal.
+func (m *Manager) reserveOne(ctx context.Context, window, path string) error {
 	release, err := m.admitWALs(path)
 	if err != nil {
 		return err
 	}
 	defer release()
-	known, err := m.knownSegmentIDs(context.WithoutCancel(ctx))
+	lid, err := m.reserveLateFile(ctx, window, path)
 	if err != nil {
 		return err
 	}
-	sealed, err := scanIDs(m.sealedDir, ".parquet", "segment-", isSealedID)
-	if err != nil {
-		return err
-	}
-	pending, err := m.pendingLateFiles()
-	if err != nil {
-		return err
-	}
-	lid, err := m.reserveLateFile(ctx, id, path, known, sealed, pending)
-	if err != nil {
-		return err
-	}
-	m.enqueue(leftoverJob{kind: jobSealReserved, id: id, lid: lid, path: filepath.Join(m.activeDir, lid+".duckdb.b")})
+	m.enqueue(leftoverJob{kind: jobSealReserved, id: window, lid: lid, path: filepath.Join(m.activeDir, lid+".duckdb.b")})
 	return nil
 }
 
@@ -491,7 +448,12 @@ func (m *Manager) sealReserved(ctx context.Context, j leftoverJob) error {
 	// Sealed only when the row is not there: a row means an earlier run
 	// committed, and any other read error could hide one whose Parquet
 	// the seal would replace (#219 review).
-	switch _, err := m.getSegment(context.WithoutCancel(ctx), j.lid); {
+	switch row, err := m.getSegment(context.WithoutCancel(ctx), j.lid); {
+	case err == nil && row.State == catalog.StateActive:
+		// A live late segment's file (#229): never removed. Numbering
+		// keeps the two apart, so this is a backstop.
+		m.logger.Error("recovery: a reserved late file's row is active; leaving the file", "id", j.id, "late_id", j.lid, "path", j.path)
+		return nil
 	case err == nil:
 		m.removeLateFile(j.lid, j.path)
 		return nil

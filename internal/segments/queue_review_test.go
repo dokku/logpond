@@ -40,9 +40,9 @@ func TestRecover_LostRowInOpenWindowReopens(t *testing.T) {
 	}
 }
 
-// #219 review 1: an id with a queued job is not opened; Flush is
-// refused and retried once the job is done.
-func TestOpen_RefusesIDWithQueuedJob(t *testing.T) {
+// #219 review 1: an id with a queued job is not opened. Since #229 the
+// Flush is not refused either: it writes to the window's late segment.
+func TestFlush_QueuedWindowWritesLate(t *testing.T) {
 	e := newDiskEnv(t, 10*gib)
 	ctx := context.Background()
 	e.flush13(t, "a", 4)
@@ -59,13 +59,21 @@ func TestOpen_RefusesIDWithQueuedJob(t *testing.T) {
 		t.Fatal("nothing queued")
 	}
 	var opened atomic.Int32
-	segments.SetDiskHooks(e.mgr, segments.DiskHooks{OpenFile: func(string) error { opened.Add(1); return nil }})
+	segments.SetDiskHooks(e.mgr, segments.DiskHooks{OpenFile: func(path string) error {
+		if filepath.Base(path) == w13+".duckdb" {
+			opened.Add(1)
+		}
+		return nil
+	}})
 	err := e.mgr.Flush(ctx, []ingest.Event{{Timestamp: e.clock.Now(), Source: "default", Attributes: map[string]any{}, Raw: "x"}})
-	if err == nil {
-		t.Fatal("Flush opened a window with a queued job")
+	if err != nil {
+		t.Fatal(err)
 	}
 	if opened.Load() != 0 {
 		t.Fatalf("the queued window's file was opened %d times", opened.Load())
+	}
+	if n := e.countOpen(t, w13+"-late-1"); n != 1 {
+		t.Fatalf("%d rows in the late segment, want 1", n)
 	}
 }
 

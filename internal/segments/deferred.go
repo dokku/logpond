@@ -59,7 +59,7 @@ func (m *Manager) deferAction(a deferredAction, err error) {
 func (m *Manager) runDeferred(ctx context.Context, a deferredAction) error {
 	switch a.kind {
 	case deferInsertActive:
-		start, err := ParseSegmentID(a.id)
+		start, err := ParseSealedID(a.id)
 		if err != nil {
 			return err
 		}
@@ -176,7 +176,9 @@ func (m *Manager) sweep() {
 			base := strings.TrimSuffix(strings.TrimSuffix(name, ".wal"), ".b")
 			base = strings.TrimSuffix(base, ".duckdb")
 			if isLateID(base) {
-				if names[base+".duckdb.b"] {
+				// A reserved late file (B), or a live late segment (A
+				// and B) whose reopen may have been deferred (#229).
+				if names[base+".duckdb.b"] || names[base+".duckdb"] {
 					continue
 				}
 			} else if !isSegmentID(base) || hasFiles(base) {

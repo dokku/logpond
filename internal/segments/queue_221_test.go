@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -134,48 +135,47 @@ func TestRunQueueOnce_OneJobWhileAbandonedJobRuns(t *testing.T) {
 	}
 }
 
-// #221 nit 2: a refused Flush wakes the seal loop to run the current
-// window's job alone, with no seal pass, though a closed window is
-// sealable.
-func TestFlush_QueuedCurrentWindowRunsAtOnce(t *testing.T) {
+// #229 (was #221 nit 2): a Flush while the current window's files are
+// queued is not refused: it writes to the window's late segment at once,
+// opens none of the window's files, and the queued job then reserves
+// those files under other late numbers.
+func TestFlush_QueuedCurrentWindowWritesLate(t *testing.T) {
 	e := queuedEnv(t, 10*gib, []int{12}, 13, at(13, 30, 0))
-	var exports atomic.Int32
-	block := make(chan struct{})
-	var unblock sync.Once
-	release := func() { unblock.Do(func() { close(block) }) }
-	defer release()
-	segments.SetTestHooks(e.mgr, segments.TestHooks{AfterExport: func(string) {
-		exports.Add(1)
-		<-block
+	var opened []string
+	segments.SetDiskHooks(e.mgr, segments.DiskHooks{OpenFile: func(path string) error {
+		opened = append(opened, filepath.Base(path))
+		return nil
 	}})
-	if ids := e.mgr.SealableNow(); len(ids) != 1 {
-		t.Fatalf("sealable %v, want the closed window", ids)
+	if err := e.tryFlush("x"); err != nil {
+		t.Fatalf("Flush refused while the window's files are queued: %v", err)
 	}
-	lctx, cancel := context.WithCancel(context.Background())
-	loopDone := make(chan struct{})
-	go func() { e.mgr.RunSealLoop(lctx, time.Hour); close(loopDone) }()
-	defer func() {
-		cancel()
-		release()
-		<-loopDone
-	}()
-
-	if err := e.tryFlush("x"); err == nil {
-		t.Fatal("Flush opened a window with a queued job")
+	lid := w13 + "-late-1"
+	if fmt.Sprint(opened) != "["+lid+".duckdb]" {
+		t.Fatalf("opened %v, want only the late segment", opened)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		err := e.tryFlush("x")
-		if err == nil {
-			break
+	if n := e.countOpen(t, lid); n != 1 {
+		t.Fatalf("%d rows in %s, want 1", n, lid)
+	}
+	segments.SetDiskHooks(e.mgr, segments.DiskHooks{})
+	segments.DrainQueue(context.Background(), e.mgr, nil)
+	if n := e.countOpen(t, lid); n != 1 {
+		t.Fatalf("%d rows in %s after the job, want 1", n, lid)
+	}
+	segs, err := e.cat.ListSegments(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lates []string
+	for _, s := range segs {
+		if strings.HasPrefix(s.ID, w13+"-late-") {
+			lates = append(lates, s.ID+":"+s.State)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("Flush still refused after 2s: %v", err)
-		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	if n := exports.Load(); n != 0 {
-		t.Fatalf("the wake-up started %d seals", n)
+	// The window's empty B takes -late-2 and writes nothing; its A, the
+	// "current" row, is sealed as -late-3.
+	sort.Strings(lates)
+	if want := "[" + lid + ":active " + w13 + "-late-3:sealed]"; fmt.Sprint(lates) != want {
+		t.Fatalf("late rows %v, want %s", lates, want)
 	}
 }
 
@@ -217,8 +217,10 @@ func TestSealOnce_RunsCurrentWindowJobBetweenSeals(t *testing.T) {
 		t.Fatal("the first seal did not start")
 	}
 	e.clock.Set(at(13, 0, 30))
-	if err := e.tryFlush("x"); err == nil {
-		t.Fatal("Flush opened a window with a queued job")
+	// The window's files are queued: the Flush goes to its late segment
+	// (#229).
+	if err := e.tryFlush("x"); err != nil {
+		t.Fatal(err)
 	}
 	release()
 	select {
@@ -308,8 +310,10 @@ func TestRunQueueOnce_CurrentWindowAheadOfDelayedSeal(t *testing.T) {
 	}
 }
 
-// #221 nit 2: once the late seal has reserved the window's files, the
-// window opens; its reserved file's seal does not hold it.
+// #221 nit 2: once the late seal has reserved the window's files, a
+// Flush is taken while the reserved file's seal waits. The window's row
+// is sealed, so it goes to a late segment under a number the reserved
+// files do not use (#229).
 func TestFlush_OpensWhileReservedLateFileWaits(t *testing.T) {
 	e := queuedEnv(t, 10*gib, nil, 13, at(13, 30, 0))
 	ctx := context.Background()
@@ -319,10 +323,20 @@ func TestFlush_OpensWhileReservedLateFileWaits(t *testing.T) {
 	if e.mgr.QueueLen() == 0 {
 		t.Fatal("no reserved late file queued")
 	}
+	reserved := activeNames(t, e.dir)
 	if err := e.tryFlush("fresh"); err != nil {
 		t.Fatalf("Flush refused while only the reserved file's seal is queued: %v", err)
 	}
-	if n := e.countOpen(t, w13); n != 1 {
+	st := segments.StateOf(e.mgr)
+	if len(st.Active) != 1 || !strings.HasPrefix(st.Active[0], w13+"-late-") {
+		t.Fatalf("open %v, want one late segment of %s", st.Active, w13)
+	}
+	for _, name := range reserved {
+		if strings.HasPrefix(name, st.Active[0]+".") {
+			t.Fatalf("the late segment %s took a reserved file's number: %v", st.Active[0], reserved)
+		}
+	}
+	if n := e.countOpen(t, st.Active[0]); n != 1 {
 		t.Fatalf("%d rows in the fresh file, want 1", n)
 	}
 }
@@ -386,75 +400,4 @@ func (s *syncBuffer) lines(msg string) []string {
 		}
 	}
 	return out
-}
-
-// #221 nit 2: a refusal that lasts is warned about after 30 seconds,
-// then every 10 minutes; the record goes with the job, and a clock gone
-// backwards starts it again.
-func TestFlush_WarnsWhenQueuedRefusalLasts(t *testing.T) {
-	const msg = "ingest waiting: the current window's leftover files are queued for recovery"
-	buf := &syncBuffer{}
-	e := newDiskEnv(t, 10*gib)
-	ctx := context.Background()
-	e.logger = slog.New(slog.NewTextHandler(buf, nil))
-	e.flushAt(t, at(13, 30, 0), "a")
-	e.restart(t)
-	if err := e.cat.UpdateSegmentState(ctx, w13, catalog.StateSealed); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.mgr.Recover(ctx); err != nil {
-		t.Fatal(err)
-	}
-	// No room for its WAL: the job is delayed and backs off a minute.
-	e.free.Store(1 << 20)
-	if !e.mgr.RunQueueOnce(ctx) {
-		t.Fatal("the job did not run")
-	}
-	refuse := func(ts time.Time) {
-		t.Helper()
-		e.clock.Set(ts)
-		if err := e.tryFlush("x"); err == nil {
-			t.Fatalf("Flush at %s opened a window with a queued job", ts)
-		}
-	}
-	expect := func(n int, when string) {
-		t.Helper()
-		if got := buf.lines(msg); len(got) != n {
-			t.Fatalf("%s: %d warnings, want %d: %v", when, len(got), n, got)
-		}
-	}
-
-	refuse(at(13, 30, 0))
-	refuse(at(13, 30, 10))
-	expect(0, "after 10s")
-	refuse(at(13, 30, 31))
-	expect(1, "after 31s")
-	got := buf.lines(msg)[0]
-	for _, want := range []string{"id=" + w13, "job=late_seal", "retry_in="} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("warning %q lacks %s", got, want)
-		}
-	}
-	refuse(at(13, 35, 0))
-	expect(1, "after 5m")
-	refuse(at(13, 41, 0))
-	expect(2, "after 11m")
-
-	// The job succeeds, and its record goes with it.
-	e.free.Store(10 * gib)
-	if !e.mgr.RunQueueOnce(ctx) {
-		t.Fatal("the job did not run again")
-	}
-	segments.EnqueueLateSeal(e.mgr, w13)
-	refuse(at(13, 42, 0))
-	refuse(at(13, 42, 5))
-	expect(2, "a new job's first refusals")
-	refuse(at(13, 42, 31))
-	expect(3, "a new job refused for 31s")
-
-	// A clock gone backwards starts the count again.
-	refuse(at(13, 40, 0))
-	expect(3, "after the clock went back")
-	refuse(at(13, 40, 31))
-	expect(4, "31s after the clock went back")
 }
