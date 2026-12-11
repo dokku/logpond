@@ -129,12 +129,18 @@ func (s *Server) handleQueryExport(w http.ResponseWriter, r *http.Request) {
 	var truncated bool
 	var attrKeys []string
 	if format == "csv" {
+		// Both passes read one snapshot, so the second writes exactly
+		// the rows whose attributes the first collected (#217).
+		req.Snapshot = &query.Snapshot{}
 		keys, n, err := s.exportCSVKeys(r, req)
 		if err != nil {
 			s.writeQueryError(w, err)
 			return
 		}
 		attrKeys, truncated = keys, n > query.ExportMaxRows
+		if afterCSVKeys != nil {
+			afterCSVKeys()
+		}
 	} else {
 		_, exact, _, _, err := s.executor.Count(r.Context(), req, query.ExportMaxRows+1)
 		if err != nil {
@@ -229,6 +235,11 @@ func (s *Server) abortExport(err error) {
 	s.logger.Warn("export aborted", "err", err)
 	panic(http.ErrAbortHandler)
 }
+
+// afterCSVKeys, when set by a test, runs between the CSV export's two
+// passes. It is an unsynchronized package variable: tests that set it
+// must not run in parallel.
+var afterCSVKeys func()
 
 // exportCSVKeys is the CSV export's first pass: it reads the attributes
 // of the rows the export will hold, plus one more row to tell whether

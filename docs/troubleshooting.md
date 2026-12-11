@@ -90,6 +90,12 @@ If they do exist but a specific filter excludes them, run `POST /api/parse-query
 
 An open segment's database had to be reopened (after a failed seal, or at startup) and the reopen failed on the full disk, so search cannot read it. Its rows are safe in its files. Search, the histogram and the count return everything else, with a `segment_unavailable` warning naming the segment; the Search view shows a banner, and an export skips it with an `X-Logpond-Warning` header. Saved-query [alerts](alerts.md) skip their check while it lasts, so they neither fire nor resolve on a partial count. Once space frees, Logpond reopens it (`reopened a segment whose reopen was deferred for a full disk; it is searchable again`) and searches include it again. Free space as for [`429 disk_full`](#429-disk_full-from-ingestsource).
 
+### Search or export fails with `Out of Memory Error`
+
+A search, count, histogram, facet or export on the open hour fails with DuckDB's `Out of Memory Error: failed to allocate data`. Each DuckDB thread that reads the open segment holds batches of its message and raw columns, so the memory a search needs grows with the event size and the number of threads. Logpond sizes both from `expected_load.event_size`: the open segment's memory limit holds at least one reader thread, and it runs only as many threads as the limit holds (see [Sizing for your event size and rate](configuration.md#sizing-for-your-event-size-and-rate)).
+
+Check `expected_load.event_size` first: when your events are larger than it says, the limit and the threads are sized for smaller events. Set it to the typical size of your events and restart. If you set `memory_limits.duckdb` yourself, a value below the derived one leaves less room for each thread; remove it or raise it.
+
 ### Query latency spikes after a seal
 
 Sealing an hourly segment at target ingest rate (1,000 events/s) takes about 12-17 seconds, and the budget is 30 seconds. During that window the executor skips the sealing segment and queries fall back to the already-sealed Parquet files. Spikes longer than 30 seconds point at disk pressure.

@@ -57,6 +57,13 @@ type Request struct {
 	// FacetSampleSize bounds the number of most-recent overlapping
 	// segments aggregated for facet values (PRD §7.4.3, default 24).
 	FacetSampleSize int
+
+	// Snapshot, for Stream, is what the export reads (#217). Nil takes
+	// one for this Stream only. An empty Snapshot is filled by the first
+	// Stream given it, and later Streams given the same one read exactly
+	// what it holds: the CSV export's two passes share one. Run ignores
+	// it.
+	Snapshot *Snapshot
 }
 
 // FacetSpec is the executor-side view of a facet definition. The API
@@ -333,7 +340,7 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 		if byTime {
 			batchLimit = needed
 		}
-		evs, scanned, err := e.querySegment(ctx, s, where, orderBy, batchLimit)
+		evs, scanned, err := e.querySegment(ctx, s, where, sortKeys, orderBy, batchLimit)
 		if err != nil {
 			return Response{}, fmt.Errorf("segment %s: %w", s.ID, err)
 		}
@@ -715,7 +722,7 @@ func buildFacetResult(spec FacetSpec, counts map[string]int64, sampleHit int) Fa
 	return res
 }
 
-func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segmentWhere, orderBy string, limit int) ([]ResultEvent, int64, error) {
+func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segmentWhere, sortKeys []SortKey, orderBy string, limit int) ([]ResultEvent, int64, error) {
 	release := e.acquireSegment(s.ID)
 	defer release()
 	if s.State == catalog.StateActive {
@@ -726,7 +733,7 @@ func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segme
 		if err != nil {
 			return nil, 0, err
 		}
-		return e.queryActive(ctx, s, where, orderBy, limit)
+		return e.queryActive(ctx, s.ID, where, sortKeys, limit)
 	}
 	if !s.LocalPath.Valid {
 		return nil, 0, nil
@@ -755,25 +762,55 @@ const attributesColumn = `CAST(attributes AS VARCHAR) AS attributes`
 
 const selectColumns = `"timestamp", service, level, message, host, source, ` + attributesColumn + `, raw`
 
-func (e *Executor) queryActive(ctx context.Context, s catalog.Segment, where Compiled, orderBy string, limit int) ([]ResultEvent, int64, error) {
-	sqlText := "SELECT " + selectColumns + " FROM events"
-	if where.SQL != "" {
-		sqlText += " WHERE " + where.SQL
-	}
-	sqlText += " ORDER BY " + orderBy + fmt.Sprintf(" LIMIT %d", limit)
-
-	rows, open, err := e.active.QueryActive(ctx, s.ID, sqlText, where.Args...)
-	if err != nil {
-		if skipUnavailable(ctx, s.ID, err) {
+// queryActive returns the first limit rows of an open segment that
+// match where, in the order sortKeys give. It picks them by their keys
+// first (activeKeys), then reads those rows by rowid (fetchActivePage):
+// sorting whole rows carried every column into the top-N, and with wide
+// events that ran DuckDB out of memory (#217).
+//
+// A segment that is not open, or not readable while the disk is full,
+// gives no rows, whichever of the two queries finds it so. A row the
+// keys query found and the fetch did not is read again once; a second
+// miss is an error, since rows are never removed from an open segment.
+func (e *Executor) queryActive(ctx context.Context, id string, where Compiled, sortKeys []SortKey, limit int) ([]ResultEvent, int64, error) {
+	for attempt := 0; ; attempt++ {
+		keys, open, err := e.activeKeys(ctx, id, where, sortKeys, limit, nil)
+		if err != nil {
+			if skipUnavailable(ctx, id, err) {
+				return nil, 0, nil
+			}
+			return nil, 0, err
+		}
+		if !open {
 			return nil, 0, nil
 		}
-		return nil, 0, err
+		afterKeys(id, keys)
+		out := make([]ResultEvent, 0, len(keys))
+		var missing *rowKey
+		for start := 0; start < len(keys) && missing == nil; start += activeExportPage {
+			evs, miss, open, err := e.fetchActivePage(ctx, id, StreamAll, keys[start:min(start+activeExportPage, len(keys))])
+			if err != nil {
+				if skipUnavailable(ctx, id, err) {
+					return nil, 0, nil
+				}
+				return nil, 0, err
+			}
+			if !open {
+				return nil, 0, nil
+			}
+			missing = miss
+			out = append(out, evs...)
+		}
+		if missing == nil {
+			return out, int64(len(out)), nil
+		}
+		if attempt == 0 {
+			continue
+		}
+		e.logger.Error("a row of an open segment went missing between its key and its fetch",
+			"segment", id, "file", missing.file, "rowid", missing.row)
+		return nil, 0, fmt.Errorf("row %d of file %d went missing", missing.row, missing.file)
 	}
-	if !open {
-		return nil, 0, nil
-	}
-	defer rows.Close()
-	return scanEvents(rows, s.ID)
 }
 
 func (e *Executor) querySealed(ctx context.Context, s catalog.Segment, w *segmentWhere, orderBy string, limit int) ([]ResultEvent, int64, error) {
