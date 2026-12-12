@@ -55,9 +55,12 @@ func TestSeal_FullCatalogRollsBack(t *testing.T) {
 			}
 		}
 	}
+	// The inert rows leave out the window columns (#231), so each is
+	// small enough to leave the page too little room for the seal.
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for i := 0; ; i++ {
-		err := e.cat.InsertSegment(ctx, catalog.Segment{ID: fmt.Sprintf("2026010100%04d", i), State: catalog.StateLost, TimeStart: start, TimeEnd: start, CreatedAt: start})
+		_, err := db.ExecContext(ctx, `INSERT INTO segments(id, state, time_start, time_end, row_count, size_bytes, created_at) VALUES(?, ?, ?, ?, 0, 0, ?)`,
+			fmt.Sprintf("2026010100%04d", i), catalog.StateLost, start, start, start)
 		if err != nil {
 			if !diskspace.IsFull(err) {
 				t.Fatalf("filling the segments table: %v", err)

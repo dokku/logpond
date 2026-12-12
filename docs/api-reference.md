@@ -343,8 +343,10 @@ List segments with optional state and time filters. Backs the Admin view.
     {
       "id": "202605121400",
       "state": "sealed",
-      "time_start": "2026-05-12T14:00:00Z",
-      "time_end": "2026-05-12T15:00:00Z",
+      "time_start": "2026-05-12T14:00:00.012Z",
+      "time_end": "2026-05-12T14:59:59.981Z",
+      "window_start": "2026-05-12T14:00:00Z",
+      "window_end": "2026-05-12T15:00:00Z",
       "row_count": 3598221,
       "size_bytes": 1841299832,
       "size_compressed": 183921002,
@@ -363,6 +365,8 @@ List segments with optional state and time filters. Backs the Admin view.
   "total": 482, "limit": 100, "offset": 0
 }
 ```
+
+Segments are listed by `window_start`, newest first. `window_start` and `window_end` are the segment's window, the time range its ID names, which retention and the archive's key layout use. `time_start` and `time_end` are the window while the segment is active, and its earliest and latest event once it is sealed; they can lie outside the window when the segment holds late events. `from` and `to` select segments whose `time_start`-`time_end` overlaps them.
 
 Possible `state` values: `active`, `sealed`, `archived`, `rehydrated`, `lost`. `evict_after` is a rehydrated segment's time limit; `persistent` is `true` for a rehydrated segment kept until removed (no `evict_after`).
 
@@ -741,10 +745,12 @@ Run the retention evaluator manually.
 {
   "evaluated": 482,
   "actions": [
-    { "segment_id": "202604120100", "action": "archive_then_delete", "reason": "age > 30d", "executed": true }
+    { "segment_id": "202604120100", "action": "archive_then_delete", "reason": "age > 30d", "window_end": "2026-04-12T02:00:00Z", "executed": true }
   ]
 }
 ```
+
+`window_end` is the end of the segment's window, which `max_age` counts from; `time_end` is its latest event.
 
 An action that failed has `error`. An action left for the next run has `skipped` instead, with `executed: false`: `"segment is being rehydrated"` when a rehydrate job is working on the segment, or `"segment changed since planning"` when its state or local file changed between planning and acting.
 

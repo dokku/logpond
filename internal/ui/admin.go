@@ -222,11 +222,12 @@ func segmentLimit(seg catalog.Segment, now time.Time) *segmentLimitView {
 
 func toSegmentRowAt(seg catalog.Segment, now time.Time) segmentRowView {
 	row := segmentRowView{
-		ID:          seg.ID,
-		State:       seg.State,
-		StateLabel:  seg.State,
-		TimeStart:   seg.TimeStart.UTC().Format("15:04"),
-		TimeEnd:     seg.TimeEnd.UTC().Format("15:04"),
+		ID:         seg.ID,
+		State:      seg.State,
+		StateLabel: seg.State,
+		// The window, not the events' earliest and latest times (#231).
+		TimeStart:   seg.WindowStart.UTC().Format("15:04"),
+		TimeEnd:     seg.WindowEnd.UTC().Format("15:04"),
 		Rows:        seg.RowCount,
 		RowsDisplay: humanCount(seg.RowCount),
 		SizeBytes:   seg.SizeBytes,
@@ -899,10 +900,13 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 			sourcesJSON = string(buf)
 		}
 	}
+	windowStart, windowEnd := segments.ImportWindow(manifest, s.segmentWindow)
 	if err := s.catalog.InsertImportedSegment(r.Context(), catalog.ImportedSegment{
 		ID:             manifest.SegmentID,
 		TimeStart:      manifest.TimeStart,
 		TimeEnd:        manifest.TimeEnd,
+		WindowStart:    windowStart,
+		WindowEnd:      windowEnd,
 		RowCount:       manifest.RowCount,
 		SizeBytes:      manifest.SizeBytes,
 		SizeCompressed: manifest.SizeCompressed,
@@ -959,21 +963,7 @@ func saveFormFile(r *http.Request, name, dst string, wrap func(io.Writer) io.Wri
 // admin path. It mirrors api.runArchiveJob but accepts a single segment
 // so we don't need to expose api's internals here.
 func (s *Server) runSegmentArchive(ctx context.Context, backend archive.Backend, jobID string, seg catalog.Segment) error {
-	parquetSHA := ""
-	if seg.ParquetSHA256.Valid {
-		parquetSHA = seg.ParquetSHA256.String
-	}
-	ref := archive.SegmentRef{
-		ID:            seg.ID,
-		TimeStart:     seg.TimeStart,
-		TimeEnd:       seg.TimeEnd,
-		RowCount:      seg.RowCount,
-		SizeBytes:     seg.SizeBytes,
-		ParquetPath:   seg.LocalPath.String,
-		ParquetSHA256: parquetSHA,
-		SourceNames:   decodeSourceList(seg.SourceNames),
-	}
-	res, err := backend.Archive(ctx, ref)
+	res, err := backend.Archive(ctx, archive.RefFromSegment(seg, s.logger))
 	if res.Stdout != "" || res.Stderr != "" {
 		_ = s.jobs.AttachScriptOutput(ctx, jobID, res.Stdout, res.Stderr)
 	}
@@ -1000,20 +990,7 @@ func (s *Server) runSegmentRehydrate(ctx context.Context, backend archive.Backen
 		return err
 	}
 	retrieve := func(ctx context.Context, cur catalog.Segment) (catalog.RehydrateUpdate, error) {
-		parquetSHA := ""
-		if cur.ParquetSHA256.Valid {
-			parquetSHA = cur.ParquetSHA256.String
-		}
-		ref := archive.SegmentRef{
-			ID:            cur.ID,
-			TimeStart:     cur.TimeStart,
-			TimeEnd:       cur.TimeEnd,
-			RowCount:      cur.RowCount,
-			SizeBytes:     cur.SizeBytes,
-			ParquetSHA256: parquetSHA,
-			SourceNames:   decodeSourceList(cur.SourceNames),
-		}
-		res, err := backend.Retrieve(ctx, ref, rehydratedDir)
+		res, err := backend.Retrieve(ctx, archive.RefFromSegment(cur, s.logger), rehydratedDir)
 		if res.Stdout != "" || res.Stderr != "" {
 			_ = s.jobs.AttachScriptOutput(ctx, jobID, res.Stdout, res.Stderr)
 		}
@@ -1084,6 +1061,9 @@ func humanCount(n int64) string {
 // catalog.ListSegments returning newest-first already.
 func SortSegmentsByTimeDesc(segs []catalog.Segment) {
 	sort.SliceStable(segs, func(i, j int) bool {
-		return segs[i].TimeStart.After(segs[j].TimeStart)
+		if !segs[i].WindowStart.Equal(segs[j].WindowStart) {
+			return segs[i].WindowStart.After(segs[j].WindowStart)
+		}
+		return segs[i].ID > segs[j].ID
 	})
 }

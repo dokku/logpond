@@ -226,12 +226,14 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 			continue
 		}
 		if err := m.catalog.InsertSegment(ctx, catalog.Segment{
-			ID:        id,
-			State:     catalog.StateActive,
-			TimeStart: start,
-			TimeEnd:   start.Add(m.window),
-			LocalPath: sql.NullString{String: ddPath, Valid: true},
-			CreatedAt: m.now().UTC(),
+			ID:          id,
+			State:       catalog.StateActive,
+			TimeStart:   start,
+			TimeEnd:     start.Add(m.window),
+			WindowStart: start,
+			WindowEnd:   start.Add(m.window),
+			LocalPath:   sql.NullString{String: ddPath, Valid: true},
+			CreatedAt:   m.now().UTC(),
 		}); err != nil {
 			if !diskspace.IsFull(err) {
 				return result, fmt.Errorf("registering recovered active %s: %w", id, err)
@@ -378,7 +380,10 @@ func (m *Manager) registerSealedFromDisk(ctx context.Context, id, path string) e
 	if err != nil {
 		return err
 	}
-	end := start.Add(m.window)
+	// The row's window is the one its id names; its time bounds are the
+	// Parquet's events (#231).
+	windowStart, windowEnd := start, start.Add(m.window)
+	end := windowEnd
 	if !lo.IsZero() {
 		start = lo
 	}
@@ -395,6 +400,8 @@ func (m *Manager) registerSealedFromDisk(ctx context.Context, id, path string) e
 		State:          catalog.StateSealed,
 		TimeStart:      start,
 		TimeEnd:        end,
+		WindowStart:    windowStart,
+		WindowEnd:      windowEnd,
 		RowCount:       rows,
 		SizeBytes:      sz,
 		SizeCompressed: sql.NullInt64{Int64: sz, Valid: true},

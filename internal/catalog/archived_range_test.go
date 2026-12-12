@@ -99,6 +99,15 @@ func TestStateTimeEndIndex_FreshAndUpgradedCatalogs(t *testing.T) {
 		} {
 			s.TimeStart = base.Add(time.Duration(i) * time.Hour)
 			s.TimeEnd = s.TimeStart.Add(59 * time.Minute)
+			if cat == v1 {
+				// A v1 catalog has no window columns (#231): insert
+				// with the column list of that time.
+				if _, err := cat.DB().ExecContext(ctx, `INSERT INTO segments(id, state, time_start, time_end, row_count, size_bytes, local_path, s3_url, created_at)
+                    VALUES(?, ?, ?, ?, 0, 0, ?, ?, ?)`, s.ID, s.State, s.TimeStart, s.TimeEnd, s.LocalPath, s.S3URL, s.TimeStart); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
 			if err := cat.InsertSegment(ctx, s); err != nil {
 				t.Fatal(err)
 			}

@@ -34,13 +34,21 @@ retention:
 - **`archive_before_delete`** is `true` by default. When an archive backend is configured (`archive.backend: s3` or `archive.backend: script`), each segment is archived first and only deleted after the archive succeeds. With `archive.backend: none`, the flag has no effect - there is nowhere to archive to, so retention just deletes.
 - **`evaluation_interval`** controls how often retention runs. Default `5m`. Lower for fast feedback when testing; you do not normally need to touch this.
 
+## How a segment's age is measured
+
+A segment's age is measured from the end of its **window**, the time range its ID names (for example `202605121400` covers 14:00 to 15:00 with the default one-hour `segment_window`), not from the times of the events it holds. `max_age` deletes a segment once its window ended longer ago than `max_age`, and `max_size` deletes the segment with the oldest window first.
+
+A segment can hold events from outside its window: late events (an event dated before a window that has already sealed, or one dated ahead of the server's clock) are stored in the segment that is open when they arrive. They age with that segment. An event dated a year ahead does not keep its segment on disk for a year, and an old late event can stay on disk past `max_age` until the segment it was stored in ages out. Search still finds every event by its own time.
+
+The Admin view's Segments tab shows each segment's window in its time range column, and the retention run's actions report it as `window_end`.
+
 `max_size` counts **sealed plus rehydrated local segments**. The active segment (the one currently being written) and segments that have been archived-only (with no local Parquet remaining) are not counted - active is volatile and capped by the segment window, archived-only is already off-disk.
 
 ## Rehydrated segments
 
 Rehydrated and imported segments are not subject to `max_age`. You usually rehydrate data precisely because it is older than `max_age`, so applying the age rule would delete it again on the next evaluation. Instead, a rehydrated segment stays on local disk until its own time limit ends, or until you remove it if it is kept until removed. You choose the limit when you rehydrate (the default is `rehydration.ttl_days`, 7 days), and you can extend it later. See [Rehydration and import](rehydration-and-import.md#time-limits-and-persistence).
 
-Rehydrated segments still count toward `max_size`, and `max_size` can still delete them. When the total is over the cap, retention deletes the oldest local segments first by time range, so rehydrated data from far back is usually the first to go. A rehydrated segment deleted this way returns to `archived` (the archive copy is untouched and you can rehydrate it again), or to `lost` if it was imported and has no archive copy.
+Rehydrated segments still count toward `max_size`, and `max_size` can still delete them. When the total is over the cap, retention deletes the local segments with the oldest windows first, so rehydrated data from far back is usually the first to go. A rehydrated segment deleted this way returns to `archived` (the archive copy is untouched and you can rehydrate it again), or to `lost` if it was imported and has no archive copy.
 
 ## A worked example
 
@@ -93,8 +101,8 @@ The `Authorization` header is needed only when sign-in is on, with an admin's to
 {
   "evaluated": 482,
   "actions": [
-    { "segment_id": "202604120100", "action": "archive_then_delete", "reason": "age > 30d" },
-    { "segment_id": "202604120200", "action": "archive_then_delete", "reason": "age > 30d" }
+    { "segment_id": "202604120100", "action": "archive_then_delete", "reason": "age > 30d", "window_end": "2026-04-12T02:00:00Z" },
+    { "segment_id": "202604120200", "action": "archive_then_delete", "reason": "age > 30d", "window_end": "2026-04-12T03:00:00Z" }
   ]
 }
 ```

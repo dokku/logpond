@@ -763,13 +763,18 @@ func (m *Manager) ensureCatalogRow(ctx context.Context, id string, start, end ti
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("looking up segment %s: %w", id, err)
 	}
+	// start and end are the window: an active row's time bounds are its
+	// window until the seal writes its events' bounds; the window stays
+	// (#231).
 	if err := m.catalog.InsertSegment(ctx, catalog.Segment{
-		ID:        id,
-		State:     catalog.StateActive,
-		TimeStart: start,
-		TimeEnd:   end,
-		LocalPath: sql.NullString{String: path, Valid: true},
-		CreatedAt: m.now().UTC(),
+		ID:          id,
+		State:       catalog.StateActive,
+		TimeStart:   start,
+		TimeEnd:     end,
+		WindowStart: start,
+		WindowEnd:   end,
+		LocalPath:   sql.NullString{String: path, Valid: true},
+		CreatedAt:   m.now().UTC(),
 	}); err != nil {
 		return fmt.Errorf("inserting segment %s: %w", id, err)
 	}

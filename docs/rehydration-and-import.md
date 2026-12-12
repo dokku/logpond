@@ -108,7 +108,7 @@ curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X PATCH http://localhost:8080/ap
 
 The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)). See [`PATCH /api/rehydrated/:id`](api-reference.md#patch-apirehydratedid) for the response and errors.
 
-Retention's `max_age` does not apply to rehydrated or imported segments, so data older than `max_age` stays searchable until its time limit ends. Only `max_size` pressure can remove it sooner: retention deletes the oldest local segments first, rehydrated ones included, and a rehydrated segment it removes goes back to `archived` (or to `lost` for an import with no archive copy). See [Retention](retention.md).
+Retention's `max_age` does not apply to rehydrated or imported segments, so data older than `max_age` stays searchable until its time limit ends. Only `max_size` pressure can remove it sooner: retention deletes the local segments with the oldest windows first, rehydrated ones included, and a rehydrated segment it removes goes back to `archived` (or to `lost` for an import with no archive copy). See [Retention](retention.md).
 
 To evict a rehydrated segment immediately:
 
@@ -151,6 +151,8 @@ curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api
 The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
 The multipart request takes a `parquet` part and a `manifest` part. The manifest must be the JSON shape Logpond produces during sealing (see [Archival](archival.md#what-gets-archived)). Logpond validates the manifest's schema version, checks that the Parquet's SHA-256 matches the manifest's `parquet_sha256`, and verifies the file actually starts with the Parquet magic header (`PAR1`).
+
+The imported segment takes the manifest's `window_start` and `window_end` as its window, the time range shown on the Segments tab and used to order segments under `max_size`. A manifest without them, such as one written before they were added, takes the window its segment ID names at the configured `segment_window`; one whose ID names no window takes its `time_start` and `time_end`. This applies to the HTTP endpoint, the Admin view's import form and the watched directory alike.
 
 Use the `persistent` query parameter to pin the segment indefinitely:
 

@@ -30,6 +30,13 @@ type Manifest struct {
 	ParquetFilename  string    `json:"parquet_filename"`
 	ParquetSHA256    string    `json:"parquet_sha256"`
 	Persistent       bool      `json:"persistent"`
+	// WindowStart and WindowEnd are the segment's window (#231).
+	// TimeStart and TimeEnd are its events' earliest and latest times,
+	// which `logpond read` and import use to find events. The window is
+	// optional: a manifest written before #231 has none, and a zero
+	// value is left out when encoding and means absent.
+	WindowStart time.Time `json:"window_start,omitzero"`
+	WindowEnd   time.Time `json:"window_end,omitzero"`
 }
 
 // Encode renders the manifest as canonical pretty JSON. The same bytes
@@ -56,6 +63,9 @@ func (m Manifest) Validate() error {
 	}
 	if m.TimeStart.IsZero() || m.TimeEnd.IsZero() {
 		return fmt.Errorf("manifest missing time bounds")
+	}
+	if !m.WindowStart.IsZero() && !m.WindowEnd.IsZero() && m.WindowEnd.Before(m.WindowStart) {
+		return fmt.Errorf("manifest window_end %s is before window_start %s", m.WindowEnd, m.WindowStart)
 	}
 	return nil
 }

@@ -77,21 +77,25 @@ Plain HTTP is allowed for `endpoint`; in production prefer HTTPS, ideally with a
 
 ### Object key layout
 
-Sealed segments land at predictable keys under the prefix:
+Sealed segments land at predictable keys under the prefix, in the folder of the hour their window starts in:
 
 ```
 <prefix>/segments/YYYY/MM/DD/HH/segment-<id>.parquet
-<prefix>/segments/YYYY/MM/DD/HH/manifest.json
+<prefix>/segments/YYYY/MM/DD/HH/segment-<id>.manifest.json
 ```
 
 For a segment whose window starts 2026-05-12T14:00 with prefix `logpond/`:
 
 ```
 logpond/segments/2026/05/12/14/segment-202605121400.parquet
-logpond/segments/2026/05/12/14/manifest.json
+logpond/segments/2026/05/12/14/segment-202605121400.manifest.json
 ```
 
-The keys are deterministic, so you can browse the bucket and find a segment by date without a catalog lookup.
+The keys are deterministic, so you can browse the bucket and find a segment by date without a catalog lookup. A late segment, such as `202605121400-late-1`, lands in its window's folder too, and late events stored in a segment never move it.
+
+Before this release a segment was placed by the hour of its earliest event instead, which differs from its window's hour only when the segment held an event from an earlier hour. Objects already archived stay where they are. A rehydrate first looks at the key recorded when the segment was archived (its `s3_url`, in the configured bucket), then at the window's key, then at the earliest event's key, so it finds segments archived before and after the change. If an archive was interrupted before the upgrade after its files were uploaded but before Logpond recorded the archive, the next archive uploads the segment again at the window's key, and what the first one uploaded (the Parquet, or the Parquet and its manifest) stays at the earliest event's key unreferenced; Verify does not report it, because it matches files by segment ID.
+
+A segment whose window was not filled at startup because the disk was full is archived at the key its ID names, and its manifest has no `window_start` or `window_end`.
 
 ### Idempotency
 
@@ -283,8 +287,8 @@ Each archived segment is a pair of files - the Parquet (the data) and a JSON man
   "manifest_version": 1,
   "schema_version": 1,
   "segment_id": "202605121400",
-  "time_start": "2026-05-12T14:00:00Z",
-  "time_end": "2026-05-12T15:00:00Z",
+  "time_start": "2026-05-12T14:00:00.012Z",
+  "time_end": "2026-05-12T14:59:59.981Z",
   "row_count": 3600000,
   "size_bytes": 1843200000,
   "size_compressed": 184320000,
@@ -293,9 +297,13 @@ Each archived segment is a pair of files - the Parquet (the data) and a JSON man
   "source_names": ["default", "nginx"],
   "parquet_filename": "segment-202605121400.parquet",
   "parquet_sha256": "...",
-  "persistent": false
+  "persistent": false,
+  "window_start": "2026-05-12T14:00:00Z",
+  "window_end": "2026-05-12T15:00:00Z"
 }
 ```
+
+`time_start` and `time_end` are the earliest and latest event in the Parquet; `logpond read` and import use them to find events, and they can lie outside the window when the segment holds late events. `window_start` and `window_end` are the segment's window. Manifests written before they were added have no window fields; they are optional.
 
 The Parquet is plain Apache Parquet, zstd-compressed at level 3, with timestamps stored as `TIMESTAMP_MICROS` with `isAdjustedToUTC=true` and `attributes` stored with the Parquet `JSON` logical type. DuckDB reads those columns as `TIMESTAMP WITH TIME ZONE` and `JSON`, pyarrow as `timestamp[us, tz=UTC]` and a JSON string. Segments sealed by builds before this change have a plain timestamp (no `isAdjustedToUTC`) and a plain string `attributes` column; the values are the same, so read that timestamp as UTC. Segments sealed while [attributes were promoted](configuration.md#promoting-attributes) have one more column per promoted field after `raw`, named after the field (`attributes.http.status_code`) and typed string, double or boolean; the same value is still inside `attributes`. Any DuckDB or pyarrow user can read it directly, without Logpond:
 

@@ -159,7 +159,7 @@ This is a deliberate exception to §3.2's "auth is the reverse proxy's problem" 
 
 **Clock going back (#229).** The current window takes writes under its own id only while its catalog row is `active` (or it has none) and it is not sealing or queued for recovery. When the clock goes back into a window that is already sealed, archived, rehydrated or lost, its events go to a late segment `{id}-late-{n}`: an active segment with its own files and `active` row, covering the window, its events marked late as above, which seals into its own Parquet once the window has closed. The window's own row and Parquet are never touched, and a seal never replaces an existing Parquet: unless that file is byte for byte its own export, the segment's rows are sealed late. Logpond warns once per late segment and counts it in `logpond_segment_windows_reopened_total` when a later window shows the clock went back.
 
-> **⚖ Trade-off.** Reopening sealed segments would defeat their immutability. We accept that late arrivals live in a different file than the rest of their time window. They are still found by their own event time, whether the segment they landed in is open or sealed (#210): Logpond keeps an open segment's event-time bounds (its window, widened to every late event written to it) in memory, reads them again from its files when it reopens the segment, and searches select an open segment by them; a sealed segment's catalog row holds its events' earliest and latest times.
+> **⚖ Trade-off.** Reopening sealed segments would defeat their immutability. We accept that late arrivals live in a different file than the rest of their time window. They are still found by their own event time, whether the segment they landed in is open or sealed (#210): Logpond keeps an open segment's event-time bounds (its window, widened to every late event written to it) in memory, reads them again from its files when it reopens the segment, and searches select an open segment by them; a sealed segment's catalog row holds its events' earliest and latest times. Its lifecycle (retention, archive keys, the Segments list) follows its window, stored on its own, so a late event never changes when a segment ages out or where it is archived (#231).
 
 **Sealing.** A goroutine wakes every 60s (configurable) and seals segments whose window closed at least 60s ago. A segment takes no writes once its seal starts; late events for its window go to the current segment (#208). Sealing exports to Parquet (zstd-3), writes atomically (temp → fsync → rename), updates the catalog, deletes the source DuckDB file. Sealing runs under a 64MB DuckDB `memory_limit` (the configured limit when that is lower; a seal that runs out of memory is retried under the configured limit): it runs on one thread, sorts the window by timestamp one time slice at a time (spilling to disk), then streams the sorted rows to Parquet in row groups of at most 8MB. A segment drops to that limit, after a checkpoint that frees its cached blocks, at the first flush after its window closes. Active segment files use 16,384-row row groups, so a checkpoint never recompresses more than about 8MB of events, and the open segments hold their checkpoints until a seal ends (§8.2).
 
@@ -635,6 +635,8 @@ With sign-in on (§7.14) there are also a sign-in page (`/login`), an Account pa
 
 **Policy axes.** `max_age` and `max_size` (independent; either or both required).
 
+**Age.** A segment's age is measured from the end of its window (`segments.window_end`), never from its events' times, so an event dated ahead of the clock does not keep a segment and an old late event ages with the segment it was stored in. `max_size` deletes the segment with the oldest window first (#231).
+
 **Size accounting.** Sealed + rehydrated local segments. Active and archived-only are not counted.
 
 > **⚖ Trade-off.** Counting rehydrated segments toward `max_size` can trigger deletion of normal sealed segments after a large rehydration. We honor the cap to protect the disk.
@@ -663,7 +665,7 @@ Two mutually exclusive backends, set via `archive.backend` (`s3`, `script`, or `
 
 **Configuration.** Endpoint URL, bucket, prefix, region, credentials. Required IAM: `s3:PutObject`, `s3:GetObject`, `s3:HeadObject`, `s3:ListBucket`. Service never deletes from S3.
 
-**Object key layout.** `{prefix}/segments/YYYY/MM/DD/HH/segment-{id}.parquet` and `manifest.json` alongside.
+**Object key layout.** `{prefix}/segments/YYYY/MM/DD/HH/segment-{id}.parquet` and `segment-{id}.manifest.json` alongside, under the hour the segment's window starts in. Before #231 the hour was the earliest event's; those objects stay where they are, and retrieve tries the catalog's `s3_url` key (in the configured bucket), then the window's key, then the earliest event's key.
 
 **Idempotency.** SHA-256 metadata header (`x-amz-meta-parquet-sha256`); no-op on hash match, overwrite on mismatch with warning.
 
@@ -1239,7 +1241,9 @@ CREATE TABLE segments (
   sealed_at       TIMESTAMP,
   archived_at     TIMESTAMP,
   rehydrated_at   TIMESTAMP,
-  evict_after     TIMESTAMP
+  evict_after     TIMESTAMP,
+  window_start    TIMESTAMP,               -- migration 9 (#231)
+  window_end      TIMESTAMP
 );
 
 CREATE INDEX idx_segments_time ON segments(time_start, time_end);
@@ -1317,6 +1321,8 @@ CREATE TABLE saved_query_alerts (
 
 `segments.time_start` and `time_end` are the window while a segment is active, and its events' earliest and latest times once it is sealed. Searches select an active segment by its window widened to the late events stored in it, which Logpond tracks in memory rather than in the catalog (#210).
 
+#231 adds migration 9: `window_start` and `window_end`, the window the segment's ID names (a late ID `{id}-late-{n}` names its window's), set when the row is created and never changed by a seal. Retention, archive keys, `older_than` archives and the segment lists use them; search keeps using `time_start` and `time_end`. Rows from before the migration are filled at startup from the ID and the current `segment_window` (rows whose ID names no window take their time bounds); until then, or on a full disk, a row reads its time bounds as its window. An imported segment takes its manifest's window, else its ID's, else its time bounds.
+
 ### 10.3 Manifest format
 
 ```json
@@ -1324,8 +1330,8 @@ CREATE TABLE saved_query_alerts (
   "manifest_version": 1,
   "schema_version": 1,
   "segment_id": "202605121400",
-  "time_start": "2026-05-12T14:00:00Z",
-  "time_end": "2026-05-12T15:00:00Z",
+  "time_start": "2026-05-12T14:00:00.012Z",
+  "time_end": "2026-05-12T14:59:59.981Z",
   "row_count": 3600000,
   "size_bytes": 1843200000,
   "size_compressed": 184320000,
@@ -1334,9 +1340,13 @@ CREATE TABLE saved_query_alerts (
   "source_names": ["default", "nginx"],
   "parquet_filename": "segment-202605121400.parquet",
   "parquet_sha256": "...",
-  "persistent": false
+  "persistent": false,
+  "window_start": "2026-05-12T14:00:00Z",
+  "window_end": "2026-05-12T15:00:00Z"
 }
 ```
+
+`time_start` and `time_end` are the earliest and latest event in the Parquet (`logpond read` and import select by them). `window_start` and `window_end` (#231) are optional and absent from manifests written before them.
 
 ## 11. Frontend stack
 
@@ -1962,8 +1972,10 @@ Above 10,000:
     {
       "id":              "202605121400",
       "state":           "sealed",
-      "time_start":      "2026-05-12T14:00:00Z",
-      "time_end":        "2026-05-12T15:00:00Z",
+      "time_start":      "2026-05-12T14:00:00.012Z",
+      "time_end":        "2026-05-12T14:59:59.981Z",
+      "window_start":    "2026-05-12T14:00:00Z",
+      "window_end":      "2026-05-12T15:00:00Z",
       "row_count":       3598221,
       "size_bytes":      1841299832,
       "size_compressed": 183921002,
@@ -1981,6 +1993,8 @@ Above 10,000:
   "total": 482, "limit": 100, "offset": 0
 }
 ```
+
+Segments are listed by `window_start`, newest first (#231). `from` and `to` select by `time_start`-`time_end`.
 
 ### 13.9 `POST /api/archive`
 

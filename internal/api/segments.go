@@ -93,8 +93,14 @@ func (s *Server) handleListSegments(w http.ResponseWriter, r *http.Request) {
 		filtered = append(filtered, seg)
 	}
 
+	// from and to select by the events' times (a segment holding data in
+	// the range); the list is ordered by window, newest first, so a late
+	// segment sits next to its window (#231).
 	sort.SliceStable(filtered, func(i, j int) bool {
-		return filtered[i].TimeStart.After(filtered[j].TimeStart)
+		if !filtered[i].WindowStart.Equal(filtered[j].WindowStart) {
+			return filtered[i].WindowStart.After(filtered[j].WindowStart)
+		}
+		return filtered[i].ID > filtered[j].ID
 	})
 
 	total := len(filtered)
@@ -144,6 +150,8 @@ type segmentView struct {
 	State          string   `json:"state"`
 	TimeStart      string   `json:"time_start"`
 	TimeEnd        string   `json:"time_end"`
+	WindowStart    string   `json:"window_start"`
+	WindowEnd      string   `json:"window_end"`
 	RowCount       int64    `json:"row_count"`
 	SizeBytes      int64    `json:"size_bytes"`
 	SizeCompressed *int64   `json:"size_compressed"`
@@ -167,7 +175,10 @@ func viewSegment(s catalog.Segment) segmentView {
 		TimeStart: s.TimeStart.UTC().Format(time.RFC3339),
 		TimeEnd:   s.TimeEnd.UTC().Format(time.RFC3339),
 		RowCount:  s.RowCount,
-		SizeBytes: s.SizeBytes,
+
+		WindowStart: s.WindowStart.UTC().Format(time.RFC3339),
+		WindowEnd:   s.WindowEnd.UTC().Format(time.RFC3339),
+		SizeBytes:   s.SizeBytes,
 	}
 	if s.SizeCompressed.Valid {
 		n := s.SizeCompressed.Int64

@@ -64,6 +64,7 @@ type Server struct {
 	maxTimeRange    time.Duration
 	facetSampleSize int
 	dataDir         string
+	segmentWindow   time.Duration
 	rehydrationDays atomic.Int64 // #156: rehydration.ttl_days, reloadable
 	fanout          *ingest.Fanout
 	liveTail        http.Handler
@@ -110,8 +111,11 @@ type Options struct {
 	FacetSampleSize int
 	DataDir         string
 	RehydrationTTL  time.Duration
-	Fanout          *ingest.Fanout
-	LiveTail        http.Handler
+	// SegmentWindow is segment_window: the width of the window an
+	// imported segment's id names (#231). Zero means one hour.
+	SegmentWindow time.Duration
+	Fanout        *ingest.Fanout
+	LiveTail      http.Handler
 	// Disk is the free-space monitor (#144): ingest, rehydrate and
 	// import are refused at its flood level. Nil turns the checks off.
 	Disk *diskspace.Monitor
@@ -192,6 +196,7 @@ func New(opts Options) *Server {
 		maxTimeRange:    opts.MaxTimeRange,
 		facetSampleSize: opts.FacetSampleSize,
 		dataDir:         opts.DataDir,
+		segmentWindow:   opts.SegmentWindow,
 		fanout:          opts.Fanout,
 		liveTail:        opts.LiveTail,
 		healthCheck:     opts.HealthCheck,
