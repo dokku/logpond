@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,6 +49,7 @@ func newSealedEnv(t *testing.T) *sealedEnv {
 	}
 	t.Cleanup(func() { _ = e.mgr.Close() })
 	e.exec = query.NewExecutor(e.cat, e.mgr, nil)
+	t.Cleanup(e.exec.Close)
 	return e
 }
 
@@ -373,8 +375,10 @@ func TestSealedReads_OutOfMemory(t *testing.T) {
 	}
 }
 
-// Test 4: a request's first statement that waits past its cap gets
-// ErrSealedReadsBusy.
+// Test 4: a request's first statement that waits past its cap keeps
+// waiting while a page's worth of requests (up to four others) is queued,
+// and gets ErrSealedReadsBusy when more are (the user's decision after
+// the droplet runs).
 func TestSealedReads_Busy(t *testing.T) {
 	e := newSealedEnv(t)
 	e.hour(10, 300, 1024, nil)
@@ -382,29 +386,67 @@ func TestSealedReads_Busy(t *testing.T) {
 		t.Fatal(err)
 	}
 	from, to := hm(10, 0), hm(11, 0)
-	entered, leave := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	var block atomic.Bool
+	entered, leave := make(chan struct{}, 1), make(chan struct{})
 	t.Cleanup(query.SetSealedStmtHookForTest(func(query.StmtRecord) error {
-		first := false
-		once.Do(func() { first = true })
-		if first {
-			close(entered)
+		if block.CompareAndSwap(true, false) {
+			entered <- struct{}{}
 			<-leave
 		}
 		return nil
 	}))
-	done := make(chan error, 1)
-	go func() {
+	count := func(out chan<- error) {
 		_, _, _, _, err := e.exec.Count(e.ctx, sealedReq(t, "", from, to), 0)
-		done <- err
-	}()
-	<-entered
-	if _, _, _, _, err := e.exec.Count(e.ctx, sealedReq(t, "", from, to), 0); !errors.Is(err, query.ErrSealedReadsBusy) {
-		t.Errorf("second count: %v, want busy", err)
+		out <- err
 	}
-	close(leave)
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	for _, c := range []struct {
+		name    string
+		waiters int
+		busy    bool
+	}{{"a page alone", 4, false}, {"two pages", 6, true}} {
+		block.Store(true)
+		leave = make(chan struct{})
+		holder := make(chan error, 1)
+		go count(holder)
+		<-entered
+		out := make(chan error, c.waiters)
+		for i := 0; i < c.waiters; i++ {
+			go count(out)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for e.exec.SealedPoolWaitersForTest() < c.waiters && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		// Well past the 50ms cap.
+		time.Sleep(300 * time.Millisecond)
+		busy := 0
+	drain:
+		for {
+			select {
+			case err := <-out:
+				if !errors.Is(err, query.ErrSealedReadsBusy) {
+					t.Errorf("%s: a waiter returned %v while the pool was held", c.name, err)
+				}
+				busy++
+			default:
+				break drain
+			}
+		}
+		close(leave)
+		if err := <-holder; err != nil {
+			t.Fatal(err)
+		}
+		for i := busy; i < c.waiters; i++ {
+			if err := <-out; err != nil {
+				if !errors.Is(err, query.ErrSealedReadsBusy) {
+					t.Errorf("%s: %v", c.name, err)
+				}
+				busy++
+			}
+		}
+		if c.busy != (busy > 0) {
+			t.Errorf("%s: %d of %d waiters busy", c.name, busy, c.waiters)
+		}
 	}
 }
 

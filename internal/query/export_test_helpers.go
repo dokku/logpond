@@ -1,5 +1,11 @@
 package query
 
+import (
+	"context"
+
+	"github.com/dokku/logpond/internal/catalog"
+)
+
 // AcquireForTest exposes the executor's per-segment refcount for tests
 // that need to simulate an in-flight query (e.g., the rehydrated-delete
 // busy check). The returned function releases the refcount; callers
@@ -101,4 +107,16 @@ func SetFacetExactMaxForTest(n int64) func() {
 func SetFacetCutHookForTest(fn func(union, kept []string)) func() {
 	facetCutHook = fn
 	return func() { facetCutHook = nil }
+}
+
+// SegmentNeedsForTest is a sealed segment's one-thread needs, from its
+// footer: an export fetch, the same fetch with an unpromoted attribute
+// filter added, and that filter's keys query.
+func (e *Executor) SegmentNeedsForTest(ctx context.Context, s catalog.Segment) (fetch, fetchFiltered, keysFiltered int64, err error) {
+	f, err := e.footerOf(ctx, s)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	filter := readSet{colAttributes: readJSON}
+	return f.need(fetchReads()), f.need(fetchReads().union(filter)), f.need(filter), nil
 }

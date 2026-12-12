@@ -288,6 +288,7 @@ func run() error {
 		return fmt.Errorf("parsing query.max_time_range: %w", err)
 	}
 	executor := query.NewExecutor(cat, mgr, logger)
+	defer executor.Close()
 	executor.SetPromoted(promoted)
 	// #173: every sealed-segment read takes its memory from one pool of
 	// memory_limits.sealed_reads, and spills under data_dir/query-tmp.

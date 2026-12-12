@@ -131,7 +131,9 @@ func sealedReadOptions(cfg *config.Config, r limits.Result, disk *diskspace.Moni
 	if disk != nil {
 		o.SpillAllowed = func() bool {
 			s := disk.Last()
-			return s.Total == 0 || s.Free >= s.Reserve+diskspace.QuerySpillBytes
+			// The reserve already holds the spill (S_spill), so spilling
+			// up to it leaves the rest of the reserve free (#173 review).
+			return s.Total == 0 || s.Free >= s.Reserve
 		}
 	}
 	return o

@@ -124,20 +124,62 @@ func facetReads(field string, promoted promote.Snapshot, layout Layout) readSet 
 // footer is what a sealed file's footer says: its promoted columns and,
 // per body column, the largest chunk, uncompressed and compressed.
 type footer struct {
+	// key is the cache key of the file the footer was read from.
+	key       string
 	layout    Layout
 	chunks    map[string][2]int64
 	rowGroups int
 	rows      int64
 }
 
-// need is n for a statement with reads r, in bytes, on one thread.
+// need is n for a statement with reads r, in bytes, on one thread:
+// needBase and k × (pow2(u) + pow2(z)) a column, plus, for a column read
+// only by a filter (k = 1), one vector of its decoded strings
+// (vectorBytes). The vector term is from the 32KB droplet probe (#173
+// review): a term filter over 12 row groups of 2,048 32KB rows ran out
+// at 320MiB on one thread and 640MiB on two, where the chunk terms give
+// 272MiB a thread. Selects (k = 2) and JSON (k = 4) already count each
+// chunk more than once, and every measured row of them fit.
 func (f *footer) need(r readSet) int64 {
 	n := needBase
 	for c, k := range r {
 		ch := f.chunks[c]
 		n += int64(k) * (pow2(ch[0]) + pow2(ch[1]))
+		if k == readFilter {
+			n += f.vectorBytes(ch[0])
+		}
 	}
 	return n
+}
+
+// vectors is about what one thread's string vectors hold for reads r,
+// every column read: DuckDB allocates a vector's string heap outside its
+// memory_limit, which is what took a whole-pool retry's peak RSS past
+// the 32KB pool (#173 review).
+func (f *footer) vectors(r readSet) int64 {
+	var v int64
+	for c := range r {
+		v += f.vectorBytes(f.chunks[c][0])
+	}
+	return v
+}
+
+// vectorSize is DuckDB's STANDARD_VECTOR_SIZE, the rows a scan decodes
+// at a time.
+const vectorSize = 2048
+
+// vectorBytes is about what one vector of a column whose largest chunk
+// is u bytes holds: u over the row group's rows, times vectorSize, at
+// most u. A footer without row counts gives 0.
+func (f *footer) vectorBytes(u int64) int64 {
+	if f.rowGroups <= 0 || f.rows <= 0 {
+		return 0
+	}
+	per := f.rows / int64(f.rowGroups)
+	if per <= vectorSize {
+		return u
+	}
+	return u * vectorSize / per
 }
 
 // eventBytes is about how large the file's events are: its largest raw
@@ -317,6 +359,7 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 	if err != nil {
 		return nil, err
 	}
+	f.key = key
 	c.mu.Lock()
 	if c.entries == nil {
 		c.entries = map[string]footerEntry{}
@@ -351,7 +394,7 @@ func (e *Executor) forgetFooters(id string) {
 	c.mu.Unlock()
 }
 
-// closeFooters closes the footer instance.
+// close closes the footer instance; a later footer read opens it again.
 func (c *footerCache) close() {
 	c.dbMu.Lock()
 	if c.db != nil {
@@ -359,4 +402,10 @@ func (c *footerCache) close() {
 		c.db = nil
 	}
 	c.dbMu.Unlock()
+}
+
+// Close releases what the executor holds open between requests: the
+// footer instance. It is called at shutdown; the executor stays usable.
+func (e *Executor) Close() {
+	e.footers.close()
 }

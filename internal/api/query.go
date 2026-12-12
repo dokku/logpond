@@ -380,7 +380,8 @@ func (s *Server) writeQueryError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusServiceUnavailable, "segment_reopening", err.Error(), nil)
 	case errors.Is(err, query.ErrSealedReadsBusy):
 		// The sealed-read pool stayed full for a request's first
-		// statement's wait (#173).
+		// statement's 30s wait while more than four other requests were
+		// waiting (#173).
 		w.Header().Set("Retry-After", sealedReadsBusyRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "sealed_reads_busy",
 			"searches are busy; try again in a few seconds", nil)

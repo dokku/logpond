@@ -323,7 +323,9 @@ func (s *Server) renderReopening(w http.ResponseWriter, err error) {
 
 // sealedReadsBusyMessage is what the Search view shows in place of
 // results, the count or the histogram when the sealed-read pool stayed
-// full for the request's first statement's wait (#173). It does not
+// full for the request's first statement's 30s wait while more than four
+// other requests were waiting, as with two or more pages at once; one
+// page alone waits instead (#173). It does not
 // retry on its own, so it says so plainly.
 const sealedReadsBusyMessage = "Searches are busy. Try again in a few seconds."
 

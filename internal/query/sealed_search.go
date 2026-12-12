@@ -36,6 +36,9 @@ func (e *Executor) querySealedFullRow(ctx context.Context, s catalog.Segment, w 
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: formFullRow,
 		reads: func(l Layout) readSet { return w.reads(l).union(fetchReads()) },
+		// Each further thread decodes what the filter reads; the select
+		// list is decoded for the top rows only.
+		stepReads: func(l Layout) readSet { return w.reads(l).union(readSet{colAttributes: readSelect}) },
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			where, err := w.forLayout(f.layout)
 			if err != nil {
@@ -65,6 +68,7 @@ func (e *Executor) querySealedFullRow(ctx context.Context, s catalog.Segment, w 
 func (e *Executor) querySealedKeysFirst(ctx context.Context, s catalog.Segment, w *segmentWhere, cursorC Compiled, orderBy string, limit int) ([]ResultEvent, int64, error) {
 	var positions []int64
 	var keySeg catalog.Segment
+	var keyFile string
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: formKeys,
 		// A keys query that runs JSON over attributes takes the
@@ -72,7 +76,9 @@ func (e *Executor) querySealedKeysFirst(ctx context.Context, s catalog.Segment, 
 		aggJSON: true,
 		reads:   w.reads,
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
-			keySeg = seg
+			// The file the positions come from, keyed while the segment
+			// is held (#173 review nit 7).
+			keySeg, keyFile = seg, f.key
 			where, err := w.forLayout(f.layout)
 			if err != nil {
 				return false, err
@@ -105,11 +111,7 @@ func (e *Executor) querySealedKeysFirst(ctx context.Context, s catalog.Segment, 
 	if len(positions) == 0 {
 		return nil, 0, nil
 	}
-	key, err := footerKey(keySeg)
-	if err != nil {
-		return nil, 0, errSegmentGone
-	}
-	evs, err := e.fetchSealedRows(ctx, keySeg, key, w.window(), positions)
+	evs, err := e.fetchSealedRows(ctx, keySeg, keyFile, w.window(), positions)
 	if err != nil {
 		return nil, 0, err
 	}

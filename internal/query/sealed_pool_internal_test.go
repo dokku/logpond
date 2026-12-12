@@ -27,7 +27,7 @@ func TestGrantPool_NeverOverLimit(t *testing.T) {
 			q := &poolQueue{}
 			for j := 0; j < 20; j++ {
 				per := int64(16+i*8) * mib
-				threads, err := p.acquire(context.Background(), q, per, 4, 0)
+				threads, err := p.acquire(context.Background(), q, per, per, 4, 0)
 				if err != nil {
 					t.Error(err)
 					return
@@ -58,36 +58,108 @@ func TestGrantPool_NeverOverLimit(t *testing.T) {
 // at once instead of waiting (the one-thread fallback).
 func TestGrantPool_OneThreadFallback(t *testing.T) {
 	p := newGrantPool(100 * mib)
-	held, err := p.acquire(context.Background(), &poolQueue{}, 50*mib, 1, 0)
+	held, err := p.acquire(context.Background(), &poolQueue{}, 50*mib, 50*mib, 1, 0)
 	if err != nil || held != 1 {
 		t.Fatal(held, err)
 	}
-	got, err := p.acquire(context.Background(), &poolQueue{}, 40*mib, 4, 0)
+	got, err := p.acquire(context.Background(), &poolQueue{}, 40*mib, 40*mib, 4, 0)
 	if err != nil || got != 1 {
 		t.Fatalf("threads = %d, %v; want 1 at once", got, err)
 	}
 }
 
+// A first statement past its wait gives errPoolBusy only when more than
+// busyQueueAhead other requests wait in the pool (the user's decision
+// after the droplet runs): a page alone, up to five requests, never
+// does, however long its statements run.
 func TestGrantPool_BusyAndCancel(t *testing.T) {
+	defer func(d time.Duration) { busyRecheck = d }(busyRecheck)
+	busyRecheck = 5 * time.Millisecond
 	p := newGrantPool(64 * mib)
-	if _, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 1, 0); err != nil {
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 64*mib, 1, 0); err != nil {
 		t.Fatal(err)
 	}
+	// A page alone: four other requests wait beside it.
+	var wg sync.WaitGroup
+	for i := 0; i < busyQueueAhead; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 64*mib, 1, 0); err != nil {
+				t.Error(err)
+				return
+			}
+			p.release(64 * mib)
+		}()
+	}
+	waitWaiters(t, p, busyQueueAhead)
+	got := make(chan error, 1)
+	go func() {
+		_, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 64*mib, 1, 30*time.Millisecond)
+		if err == nil {
+			p.release(64 * mib)
+		}
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		t.Fatalf("a page alone past its wait: %v, want to keep waiting", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	p.release(64 * mib)
+	if err := <-got; err != nil {
+		t.Fatalf("a page alone: %v, want its grant", err)
+	}
+	wg.Wait()
+
+	// Two pages: more than busyQueueAhead others wait, so a first
+	// statement past its wait is busy.
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 64*mib, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancelOthers := context.WithCancel(context.Background())
+	for i := 0; i < busyQueueAhead+1; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := p.acquire(ctx, &poolQueue{}, 64*mib, 64*mib, 1, 0); err == nil {
+				p.release(64 * mib)
+			}
+		}()
+	}
+	waitWaiters(t, p, busyQueueAhead+1)
 	start := time.Now()
-	if _, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 1, 30*time.Millisecond); !errors.Is(err, errPoolBusy) {
-		t.Fatalf("first statement past its wait: %v, want errPoolBusy", err)
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 64*mib, 1, 30*time.Millisecond); !errors.Is(err, errPoolBusy) {
+		t.Fatalf("first statement past its wait behind two pages: %v, want errPoolBusy", err)
 	}
 	if time.Since(start) < 30*time.Millisecond {
 		t.Error("gave up before its wait")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	cancelOthers()
+	wg.Wait()
+
+	ctx2, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := p.acquire(ctx, &poolQueue{}, 64*mib, 1, 0); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := p.acquire(ctx2, &poolQueue{}, 64*mib, 64*mib, 1, 0); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("later statement: %v, want its context's error", err)
 	}
 	p.release(64 * mib)
-	if _, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 1, 0); err != nil {
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 64*mib, 1, 0); err != nil {
 		t.Fatalf("after release: %v", err)
+	}
+}
+
+// A statement on t threads is granted first + (t-1) × step: a 61MiB
+// first thread and 36MiB further ones get two threads in 104MiB, where
+// 61MiB a thread would get one.
+func TestGrantPool_SteppedGrant(t *testing.T) {
+	p := newGrantPool(104 * mib)
+	got, err := p.acquire(context.Background(), &poolQueue{}, 61*mib, 36*mib, 4, 0)
+	if err != nil || got != 2 {
+		t.Fatalf("threads = %d, %v; want 2", got, err)
+	}
+	if p.inUse() != 97*mib {
+		t.Errorf("in use %d, want 97MiB", p.inUse()>>20)
 	}
 }
 
@@ -95,7 +167,7 @@ func TestGrantPool_BusyAndCancel(t *testing.T) {
 // requests' statements alternate.
 func TestGrantPool_Order(t *testing.T) {
 	p := newGrantPool(100 * mib)
-	if _, err := p.acquire(context.Background(), &poolQueue{}, 60*mib, 1, 0); err != nil {
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 60*mib, 60*mib, 1, 0); err != nil {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
@@ -104,7 +176,7 @@ func TestGrantPool_Order(t *testing.T) {
 		if started != nil {
 			close(started)
 		}
-		if _, err := p.acquire(context.Background(), q, per, 1, 0); err != nil {
+		if _, err := p.acquire(context.Background(), q, per, per, 1, 0); err != nil {
 			t.Error(err)
 			return
 		}
@@ -139,7 +211,7 @@ func TestGrantPool_Order(t *testing.T) {
 
 	// Two requests, each with three statements needing the whole pool,
 	// queued while the pool is held: they alternate.
-	if _, err := p.acquire(context.Background(), &poolQueue{}, 100*mib, 1, 0); err != nil {
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 100*mib, 100*mib, 1, 0); err != nil {
 		t.Fatal(err)
 	}
 	order = nil
@@ -149,7 +221,7 @@ func TestGrantPool_Order(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := p.acquire(context.Background(), q, 100*mib, 1, 0); err != nil {
+			if _, err := p.acquire(context.Background(), q, 100*mib, 100*mib, 1, 0); err != nil {
 				t.Error(err)
 				return
 			}

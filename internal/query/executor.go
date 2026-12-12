@@ -755,19 +755,6 @@ func andCompiled(a, b Compiled) Compiled {
 	}
 }
 
-// sealedWhere returns w's clause for sealed segment s, reading the
-// segment's promoted columns from its footer when the clause needs them.
-func (e *Executor) sealedWhere(ctx context.Context, s catalog.Segment, w *segmentWhere) (Compiled, error) {
-	if !w.needsLayout() {
-		return w.forLayout(nil)
-	}
-	layout, err := e.sealedLayout(ctx, s)
-	if err != nil {
-		return Compiled{}, err
-	}
-	return w.forLayout(layout)
-}
-
 // attributesColumn reads attributes as text. Segments sealed since #86
 // store it with the Parquet JSON logical type, which the driver would
 // decode into a map; the cast returns the stored JSON text unchanged and

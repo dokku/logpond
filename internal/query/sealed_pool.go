@@ -13,6 +13,9 @@ import (
 // each release the pool offers the next request in the ring its head
 // statement. A head that does not fit blocks every later waiter, so a
 // large statement is never starved by small ones.
+//
+// A statement on t threads is granted first + (t-1) × step bytes: the
+// first thread's need, then what each further thread adds.
 
 // grantPool is the pool.
 type grantPool struct {
@@ -30,14 +33,33 @@ type poolQueue struct {
 	inRing  bool
 }
 
-// poolWaiter is a statement waiting for a grant: per thread bytes, and
-// the most threads it would use.
+// poolWaiter is a statement waiting for a grant: the first thread's
+// bytes, each further thread's, and the most threads it would use.
 type poolWaiter struct {
-	per     int64
+	first   int64
+	step    int64
 	threads int
 	granted int // threads granted; 0 while waiting
 	ready   chan struct{}
 }
+
+// bytes is the grant of t threads.
+func (w *poolWaiter) bytes(t int) int64 { return grantBytes(w.first, w.step, t) }
+
+// grantBytes is first + (t-1) × step.
+func grantBytes(first, step int64, t int) int64 {
+	return first + int64(max(t-1, 0))*step
+}
+
+// busyQueueAhead is how many other requests may wait in the pool before a
+// first statement that has waited its cap answers busy: one page's
+// worth (search, histogram, count and two suggestions), so a page alone
+// never gets sealed_reads_busy, however long its statements run.
+const busyQueueAhead = 4
+
+// busyRecheck is how often a first statement past its cap checks the
+// queue again.
+var busyRecheck = time.Second
 
 func newGrantPool(limit int64) *grantPool {
 	return &grantPool{limit: limit, free: limit}
@@ -47,16 +69,18 @@ func newGrantPool(limit int64) *grantPool {
 // its cap.
 var errPoolBusy = errors.New("sealed reads busy")
 
-// acquire waits for a grant of at least per bytes and at most threads ×
-// per, returning the threads granted. It waits up to maxWait when that
-// is positive, then gives errPoolBusy; it gives ctx's error when ctx
-// ends first. A statement runs on fewer threads, down to one, rather
+// acquire waits for a grant of first + (t-1) × step bytes for t threads,
+// 1 <= t <= threads, returning t. It gives ctx's error when ctx ends
+// first. When maxWait is positive and the statement has waited that
+// long, it gives errPoolBusy if more than busyQueueAhead other requests
+// are waiting in the pool, then or at any later check; otherwise it
+// keeps waiting. A statement runs on fewer threads, down to one, rather
 // than wait for more (the one-thread fallback).
-func (p *grantPool) acquire(ctx context.Context, q *poolQueue, per int64, threads int, maxWait time.Duration) (int, error) {
+func (p *grantPool) acquire(ctx context.Context, q *poolQueue, first, step int64, threads int, maxWait time.Duration) (int, error) {
 	if threads < 1 {
 		threads = 1
 	}
-	w := &poolWaiter{per: per, threads: threads, ready: make(chan struct{})}
+	w := &poolWaiter{first: first, step: step, threads: threads, ready: make(chan struct{})}
 	start := time.Now()
 	p.mu.Lock()
 	q.waiters = append(q.waiters, w)
@@ -80,12 +104,26 @@ func (p *grantPool) acquire(ctx context.Context, q *poolQueue, per int64, thread
 		timeout = t.C
 	}
 	var err error
-	select {
-	case <-w.ready:
-	case <-ctx.Done():
-		err = ctx.Err()
-	case <-timeout:
-		err = errPoolBusy
+wait:
+	for {
+		select {
+		case <-w.ready:
+			break wait
+		case <-ctx.Done():
+			err = ctx.Err()
+			break wait
+		case <-timeout:
+			p.mu.Lock()
+			busy := w.granted == 0 && p.othersWaitingLocked(q) > busyQueueAhead
+			p.mu.Unlock()
+			if busy {
+				err = errPoolBusy
+				break wait
+			}
+			t := time.NewTimer(busyRecheck)
+			defer t.Stop()
+			timeout = t.C
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -95,7 +133,7 @@ func (p *grantPool) acquire(ctx context.Context, q *poolQueue, per int64, thread
 	if w.granted > 0 {
 		if err != nil {
 			// Granted as it gave up: hand it back.
-			p.releaseLocked(int64(w.granted) * w.per)
+			p.releaseLocked(w.bytes(w.granted))
 			return 0, err
 		}
 		return w.granted, nil
@@ -143,12 +181,17 @@ func (p *grantPool) dispatchLocked() {
 			continue
 		}
 		w := q.waiters[0]
-		if w.per > p.free {
+		if w.first > p.free {
 			return
 		}
-		t := int(min(int64(w.threads), p.free/w.per))
-		w.granted = max(t, 1)
-		p.free -= int64(w.granted) * w.per
+		t := 1
+		if w.step > 0 {
+			t += int((p.free - w.first) / w.step)
+		} else {
+			t = w.threads
+		}
+		w.granted = min(max(t, 1), w.threads)
+		p.free -= w.bytes(w.granted)
 		if p.obs != nil {
 			p.obs.SealedReadGranted(p.limit - p.free)
 		}
@@ -182,6 +225,18 @@ func (p *grantPool) dropEmptyLocked() {
 	if p.next >= len(p.ring) {
 		p.next = 0
 	}
+}
+
+// othersWaitingLocked is how many requests other than q have a statement
+// waiting.
+func (p *grantPool) othersWaitingLocked(q *poolQueue) int {
+	n := 0
+	for _, x := range p.ring {
+		if x != q && len(x.waiters) > 0 {
+			n++
+		}
+	}
+	return n
 }
 
 // inUse is the bytes granted now.

@@ -17,6 +17,9 @@ import (
 
 // sizedEvent is an event of about e bytes shaped as the fetch term
 // assumes: message e less its envelope, raw 1.1 × e, 1KB of attributes.
+// Every row's message, raw and attributes are distinct, so no body column
+// is dictionary-encoded and the footer's sizes are what reading takes
+// (#173 review finding 3).
 func sizedEvent(e int) func(i int) ingest.Event {
 	msg := strings.Repeat("x", e-256)
 	raw := strings.Repeat("r", e+e/10-256)
@@ -25,15 +28,16 @@ func sizedEvent(e int) func(i int) ingest.Event {
 		return ingest.Event{
 			Service: []string{"api", "web"}[i%2], Level: "info", Source: "default",
 			Message:    fmt.Sprintf("m%05d needle %s", i, msg),
-			Raw:        raw,
-			Attributes: map[string]any{"k": fmt.Sprintf("v%d", i%50), "pad": attr},
+			Raw:        fmt.Sprintf("r%05d %s", i, raw),
+			Attributes: map[string]any{"k": fmt.Sprintf("v%d", i%50), "pad": fmt.Sprintf("p%05d %s", i, attr)},
 		}
 	}
 }
 
 // Test 2: at the pool derived for 1KB events, a segment of 4KB events
-// is read by every path; one of 32KB events is too large to search or
-// export, while its aggregations still run.
+// is read by every path, its fetch sized from its footer; one of 8KB
+// events (the plan's case) and one of 32KB are too large to search or
+// export, while their aggregations still run.
 func TestSealedReads_NeedAboveThreadWithinLimit(t *testing.T) {
 	if testing.Short() {
 		t.Skip("4KB and 32KB fixtures")
@@ -41,7 +45,8 @@ func TestSealedReads_NeedAboveThreadWithinLimit(t *testing.T) {
 	limit := limits.DeriveSealedReads(1024)
 	e := newSealedEnv(t)
 	e.hour(10, 2100, 0, sizedEvent(4096))
-	e.hour(12, 2100, 0, sizedEvent(32<<10))
+	e.hour(12, 2100, 0, sizedEvent(8192))
+	e.hour(14, 2100, 0, sizedEvent(32<<10))
 	e.pool(limit, 4)
 	rec := recordStmts(t)
 
@@ -69,24 +74,50 @@ func TestSealedReads_NeedAboveThreadWithinLimit(t *testing.T) {
 	if got, err := e.exec.Stream(e.ctx, ex, query.StreamAll, func(query.ResultEvent) error { return nil }); err != nil || got != 2100 {
 		t.Fatalf("4KB export: %d, %v", got, err)
 	}
+	fetches := 0
 	for _, r := range rec.take() {
 		if r.Need <= 0 || r.MemoryLimit > limit || r.MemoryLimit < r.Need {
 			t.Errorf("4KB statement %+v outside its grant or the pool", r)
 		}
-	}
-
-	from, to = hm(12, 0), hm(13, 0)
-	for _, q := range []string{"", "needle"} {
-		resp, err := e.exec.Run(e.ctx, sealedReq(t, q, from, to))
-		if err != nil || len(resp.Events) != 0 || len(resp.TooLarge) != 1 || resp.TooLarge[0].ID != "202605121200" {
-			t.Fatalf("32KB search %q: %d events, too large %+v, %v", q, len(resp.Events), resp.TooLarge, err)
+		// The fetch reads every body: its need is the footer's (about
+		// 74-96MiB for 4KB events), not the 16MiB base.
+		if r.Form == "fetch" {
+			fetches++
+			if r.Need < 64<<20 {
+				t.Errorf("4KB fetch need %dMiB: want the footer's figure, over 64MiB", r.Need>>20)
+			}
 		}
 	}
-	if n, _, _, _, err := e.exec.Count(e.ctx, sealedReq(t, "", from, to), 0); err != nil || n != 2100 {
-		t.Fatalf("32KB count without a term: %d, %v", n, err)
+	if fetches == 0 {
+		t.Error("no 4KB fetch recorded")
 	}
-	if h, err := e.exec.Histogram(e.ctx, sealedReq(t, "", from, to)); err != nil || h.Total != 2100 {
-		t.Fatalf("32KB histogram without a term: %d, %v", h.Total, err)
+
+	for _, c := range []struct {
+		h  int
+		id string
+	}{{12, "202605121200"}, {14, "202605121400"}} {
+		from, to = hm(c.h, 0), hm(c.h+1, 0)
+		for _, q := range []string{"", "needle"} {
+			resp, err := e.exec.Run(e.ctx, sealedReq(t, q, from, to))
+			if err != nil || len(resp.Events) != 0 || len(resp.TooLarge) != 1 || resp.TooLarge[0].ID != c.id {
+				t.Fatalf("%s search %q: %d events, too large %+v, %v", c.id, q, len(resp.Events), resp.TooLarge, err)
+			}
+		}
+		ex := sealedReq(t, "", from, to)
+		ex.Limit = 3000
+		ex.Sort = []query.SortKey{{Field: "timestamp", Order: "desc"}}
+		if x, err := e.exec.PrepareExport(e.ctx, ex); !errors.Is(err, query.ErrSegmentTooLarge) {
+			if err == nil {
+				x.Close()
+			}
+			t.Fatalf("%s export: %v, want segment_too_large", c.id, err)
+		}
+		if n, _, _, _, err := e.exec.Count(e.ctx, sealedReq(t, "", from, to), 0); err != nil || n != 2100 {
+			t.Fatalf("%s count without a term: %d, %v", c.id, n, err)
+		}
+		if h, err := e.exec.Histogram(e.ctx, sealedReq(t, "", from, to)); err != nil || h.Total != 2100 {
+			t.Fatalf("%s histogram without a term: %d, %v", c.id, h.Total, err)
+		}
 	}
 }
 

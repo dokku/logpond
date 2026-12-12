@@ -22,7 +22,7 @@ import (
 // from a grant out of the executor's pool (SetSealedReads). A statement
 // whose one-thread need is over the pool is skipped as too large; one
 // that runs out of memory anyway is retried once on one thread with
-// twice its need, when nothing was handed on.
+// the whole pool, when nothing was handed on.
 
 // SealedReadOptions configures the pool. Limit 0 means no pool.
 type SealedReadOptions struct {
@@ -73,7 +73,8 @@ type SealedReadObserver interface {
 // Errors of bounded sealed reads.
 var (
 	// ErrSealedReadsBusy: a request's first sealed statement waited 30s
-	// for a grant (503 sealed_reads_busy).
+	// for a grant while more than four other requests were waiting (503
+	// sealed_reads_busy).
 	ErrSealedReadsBusy = errors.New("sealed_reads_busy")
 	// ErrSealedReadOutOfMemory: a statement ran out of memory within
 	// its grant, after its retry (500 query_out_of_memory).
@@ -313,6 +314,7 @@ const (
 	formKeys      stmtForm = "keys"
 	formFetch     stmtForm = "fetch"
 	formFacet     stmtForm = "facet"
+	formFacets    stmtForm = "facets" // a request's facet statements on a segment, under one grant
 	formApprox    stmtForm = "facet_approx"
 	formCandidate stmtForm = "facet_candidates"
 	formHistogram stmtForm = "histogram"
@@ -336,11 +338,21 @@ type sealedStmt struct {
 	// reads is the body columns the statement reads on a segment with
 	// the given layout.
 	reads func(Layout) readSet
-	hold  holdMode
+	// stepReads, when set, is what each thread past the first decodes,
+	// when that is less than reads (a full-row search decodes its select
+	// list once, for the top rows); nil is reads.
+	stepReads func(Layout) readSet
+	hold      holdMode
 	// sameFile, with holdStatement, skips the segment unless the
 	// re-read row still names the file this key does (keys-first
 	// search's fetch).
 	sameFile string
+	// wholePool runs the statement on one thread with the whole pool,
+	// with no retry: the retry of a facet statement that ran out of
+	// memory under a shared grant.
+	wholePool bool
+	// tried, when set, is told each try's grant and threads.
+	tried func(grant int64, threads int)
 	// granted, when set, runs after the grant and before the statement
 	// with the segment as it is now, and may return a newer one or
 	// errSegmentGone (an export's first hold).
@@ -348,13 +360,18 @@ type sealedStmt struct {
 	// run runs the statement on conn and reports whether it handed
 	// anything on; a failure after that is not retried.
 	run func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (emitted bool, err error)
+	// started, when set, reports whether the request has handed anything
+	// on before the statement runs (an export's first byte), for a
+	// failure the statement hook gives in its place.
+	started func() bool
 }
 
 // StmtRecord is what the statement hook sees (tests).
 type StmtRecord struct {
 	Segment     string
 	Form        string
-	MemoryLimit int64 // bytes; 0 without a pool
+	MemoryLimit int64 // the grant, bytes; 0 without a pool
+	Limit       int64 // DuckDB's memory_limit: the grant, less a whole-pool retry's vectors
 	Threads     int
 	Need        int64
 	Attempt     int
@@ -378,6 +395,15 @@ func isOOM(err error) bool {
 // statement waited gives errSegmentGone; one too large for the pool a
 // *TooLargeError; one that runs out of memory after its retry an
 // *OutOfMemoryError.
+//
+// A statement on t threads is granted first + (t-1) × step: first is
+// its one-thread need n (an aggregation's at least the floor), step what
+// each further thread decodes (n, or for a full-row search the scan's
+// need without the select list, which is decoded once for the top rows).
+// A statement that runs out of memory although nothing was handed on is
+// retried once on one thread with the whole pool, waiting for it like
+// any grant (the user's decision after the code review), unless its
+// first try already had that.
 func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 	sess := sessionFrom(ctx)
 	if sess == nil {
@@ -388,7 +414,10 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 	}
 	seg := st.seg
 	attempt := 0
-	retryGrant := int64(0)
+	retry := false
+	if st.wholePool {
+		attempt, retry = 1, true
+	}
 	for {
 		f, err := e.footerOf(ctx, seg)
 		if err != nil {
@@ -407,23 +436,29 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 			}
 			return &TooLargeError{Segments: []TooLargeSegment{{ID: seg.ID, Need: n, EventBytes: f.eventBytes()}}, Limit: L}
 		}
-		per := n
+		first, step := n, n
+		if st.stepReads != nil {
+			step = min(n, f.need(st.stepReads(f.layout)))
+		}
 		if st.agg || (st.aggJSON && reads.readsJSON()) {
-			per = min(L, max(sr.opts.Floor, n))
+			first = min(L, max(sr.opts.Floor, n))
 		}
 		threads := sr.opts.MaxThreads
 		if st.threadCap > 0 {
 			threads = min(threads, st.threadCap)
 		}
-		threads = min(threads, max(f.rowGroups, 1), int(L/per))
-		if retryGrant > 0 {
-			per, threads = retryGrant, 1
+		threads = max(min(threads, max(f.rowGroups, 1)), 1)
+		if step > 0 {
+			threads = min(threads, 1+int((L-first)/step))
+		}
+		if retry {
+			first, step, threads = L, 0, 1
 		}
 		maxWait := time.Duration(0)
 		if !sess.granted {
 			maxWait = sr.opts.FirstWait
 		}
-		t, err := sr.pool.acquire(ctx, sess.queue, per, threads, maxWait)
+		t, err := sr.pool.acquire(ctx, sess.queue, first, step, threads, maxWait)
 		if err != nil {
 			if errors.Is(err, errPoolBusy) {
 				return ErrSealedReadsBusy
@@ -431,82 +466,28 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 			return err
 		}
 		sess.granted = true
-		grant := int64(t) * per
-		release := func() {}
-		cur := seg
-		if st.hold == holdStatement {
-			release = e.acquireSegment(seg.ID)
-			row, err := e.cat.GetSegment(ctx, seg.ID)
-			if err != nil || !row.LocalPath.Valid || row.LocalPath.String == "" {
-				release()
-				sr.pool.release(grant)
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
-					return err
-				}
-				return errSegmentGone
-			}
-			cur = row
-			key, kerr := footerKey(cur)
-			if kerr != nil {
-				release()
-				sr.pool.release(grant)
-				if os.IsNotExist(kerr) {
-					return errSegmentGone
-				}
-				return kerr
-			}
-			if st.sameFile != "" && key != st.sameFile {
-				// Another file under the id: the keys came from the
-				// old one, so the segment is skipped as removed.
-				release()
-				sr.pool.release(grant)
-				return errSegmentGone
-			}
-			if prev, _ := footerKey(seg); key != prev {
-				nf, err := e.footerOf(ctx, cur)
-				if err != nil {
-					release()
-					sr.pool.release(grant)
-					return err
-				}
-				if nn := nf.need(st.reads(nf.layout)); nn > per {
-					// The new file needs more than the grant: wait
-					// again without holding the segment.
-					release()
-					sr.pool.release(grant)
-					seg = cur
-					continue
-				}
-				f = nf
-			}
-		}
-		if st.granted != nil {
-			c, err := st.granted(cur)
-			if err != nil {
-				release()
-				sr.pool.release(grant)
-				return err
-			}
-			cur = c
-		}
-		emitted, err := e.execBounded(ctx, sess, st, cur, f, grant, t, n, attempt)
-		release()
-		sr.pool.release(grant)
-		if err == nil {
+		grant := grantBytes(first, step, t)
+		res := e.attemptSealed(ctx, sess, st, seg, f, grant, t, n, attempt)
+		switch {
+		case res.rewait:
+			// The file changed while the statement waited and needs more
+			// than its grant: wait again for the new need.
+			seg = res.seg
+			continue
+		case res.err == nil:
 			return nil
+		case !isOOM(res.err):
+			return res.err
 		}
-		if !isOOM(err) {
-			return err
-		}
-		retry := min(L, 2*per)
-		if attempt == 0 && !emitted && (retry != grant || t != 1) {
+		cur := res.seg
+		if attempt == 0 && !res.emitted && (grant != L || t != 1) {
 			if o := sr.opts.Observer; o != nil {
 				o.SealedReadOutOfMemory(true)
 			}
-			e.logger.Warn("sealed read ran out of memory; retrying on one thread",
-				"segment", cur.ID, "memory_limit", grant, "threads", t, "need", n)
+			e.logger.Warn("sealed read ran out of memory; retrying on one thread with the whole pool",
+				"segment", cur.ID, "memory_limit", grant, "threads", t, "need", n, "retry_memory_limit", L)
 			attempt++
-			retryGrant = retry
+			retry = true
 			seg = cur
 			// The first statement's grant is gone; the retry waits on
 			// the request's context.
@@ -517,11 +498,111 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 		}
 		e.logger.Warn("sealed read ran out of memory", "segment", cur.ID, "memory_limit", grant,
 			"threads", t, "need", n, "message", f.chunks[colMessage], "raw", f.chunks[colRaw], "attributes", f.chunks[colAttributes])
-		if emitted {
+		if res.emitted {
 			return fmt.Errorf("segment %s: %w", cur.ID, &OutOfMemoryError{Segment: cur.ID, Limit: L, DiskFull: !e.spillAllowed()})
 		}
 		return &OutOfMemoryError{Segment: cur.ID, Limit: L, DiskFull: !e.spillAllowed()}
 	}
+}
+
+// attemptResult is one try of a sealed statement.
+type attemptResult struct {
+	seg     catalog.Segment // the segment as the statement saw it
+	emitted bool
+	err     error
+	// rewait: the segment's file changed under the id and needs more
+	// than the grant; seg is the new row.
+	rewait bool
+}
+
+// attemptSealed is one try of st with a grant already taken: it holds
+// the segment (holdStatement), re-checks its row and file, runs the
+// granted callback and the statement. The grant and the segment hold are
+// released when it returns, a panic included (#173 review finding 1).
+func (e *Executor) attemptSealed(ctx context.Context, sess *session, st sealedStmt, seg catalog.Segment, f *footer, grant int64, t int, n int64, attempt int) (res attemptResult) {
+	sr := e.sealed
+	release := func() {}
+	defer func() {
+		release()
+		sr.pool.release(grant)
+	}()
+	res.seg = seg
+	cur := seg
+	if st.hold == holdStatement {
+		release = e.acquireSegment(seg.ID)
+		row, err := e.cat.GetSegment(ctx, seg.ID)
+		if err != nil || !row.LocalPath.Valid || row.LocalPath.String == "" {
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				res.err = err
+				return res
+			}
+			res.err = errSegmentGone
+			return res
+		}
+		cur = row
+		res.seg = cur
+		key, kerr := footerKey(cur)
+		if kerr != nil {
+			if os.IsNotExist(kerr) {
+				kerr = errSegmentGone
+			}
+			res.err = kerr
+			return res
+		}
+		if st.sameFile != "" && key != st.sameFile {
+			// Another file under the id: the keys came from the old
+			// one, so the segment is skipped as removed.
+			res.err = errSegmentGone
+			return res
+		}
+		if key != f.key {
+			nf, rewait, err := e.refooter(ctx, st, cur, grant, t)
+			if err != nil || rewait {
+				res.err, res.rewait = err, rewait
+				return res
+			}
+			f = nf
+		}
+	}
+	if st.granted != nil {
+		c, err := st.granted(cur)
+		if err != nil {
+			res.err = err
+			return res
+		}
+		cur = c
+		res.seg = cur
+		if st.hold == holdCaller {
+			// The caller's hold came now: read the footer again if the
+			// file under the id is not the one it was read from.
+			if key, kerr := footerKey(cur); kerr == nil && key != f.key {
+				nf, rewait, err := e.refooter(ctx, st, cur, grant, t)
+				if err != nil || rewait {
+					res.err, res.rewait = err, rewait
+					return res
+				}
+				f = nf
+			}
+		}
+	}
+	if st.tried != nil {
+		st.tried(grant, t)
+	}
+	res.emitted, res.err = e.execBounded(ctx, sess, st, cur, f, grant, t, n, attempt)
+	return res
+}
+
+// refooter reads the footer of the file now under cur's id. rewait is
+// set when that file needs more than grant on t threads.
+func (e *Executor) refooter(ctx context.Context, st sealedStmt, cur catalog.Segment, grant int64, t int) (*footer, bool, error) {
+	nf, err := e.footerOf(ctx, cur)
+	if err != nil {
+		return nil, false, err
+	}
+	if nn := nf.need(st.reads(nf.layout)); int64(t)*nn > grant {
+		return nil, true, nil
+	}
+	return nf, false, nil
 }
 
 // spillAllowed reports whether statements may spill now.
@@ -547,8 +628,17 @@ func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt
 	if !e.spillAllowed() {
 		spill = 0
 	}
+	// A retry with the whole pool leaves its string vectors, which DuckDB
+	// allocates outside memory_limit, room within the pool.
+	// Only when that still leaves more than the first try's need.
+	limit := grant
+	if attempt > 0 && threads == 1 && grant == sr.opts.Limit {
+		if l := grant - f.vectors(st.reads(f.layout)); l > n {
+			limit = l
+		}
+	}
 	for _, q := range []string{
-		"SET memory_limit = '" + duckdbBytes(grant) + "'",
+		"SET memory_limit = '" + duckdbBytes(limit) + "'",
 		fmt.Sprintf("SET threads = %d", threads),
 		"SET max_temp_directory_size = '" + duckdbBytes(spill) + "'",
 	} {
@@ -557,8 +647,8 @@ func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt
 		}
 	}
 	if sealedStmtHook != nil {
-		if err := sealedStmtHook(StmtRecord{Segment: seg.ID, Form: string(st.form), MemoryLimit: grant, Threads: threads, Need: n, Attempt: attempt, Spill: spill}); err != nil {
-			return false, err
+		if err := sealedStmtHook(StmtRecord{Segment: seg.ID, Form: string(st.form), MemoryLimit: grant, Limit: limit, Threads: threads, Need: n, Attempt: attempt, Spill: spill}); err != nil {
+			return st.started != nil && st.started(), err
 		}
 	}
 	return st.run(ctx, conn, seg, f)

@@ -142,6 +142,9 @@ type exportSegment struct {
 	// rowBytes estimates a row's size for buffered windows; 0 until
 	// first needed.
 	rowBytes int64
+	// attrBytes estimates a row's timestamp and attributes for the CSV's
+	// first pass; 0 until first needed.
+	attrBytes int64
 }
 
 // exportKey is one row of an export: its timestamp, its segment (an
@@ -224,7 +227,10 @@ func (x *Export) precheckFetch(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("segment %s: %w", s.ss.seg.ID, err)
 		}
-		if n := f.need(fetchReads()); n > limit {
+		// A fetch adds the export's filter when its rows are not
+		// contiguous, so it reads what the filter reads too (#173 review
+		// finding 2).
+		if n := f.need(fetchReads().union(x.where.reads(f.layout))); n > limit {
 			too = append(too, TooLargeSegment{ID: s.ss.seg.ID, Need: n, EventBytes: f.eventBytes()})
 		}
 	}
@@ -736,8 +742,8 @@ func (x *Export) readSubRun(ctx context.Context, cols StreamColumns, s *exportSe
 	id := s.ss.seg.ID
 	var buf []ResultEvent
 	err := x.e.runSealed(ctx, sealedStmt{
-		seg: s.ss.seg, form: formExport, hold: holdCaller,
-		reads: func(Layout) readSet { return exportReads(cols) },
+		seg: s.ss.seg, form: formExport, hold: holdCaller, started: func() bool { return x.started },
+		reads: func(l Layout) readSet { return exportReads(cols).union(x.where.reads(l)) },
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, _ *footer) (bool, error) {
 			buf = buf[:0]
 			lo, hi := keys[0].num, keys[0].num
@@ -873,17 +879,25 @@ func (x *Export) fetchGroup(ctx context.Context, cols StreamColumns, s *exportSe
 		return nil
 	}
 	// Rows are buffered inside the grant and handed on after its
-	// release, one IN list's worth at a time so the buffer stays small.
+	// release. A buffered window's keys are already about
+	// exportWindowBytes and are read by one statement; the CSV's first
+	// pass reads a segment's keys in groups of about exportWindowBytes of
+	// attributes by its estimate, corrected after each group.
 	type got struct {
 		k  exportKey
 		ev ResultEvent
 	}
 	var buf []got
-	for start := 0; start < len(keys); start += exportInMax {
-		part := keys[start:min(start+exportInMax, len(keys))]
+	for start := 0; start < len(keys); {
+		size := len(keys)
+		if cols == StreamAttributes {
+			size = int(max(1, exportWindowBytes/x.attrRowBytes(s)))
+		}
+		part := keys[start:min(start+size, len(keys))]
+		start += len(part)
 		err := x.e.runSealed(ctx, sealedStmt{
-			seg: s.ss.seg, form: formExport, hold: holdCaller,
-			reads: func(Layout) readSet { return exportReads(cols) },
+			seg: s.ss.seg, form: formExport, hold: holdCaller, started: func() bool { return x.started },
+			reads: func(l Layout) readSet { return exportReads(cols).union(x.where.reads(l)) },
 			run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, _ *footer) (bool, error) {
 				buf = buf[:0]
 				return x.started, x.fetchGroupSealed(ctx, conn, cols, s, seg.LocalPath.String, part, func(k exportKey, ev ResultEvent) error {
@@ -895,15 +909,32 @@ func (x *Export) fetchGroup(ctx context.Context, cols StreamColumns, s *exportSe
 		if err != nil {
 			return err
 		}
+		var bytes int64
 		for _, g := range buf {
+			bytes += attrRowSize(g.ev)
 			if err := each(g.k, g.ev); err != nil {
 				return err
 			}
+		}
+		if cols == StreamAttributes && len(buf) > 0 {
+			s.attrBytes = clampRowBytes(bytes / int64(len(buf)))
 		}
 		clear(buf)
 	}
 	return nil
 }
+
+// attrRowBytes is segment s's estimate of a row's timestamp and
+// attributes, exportDefaultRowBytes until a group has been read.
+func (x *Export) attrRowBytes(s *exportSegment) int64 {
+	if s.attrBytes <= 0 {
+		s.attrBytes = exportDefaultRowBytes
+	}
+	return s.attrBytes
+}
+
+// attrRowSize is about how many bytes the CSV's first pass holds of ev.
+func attrRowSize(ev ResultEvent) int64 { return int64(len(ev.Attributes) + 64) }
 
 // fetchGroupSealed is fetchGroup's statements on a sealed segment, on
 // conn.
@@ -1009,16 +1040,11 @@ func clampRowBytes(n int64) int64 {
 	return min(max(n, exportMinRowBytes), max(exportWindowBytes, exportMinRowBytes))
 }
 
-// rowsPerWindow is how many of segment s's rows fit in a window: at
-// least one.
-func (x *Export) rowsPerWindow(s *exportSegment) int {
-	return int(max(1, exportWindowBytes/x.rowBytes(s)))
-}
-
 // exportSubRunBytes bounds the rows a streamed run buffers while it
-// holds its grant (#173): a quarter of a window, so a streamed export
-// holds little more than a streamed row at a time did before.
-func exportSubRunBytes() int64 { return max(exportWindowBytes/4, 1) }
+// holds its grant (#173): a window, so a streamed run reads as few
+// statements as a buffered window does (the user's decision after the
+// droplet runs; the export's Go heap is about a window more than main's).
+func exportSubRunBytes() int64 { return max(exportWindowBytes, 1) }
 
 // rowsPerSubRun is how many rows of s fit exportSubRunBytes by its
 // row size estimate; at least one.
@@ -1057,6 +1083,10 @@ func (x *Export) streamLegacy(ctx context.Context, cols StreamColumns, fn func(R
 	return sent, nil
 }
 
+// streamSegment hands a sealed segment's rows to fn from inside the
+// statement's grant: a Go caller that stalls in fn holds the grant. Only
+// Go callers reach it (the legacy, non-timestamp export; #173 review
+// nit 10), and the HTTP export never sorts by another field.
 func (e *Executor) streamSegment(ctx context.Context, ss snapSegment, w *segmentWhere, sortKeys []SortKey, orderBy string, limit int, cols StreamColumns, fn func(ResultEvent) error) (int, error) {
 	s := ss.seg
 	if s.State == catalog.StateActive {

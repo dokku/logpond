@@ -1,10 +1,8 @@
 package query
 
 import (
-	"context"
 	"fmt"
 
-	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/promote"
 )
 
@@ -74,10 +72,6 @@ func (w *segmentWhere) compile(layout Layout) (Compiled, error) {
 // window is the clause's head alone: the time range.
 func (w *segmentWhere) window() Compiled { return CombineAnd(w.head...) }
 
-// needsLayout reports whether the clause depends on the segment's
-// promoted columns.
-func (w *segmentWhere) needsLayout() bool { return w.static == nil }
-
 // forLayout returns the clause for a segment with the given layout.
 func (w *segmentWhere) forLayout(layout Layout) (Compiled, error) {
 	if w.static != nil {
@@ -102,18 +96,6 @@ func referencesPromoted(n Node, promoted promote.Snapshot) bool {
 		return ok
 	}
 	return false
-}
-
-// sealedLayout returns the promoted columns stored in sealed segment s,
-// read from its Parquet schema with its footer. Sealed files never
-// change under one path and checksum, so the answer is cached (#173's
-// footer cache, bounded and pruned when the segment is removed).
-func (e *Executor) sealedLayout(ctx context.Context, s catalog.Segment) (Layout, error) {
-	f, err := e.footerOf(ctx, s)
-	if err != nil {
-		return nil, err
-	}
-	return f.layout, nil
 }
 
 // facetExpr returns the SQL that groups a facet's values on a segment
