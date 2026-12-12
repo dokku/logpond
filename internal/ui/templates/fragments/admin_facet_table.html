@@ -10,7 +10,13 @@
   <tbody>
     {{range .Items}}
     <tr x-data="facetRow155()" data-facet-name="{{.Name}}" data-auth-form x-on:keydown.escape="if (edit) cancel()">
-      <td>{{.Name}}</td>
+      {{- /* #185: a config facet that hides a UI facet of the same name
+             gets #155's badge under its name (wrapped, so the name can
+             still be read on its own) and a Delete UI facet action. */}}
+      <td>{{if .HiddenUI -}}
+        <span class="fc185-name">{{.Name}}</span>
+        <span class="fc155-badge" title="A facet added on this tab also uses this name ({{.HiddenField}}, cap {{.HiddenCap}}). It is hidden while config defines {{.Name}}.">config wins, UI facet hidden</span>
+        {{- else}}{{.Name}}{{end}}</td>
       <td><code>{{.Field}}</code></td>
       <td>
         {{if .Editable -}}
@@ -71,10 +77,15 @@
             <button type="button" class="btn" x-on:click="cancel()">Cancel</button>
           </form>
           </span>
+        {{else if .HiddenUI}}
+          <button type="button" class="btn btn-danger"
+            hx-delete="/ui/admin/facets/{{.Name}}"
+            hx-target="#facet-table" hx-swap="innerHTML"
+            hx-confirm="Delete the hidden UI facet {{.Name}} ({{.HiddenField}})? The config facet stays.">Delete UI facet</button>
         {{else}}
           <span class="muted">—</span>
         {{end}}
-        {{- if or .Editable .CapEditable}}
+        {{- if or .Editable .CapEditable .HiddenUI}}
         <p class="auth-message auth-message-warn fc155-error" role="alert" data-auth-error hidden></p>
         {{- end}}
       </td>

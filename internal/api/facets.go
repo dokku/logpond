@@ -26,6 +26,15 @@ type facetDef struct {
 	// (default, config or ui) and the cap set from the UI or API.
 	CapSource        string `json:"cap_source,omitempty"`
 	UICardinalityCap *int   `json:"ui_cardinality_cap,omitempty"`
+	// Config custom facets only (#185): the UI facet of the same name
+	// this one hides. DELETE on the name deletes it.
+	HiddenUIFacet *hiddenUIFacetDTO `json:"hidden_ui_facet,omitempty"`
+}
+
+type hiddenUIFacetDTO struct {
+	Field          string `json:"field"`
+	DisplayLabel   string `json:"display_label"`
+	CardinalityCap int    `json:"cardinality_cap"`
 }
 
 func definitionToDTO(d facets.Definition) facetDef {
@@ -53,6 +62,9 @@ func definitionToDTO(d facets.Definition) facetDef {
 			v := d.UICap
 			out.UICardinalityCap = &v
 		}
+	}
+	if h := d.HiddenUI; h != nil {
+		out.HiddenUIFacet = &hiddenUIFacetDTO{Field: h.Field, DisplayLabel: h.DisplayLabel, CardinalityCap: h.CardinalityCap}
 	}
 	return out
 }
@@ -89,7 +101,7 @@ func (s *Server) handleCreateFacet(w http.ResponseWriter, r *http.Request) {
 	var req createFacetRequest
 	audit.Annotate(r.Context(), "facet.create", audit.Target{Type: "facet"}, nil)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON: "+err.Error(), nil)
+		writeFacetDecodeError(w, err)
 		return
 	}
 	audit.Annotate(r.Context(), "", audit.Target{Type: "facet", ID: req.Name, Name: req.Name}, nil)
@@ -123,13 +135,7 @@ func (s *Server) handlePatchFacet(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	var req patchFacetRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		var te *json.UnmarshalTypeError
-		if errors.As(err, &te) && te.Field == "cardinality_cap" {
-			writeError(w, http.StatusBadRequest, "bad_request", "cardinality_cap must be a whole number",
-				map[string]any{"field": "cardinality_cap"})
-			return
-		}
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON: "+err.Error(), nil)
+		writeFacetDecodeError(w, err)
 		return
 	}
 	in := facets.PatchInput{DisplayLabel: req.DisplayLabel, CardinalityCap: req.CardinalityCap}
@@ -159,15 +165,27 @@ func (s *Server) handleDeleteFacet(w http.ResponseWriter, r *http.Request) {
 	}
 	name := chi.URLParam(r, "name")
 	audit.Annotate(r.Context(), "facet.delete", audit.Target{Type: "facet", ID: name, Name: name}, nil)
-	before, hadBefore := s.facets.Get(name)
-	if err := s.facets.DeleteUI(r.Context(), name); err != nil {
+	// DeleteUI returns what it deleted: a UI facet, or the UI facet a
+	// config facet hid (#185), not the config facet.
+	deleted, err := s.facets.DeleteUI(r.Context(), name)
+	if err != nil {
 		s.writeFacetError(w, err)
 		return
 	}
-	if hadBefore {
-		audit.SetChange(r.Context(), facets.AuditChange(before), nil)
-	}
+	audit.SetChange(r.Context(), facets.AuditChange(deleted), nil)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// writeFacetDecodeError answers a facet create or patch body that
+// doesn't decode; a cap that isn't a whole number names the field.
+func writeFacetDecodeError(w http.ResponseWriter, err error) {
+	var te *json.UnmarshalTypeError
+	if errors.As(err, &te) && te.Field == "cardinality_cap" {
+		writeError(w, http.StatusBadRequest, "bad_request", "cardinality_cap must be a whole number",
+			map[string]any{"field": "cardinality_cap"})
+		return
+	}
+	writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON: "+err.Error(), nil)
 }
 
 func (s *Server) writeFacetError(w http.ResponseWriter, err error) {

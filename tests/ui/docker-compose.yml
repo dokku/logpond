@@ -46,6 +46,24 @@ services:
       retries: 60
       start_period: 120s
 
+  # A config facet that hides a UI facet of the same name, for the facet
+  # conflict spec (#185). See tests/ui/facets185/entrypoint.sh.
+  logpond-facets185:
+    build:
+      context: ../..
+      dockerfile: tests/ui/Dockerfile.logpond
+    entrypoint: ["/opt/facets185/entrypoint.sh"]
+    volumes:
+      - ./facets185:/opt/facets185:ro
+    environment:
+      LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER: "true"
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+      start_period: 60s
+
   # Sign-in on (#157), for tests/ui/e2e/auth.spec.mjs and the sign-in
   # captures. The playwright container is on the pinned subnet below,
   # which is trusted for the proxy user header, so the spec can sign in
@@ -85,6 +103,7 @@ services:
       ARCHIVE_URL: http://logpond-archive:8080
       NO_RETRIEVE_URL: http://logpond-archive:8081
       AUTH_URL: http://logpond-auth:8080
+      FACETS185_URL: http://logpond-facets185:8080
       PROJECT: ${PROJECT:-e2e}
       CI: ${CI:-}
       OUT_DIR: /out
@@ -100,6 +119,8 @@ services:
       logpond-archive:
         condition: service_healthy
       logpond-auth:
+        condition: service_healthy
+      logpond-facets185:
         condition: service_healthy
 
 # A fixed subnet so logpond-auth can trust the playwright container's

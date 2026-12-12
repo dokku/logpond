@@ -624,6 +624,13 @@ List configured facets, including built-ins.
 
 Built-in facets carry `cap_source`, where `cardinality_cap` comes from: `default`, `config` (`facets.builtin.<name>.cap`, which wins) or `ui` (set with `PATCH`). `ui_cardinality_cap` is the cap set with `PATCH`, present only when there is one; next to `cap_source: "config"` it is saved but ignored until the config value is removed.
 
+A config facet that hides a UI facet of the same name (config wins) carries `hidden_ui_facet`, with the hidden facet's `field`, `display_label` and `cardinality_cap`; `DELETE` on the name deletes the hidden facet. Other facets leave it out:
+
+```json
+{ "name": "user_id", "field": "attributes.user.id", "kind": "custom", "source": "config", "cardinality_cap": 50, "value_type": "string", "display_label": "User ID",
+  "hidden_ui_facet": { "field": "attributes.user_id", "display_label": "User", "cardinality_cap": 25 } }
+```
+
 ## `POST /api/facets`
 
 Add a custom facet (UI-managed).
@@ -632,7 +639,9 @@ Add a custom facet (UI-managed).
 { "name": "user_id", "field": "attributes.user.id", "display_label": "User ID", "cardinality_cap": 25, "value_type": "string" }
 ```
 
-**Response `201 Created`** (same shape as the list entry). **Errors:** `409 facet_conflict` if the name is taken.
+`cardinality_cap` is from 1 to 1000; `0` or leaving it out uses `facets.default_cardinality_cap`.
+
+**Response `201 Created`** (same shape as the list entry). **Errors:** `400 bad_request` with `details.field: "cardinality_cap"` for a cap below 0, above 1000 or not a whole number; `409 facet_conflict` if the name is taken.
 
 ## `PATCH /api/facets/:name`
 
@@ -642,7 +651,7 @@ Edit a UI-managed facet. Body is a partial update.
 { "cardinality_cap": 50, "display_label": "User" }
 ```
 
-**Errors:** `409 facet_conflict` when the named facet is config-defined (edit it in the config), `404 not_found` when there is no such facet.
+A `cardinality_cap` from 1 to 1000 sets the cap, and `0` goes back to `facets.default_cardinality_cap`. **Errors:** `400 bad_request` with `details.field: "cardinality_cap"` for a cap below 0, above 1000 or not a whole number; `409 facet_conflict` when the named facet is config-defined (edit it in the config), `404 not_found` when there is no such facet.
 
 For a built-in facet (`service`, `level`, `host`, `source`) only the cap can change:
 
@@ -654,9 +663,9 @@ A cap from 1 to 1000 is stored as the facet's UI cap, and `0` removes it. Sendin
 
 ## `DELETE /api/facets/:name`
 
-Delete a UI-managed facet.
+Delete a UI-managed facet. On a config facet that hides a UI facet of the same name (see `hidden_ui_facet`), it deletes the hidden UI facet and the config facet stays. Either way the audit log records `facet.delete` with the deleted UI facet.
 
-**Response:** `204`, `404`, or `409`.
+**Response:** `204`. **Errors:** `409 facet_conflict` for a built-in facet or a config facet that hides nothing, `404 not_found` when there is no such facet.
 
 ## `GET /api/facet-sets`
 

@@ -122,7 +122,7 @@
         <section class="admin-section" id="facets-pane">
           <div class="admin-section-head">
             <h2>Facets</h2>
-            <button type="button" class="btn" x-on:click="facetModal = true">+ Add facet</button>
+            <button type="button" class="btn" x-on:click="facetModal = true; $refs.facetAddError.hidden = true">+ Add facet</button>
           </div>
           <div id="facet-table">
             {{template "fragments/admin_facet_table.html" .Facets}}
@@ -132,8 +132,12 @@
           <div x-show="facetModal" x-cloak class="modal-overlay" x-on:click.self="facetModal = false">
             <div class="modal" role="dialog" aria-label="Add facet">
               <h3>Add facet</h3>
-              <form hx-post="/ui/admin/facets" hx-target="#facet-table" hx-swap="innerHTML"
-                x-on:htmx:after-request="if ($event.detail.successful) { facetModal = false }">
+              {{- /* #185: a refused create shows its message in the
+                     form's error line (157-auth.js), which reports the
+                     request as successful, so the modal closes only on
+                     a 2xx answer. */}}
+              <form hx-post="/ui/admin/facets" hx-target="#facet-table" hx-swap="innerHTML" data-auth-form
+                x-on:htmx:after-request="if ($event.detail.successful && $event.detail.xhr.status < 300) { facetModal = false }">
                 <label>Name<input type="text" name="name" required></label>
                 <label>Field
                   <input type="text" name="field" list="facet-field-suggestions" required>
@@ -149,8 +153,9 @@
                     <option value="number">number</option>
                   </select>
                 </label>
+                <p class="auth-message auth-message-warn" role="alert" data-auth-error x-ref="facetAddError" hidden></p>
                 <div class="modal-actions">
-                  <button type="button" class="btn" x-on:click="facetModal = false">Cancel</button>
+                  <button type="button" class="btn" x-on:click="facetModal = false; $refs.facetAddError.hidden = true">Cancel</button>
                   <button type="submit" class="btn btn-primary">Add</button>
                 </div>
               </form>

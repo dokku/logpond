@@ -95,6 +95,10 @@ func (s *Server) buildFacetTable() facetTableView {
 			}
 		case d.Source == facets.SourceUI:
 			row.Editable = true
+		case d.HiddenUI != nil:
+			row.HiddenUI = true
+			row.HiddenField = d.HiddenUI.Field
+			row.HiddenCap = d.HiddenUI.CardinalityCap
 		}
 		t.Items = append(t.Items, row)
 	}
@@ -399,18 +403,25 @@ func (s *Server) handleAdminFacetCreate(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	cap, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("cardinality_cap")))
 	in := facets.CreateInput{
-		Name:           strings.TrimSpace(r.FormValue("name")),
-		Field:          strings.TrimSpace(r.FormValue("field")),
-		DisplayLabel:   strings.TrimSpace(r.FormValue("display_label")),
-		CardinalityCap: cap,
-		ValueType:      strings.TrimSpace(r.FormValue("value_type")),
+		Name:         strings.TrimSpace(r.FormValue("name")),
+		Field:        strings.TrimSpace(r.FormValue("field")),
+		DisplayLabel: strings.TrimSpace(r.FormValue("display_label")),
+		ValueType:    strings.TrimSpace(r.FormValue("value_type")),
 	}
 	audit.Annotate(r.Context(), "facet.create", audit.Target{Type: "facet", ID: in.Name, Name: in.Name}, nil)
+	// An empty cap means the default.
+	if v := strings.TrimSpace(r.FormValue("cardinality_cap")); v != "" {
+		n, ok := parseCustomCap(v)
+		if !ok {
+			http.Error(w, customCapMessage, http.StatusBadRequest)
+			return
+		}
+		in.CardinalityCap = n
+	}
 	def, err := s.facets.CreateUI(r.Context(), in)
 	if err != nil {
-		s.renderFacetError(w, err, in.Name, true)
+		s.renderFacetError(w, err, in.Name, true, false)
 		return
 	}
 	audit.SetChange(r.Context(), nil, facets.AuditChange(def))
@@ -420,6 +431,21 @@ func (s *Server) handleAdminFacetCreate(w http.ResponseWriter, r *http.Request) 
 // facetCapMessage is the Facets tab's answer to a built-in cap it can't
 // take (#155).
 var facetCapMessage = fmt.Sprintf("Cap must be a whole number from 1 to %d, or empty to remove it.", facets.MaxBuiltinCap)
+
+// customCapMessage is the answer to a custom facet cap the tab can't
+// take (#185). Empty isn't in it: on a row it changes nothing, and on
+// create it means the default.
+var customCapMessage = fmt.Sprintf("Cap must be a whole number from 1 to %d.", facets.MaxBuiltinCap)
+
+// parseCustomCap reads a custom facet cap typed on the tab: 1-1000. The
+// API's 0 (the default) isn't offered here, as the input says min 1.
+func parseCustomCap(v string) (int, bool) {
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > facets.MaxBuiltinCap {
+		return 0, false
+	}
+	return n, true
+}
 
 func (s *Server) handleAdminFacetPatch(w http.ResponseWriter, r *http.Request) {
 	if s.facets == nil {
@@ -441,14 +467,18 @@ func (s *Server) handleAdminFacetPatch(w http.ResponseWriter, r *http.Request) {
 	if v := strings.TrimSpace(r.FormValue("display_label")); v != "" {
 		patch.DisplayLabel = &v
 	}
+	// An empty cap leaves it as it is.
 	if v := strings.TrimSpace(r.FormValue("cardinality_cap")); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			patch.CardinalityCap = &n
+		n, ok := parseCustomCap(v)
+		if !ok {
+			http.Error(w, customCapMessage, http.StatusBadRequest)
+			return
 		}
+		patch.CardinalityCap = &n
 	}
 	after, err := s.facets.UpdateUI(r.Context(), name, patch)
 	if err != nil {
-		s.renderFacetError(w, err, name, false)
+		s.renderFacetError(w, err, name, false, false)
 		return
 	}
 	if b, a, changed := facets.AuditChanges(before, after); changed {
@@ -472,7 +502,7 @@ func (s *Server) patchBuiltinFacetCap(w http.ResponseWriter, r *http.Request, na
 	}
 	before, after, err := s.facets.UpdateBuiltinCap(r.Context(), name, cap)
 	if err != nil {
-		s.renderFacetError(w, err, name, false)
+		s.renderFacetError(w, err, name, false, true)
 		return
 	}
 	if b, a, changed := facets.AuditChanges(before, after); changed {
@@ -488,22 +518,23 @@ func (s *Server) handleAdminFacetDelete(w http.ResponseWriter, r *http.Request) 
 	}
 	name := chi.URLParam(r, "name")
 	audit.Annotate(r.Context(), "facet.delete", audit.Target{Type: "facet", ID: name, Name: name}, nil)
-	before, hadBefore := s.facets.Get(name)
-	if err := s.facets.DeleteUI(r.Context(), name); err != nil {
-		s.renderFacetError(w, err, name, false)
+	// DeleteUI returns what it deleted: a UI facet, or the UI facet a
+	// config facet hid (#185), not the config facet.
+	deleted, err := s.facets.DeleteUI(r.Context(), name)
+	if err != nil {
+		s.renderFacetError(w, err, name, false, false)
 		return
 	}
-	if hadBefore {
-		audit.SetChange(r.Context(), facets.AuditChange(before), nil)
-	}
+	audit.SetChange(r.Context(), facets.AuditChange(deleted), nil)
 	s.renderHTML(w, "fragments/admin_facet_table.html", s.buildFacetTable(), http.StatusOK)
 }
 
 // renderFacetError answers a failed facet write with a plain sentence,
 // which the Facets table row shows in its error line (#155). create says
 // whether the write was a create, where a conflict is a taken name rather
-// than a facet that can't be changed here.
-func (s *Server) renderFacetError(w http.ResponseWriter, err error, name string, create bool) {
+// than a facet that can't be changed here; builtin picks the built-in
+// cap message over the custom one (#185).
+func (s *Server) renderFacetError(w http.ResponseWriter, err error, name string, create, builtin bool) {
 	var fe *facets.FieldError
 	switch {
 	case errors.As(err, &fe):
@@ -513,7 +544,10 @@ func (s *Server) renderFacetError(w http.ResponseWriter, err error, name string,
 		}
 		msg := upperFirst(fe.Message) + "."
 		if fe.Field == "cardinality_cap" {
-			msg = facetCapMessage
+			msg = customCapMessage
+			if builtin {
+				msg = facetCapMessage
+			}
 		}
 		http.Error(w, msg, status)
 	case errors.Is(err, facets.ErrConflict) && create:

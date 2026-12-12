@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,8 +47,9 @@ const (
 	CapSourceUI      CapSource = "ui"
 )
 
-// MaxBuiltinCap is the largest cap a built-in facet takes, from the UI,
-// the API or config (a larger config value is used as this, #155).
+// MaxBuiltinCap is the largest cap any facet takes, built-in or custom,
+// from the UI, the API or config (#155, #185). A larger built-in cap in
+// config, or a larger custom cap stored before #185, is used as this.
 const MaxBuiltinCap = 1000
 
 // Definition is the resolved, post-conflict view of a single facet.
@@ -69,6 +71,53 @@ type Definition struct {
 	UICap      int
 	ConfigCap  int
 	DefaultCap int
+
+	// Config custom facets only (#185): the UI facet of the same name
+	// that this one hides, if any.
+	HiddenUI *HiddenUIFacet
+}
+
+// HiddenUIFacet is a UI facet hidden by a config facet of the same name
+// (#185). CardinalityCap is its effective cap.
+type HiddenUIFacet struct {
+	Field          string
+	DisplayLabel   string
+	CardinalityCap int
+	ValueType      string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+// UIHidden reports whether this config facet hides a UI facet (#185).
+func (d Definition) UIHidden() bool { return d.HiddenUI != nil }
+
+// hiddenDefinition is the hidden UI facet as a definition of its own,
+// as it would be listed without the config facet.
+func (d Definition) hiddenDefinition() Definition {
+	h := d.HiddenUI
+	return Definition{
+		Name:           d.Name,
+		Field:          h.Field,
+		DisplayLabel:   h.DisplayLabel,
+		CardinalityCap: h.CardinalityCap,
+		ValueType:      h.ValueType,
+		Kind:           KindCustom,
+		Source:         SourceUI,
+		CreatedAt:      h.CreatedAt,
+		UpdatedAt:      h.UpdatedAt,
+	}
+}
+
+// hiddenUIWarning and overCapWarning are the load warnings for a UI
+// facet that another definition hides and for a stored cap over the
+// maximum. DeleteUI and UpdateUI remove them by value, so they are built
+// here only.
+func hiddenUIWarning(name string, by Kind) string {
+	return fmt.Sprintf("ui facet %q hidden by %s definition", name, by)
+}
+
+func overCapWarning(name string, stored int64) string {
+	return fmt.Sprintf("ui facet %q cap %d is over %d; using %d", name, stored, MaxBuiltinCap, MaxBuiltinCap)
 }
 
 // Conflict reports whether config sets a built-in facet's cap while a
@@ -100,6 +149,10 @@ type Registry struct {
 	// facets' default cap.
 	configCaps map[string]int
 	uiCaps     map[string]int
+	// overCaps holds the stored cap of each UI facet loaded with a cap
+	// over MaxBuiltinCap (#185), so its warning can be dropped once the
+	// facet is deleted or its cap set again.
+	overCaps   map[string]int64
 	defaultCap int
 
 	catalog *catalog.Catalog
@@ -299,25 +352,44 @@ func (r *Registry) rebuildLocked(cfg *config.Config, uiRows []catalog.CustomFace
 		}
 	}
 
-	// 3. UI-managed customs. Skip names already claimed by builtin/config.
+	// 3. UI-managed customs. Skip names already claimed by builtin/config;
+	// a config facet records the UI facet it hides (#185). A stored cap
+	// over MaxBuiltinCap is used as MaxBuiltinCap (#185).
+	overCaps := map[string]int64{}
+	noteOverCap := func(row catalog.CustomFacet) {
+		if row.CardinalityCap.Valid && row.CardinalityCap.Int64 > MaxBuiltinCap {
+			warnings = append(warnings, overCapWarning(row.Name, row.CardinalityCap.Int64))
+			overCaps[row.Name] = row.CardinalityCap.Int64
+		}
+	}
 	for _, row := range uiRows {
 		if existing, ok := defs[row.Name]; ok {
-			warnings = append(warnings, fmt.Sprintf("ui facet %q hidden by %s definition", row.Name, existing.Kind))
+			warnings = append(warnings, hiddenUIWarning(row.Name, existing.Kind))
+			if existing.Kind == KindCustom && existing.Source == SourceConfig {
+				existing.HiddenUI = &HiddenUIFacet{
+					Field:          row.Field,
+					DisplayLabel:   resolveLabel(row.DisplayLabel.String, row.Name),
+					CardinalityCap: r.capOrDefaultLocked(row.CardinalityCap),
+					ValueType:      resolveValueType(row.ValueType),
+					CreatedAt:      row.CreatedAt,
+					UpdatedAt:      row.UpdatedAt,
+				}
+				noteOverCap(row)
+				defs[row.Name] = existing
+			}
 			continue
 		}
+		noteOverCap(row)
 		d := Definition{
 			Name:           row.Name,
 			Field:          row.Field,
 			DisplayLabel:   resolveLabel(row.DisplayLabel.String, row.Name),
-			CardinalityCap: defaultCap,
+			CardinalityCap: r.capOrDefaultLocked(row.CardinalityCap),
 			ValueType:      resolveValueType(row.ValueType),
 			Kind:           KindCustom,
 			Source:         SourceUI,
 			CreatedAt:      row.CreatedAt,
 			UpdatedAt:      row.UpdatedAt,
-		}
-		if row.CardinalityCap.Valid && row.CardinalityCap.Int64 > 0 {
-			d.CardinalityCap = int(row.CardinalityCap.Int64)
 		}
 		defs[d.Name] = d
 		order = append(order, d.Name)
@@ -326,6 +398,7 @@ func (r *Registry) rebuildLocked(cfg *config.Config, uiRows []catalog.CustomFace
 	r.defs = defs
 	r.order = order
 	r.warnings = warnings
+	r.overCaps = overCaps
 }
 
 func overrideForBuiltin(name string, cfg *config.Config) *config.BuiltinFacet {
@@ -505,8 +578,10 @@ func (r *Registry) UpdateUI(ctx context.Context, name string, in PatchInput) (De
 	if existing.Kind != KindCustom || existing.Source != SourceUI {
 		return Definition{}, ErrConflict
 	}
-	if in.CardinalityCap != nil && *in.CardinalityCap < 0 {
-		return Definition{}, fmt.Errorf("%w: cardinality_cap must be >= 0", ErrInvalid)
+	if in.CardinalityCap != nil {
+		if err := checkCustomCap(*in.CardinalityCap); err != nil {
+			return Definition{}, err
+		}
 	}
 	u := catalog.CustomFacetUpdate{}
 	if in.DisplayLabel != nil {
@@ -529,15 +604,21 @@ func (r *Registry) UpdateUI(ctx context.Context, name string, in PatchInput) (De
 	// in-memory cap keeping its old value until the next Load).
 	existing.CardinalityCap = r.capOrDefaultLocked(row.CardinalityCap)
 	existing.UpdatedAt = row.UpdatedAt
+	if in.CardinalityCap != nil {
+		r.dropOverCapWarningLocked(name)
+	}
 	r.defs[name] = existing
 	return existing, nil
 }
 
-// DeleteUI removes a UI-sourced facet. Returns ErrConflict if the
-// facet is builtin or config-defined, ErrNotFound if missing.
-func (r *Registry) DeleteUI(ctx context.Context, name string) error {
+// DeleteUI removes a UI-sourced facet and returns it, for the audit.
+// On a config facet that hides a UI facet of the same name, it deletes
+// the hidden UI facet and leaves the config facet (#185). Returns
+// ErrConflict for a built-in or a config facet that hides nothing, and
+// ErrNotFound if missing.
+func (r *Registry) DeleteUI(ctx context.Context, name string) (Definition, error) {
 	if r.catalog == nil {
-		return fmt.Errorf("registry has no catalog")
+		return Definition{}, fmt.Errorf("registry has no catalog")
 	}
 	r.writeMu.Lock()
 	defer r.writeMu.Unlock()
@@ -545,17 +626,27 @@ func (r *Registry) DeleteUI(ctx context.Context, name string) error {
 	defer r.mu.Unlock()
 	existing, ok := r.defs[name]
 	if !ok {
-		return ErrNotFound
+		return Definition{}, ErrNotFound
 	}
-	if existing.Kind != KindCustom || existing.Source != SourceUI {
-		return ErrConflict
+	hidden := existing.Kind == KindCustom && existing.Source == SourceConfig && existing.UIHidden()
+	if !hidden && (existing.Kind != KindCustom || existing.Source != SourceUI) {
+		return Definition{}, ErrConflict
 	}
 	deleted, err := r.catalog.DeleteCustomFacet(ctx, name)
 	if err != nil {
-		return err
+		return Definition{}, err
 	}
 	if !deleted {
-		return ErrNotFound
+		return Definition{}, ErrNotFound
+	}
+	if hidden {
+		gone := existing.hiddenDefinition()
+		// A copy: earlier List() results share the old HiddenUI pointer.
+		existing.HiddenUI = nil
+		r.defs[name] = existing
+		r.dropWarningLocked(hiddenUIWarning(name, KindCustom))
+		r.dropOverCapWarningLocked(name)
+		return gone, nil
 	}
 	delete(r.defs, name)
 	for i, n := range r.order {
@@ -564,14 +655,30 @@ func (r *Registry) DeleteUI(ctx context.Context, name string) error {
 			break
 		}
 	}
-	return nil
+	r.dropOverCapWarningLocked(name)
+	return existing, nil
+}
+
+// dropWarningLocked removes a load warning that no longer holds.
+func (r *Registry) dropWarningLocked(w string) {
+	r.warnings = slices.DeleteFunc(r.warnings, func(x string) bool { return x == w })
+}
+
+// dropOverCapWarningLocked removes the over-cap warning of a UI facet
+// that was deleted or had its cap set again (#185).
+func (r *Registry) dropOverCapWarningLocked(name string) {
+	if stored, ok := r.overCaps[name]; ok {
+		r.dropWarningLocked(overCapWarning(name, stored))
+		delete(r.overCaps, name)
+	}
 }
 
 // capOrDefaultLocked is a custom facet's effective cap: the stored cap,
-// or the configured default when none is stored (as Load resolves it).
+// at most MaxBuiltinCap (#185), or the configured default when none is
+// stored. Load, create and update all resolve caps through it.
 func (r *Registry) capOrDefaultLocked(stored sql.NullInt64) int {
 	if stored.Valid && stored.Int64 > 0 {
-		return int(stored.Int64)
+		return int(min(stored.Int64, MaxBuiltinCap))
 	}
 	return r.defaultCap
 }
@@ -608,8 +715,17 @@ func validateCreate(in CreateInput) error {
 			return fmt.Errorf("%w: name contains invalid character %q", ErrInvalid, r)
 		}
 	}
-	if in.CardinalityCap < 0 {
-		return fmt.Errorf("%w: cardinality_cap must be >= 0", ErrInvalid)
+	return checkCustomCap(in.CardinalityCap)
+}
+
+// customCapRange is the message for a custom facet cap outside 0-1000.
+var customCapRange = fmt.Sprintf("cardinality_cap must be from 1 to %d, or 0 for the default", MaxBuiltinCap)
+
+// checkCustomCap refuses a custom facet cap outside 0-MaxBuiltinCap
+// (#185); 0 means the default cap.
+func checkCustomCap(cap int) error {
+	if cap < 0 || cap > MaxBuiltinCap {
+		return &FieldError{Field: "cardinality_cap", Err: ErrInvalid, Message: customCapRange}
 	}
 	return nil
 }
