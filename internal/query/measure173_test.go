@@ -15,6 +15,21 @@ package query_test
 // LP173_BUILD_ONLY=1 only writes the fixtures; LP173_UNBOUNDED=1 leaves
 // the executor without a sealed-read pool, as before #173.
 //
+// LP173_TIER=quick leaves out the page loads over the full 1KB hour and
+// two pages at once, and loads one page over a 1-in-10 sample of the
+// hour (1h-sample) instead; LP173_TIER=full (the default) runs every case.
+// LP173_BASELINE names main's result file: each case is stopped once it
+// has run 1.2 times main's time for it (the 20% gate), and the run ends
+// with a report against main in M173REPORT lines. LP173_BASELINE_LIVE=1
+// reads that file again while another droplet's run of main writes it,
+// and waits for it to end ("M173 done" or "M173 baseline end") before
+// the report, or until it has gained no case for LP173_BASELINE_WAIT
+// (30m). Cases main took under 5s are never stopped, and
+// LP173_NO_EARLY_STOP=1 turns the stop off.
+//
+// The run logs "M173 tier=... part=... fixtures=<print>" once its
+// fixtures are ready and "M173 done" at its end.
+//
 // Fixtures are kept in LP173_DIR between runs. Each one's done file
 // holds a fingerprint of the generator that wrote it (its code here,
 // the internal/catalog and internal/storage/duckdb sources and the
@@ -27,6 +42,8 @@ package query_test
 // applies that tree's migrations to the kept fixture.
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -63,6 +80,9 @@ type m173Case struct {
 	Dir, Shape, Path string
 	Size             int64
 	Pages            int
+	// Hold keeps the child waiting this long after its start marker
+	// before the read, for TestMeasure173Self's early stop check only.
+	Hold time.Duration `json:",omitempty"`
 }
 
 func TestMeasure173(t *testing.T) {
@@ -76,23 +96,33 @@ func TestMeasure173(t *testing.T) {
 		// are removed: refuse rather than write there.
 		t.Fatal("set LP173_DIR to the folder for the fixtures")
 	}
+	tier := os.Getenv("LP173_TIER")
+	switch tier {
+	case "":
+		tier = "full"
+	case "quick", "full":
+	default:
+		t.Fatalf("LP173_TIER must be quick or full, not %q", tier)
+	}
 	paths := []string{"search_term", "search_all", "search_attr", "facets_core", "facet_request_id", "histogram", "count", "export_ndjson", "export_csv", "sampler"}
+	var fixtures []string
+	var cases []m173Case
 	switch part {
 	case "32kb":
+		// No page loads at 32KB, so both tiers run every case.
 		shapes := []struct {
 			name  string
 			size  int
 			attrs bool
 		}{{"8kb-msg-12rg", 8192, false}, {"32kb-msg-12rg", 32768, false}, {"32kb-attrs-12rg", 32768, true}}
 		for _, s := range shapes {
-			s0Large(t, filepath.Join(root, "s0-"+s.name), s.size, 12*2048, s.attrs)
-		}
-		if os.Getenv("LP173_BUILD_ONLY") != "" {
-			return
+			dir := filepath.Join(root, "s0-"+s.name)
+			s0Large(t, dir, s.size, 12*2048, s.attrs)
+			fixtures = append(fixtures, dir)
 		}
 		for _, s := range shapes {
 			for _, p := range paths {
-				m173Child(t, m173Case{Dir: filepath.Join(root, "s0-"+s.name), Shape: s.name, Path: p, Size: int64(s.size)})
+				cases = append(cases, m173Case{Dir: filepath.Join(root, "s0-"+s.name), Shape: s.name, Path: p, Size: int64(s.size)})
 			}
 		}
 	case "1kb":
@@ -100,27 +130,159 @@ func TestMeasure173(t *testing.T) {
 		day := filepath.Join(root, "s0-1kb-day")
 		s0Small(t, hour, 1, 3_600_000)
 		s0Small(t, day, 24, 60_000)
-		if os.Getenv("LP173_BUILD_ONLY") != "" {
-			return
-		}
+		fixtures = append(fixtures, hour, day)
 		for _, p := range paths {
-			m173Child(t, m173Case{Dir: hour, Shape: "1kb-hour", Path: p, Size: 1024})
+			cases = append(cases, m173Case{Dir: hour, Shape: "1kb-hour", Path: p, Size: 1024})
 		}
-		for _, d := range []struct{ name, dir string }{{"24h-demodata", day}, {"1h-full", hour}} {
+		// The full tier loads pages over the full hour and two pages at
+		// once; the quick tier loads one page at a time, over a sample of
+		// the hour in place of the full hour.
+		type pageShape struct{ name, dir string }
+		shapes, counts := []pageShape{{"24h-demodata", day}, {"1h-full", hour}}, []int{1, 2}
+		if tier == "quick" {
+			sample := filepath.Join(root, "s0-1kb-hour-sample")
+			s0Sample(t, sample, hour, 10)
+			fixtures = append(fixtures, sample)
+			shapes, counts = []pageShape{{"24h-demodata", day}, {"1h-sample", sample}}, []int{1}
+		}
+		for _, d := range shapes {
 			for _, page := range []string{"page_term", "page_all", "page_attr"} {
-				for _, n := range []int{1, 2} {
-					m173Child(t, m173Case{Dir: d.dir, Shape: d.name, Path: page, Size: 1024, Pages: n})
+				for _, n := range counts {
+					cases = append(cases, m173Case{Dir: d.dir, Shape: d.name, Path: page, Size: 1024, Pages: n})
 				}
 			}
 		}
+	default:
+		t.Fatalf("LP173_MEASURE must be 1kb or 32kb, not %q", part)
+	}
+	t.Logf("M173 tier=%s part=%s fixtures=%s", tier, part, m173FixturesPrint(t, fixtures))
+	if os.Getenv("LP173_BUILD_ONLY") != "" {
+		return
+	}
+	base := m173OpenBaseline(os.Getenv("LP173_BASELINE"), os.Getenv("LP173_BASELINE_LIVE") != "")
+	wait := 30 * time.Minute
+	if v := os.Getenv("LP173_BASELINE_WAIT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			t.Fatalf("LP173_BASELINE_WAIT: %v", err)
+		}
+		wait = d
+	}
+	stopAt := base
+	if os.Getenv("LP173_NO_EARLY_STOP") != "" {
+		stopAt = nil
+	}
+	var lines []string
+	for _, c := range cases {
+		lines = append(lines, m173Child(t, c, stopAt))
+	}
+	t.Logf("M173 done")
+	if base == nil {
+		return
+	}
+	mine := m173Parse(fmt.Sprintf("M173 tier=%s part=%s fixtures=%s\n%s\nM173 done", tier, part, m173FixturesPrint(t, fixtures), strings.Join(lines, "\n")))
+	for _, l := range strings.Split(m173Report(base.wait(wait), mine), "\n") {
+		t.Logf("M173REPORT %s", l)
 	}
 }
 
-func m173Child(t *testing.T, c m173Case) {
+// m173FixturesPrint is the fingerprint of a run's fixtures: a hash of
+// their done files in order, so that two runs with the same print
+// measured the same fixtures. measure173.sh keys stored baselines by it.
+func m173FixturesPrint(t *testing.T, dirs []string) string {
+	h := sha256.New()
+	for _, d := range dirs {
+		b, err := os.ReadFile(filepath.Join(d, "done"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(h, "%s %s\n", filepath.Base(d), b)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// m173Child runs one case in a child process and logs its M173 line,
+// which it returns. With a baseline it stops the child once it has run
+// 1.2 times main's time for the case, a gate failure either way.
+func m173Child(t *testing.T, c m173Case, base *m173Baseline) string {
 	b, _ := json.Marshal(c)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestMeasure173Child$", "-test.v", "-test.timeout=2h")
 	cmd.Env = append(os.Environ(), "LP173_MCHILD="+string(b), "LP173_MEASURE=")
-	out, _ := cmd.Output()
+	var outBuf bytes.Buffer
+	var stopped, mainT float64
+	pipe, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err == nil {
+		// The child prints M173START just before it starts its timer, so
+		// the deadline runs on the same clock as the case's t: the test
+		// binary's start, the catalog open and its migrations are never
+		// cut short.
+		started := make(chan time.Time, 1)
+		read := make(chan struct{})
+		go func() {
+			defer close(read)
+			sc := bufio.NewScanner(pipe)
+			sc.Buffer(make([]byte, 64<<10), 16<<20)
+			for sc.Scan() {
+				if sc.Text() == "M173START" {
+					started <- time.Now()
+				}
+				outBuf.Write(sc.Bytes())
+				outBuf.WriteByte('\n')
+			}
+			_, _ = io.Copy(&outBuf, pipe)
+		}()
+		done := make(chan struct{})
+		watched := make(chan struct{})
+		go func() {
+			defer close(watched)
+			if base == nil {
+				return
+			}
+			var start time.Time
+			select {
+			case <-done:
+				return
+			case start = <-started:
+			}
+			key := m173Key{Shape: c.Shape, Path: c.Path, Pages: c.Pages}
+			tick := time.NewTicker(200 * time.Millisecond)
+			defer tick.Stop()
+			// Find main's time for the case: at once from a stored
+			// baseline, or once a live one has it.
+			var r m173Result
+			for {
+				var ok bool
+				if r, ok = base.get().Cases[key]; ok {
+					break
+				}
+				select {
+				case <-done:
+					return
+				case <-tick.C:
+				}
+			}
+			d, ok := m173Deadline(r)
+			if !ok {
+				return
+			}
+			select {
+			case <-done:
+				return
+			case <-time.After(time.Until(start.Add(d))):
+			}
+			// Only this case's own child.
+			_ = cmd.Process.Kill()
+			stopped, mainT = time.Since(start).Seconds(), r.T
+		}()
+		<-read
+		_ = cmd.Wait()
+		close(done)
+		<-watched
+	}
+	out := outBuf.Bytes()
 	var rss int64
 	if cmd.ProcessState != nil {
 		if ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage); ok {
@@ -131,11 +293,19 @@ func m173Child(t *testing.T, c m173Case) {
 		}
 	}
 	res := "child crashed: " + m173LastLines(string(out), 4)
-	if i := strings.Index(string(out), "M173RESULT "); i >= 0 {
+	i := strings.Index(string(out), "M173RESULT ")
+	if i >= 0 {
 		res = string(out[i+len("M173RESULT "):])
 		res = res[:strings.IndexByte(res, '\n')]
 	}
-	t.Logf("M173 shape=%s path=%s pages=%d peak_rss=%dMiB %s", c.Shape, c.Path, c.Pages, rss>>20, res)
+	// A result the child printed stands, even when the deadline passed
+	// while it was closing down: its own t decides the gate.
+	if stopped > 0 && i < 0 {
+		res = fmt.Sprintf("FAIL gate: stopped at %.2fs, main %.2fs t=%.2fs", stopped, mainT, stopped)
+	}
+	line := fmt.Sprintf("M173 shape=%s path=%s pages=%d peak_rss=%dMiB %s", c.Shape, c.Path, c.Pages, rss>>20, res)
+	t.Logf("%s", line)
+	return line
 }
 
 func TestMeasure173Child(t *testing.T) {
@@ -175,7 +345,10 @@ func m173Run(t *testing.T, c m173Case) string {
 	if pr, err := parser.Parse("@k:3"); err == nil {
 		attr.Filter = pr.Filter
 	}
+	// The parent's early stop counts from this line (m173Child).
+	fmt.Println("M173START")
 	start := time.Now()
+	time.Sleep(c.Hold)
 	n := 0
 	var runErr error
 	switch c.Path {
@@ -432,6 +605,57 @@ func s0SmallW(t *testing.T, dir string, hours, rows, words int) {
 	}
 }
 
+// s0Sample writes into dir a sample of the hour fixture in src: the rows
+// whose host hashes to 0 modulo every, about one in every, as one sealed
+// hour. A hash rather than the row number keeps the term in 1% of the
+// rows (it is in every 100th row, so a row-number modulus would keep all
+// of them or none). Its stamp is its own code and the hour's stamp, not
+// m173GenDecls, so adding it left the other fixtures' stamps alone.
+func s0Sample(t *testing.T, dir, src string, every int) {
+	hourStamp, err := os.ReadFile(filepath.Join(src, "done"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shape := "" // m173Kept takes any finished fixture with LP173_REUSE
+	if os.Getenv("LP173_REUSE") == "" {
+		shape = fmt.Sprintf("s0Sample every=%d src=%s code=%s", every, hourStamp, m173DeclHash(t, "s0Sample"))
+	}
+	stamp, kept := m173Kept(t, dir, shape)
+	if kept {
+		return
+	}
+	ctx := context.Background()
+	if err := os.MkdirAll(filepath.Join(dir, "sealed"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := catalog.Open(ctx, filepath.Join(dir, "catalog.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cat.Close()
+	conn, err := duckdb.OpenWith(ctx, "", duckdb.OpenOptions{MemoryLimit: "4GB"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	db := conn.Conn()
+	s0Exec(t, db, "SET threads=1")
+	s0Exec(t, db, "SET preserve_insertion_order=false")
+	from := s0Hour
+	in := filepath.Join(src, "sealed", fmt.Sprintf("segment-%s.parquet", from.Format("200601021504")))
+	path := filepath.Join(dir, "sealed", filepath.Base(in))
+	s0Exec(t, db, fmt.Sprintf(`COPY (SELECT %s FROM read_parquet('%s') WHERE hash(host) %% %d = 0 ORDER BY "timestamp") TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL 3, ROW_GROUP_SIZE_BYTES '8MB')`, s0Cols, in, every, path))
+	var rows int64
+	if err := db.QueryRowContext(ctx, fmt.Sprintf("SELECT count(*) FROM read_parquet('%s')", path)).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("M173 fixture %s holds %d rows", filepath.Base(dir), rows)
+	s0Register(t, cat, from.Format("200601021504"), path, from, from.Add(time.Hour-time.Microsecond), rows)
+	if err := os.WriteFile(filepath.Join(dir, "done"), []byte(stamp), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // s0Large writes one sealed segment of rows events of size bytes,
 // random bodies in message (or attributes.pad) and raw.
 func s0Large(t *testing.T, dir string, size, rows int, attrs bool) {
@@ -531,7 +755,23 @@ var (
 	m173Gen     string
 	m173GenWarn string
 	m173GenErr  error
+	// m173Decls is the source of each top-level declaration in the
+	// package's files, as m173Generator read them.
+	m173Decls map[string]string
 )
+
+// m173DeclHash is a hash of one declaration's source, for a fixture whose
+// stamp covers its own code rather than m173GenDecls.
+func m173DeclHash(t *testing.T, name string) string {
+	t.Helper()
+	m173Stamp(t, "")
+	src, ok := m173Decls[name]
+	if !ok {
+		t.Fatalf("fixture fingerprint: %s not found in the package's files", name)
+	}
+	sum := sha256.Sum256([]byte(src))
+	return hex.EncodeToString(sum[:])
+}
 
 // m173Stamp is the fingerprint of a fixture of shape: the source of
 // m173GenDecls, read from the package's files, the non-test source of
@@ -588,6 +828,7 @@ func m173Generator() (gen, warn string, err error) {
 			}
 		}
 	}
+	m173Decls = src
 	var sb strings.Builder
 	for _, name := range m173GenDecls {
 		s, ok := src[name]
@@ -650,4 +891,55 @@ func m173LastLines(s string, n int) string {
 		l = l[len(l)-n:]
 	}
 	return strings.Join(l, " | ")
+}
+
+// TestMeasure173Self checks the harness on a small hour: the sample's
+// size and term share, that it is kept, and that a case is stopped at
+// the gate against a baseline it cannot meet (TestM173BaselineLive
+// covers a live baseline). Run it with
+// `go test -tags measure173 ./internal/query -run '^TestMeasure173Self$'`.
+func TestMeasure173Self(t *testing.T) {
+	root := t.TempDir()
+	hour, sample := filepath.Join(root, "s0-1kb-hour"), filepath.Join(root, "s0-1kb-hour-sample")
+	s0SmallW(t, hour, 1, 20_000, 20)
+	s0Sample(t, sample, hour, 10)
+
+	ctx := context.Background()
+	conn, err := duckdb.OpenWith(ctx, "", duckdb.OpenOptions{MemoryLimit: "1GB"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var rows, terms int64
+	q := fmt.Sprintf("SELECT count(*), count(*) FILTER (WHERE message LIKE '%%needle173%%') FROM read_parquet('%s')", filepath.Join(sample, "sealed", "*.parquet"))
+	if err := conn.Conn().QueryRowContext(ctx, q).Scan(&rows, &terms); err != nil {
+		t.Fatal(err)
+	}
+	if rows < 1_600 || rows > 2_400 || terms == 0 || terms > rows/40 {
+		t.Fatalf("sample holds %d rows, %d with the term; want about 2,000 and about 1%%", rows, terms)
+	}
+	// Kept on a second call.
+	before, _ := os.ReadFile(filepath.Join(sample, "done"))
+	s0Sample(t, sample, hour, 10)
+	if after, _ := os.ReadFile(filepath.Join(sample, "done")); string(after) != string(before) {
+		t.Fatal("sample written again with nothing changed")
+	}
+
+	// Main took the floor, 5s; a case held 10s past its start marker is
+	// stopped 6s after the marker, not counting the child's startup.
+	key := fmt.Sprintf("M173 shape=1kb-hour path=search_term pages=0 peak_rss=1MiB ok n=50 t=%.2fs", m173StopFloor)
+	bl := filepath.Join(root, "baseline.txt")
+	if err := os.WriteFile(bl, []byte(key+"\nM173 done\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	slow := m173Case{Dir: hour, Shape: "1kb-hour", Path: "search_term", Size: 1024, Hold: 10 * time.Second}
+	line := m173Child(t, slow, m173OpenBaseline(bl, false))
+	_, r, ok := m173ParseLine(line)
+	if !ok || !r.Stopped || r.T < 6 || r.T > 6.5 {
+		t.Fatalf("not stopped at 6s after the start marker: %s", line)
+	}
+	// Without a baseline it runs to the end.
+	if _, r, _ := m173ParseLine(m173Child(t, m173Case{Dir: hour, Shape: "1kb-hour", Path: "search_term", Size: 1024}, nil)); !r.OK {
+		t.Fatalf("search failed: %+v", r)
+	}
 }

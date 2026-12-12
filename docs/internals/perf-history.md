@@ -12,7 +12,8 @@ Within a table, rows are grouped by shape. The shapes are:
 
 - 1KB hour, 3.6M rows: one sealed hour of 1KB events.
 - 24h demodata: 24 sealed hours from `demodata seed -per-minute 1000`.
-- Full 1KB hour page: a page load over the full 1KB hour (`1h-full` in the harness output).
+- Full 1KB hour page: a page load over the full 1KB hour (`1h-full` in the harness output), in the harness's full tier.
+- Sampled 1KB hour page, about 360k rows: a page load over a 1-in-10 sample of the 1KB hour (`1h-sample` in the harness output), in the harness's quick tier (#278). It has about a tenth of the hour's row groups, so its rows say nothing about the full hour's pages.
 - 4KB hour, 614k rows, 300 row groups: one sealed hour of about 4KB events.
 - 8KB in message, 12 row groups: 8KB events with the size in `message`.
 - 32KB in message, 12 row groups: 32KB events with the size in `message`.
@@ -27,7 +28,7 @@ Columns:
 - Droplet and setup: the droplet and its size, the container's CPUs and memory, the sealed-read pool where there was one, and for the step 0 rows the `memory_limit` and thread count set per statement.
 - Time (s): the time in seconds. For a page load with two pages at once, the slower page, except in the step 0 part c rows, which give the p50 of 10 runs. Rows from notes files give the figure as the note stated it.
 - Peak RSS (MiB): the peak resident memory of the process that ran the action. "Not recorded" means the note does not give one.
-- Result: `ok`, or `FAIL` with the reason, for example `sealed_reads_busy`. A tag in brackets, such as `host:approx`, is carried over from the harness line.
+- Result: `ok`, or `FAIL` with the reason, for example `sealed_reads_busy`. A tag in brackets, such as `host:approx`, is carried over from the harness line. A case stopped early at the gate (#278) is `FAIL gate: stopped at <t>s, main <t>s`; its time is when it was stopped and its peak RSS the peak up to then, both lower bounds.
 
 Rows labelled "PR #268 (#173)" were measured on that PR's branch before it merged at f99bec2; the commit column gives the branch commit measured.
 
@@ -41,7 +42,7 @@ Part c's page is a search with a term and the four built-in facets, a histogram,
 
 ## Adding a row
 
-In the PR that changes the speed of a read action, run the measurement harness (`internal/query/measure173_test.go`, build tag `measure173`, run on a droplet with `deploy/soak/measure173.sh`; see [Measuring sealed reads](../soak-test.md#measuring-sealed-reads)) or the soak on the droplet or host you used for the earlier rows, on the same shape and setup, once for main and once for the change if main has no recent row. Then add one row to each action's table with the fields above: the date and time window in UTC, the commit, the PR or issue, the droplet and setup, the time in seconds, the peak RSS in MiB, and `ok` or `FAIL` with the reason. Put the row with the other rows of the same shape. If the setup differs from every earlier row, say so in the setup column rather than comparing it with them.
+In the PR that changes the speed of a read action, run the measurement harness (`internal/query/measure173_test.go`, build tag `measure173`, run on a droplet with `deploy/soak/measure173.sh`; see [Measuring sealed reads](../soak-test.md#measuring-sealed-reads)) or the soak on the droplet or host you used for the earlier rows, on the same shape and setup, once for main and once for the change if main has no recent row. Say in the setup column which tier the row comes from, and when main's time came from a stored baseline or the other droplet of a pair, name it ("main from the stored baseline of <date>", "pair with logpond-1kb-b"). Then add one row to each action's table with the fields above: the date and time window in UTC, the commit, the PR or issue, the droplet and setup, the time in seconds, the peak RSS in MiB, and `ok` or `FAIL` with the reason. Put the row with the other rows of the same shape. If the setup differs from every earlier row, say so in the setup column rather than comparing it with them.
 
 ## Tables
 

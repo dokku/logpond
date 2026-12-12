@@ -27,6 +27,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go vet ./...
+      - run: go vet -tags measure173 ./internal/query
       - run: make fmt-check
 
   test:
@@ -93,8 +94,9 @@ jobs:
       - run: terraform init -backend=false -input=false
       - run: terraform validate
       - run: terraform test
-      - run: shellcheck ../../scripts/soak-provision.sh ../../scripts/soak-monitor.sh tests/provision-dry-run.sh
+      - run: shellcheck ../../scripts/soak-provision.sh ../../scripts/soak-monitor.sh tests/provision-dry-run.sh measure173.sh measure173-pair.sh tests/measure173-dry-run.sh tests/measure173-pair-dry-run.sh
       - run: tests/provision-dry-run.sh
+      - run: tests/measure173-dry-run.sh && tests/measure173-pair-dry-run.sh
 
   vendor:
     runs-on: ubuntu-latest
