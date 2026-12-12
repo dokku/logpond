@@ -220,3 +220,71 @@ The 1KB columns are 64MB, 128MB, 256MB and 512MB; the 4KB columns 134MB, 256MB, 
 - **`logpond read`.** A set `--memory-limit` too small for one thread fails with a `MemoryError` (exit 1) naming the file and the need, rather than an input error.
 
 ## Measurements
+
+Run with the harness from the first measurement (`TestMeasure173`), main (a191c08) and the branch back to back on each droplet, each path in its own child process, peak RSS sampled from the process. The 32KB droplet ran the branch at 2eaccbe (the 8KB exports of an earlier run of b87f5f6 are noted in the table); the 1KB droplet ran b87f5f6 with the retry `memory_limit` fix but without the halfway first grant for term searches, which at the 1KB pool gives the same two threads. The gate is the plan's: within 20% of main's latency. Times are seconds; RSS is MiB.
+
+**logpond-32kb-a** (s-4vcpu-8gb, 4 CPUs, container `--cpus 4 --memory 7g`), fixtures of 12 row groups of 2,048 rows; pools 293MB at 8KB and 1,073MB at 32KB.
+
+| Fixture | Path | Main t / RSS | Branch t / RSS | Gate |
+|---|---|---|---|---|
+| 8KB message | search_term | 1.06 / 452 | 1.96 / 262 | fail |
+| 8KB message | search_all | 0.55 / 328 | 0.22 / 95 | pass |
+| 8KB message | search_attr | 0.54 / 323 | 0.25 / 96 | pass |
+| 8KB message | facets_core | 4.84 / 471 | 6.53 / 264 | fail |
+| 8KB message | facet_request_id | 0.56 / 332 | 0.20 / 95 | pass |
+| 8KB message | histogram | 1.01 / 468 | 1.87 / 264 | fail |
+| 8KB message | count | 3.32 / 155 | 3.42 / 157 | pass |
+| 8KB message | export_ndjson | 5.79 / 146 | 9.08 / 170 | fail (b87f5f6 run: 5.00 / 6.07) |
+| 8KB message | export_csv | 6.04 / 146 | 8.02 / 169 | fail (b87f5f6 run: 5.14 / 6.35) |
+| 8KB message | sampler | 0.05 / 51 | 0.12 / 52 | fail on paper (0.07s) |
+| 32KB message | search_term | 3.51 / 1,656 | 6.80 / 898 | fail |
+| 32KB message | search_all | 1.61 / 1,251 | 0.56 / 227 | pass |
+| 32KB message | search_attr | 1.67 / 1,165 | 0.60 / 228 | pass |
+| 32KB message | facets_core | 17.27 / 1,745 | 25.32 / 926 | fail |
+| 32KB message | facet_request_id | 1.85 / 1,203 | 0.52 / 227 | pass |
+| 32KB message | histogram | 3.55 / 1,748 | 6.00 / 911 | fail |
+| 32KB message | count | 14.09 / 479 | 12.59 / 481 | pass |
+| 32KB message | export_ndjson | 62.50 / 261 | 49.85 / 267 | pass |
+| 32KB message | export_csv | 58.43 / 262 | 48.94 / 268 | pass |
+| 32KB message | sampler | 0.06 / 51 | 0.08 / 52 | pass |
+| 32KB attributes | search_term | 2.87 / 1,238 | 9.18 / 355 | fail |
+| 32KB attributes | search_all | 1.99 / 1,259 | 0.54 / 227 | pass |
+| 32KB attributes | search_attr | 2.17 / 1,481 | 5.43 / 227 | fail |
+| 32KB attributes | facets_core | 10.28 / 1,164 | 29.16 / 535 | fail |
+| 32KB attributes | facet_request_id | 3.37 / 1,204 | 9.26 / 309 | fail |
+| 32KB attributes | histogram | 1.95 / 929 | 6.27 / 522 | fail |
+| 32KB attributes | count | 6.27 / 288 | 6.07 / 293 | pass |
+| 32KB attributes | export_ndjson | 57.94 / 246 | 51.16 / 266 | pass |
+| 32KB attributes | export_csv | 60.96 / 1,245 | 68.30 / 307 | fail (12% over main, 8% over the gate) |
+| 32KB attributes | sampler | 0.04 / 47 (partial) | 1.17 / 187 (2,000 values) | main read no values |
+
+Every branch peak is within the pool plus the process's baseline; on b87f5f6 the 32KB facets and histogram, then retried on one thread with the whole pool on every segment, peaked at 919 and 895MiB and ran 29.8s and 6.3s. The failing rows can't reach the gate inside the pool: main runs them on four threads at 1.2-1.75GiB, while the probe above needs about 1,024MiB for three threads and failed at 1,280MiB on four, so the branch runs them on two (927MiB) at the probe's two-thread speed (the histogram's 6.7s against main's 3.2s on four). facets_core also scans the hour once per statement, four times at 32KB (the search, the grouping sets, host's first pass and its exact pass, about 6.8s each); #269 follows that up. The user's decision (on #173): accept the 8KB and 32KB slowdowns and keep the memory bounds.
+
+**logpond-1kb-a** (s-2vcpu-4gb, 2 CPUs, container `--cpus 2 --memory 3g`), the 1KB hour of 3.6 million rows (879 row groups) and the 24-hour demodata fixture; pool 109MB.
+
+| Fixture | Path | Main t / RSS | Branch t / RSS | Gate |
+|---|---|---|---|---|
+| 1KB hour | search_term | 39.05 / 154 | 32.47 / 137 | pass |
+| 1KB hour | search_all | 19.88 / 178 | 0.93 / 80 | pass |
+| 1KB hour | search_attr | 19.59 / 186 | 2.01 / 84 | pass |
+| 1KB hour | facets_core | 193.56 / 161 | 110.97 / 157 | pass |
+| 1KB hour | facet_request_id | 36.94 / 544 | 6.17 / 83 | pass |
+| 1KB hour | histogram | 35.19 / 130 | 33.23 / 134 | pass |
+| 1KB hour | count | 19.58 / 89 | 15.93 / 92 | pass |
+| 1KB hour | export_ndjson | 2.73 / 157 | 3.10 / 143 | pass (14%) |
+| 1KB hour | export_csv | 3.07 / 164 | 3.87 / 152 | fail (26%) |
+| 1KB hour | sampler | 0.33 / 73 | 0.33 / 76 | pass |
+| 24h demodata | page_term, 1 page | 125.13 / 267 | 120.02 / 150 | pass |
+| 24h demodata | page_term, 2 pages | 255.04 / 500 | 254.92 / 199 | pass |
+| 24h demodata | page_all, 1 page | 12.74 / 127 | 5.14 / 118 | pass |
+| 24h demodata | page_all, 2 pages | 23.58 / 180 | 9.46 / 171 | pass |
+| 24h demodata | page_attr, 1 page | 13.53 / 118 | 11.36 / 112 | pass |
+| 24h demodata | page_attr, 2 pages | 25.38 / 191 | 20.23 / 155 | pass |
+| 1KB hour | page_term, 1 page | 450.07 / 412 | 311.31 / 202 | pass, no 503 |
+| 1KB hour | page_term, 2 pages | 783.74 / 748 | `sealed_reads_busy` after 444s / 257 | busy, as the rule intends |
+| 1KB hour | page_all, 1 page | 59.31 / 1,372 | 6.45 / 136 | pass |
+| 1KB hour | page_all, 2 pages | 117.70 / 2,735 | 10.97 / 160 | pass |
+| 1KB hour | page_attr, 1 page | 37.90 / 331 | 16.93 / 148 | pass |
+| 1KB hour | page_attr, 2 pages | 77.09 / 616 | 32.66 / 224 | pass |
+
+At 1KB every gate passes but the CSV export (3.07s to 3.87s; its attributes pass reads each sealed run's attributes in groups of about a window, a statement each, under the pool), which the user accepted with the large-event slowdowns. A single page of the full hour's term search now finishes (311s; the first implementation answered `sealed_reads_busy` after 64s), and two pages of it at once get `sealed_reads_busy`, as the busy rule has it.
