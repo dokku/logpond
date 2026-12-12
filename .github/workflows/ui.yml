@@ -16,6 +16,12 @@ on:
       - "go.mod"
       - "go.sum"
       - "scripts/vendor.sh"
+      - ".github/actions/vendor/**"
+      - ".github/actions/ui-test-cache/**"
+      - "scripts/ui-test-cache.sh"
+      - ".github/actions/go-mod-cache/**"
+      - "scripts/go-mod-cache.sh"
+      - "Dockerfile"
       - ".github/workflows/ui.yml"
   pull_request:
     paths: *paths
@@ -32,12 +38,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/ui-test-cache
       - run: make ui-unit
 
   e2e:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # Warms .vendor-cache/ on the runner so the image builds below
+      # vendor from it without reaching the registry.
+      - uses: ./.github/actions/vendor
+      # The same for the Playwright image (npm packages and browsers) and
+      # the Logpond images' Go modules.
+      - uses: ./.github/actions/ui-test-cache
+      - uses: ./.github/actions/go-mod-cache
       - run: make ui-test
         env:
           CI: "true"

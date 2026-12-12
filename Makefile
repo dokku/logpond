@@ -20,7 +20,7 @@ COMPOSE_EXEC_DOKKU := $(COMPOSE_COMPOSE_MODE) exec -T dokku
 .PHONY: setup build-image push-image build-stack wait-stack install-logpond \
 	unit-tests test clean logs \
 	setup-native bring-up-services install-logpond-native unit-tests-native test-native clean-native \
-	go-build go-test fmt-check vendor screenshots ui-test ui-unit
+	go-build go-test fmt-check vendor vendor-test go-mod-cache screenshots ui-test ui-unit ui-test-cache
 
 # --- UI tests and documentation screenshots (see docs/internals/ui-tests.md) ---
 
@@ -30,7 +30,7 @@ UI_UNIT_IMAGE ?= logpond-ui-unit
 # Brings up the seeded stack, runs one Playwright project to completion,
 # tears the stack down and exits with the project's status.
 define ui_playwright
-	mkdir -p docs/images tests/ui/test-results
+	mkdir -p docs/images tests/ui/test-results .go-mod-cache .ui-test-cache/npm .ui-test-cache/ms-playwright
 	PROJECT=$(1) $(UI_COMPOSE) up --build --abort-on-container-exit --exit-code-from playwright; \
 	status=$$?; \
 	$(UI_COMPOSE) down -v --remove-orphans; \
@@ -40,17 +40,33 @@ endef
 ui-test:
 	$(call ui_playwright,e2e)
 
+# Optional: fills .ui-test-cache/ so the harness image builds without the
+# npm registry or Playwright's browser CDN. CI runs it before every build.
+ui-test-cache:
+	bash scripts/ui-test-cache.sh
+
 screenshots:
 	$(call ui_playwright,screenshots)
 
 ui-unit:
-	docker build --target unit -t $(UI_UNIT_IMAGE) -f tests/ui/Dockerfile.playwright .
+	mkdir -p .ui-test-cache/npm
+	docker build --target unit --build-context uinpm=.ui-test-cache/npm -t $(UI_UNIT_IMAGE) -f tests/ui/Dockerfile.playwright .
 	docker run --rm $(UI_UNIT_IMAGE)
 
 # --- Local Go workflow ---
 
 vendor:
 	bash scripts/vendor.sh
+
+# Checks vendor.sh with the registry unreachable: a warm cache vendors, a
+# missing or tampered tarball fails.
+vendor-test:
+	bash scripts/test-vendor.sh
+
+# Optional: fills .go-mod-cache/ so the Logpond image builds run
+# `go mod download` without the Go module proxy. CI runs it before them.
+go-mod-cache:
+	bash scripts/go-mod-cache.sh
 
 go-build: vendor
 	go build -o tmp/claude/logpond ./cmd/logpond
@@ -80,7 +96,8 @@ wait-stack:
 	$(COMPOSE_COMPOSE_MODE) up -d --wait
 
 build-image:
-	docker build --build-arg VERSION=$(VERSION) -t $(LOGPOND_IMAGE) -f Dockerfile .
+	mkdir -p .go-mod-cache
+	docker build --build-context gomodcache=.go-mod-cache --build-arg VERSION=$(VERSION) -t $(LOGPOND_IMAGE) -f Dockerfile .
 
 push-image:
 	docker push $(LOGPOND_IMAGE)

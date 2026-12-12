@@ -39,7 +39,7 @@ jobs:
       # The vendored assets are gitignored. TestStaticPayload_UnderBudget
       # needs them to check the gzipped /static/ payload, and fails
       # rather than skips when CI is set and they are missing.
-      - run: bash scripts/vendor.sh
+      - uses: ./.github/actions/vendor
       - run: go test ./...
 
   parquet-readers:
@@ -101,11 +101,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # Proves internal/ui/package-lock.json agrees with package.json and
-      # that every pinned version still resolves to a real CDN path. Without
-      # this, a bad pin would first surface during the release image build.
-      - run: bash scripts/vendor.sh
+      # that every pinned tarball downloads, matches its lockfile integrity
+      # and holds the files the UI serves. A new lockfile misses the cache,
+      # so a bad pin fails here rather than in the release image build.
+      - uses: ./.github/actions/vendor
       - run: |
           for f in htmx.min.js htmx-ws.js alpine.min.js ibm-plex-mono-latin-400-normal.woff2 ibm-plex-mono-latin-500-normal.woff2 ibm-plex-mono-latin-600-normal.woff2 ibm-plex-mono-OFL.txt; do
             test -s "internal/ui/static/vendor/$f" || { echo "missing $f" >&2; exit 1; }
           done
           cat internal/ui/static/vendor/VERSIONS
+      # With the registry unreachable: a warm cache still vendors, a
+      # missing or tampered tarball fails.
+      - run: bash scripts/test-vendor.sh
+      - run: shellcheck scripts/vendor.sh scripts/test-vendor.sh scripts/ui-test-cache.sh scripts/go-mod-cache.sh

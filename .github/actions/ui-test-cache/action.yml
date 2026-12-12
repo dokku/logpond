@@ -1,0 +1,30 @@
+name: ui-test-cache
+description: >-
+  Restores .ui-test-cache/ (the npm cache and Playwright browsers for
+  tests/ui/Dockerfile.playwright) and runs scripts/ui-test-cache.sh, so the
+  harness image builds without the npm registry or Playwright's browser CDN.
+  Base images and apt packages still need Docker Hub and the Debian mirrors.
+
+runs:
+  using: composite
+  steps:
+    # No restore-keys: the npm cache never prunes, so restoring an older
+    # entry and saving it under a new key would grow it forever. The arch
+    # is in the key because browser folders are not named by arch.
+    - id: restore
+      uses: actions/cache/restore@v6
+      with:
+        path: .ui-test-cache
+        key: ui-test-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/ui/package-lock.json', 'tests/ui/Dockerfile.playwright', 'scripts/ui-test-cache.sh') }}
+    - shell: bash
+      run: make ui-test-cache
+    # Only main writes the cache, so pull requests and tags read the
+    # entry main's last run left and never add their own. The browser has
+    # no pinned checksum, so this is what keeps a PR from planting one.
+    - if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+        steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: .ui-test-cache
+        key: ${{ steps.restore.outputs.cache-primary-key }}

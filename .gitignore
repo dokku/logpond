@@ -12,6 +12,18 @@ internal/ui/static/vendor/*
 !internal/ui/static/vendor/.gitkeep
 !internal/ui/static/vendor/README.md
 
+# The verified npm tarballs scripts/vendor.sh extracts those files from.
+# Not in .dockerignore: image builds read it to vendor without the network.
+/.vendor-cache/
+
+# The npm cache and Playwright browsers scripts/ui-test-cache.sh fills for
+# tests/ui/Dockerfile.playwright, which reads it as its own build context.
+/.ui-test-cache/
+
+# Go module downloads scripts/go-mod-cache.sh fills for the Logpond image
+# builds, which read it as their own `gomodcache` build context.
+/.go-mod-cache/
+
 # internal/ui/package.json is only the version-of-record for the vendored
 # frontend assets (see scripts/vendor.sh); nothing is ever installed from
 # npm, so no node_modules should ever appear here.
