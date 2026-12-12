@@ -17,7 +17,7 @@
 FROM scratch AS uinpm
 FROM scratch AS uibrowsers
 
-FROM node:26.14.0-bookworm AS base
+FROM node:26.15.0-bookworm AS base
 
 # Mirror the repo layout so relative paths such as
 # ../../internal/ui/static/js/ resolve the same as on a checkout.
