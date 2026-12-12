@@ -1,0 +1,670 @@
+package query
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/promote"
+)
+
+// Facets by cardinality (#173). An exact GROUP BY over a field whose
+// values are unique per row needs a hash table the size of the field,
+// far over any grant. So every facet is computed by one of three forms:
+//
+//   - exact, for service, level and source: one GROUP BY per segment;
+//   - not faceted, for message and raw: no statement runs;
+//   - approximate, for every other field: a first pass per segment
+//     estimates the distinct values and lists the top K
+//     (approx_count_distinct, approx_top_k); if every segment has at
+//     most facetExactMaxDistinct values the exact GROUP BY runs, and
+//     otherwise the union of the top lists, scored and cut, is counted
+//     exactly on every segment.
+//
+// A facet whose statement runs out of memory (after its retry, on a
+// sealed segment) is unavailable on its own; the rest of the page
+// carries on.
+
+// facetExactMaxDistinct is the estimate up to which a field is counted
+// exactly: 10,000 values of up to 1KB fit a 64MB grant. A variable for
+// tests.
+var facetExactMaxDistinct int64 = 10_000
+
+// facetCutHook, when set, sees every candidate union and the values the
+// cut kept (tests).
+var facetCutHook func(union, kept []string)
+
+const (
+	// facetTopK is the top list's length, raised to cap+1 for a facet
+	// whose cap is over it.
+	facetTopK = 200
+	// facetMaxK bounds K (MaxFacetCap + 1).
+	facetMaxK = 1001
+	// facetMaxCandidates bounds the candidates counted exactly.
+	facetMaxCandidates = 4096
+)
+
+// exactFacetFields are faceted exactly: their values are few.
+var exactFacetFields = map[string]bool{"service": true, "level": true, "source": true}
+
+// notFacetedFields are never faceted.
+var notFacetedFields = map[string]bool{"message": true, "raw": true}
+
+// FacetSupported reports whether field can be faceted: every field but
+// message and raw (#173). Value suggestions for those are empty.
+func FacetSupported(field string) bool { return !notFacetedFields[field] }
+
+// facetK is K for a facet with cap c.
+func facetK(c int) int {
+	return min(max(facetTopK, c+1), facetMaxK)
+}
+
+type facetRow struct {
+	Value string
+	Count int64
+}
+
+// facetJob is one facet of a request while it is computed.
+type facetJob struct {
+	spec  FacetSpec
+	capN  int
+	exact bool // service, level, source: counted exactly from the start
+	k     int
+	// The first pass's results, by sample index (approximate form).
+	passes []phaseA
+	maxEst int64
+	// exactByEst: every segment's estimate was at most
+	// facetExactMaxDistinct, so the second pass counts every value.
+	exactByEst bool
+	cands      []string
+	counts     map[string]int64
+	hit        int
+	oom        bool // unavailable: out of memory
+}
+
+// phaseA is one segment's first pass.
+type phaseA struct {
+	rows int64
+	est  int64
+	top  []string
+}
+
+// facetQuery is one facet statement on one segment, built for the
+// segment's layout, and what to do with its rows.
+type facetQuery struct {
+	form  stmtForm
+	jobs  []*facetJob // the facets it counts; one but for the exact set
+	reads func(Layout) readSet
+	build func(src string, layout Layout) (string, []any, error)
+	scan  func(*sql.Rows) error
+	// failed is set when the statement ran out of memory.
+	failed bool
+	// split, set on an exact set of more than one field, gives a query
+	// for each field, run alone when the set runs out of memory even
+	// with the whole pool, so one field's failure does not take the
+	// others with it.
+	split func() []*facetQuery
+}
+
+// computeFacets computes every facet over the sample. A request's facet
+// statements on a segment run under one grant (the user's decision after
+// the droplet runs), in two passes over the sample: the first counts the
+// exact fields in one GROUPING SETS statement and runs each approximate
+// facet's first pass; the second counts the approximate facets' values.
+// A statement that runs out of memory under the shared grant is retried
+// on its own on one thread with the whole pool, when that is a larger
+// grant; one that still does makes its facets unavailable, alone.
+func (e *Executor) computeFacets(ctx context.Context, sample []catalog.Segment, base *segmentWhere, promoted promote.Snapshot, specs []FacetSpec, _ int) (map[string]FacetResult, error) {
+	out := make(map[string]FacetResult, len(specs))
+	obs := e.observer()
+	var exact, approx []*facetJob
+	for _, spec := range specs {
+		if _, _, err := facetExpr(spec.Field, promoted, nil); err != nil {
+			return nil, err
+		}
+		capN := spec.CardinalityCap
+		if capN <= 0 {
+			capN = 50
+		}
+		if notFacetedFields[spec.Field] {
+			out[spec.Name] = FacetResult{CardinalityCap: capN, Unavailable: FacetNotSupported, Values: []FacetValue{}}
+			if obs != nil {
+				obs.FacetUnavailable(FacetNotSupported)
+			}
+			continue
+		}
+		j := &facetJob{spec: spec, capN: capN, k: facetK(capN), counts: map[string]int64{}, passes: make([]phaseA, len(sample))}
+		if exactFacetFields[spec.Field] {
+			j.exact = true
+			exact = append(exact, j)
+		} else {
+			approx = append(approx, j)
+		}
+	}
+	// First pass.
+	for i, s := range sample {
+		var qs []*facetQuery
+		if live := liveJobs(exact); len(live) > 0 {
+			qs = append(qs, e.exactSetQuery(live, promoted, base))
+		}
+		for _, j := range liveJobs(approx) {
+			qs = append(qs, e.phaseAQuery(j, i, promoted, base))
+		}
+		if err := e.runFacetQueries(ctx, s, base, qs); err != nil {
+			return nil, err
+		}
+	}
+	for _, j := range liveJobs(approx) {
+		j.exactByEst = true
+		for _, p := range j.passes {
+			j.maxEst = max(j.maxEst, p.est)
+			if p.est > facetExactMaxDistinct {
+				j.exactByEst = false
+			}
+		}
+		if !j.exactByEst {
+			if obs != nil {
+				obs.FacetApproximate()
+			}
+			j.cands = facetCandidates(j.passes, j.k)
+		}
+	}
+	// Second pass.
+	for _, s := range sample {
+		var qs []*facetQuery
+		for _, j := range liveJobs(approx) {
+			switch {
+			case j.exactByEst:
+				qs = append(qs, e.exactSetQuery([]*facetJob{j}, promoted, base))
+			case len(j.cands) > 0:
+				qs = append(qs, e.candidateQuery(j, promoted, base))
+			}
+		}
+		if len(qs) == 0 {
+			break
+		}
+		if err := e.runFacetQueries(ctx, s, base, qs); err != nil {
+			return nil, err
+		}
+	}
+	for _, j := range append(exact, approx...) {
+		if j.oom {
+			out[j.spec.Name] = FacetResult{CardinalityCap: j.capN, Unavailable: FacetOutOfMemory, Values: []FacetValue{}}
+			if obs != nil {
+				obs.FacetUnavailable(FacetOutOfMemory)
+			}
+			e.logger.Warn("facet unavailable: out of memory", "facet", j.spec.Name, "field", j.spec.Field)
+			continue
+		}
+		if j.exact || j.exactByEst {
+			out[j.spec.Name] = buildFacetResult(j.spec, j.counts, j.hit)
+			continue
+		}
+		out[j.spec.Name] = approxResult(j)
+	}
+	return out, nil
+}
+
+// liveJobs is the jobs not yet unavailable.
+func liveJobs(jobs []*facetJob) []*facetJob {
+	var out []*facetJob
+	for _, j := range jobs {
+		if !j.oom {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
+// approxResult is an approximate facet's result from its counts.
+func approxResult(j *facetJob) FacetResult {
+	res := FacetResult{CardinalityCap: j.capN, Approximate: true, DistinctEstimate: j.maxEst, Truncated: true, SampleSegments: j.hit, Values: []FacetValue{}}
+	values := make([]FacetValue, 0, len(j.counts))
+	for v, c := range j.counts {
+		values = append(values, FacetValue{Value: v, Count: c})
+	}
+	sort.Slice(values, func(a, b int) bool {
+		if values[a].Count != values[b].Count {
+			return values[a].Count > values[b].Count
+		}
+		return values[a].Value < values[b].Value
+	})
+	if len(values) > j.capN {
+		values = values[:j.capN]
+	}
+	res.Values = values
+	return res
+}
+
+// facetValueSQL is the field's value and render expressions for layout.
+func facetValueSQL(field string, promoted promote.Snapshot, layout Layout) (string, func(string) string, error) {
+	return facetExpr(field, promoted, layout)
+}
+
+// whereSQL is base's clause for layout as " WHERE ..." or "", and its
+// arguments.
+func facetWhere(base *segmentWhere, layout Layout) (string, []any, error) {
+	w, err := base.forLayout(layout)
+	if err != nil {
+		return "", nil, err
+	}
+	if w.SQL == "" {
+		return "", nil, nil
+	}
+	return " WHERE " + w.SQL, append([]any{}, w.Args...), nil
+}
+
+// exactSetQuery counts every value of jobs' fields in one statement,
+// one grouping set a field, so the segment is scanned once for all of
+// them. NULL values are left out.
+func (e *Executor) exactSetQuery(jobs []*facetJob, promoted promote.Snapshot, base *segmentWhere) *facetQuery {
+	q := &facetQuery{form: formFacet, jobs: jobs}
+	if len(jobs) > 1 {
+		q.split = func() []*facetQuery {
+			parts := make([]*facetQuery, 0, len(jobs))
+			for _, j := range jobs {
+				parts = append(parts, e.exactSetQuery([]*facetJob{j}, promoted, base))
+			}
+			return parts
+		}
+	}
+	q.reads = func(l Layout) readSet {
+		r := base.reads(l)
+		for _, j := range jobs {
+			r = r.union(facetReads(j.spec.Field, promoted, l))
+		}
+		return r
+	}
+	q.build = func(src string, layout Layout) (string, []any, error) {
+		where, args, err := facetWhere(base, layout)
+		if err != nil {
+			return "", nil, err
+		}
+		var vals, gs, rs, sets []string
+		for i, j := range jobs {
+			value, render, err := facetValueSQL(j.spec.Field, promoted, layout)
+			if err != nil {
+				return "", nil, err
+			}
+			v := fmt.Sprintf("v%d", i)
+			vals = append(vals, value+" AS "+v)
+			gs = append(gs, "GROUPING("+v+")")
+			rs = append(rs, render(v))
+			sets = append(sets, "("+v+")")
+		}
+		// Concatenated rather than formatted: the WHERE clause can hold
+		// a literal %.
+		return "SELECT " + strings.Join(gs, ", ") + ", " + strings.Join(rs, ", ") + ", COUNT(*) FROM (SELECT " +
+			strings.Join(vals, ", ") + " FROM " + src + where + ") GROUP BY GROUPING SETS (" + strings.Join(sets, ", ") + ")", args, nil
+	}
+	q.scan = func(rows *sql.Rows) error {
+		n := len(jobs)
+		got := make([]map[string]int64, n)
+		for i := range got {
+			got[i] = map[string]int64{}
+		}
+		for rows.Next() {
+			gs := make([]int64, n)
+			vs := make([]sql.NullString, n)
+			var c int64
+			dst := make([]any, 0, 2*n+1)
+			for i := range gs {
+				dst = append(dst, &gs[i])
+			}
+			for i := range vs {
+				dst = append(dst, &vs[i])
+			}
+			dst = append(dst, &c)
+			if err := rows.Scan(dst...); err != nil {
+				return fmt.Errorf("scanning facet row: %w", err)
+			}
+			for i := range jobs {
+				if gs[i] == 0 && vs[i].Valid {
+					got[i][vs[i].String] += c
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for i, j := range jobs {
+			for v, c := range got[i] {
+				j.counts[v] += c
+			}
+			if len(got[i]) > 0 {
+				j.hit++
+			}
+		}
+		return nil
+	}
+	return q
+}
+
+// phaseAQuery is job's first pass on the sample's i-th segment: the
+// field's non-NULL count, its distinct estimate and its top K values.
+func (e *Executor) phaseAQuery(j *facetJob, i int, promoted promote.Snapshot, base *segmentWhere) *facetQuery {
+	return &facetQuery{
+		form: formApprox, jobs: []*facetJob{j},
+		reads: func(l Layout) readSet { return base.reads(l).union(facetReads(j.spec.Field, promoted, l)) },
+		build: func(src string, layout Layout) (string, []any, error) {
+			value, render, err := facetValueSQL(j.spec.Field, promoted, layout)
+			if err != nil {
+				return "", nil, err
+			}
+			where, args, err := facetWhere(base, layout)
+			if err != nil {
+				return "", nil, err
+			}
+			return fmt.Sprintf("SELECT COUNT(pv), approx_count_distinct(pv), approx_top_k(r, %d) FROM (SELECT pv, ", j.k) +
+				render("pv") + " AS r FROM (SELECT " + value + " AS pv FROM " + src + where + ") WHERE pv IS NOT NULL)", args, nil
+		},
+		scan: func(rows *sql.Rows) error {
+			p, err := scanPhaseA(rows)
+			if err != nil {
+				return err
+			}
+			if p != nil {
+				j.passes[i] = p.(phaseA)
+			}
+			return nil
+		},
+	}
+}
+
+// candidateQuery counts job's candidates exactly on a segment.
+func (e *Executor) candidateQuery(j *facetJob, promoted promote.Snapshot, base *segmentWhere) *facetQuery {
+	return &facetQuery{
+		form: formCandidate, jobs: []*facetJob{j},
+		reads: func(l Layout) readSet { return base.reads(l).union(facetReads(j.spec.Field, promoted, l)) },
+		build: func(src string, layout Layout) (string, []any, error) {
+			value, render, err := facetValueSQL(j.spec.Field, promoted, layout)
+			if err != nil {
+				return "", nil, err
+			}
+			where, args, err := facetWhere(base, layout)
+			if err != nil {
+				return "", nil, err
+			}
+			return "SELECT r, COUNT(*) FROM (SELECT " + render("pv") + " AS r FROM (SELECT " + value + " AS pv FROM " + src + where +
+				") WHERE pv IS NOT NULL) WHERE r IN (SELECT unnest(?::VARCHAR[])) GROUP BY r", append(args, j.cands), nil
+		},
+		scan: func(rows *sql.Rows) error {
+			r, err := scanFacetRows(rows)
+			if err != nil {
+				return err
+			}
+			list := r.([]facetRow)
+			for _, row := range list {
+				j.counts[row.Value] += row.Count
+			}
+			if len(list) > 0 {
+				j.hit++
+			}
+			return nil
+		},
+	}
+}
+
+// facetCandidates is the union of the segments' top lists, each value
+// scored Σ rows_s × (K - rank_s) / K, cut to the facetMaxCandidates
+// best, ties broken by the value's text.
+func facetCandidates(passes []phaseA, k int) []string {
+	score := map[string]float64{}
+	for _, p := range passes {
+		for rank, v := range p.top {
+			score[v] += float64(p.rows) * float64(k-rank) / float64(k)
+		}
+	}
+	vals := make([]string, 0, len(score))
+	for v := range score {
+		vals = append(vals, v)
+	}
+	sort.Slice(vals, func(i, j int) bool {
+		if score[vals[i]] != score[vals[j]] {
+			return score[vals[i]] > score[vals[j]]
+		}
+		return vals[i] < vals[j]
+	})
+	union := vals
+	if len(vals) > facetMaxCandidates {
+		vals = vals[:facetMaxCandidates]
+	}
+	if facetCutHook != nil {
+		facetCutHook(union, vals)
+	}
+	return vals
+}
+
+// runFacetQueries runs qs on segment s. On a sealed segment they share
+// one grant, sized for the largest; a query that runs out of memory
+// there is retried on its own with the whole pool on one thread, when
+// that grant is larger than the shared one, and otherwise, or when the
+// retry runs out too, its facets are marked out of memory. On an open
+// segment they run on the writer's instance with no retry. A segment
+// skipped (too large, removed, unavailable) adds nothing.
+func (e *Executor) runFacetQueries(ctx context.Context, s catalog.Segment, base *segmentWhere, qs []*facetQuery) error {
+	if len(qs) == 0 {
+		return nil
+	}
+	if s.State == catalog.StateActive {
+		release := e.acquireSegment(s.ID)
+		defer release()
+		if e.active == nil {
+			return nil
+		}
+		for _, q := range qs {
+			sqlText, args, err := q.build("events", nil)
+			if err != nil {
+				return err
+			}
+			if facetStmtHook != nil {
+				if err := facetStmtHook(s.ID, string(q.form)); err != nil {
+					if isOOM(err) {
+						markOOM(q)
+						continue
+					}
+					return err
+				}
+			}
+			rows, open, err := e.active.QueryActive(ctx, s.ID, sqlText, args...)
+			if err != nil {
+				if skipUnavailable(ctx, s.ID, err) {
+					return nil
+				}
+				if isOOM(err) {
+					markOOM(q)
+					continue
+				}
+				return err
+			}
+			if !open {
+				return nil
+			}
+			err = q.scan(rows)
+			rows.Close()
+			if err != nil {
+				if isOOM(err) {
+					markOOM(q)
+					continue
+				}
+				return err
+			}
+		}
+		return nil
+	}
+	if !s.LocalPath.Valid {
+		return nil
+	}
+	var shared struct {
+		grant   int64
+		threads int
+	}
+	err := e.runSealed(ctx, sealedStmt{
+		seg: s, form: formFacets, agg: true,
+		reads: func(l Layout) readSet {
+			var r readSet
+			for _, q := range qs {
+				r = r.union(q.reads(l))
+			}
+			return r
+		},
+		tried: func(grant int64, threads int) { shared.grant, shared.threads = grant, threads },
+		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
+			for _, q := range qs {
+				q.failed = false
+				if err := e.execFacetQuery(ctx, conn, seg, f, q); err != nil {
+					if isOOM(err) {
+						q.failed = true
+						continue
+					}
+					return false, err
+				}
+			}
+			return false, nil
+		},
+	})
+	if err != nil {
+		if skipSealed(ctx, err) {
+			return nil
+		}
+		if errors.Is(err, ErrSealedReadOutOfMemory) {
+			for _, q := range qs {
+				markOOM(q)
+			}
+			return nil
+		}
+		return err
+	}
+	sr := e.sealed
+	for _, q := range qs {
+		if !q.failed {
+			continue
+		}
+		q.failed = false
+		if sr == nil {
+			// No pool: nothing larger to retry with.
+			markOOM(q)
+			continue
+		}
+		if shared.grant >= sr.opts.Limit && shared.threads == 1 {
+			// The shared try already had the whole pool on one thread:
+			// only a set's fields alone read less.
+			if q.split == nil {
+				markOOM(q)
+				continue
+			}
+			for _, part := range q.split() {
+				if err := e.retryFacetQuery(ctx, s, part); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if err := e.retryFacetQuery(ctx, s, q); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// retryFacetQuery runs q alone on one thread with the whole pool, after
+// it ran out of memory under the shared grant. An exact set that runs
+// out again is retried field by field; a facet whose retry runs out is
+// unavailable.
+func (e *Executor) retryFacetQuery(ctx context.Context, s catalog.Segment, q *facetQuery) error {
+	if sr := e.sealed; sr != nil && sr.opts.Observer != nil {
+		sr.opts.Observer.SealedReadOutOfMemory(true)
+	}
+	err := e.runSealed(ctx, sealedStmt{
+		seg: s, form: q.form, agg: true, wholePool: true, reads: q.reads,
+		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
+			return false, e.execFacetQuery(ctx, conn, seg, f, q)
+		},
+	})
+	switch {
+	case err == nil:
+	case skipSealed(ctx, err):
+	case errors.Is(err, ErrSealedReadOutOfMemory) || isOOM(err):
+		if q.split == nil {
+			markOOM(q)
+			return nil
+		}
+		for _, part := range q.split() {
+			if err := e.retryFacetQuery(ctx, s, part); err != nil {
+				return err
+			}
+		}
+	default:
+		return err
+	}
+	return nil
+}
+
+// execFacetQuery runs q on a sealed segment's statement connection.
+func (e *Executor) execFacetQuery(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer, q *facetQuery) error {
+	src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(seg.LocalPath.String))
+	sqlText, args, err := q.build(src, f.layout)
+	if err != nil {
+		return err
+	}
+	if facetStmtHook != nil {
+		if err := facetStmtHook(seg.ID, string(q.form)); err != nil {
+			return err
+		}
+	}
+	rows, err := conn.QueryContext(ctx, sqlText, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	return q.scan(rows)
+}
+
+// markOOM makes q's facets unavailable.
+func markOOM(q *facetQuery) {
+	for _, j := range q.jobs {
+		j.oom = true
+	}
+}
+
+// facetStmtHook, when set, runs before every facet statement (tests).
+var facetStmtHook func(segment, form string) error
+
+func scanFacetRows(rows *sql.Rows) (any, error) {
+	out := []facetRow{}
+	for rows.Next() {
+		var v sql.NullString
+		var c int64
+		if err := rows.Scan(&v, &c); err != nil {
+			return nil, fmt.Errorf("scanning facet row: %w", err)
+		}
+		if !v.Valid {
+			continue
+		}
+		out = append(out, facetRow{Value: v.String, Count: c})
+	}
+	return out, rows.Err()
+}
+
+func scanPhaseA(rows *sql.Rows) (any, error) {
+	var p phaseA
+	if !rows.Next() {
+		return nil, rows.Err()
+	}
+	var top any
+	if err := rows.Scan(&p.rows, &p.est, &top); err != nil {
+		return nil, fmt.Errorf("scanning facet estimate: %w", err)
+	}
+	if list, ok := top.([]any); ok {
+		for _, v := range list {
+			if s, ok := v.(string); ok {
+				p.top = append(p.top, s)
+			}
+		}
+	}
+	return p, rows.Err()
+}

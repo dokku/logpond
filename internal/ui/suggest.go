@@ -185,7 +185,7 @@ func combinatorSuggestions(partial string, max int) []suggestionView {
 }
 
 func (s *Server) valueSuggestions(ctx context.Context, field, partial string, max int) []suggestionView {
-	if s.executor == nil || field == "" {
+	if s.executor == nil || field == "" || !query.FacetSupported(field) {
 		return nil
 	}
 	now := time.Now().UTC()

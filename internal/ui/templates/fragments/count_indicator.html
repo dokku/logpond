@@ -5,4 +5,7 @@
 ≈ {{formatCount .Count}} events
 {{end}}
 <span class="muted small">in {{.DurationMs}}ms</span>
+{{- if .Skipped}}
+<span class="muted small" title="Some segments could not be read and are not counted">· some segments skipped</span>
+{{- end}}
 {{- end}}

@@ -63,6 +63,8 @@ func TestValidate_Limits(t *testing.T) {
 		{func(c *Config) { c.Storage.ActiveRowGroupRows = 1024 }, "storage.active_row_group_rows"},
 		{func(c *Config) { c.Storage.ActiveRowGroupRows = 3000 }, "storage.active_row_group_rows"},
 		{func(c *Config) { c.Storage.ActiveRowGroupRows = 124928 }, "storage.active_row_group_rows"},
+		{func(c *Config) { c.MemoryLimits.SealedReads = "63MB" }, "memory_limits.sealed_reads: must be at least 64MB"},
+		{func(c *Config) { c.MemoryLimits.SealedReads = "lots" }, "memory_limits.sealed_reads"},
 	}
 	for _, tc := range cases {
 		c := Defaults()
@@ -78,6 +80,8 @@ func TestValidate_Limits(t *testing.T) {
 		func(c *Config) { c.MemoryLimits.RingBuffer = "0" },
 		func(c *Config) { c.MemoryLimits.DuckDB = "128M" },
 		func(c *Config) { c.MemoryLimits.RingBuffer = "1024TiB" },
+		func(c *Config) { c.MemoryLimits.SealedReads = "64MB" },
+		func(c *Config) { c.MemoryLimits.SealedReads = "0" },
 		func(c *Config) { c.ExpectedLoad.EventSize = "32MB"; c.ExpectedLoad.EventsPerSecond = 1_000_000 },
 	} {
 		c := Defaults()

@@ -175,7 +175,7 @@ curl -o heap.pprof http://localhost:8080/debug/pprof/heap
 
 The memory budget has no room for unbounded growth, so a monotonic rise is the signal of a leak.
 
-The heap profile only covers Go's memory. Most of Logpond's resident memory is DuckDB's, outside Go's heap, and on Linux it stays within budget only because Logpond tells DuckDB's allocator to return freed memory at once. If resident memory sits far above `logpond_memory_inuse_bytes` plus DuckDB's 128 MB limit, check that the host does not set `DUCKDB_JE_MALLOC_CONF` to something else (see [Configuration](configuration.md#environment-variables)).
+The heap profile only covers Go's memory. Most of Logpond's resident memory is DuckDB's, outside Go's heap, and on Linux it stays within budget only because Logpond tells DuckDB's allocator to return freed memory at once. Searches of sealed hours take their memory from a separate pool, `memory_limits.sealed_reads` (109MB at 1KB), so while `querybench` or the UI searches past the open hour, resident memory can be up to that much higher; read the 256 MB gate against it, and say in the soak notes whether queries ran during the window. If resident memory sits far above `logpond_memory_inuse_bytes` plus DuckDB's 128 MB limit and the sealed-read pool in use (`logpond_sealed_read_granted_bytes`), check that the host does not set `DUCKDB_JE_MALLOC_CONF` to something else (see [Configuration](configuration.md#environment-variables)).
 
 ### Breaking down resident memory
 
@@ -352,6 +352,12 @@ Measured on current main in two runs side by side over two full-hour seals each:
 Every accepted event was stored. At 4KB, the throughput, seal time, CPU and disk-write budgets are not met yet, so a 4KB soak records them rather than gating a release on them. The memory figures are within the 4KB budget.
 
 **Disk and retention for a 7-day run.** With random filler, sealed 4KB events take about 2,800 bytes each, about 225GiB a day at 1,000 a second, so the 250GiB volume (about 232GiB usable) cannot hold seven days. Outside of sealed segments, the data directory needed up to about 62GiB at about 820 events a second: the closed hour, its spill, the next hour's active segment and the Parquet file being written. That is about 75GiB at 1,000 a second. Set `retention.max_size: 140GB`, which leaves that plus about 15GiB of margin. It keeps about 15 hours of sealed segments, so retention deletes (or archives and deletes) by size from the first day of the run, before a 24h `max_age` would.
+
+## Measuring sealed reads
+
+`internal/query/measure173_test.go` times each read of sealed segments (searches, facets, the histogram, the count, exports, type suggestions and whole Search page loads) through the real query executor on generated fixtures, one child process per read, and reports its time and peak resident memory in `M173` lines. It is behind the `measure173` build tag, so `go test ./...` skips it; `go vet -tags measure173 ./internal/query` checks it still builds. The `1kb` part writes a full hour of 1KB events (3.6 million rows) and 24 hours of 60,000 1KB events each; the `32kb` part writes hours of 8KB and 32KB events in message and of 32KB attributes, 12 row groups each.
+
+To compare two commits, check both out on the test droplet and run `deploy/soak/measure173.sh` there, for example `deploy/soak/measure173.sh 1kb 2 3g /root/m173-data /root/m173-out main=/root/main branch=/root/branch`. It writes the fixtures once, then runs each tree back to back in its own container with the CPUs and memory given, and writes `<label>-<part>.txt` and a `status.txt` to the output folder. Copy the harness file into a checkout that predates it, and add `:unbounded` to a tree's path to run it without the sealed-read pool. The script takes no host names or credentials; run it over `ssh` in the background and copy the output folder back when `status.txt` says `done`. Remove its containers (named `lp173-<label>-<part>`, or with `$PREFIX` in place of `lp173`), its `lp173-gocache` and `lp173-gomod` volumes, and the data and output folders when you are done. Record the rows in [the performance history](internals/perf-history.md).
 
 ## Rolling back a failed soak
 

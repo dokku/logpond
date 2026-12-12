@@ -53,6 +53,7 @@ func (m *Metrics) SetLimits(r limits.Result) {
 		{"ingest_requests", r.Inflight},
 		{"checkpoint", r.Checkpoint},
 		{"checkpoint_during_seal", r.SealCheckpoint},
+		{"sealed_reads", r.SealedReads},
 		{"go_memory", r.GoMemory},
 	} {
 		if l.l.Bytes <= 0 {

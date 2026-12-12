@@ -32,21 +32,3 @@ func TestSamplePromoteFit_BusySlot(t *testing.T) {
 		t.Fatalf("free sample = %+v, %v", s, err)
 	}
 }
-
-func TestPromoteSampleReader_Limits(t *testing.T) {
-	ctx := context.Background()
-	conn, err := openPromoteSampleReader(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	var mem string
-	var threads int64
-	if err := conn.Conn().QueryRowContext(ctx, `SELECT current_setting('memory_limit'), current_setting('threads')`).Scan(&mem, &threads); err != nil {
-		t.Fatal(err)
-	}
-	// DuckDB reports 32MB as 30.5 MiB.
-	if mem != "30.5 MiB" || threads != 1 {
-		t.Errorf("memory_limit %q threads %d", mem, threads)
-	}
-}

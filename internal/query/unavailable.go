@@ -17,11 +17,14 @@ import (
 
 type unavailableKey struct{}
 
-// Unavailable collects the ids of the open segments a request skipped.
+// Unavailable collects the ids of the segments a request skipped, with
+// the reason: an open segment unreadable while the disk is full, or a
+// sealed one too large for memory_limits.sealed_reads (#173).
 type Unavailable struct {
-	mu   sync.Mutex
-	ids  map[string]bool
-	seed map[string]bool // for an export: the ids known unavailable when it started
+	mu       sync.Mutex
+	ids      map[string]bool
+	seed     map[string]bool // for an export: the ids known unavailable when it started
+	tooLarge map[string]TooLargeSegment
 }
 
 // WithUnavailable returns ctx carrying a collector, or the one ctx
@@ -50,6 +53,62 @@ func (u *Unavailable) IDs() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// TooLarge returns the segments skipped as too large, sorted by id; nil
+// when none.
+func (u *Unavailable) TooLarge() []TooLargeSegment {
+	if u == nil {
+		return nil
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if len(u.tooLarge) == 0 {
+		return nil
+	}
+	out := make([]TooLargeSegment, 0, len(u.tooLarge))
+	for _, s := range u.tooLarge {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// UnavailableFrom returns the collector ctx carries, or nil.
+func UnavailableFrom(ctx context.Context) *Unavailable {
+	u, _ := ctx.Value(unavailableKey{}).(*Unavailable)
+	return u
+}
+
+// skipSealed reports whether a sealed statement's err skips its
+// segment rather than fail the request: a segment removed while the
+// statement waited, or one too large for the pool, which is recorded
+// on ctx's collector.
+func skipSealed(ctx context.Context, err error) bool {
+	if errors.Is(err, errSegmentGone) {
+		return true
+	}
+	var tl *TooLargeError
+	if !errors.As(err, &tl) {
+		return false
+	}
+	if u, ok := ctx.Value(unavailableKey{}).(*Unavailable); ok && u != nil {
+		u.mu.Lock()
+		if u.tooLarge == nil {
+			u.tooLarge = map[string]TooLargeSegment{}
+		}
+		for _, s := range tl.Segments {
+			u.tooLarge[s.ID] = s
+		}
+		u.mu.Unlock()
+	}
+	return true
+}
+
+// MarkTooLarge records a segment skipped as too large on ctx's
+// collector, for a Count that is not this package's executor (tests).
+func MarkTooLarge(ctx context.Context, s TooLargeSegment) {
+	skipSealed(ctx, &TooLargeError{Segments: []TooLargeSegment{s}})
 }
 
 // skipUnavailable reports whether err is an unavailable segment, and

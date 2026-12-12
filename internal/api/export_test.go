@@ -480,8 +480,10 @@ func TestExport_MemoryBounded(t *testing.T) {
 			float64(base.HeapInuse)/mib, float64(peakHeap.Load())/mib, float64(growth)/mib,
 			float64(baseRSS)/mib, float64(peakRSS.Load())/mib, float64(peakRSS.Load()-baseRSS)/mib)
 		// The body is several MiB; the Go heap must not grow by anything
-		// close to it.
-		if limit := int64(16 * mib); growth > limit {
+		// close to it. A sealed run is buffered a window (16MB) at a time
+		// under its read grant before it is written (#173), so the bound
+		// allows a window over the streamed export's few MiB: 24MiB.
+		if limit := int64(24 * mib); growth > limit {
 			t.Errorf("%s: heap grew %d bytes during export, want < %d", format, growth, limit)
 		}
 	}

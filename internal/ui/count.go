@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/segments"
 )
 
@@ -22,16 +23,21 @@ func (s *Server) handleCount(w http.ResponseWriter, r *http.Request) {
 		s.renderHTML(w, "fragments/count_indicator.html", countView{}, http.StatusOK)
 		return
 	}
-	count, exact, _, durationMs, err := s.executor.Count(r.Context(), req, uiCountLimitGuard)
+	ctx, skipped := query.WithUnavailable(r.Context())
+	count, exact, _, durationMs, err := s.executor.Count(ctx, req, uiCountLimitGuard)
 	if errors.Is(err, segments.ErrSegmentReopening) {
 		s.renderReopening(w, err)
+		return
+	}
+	if errors.Is(err, query.ErrSealedReadsBusy) {
+		s.renderBusy(w)
 		return
 	}
 	if err != nil {
 		s.renderHTML(w, "fragments/count_indicator.html", countView{}, http.StatusOK)
 		return
 	}
-	out := countView{Count: count, DurationMs: durationMs}
+	out := countView{Count: count, DurationMs: durationMs, Skipped: len(skipped.IDs()) > 0 || len(skipped.TooLarge()) > 0}
 	if !exact {
 		out.Count = uiCountLimitGuard - 1
 		out.LowerBound = true
