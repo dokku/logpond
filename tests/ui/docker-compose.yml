@@ -1,5 +1,9 @@
 # UI test harness. Run through `make ui-test` (PROJECT=e2e) or
 # `make screenshots` (PROJECT=screenshots); see docs/internals/ui-tests.md.
+# Use make: it creates the cache directories the builds below name as
+# build contexts (.go-mod-cache/ and .ui-test-cache/, empty until
+# `make go-mod-cache` and `make ui-test-cache` fill them), which compose
+# requires to exist.
 # Nothing here persists between runs, so every run starts from a freshly
 # seeded data dir.
 name: logpond-ui
@@ -9,6 +13,8 @@ services:
     build:
       context: ../..
       dockerfile: tests/ui/Dockerfile.logpond
+      additional_contexts:
+        gomodcache: ../../.go-mod-cache
     environment:
       SEED: ${SEED:-42}
       SEED_SPAN: ${SEED_SPAN:-24h}
@@ -33,6 +39,8 @@ services:
     build:
       context: ../..
       dockerfile: tests/ui/Dockerfile.logpond
+      additional_contexts:
+        gomodcache: ../../.go-mod-cache
     entrypoint: ["/opt/archive39/entrypoint.sh"]
     volumes:
       - ./archive:/opt/archive39:ro
@@ -52,6 +60,8 @@ services:
     build:
       context: ../..
       dockerfile: tests/ui/Dockerfile.logpond
+      additional_contexts:
+        gomodcache: ../../.go-mod-cache
     entrypoint: ["/opt/facets185/entrypoint.sh"]
     volumes:
       - ./facets185:/opt/facets185:ro
@@ -73,6 +83,8 @@ services:
     build:
       context: ../..
       dockerfile: tests/ui/Dockerfile.logpond
+      additional_contexts:
+        gomodcache: ../../.go-mod-cache
     environment:
       SEED: ${SEED:-42}
       SEED_SPAN: ${SEED_SPAN:-6h}
@@ -95,6 +107,11 @@ services:
       context: ../..
       dockerfile: tests/ui/Dockerfile.playwright
       target: playwright
+      # The npm cache and browsers from `make ui-test-cache`; empty when
+      # it hasn't run. The Makefile creates the directories.
+      additional_contexts:
+        uinpm: ../../.ui-test-cache/npm
+        uibrowsers: ../../.ui-test-cache/ms-playwright
     # Run as the invoking user so screenshots and test results written to
     # the mounted directories are not owned by root. The Makefile sets these.
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"

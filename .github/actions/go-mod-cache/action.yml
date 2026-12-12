@@ -1,0 +1,29 @@
+name: go-mod-cache
+description: >-
+  Restores .go-mod-cache/ (Go module zips, .mod and .info files for the
+  Logpond image builds' `gomodcache` context) and runs
+  scripts/go-mod-cache.sh, so `go mod download` in those builds needs no
+  module proxy. Go checks every zip against go.sum when it reads it.
+
+runs:
+  using: composite
+  steps:
+    # No restore-keys: a go.sum change starts a fresh entry, and the fill
+    # step keeps only what go.sum names. The root Dockerfile is in the key
+    # because its FROM line picks the Go image the fill step runs.
+    - id: restore
+      uses: actions/cache/restore@v6
+      with:
+        path: .go-mod-cache
+        key: go-mod-cache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum', 'scripts/go-mod-cache.sh', 'Dockerfile') }}
+    - shell: bash
+      run: make go-mod-cache
+    # Only main writes the cache, so pull requests and tags read the
+    # entry main's last run left and never add their own.
+    - if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+        steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: .go-mod-cache
+        key: ${{ steps.restore.outputs.cache-primary-key }}

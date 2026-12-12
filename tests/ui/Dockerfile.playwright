@@ -7,6 +7,16 @@
 #   playwright  Headless Chromium running one Playwright project
 #               ($PROJECT: e2e or screenshots) against the logpond
 #               service. Run by `make ui-test` and `make screenshots`.
+#
+# Two optional build contexts, filled by `make ui-test-cache`: `uinpm`
+# (.ui-test-cache/npm, an npm cache) and `uibrowsers`
+# (.ui-test-cache/ms-playwright, the Playwright browsers). With them warm,
+# `npm ci` and the browser download make no request. Without them the
+# empty stages below stand in and everything downloads as before.
+
+FROM scratch AS uinpm
+FROM scratch AS uibrowsers
+
 FROM node:26.14.0-bookworm AS base
 
 # Mirror the repo layout so relative paths such as
@@ -16,7 +26,12 @@ ENV HOME=/tmp \
     npm_config_update_notifier=false
 
 COPY tests/ui/package.json tests/ui/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# The cache is bind-mounted read-write, so npm can use it but nothing it
+# writes there (including its own cache, when it is empty) lands in this
+# layer. npm checks every cached tarball against the lockfile's integrity
+# hash.
+RUN --mount=type=bind,from=uinpm,target=/uinpm,rw \
+    npm ci --no-audit --no-fund --prefer-offline --cache /uinpm
 
 FROM base AS unit
 
@@ -30,8 +45,15 @@ FROM base AS playwright
 
 # Install browsers somewhere every UID can read, since the container runs
 # as the invoking host user so generated files are not owned by root.
+# PLAYWRIGHT_BROWSERS is the one list of browsers to install;
+# scripts/ui-test-cache.sh reads it from here. A browser already copied in
+# from the cache is not downloaded again, so only the apt part runs.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-RUN npx playwright install --with-deps chromium \
+ARG PLAYWRIGHT_BROWSERS="chromium"
+RUN --mount=type=bind,from=uibrowsers,target=/uibrowsers \
+    mkdir -p /ms-playwright \
+ && cp -R /uibrowsers/. /ms-playwright/ \
+ && npx playwright install --with-deps $PLAYWRIGHT_BROWSERS \
  && apt-get update \
  && apt-get install -y --no-install-recommends webp fonts-noto-color-emoji \
  && rm -rf /var/lib/apt/lists/* \

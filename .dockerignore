@@ -1,5 +1,6 @@
-# The image build only needs sources: scripts/vendor.sh re-fetches the
-# frontend assets and `go build` produces the binary from scratch.
+# The image build only needs sources: scripts/vendor.sh re-extracts the
+# frontend assets and `go build` produces the binary from scratch. Keep
+# .vendor-cache/ in the context: with it, scripts/vendor.sh needs no network.
 .git
 tmp/
 **/node_modules
@@ -10,3 +11,9 @@ tmp/
 # UI test run output; keeping it out stops a test run from invalidating
 # the image build cache.
 tests/ui/test-results
+# Read by tests/ui/Dockerfile.playwright as its own `uinpm` and
+# `uibrowsers` build contexts; keeping it out of this one stops every
+# image build from sending hundreds of MB of browsers.
+.ui-test-cache
+# Read by the Logpond Dockerfiles as their own `gomodcache` build context.
+.go-mod-cache

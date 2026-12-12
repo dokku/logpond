@@ -14,6 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/vendor
+      - uses: ./.github/actions/ui-test-cache
+      - uses: ./.github/actions/go-mod-cache
       - run: make screenshots
       - uses: actions/upload-artifact@v7
         with:

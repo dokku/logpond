@@ -54,6 +54,7 @@ First release candidate. The 16-phase implementation plan has landed in tree; th
 - An unknown `log_level` used to mean `info` without a word; Logpond now refuses to start with one, and a reload with one fails. The likely typo is `warning`: use `warn`. Empty still means `info` (#257).
 - An `alerts.base_url` (or `LOGPOND_ALERTS_BASE_URL`) with a user name or password, a query string, a fragment (`#`), or an `@` in its path now stops startup, and a reload with one fails. Remove them (#262).
 - The data directory lock only protects a deploy when the running Logpond already takes it. On Dokku, keep `dokku checks:disable logpond` for the deploy that upgrades to this release and for a downgrade to one before it; it stays the recommended setting, since a zero-downtime deploy is now safe but no faster (#234).
+- Building the image from source now needs BuildKit, the default builder since Docker 23: the `Dockerfile` uses `RUN --mount` to read an optional Go module cache. `DOCKER_BUILDKIT=0` builds fail. Pulling `dokku/logpond` is not affected (#273).
 
 ### Operator tooling new in Phase 16
 

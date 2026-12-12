@@ -1,0 +1,31 @@
+name: vendor
+description: >-
+  Restores the verified npm tarballs scripts/vendor.sh extracts the frontend
+  assets from, then runs it on the runner. With the cache warm the script
+  needs no network, and image builds that follow find .vendor-cache/ in their
+  context and vendor offline too. A new package-lock.json misses the cache
+  once and downloads from the registry, with retries.
+
+runs:
+  using: composite
+  steps:
+    - id: restore
+      uses: actions/cache/restore@v6
+      with:
+        path: .vendor-cache
+        key: vendor-${{ hashFiles('internal/ui/package-lock.json') }}
+        # An older cache still holds the tarballs for pins that did not
+        # change. vendor.sh re-verifies every one against the lockfile and
+        # drops those it no longer names.
+        restore-keys: vendor-
+    - shell: bash
+      run: bash scripts/vendor.sh
+    # Only main writes the cache, so pull requests and tags read the
+    # entry main's last run left and never add their own.
+    - if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+        steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: .vendor-cache
+        key: ${{ steps.restore.outputs.cache-primary-key }}

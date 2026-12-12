@@ -10,7 +10,7 @@ The end-to-end tests and the screenshots are two projects of one `@playwright/te
 
 ## Running
 
-Requirements: Docker with the compose plugin. Nothing is installed on the host.
+Requirements: Docker with BuildKit and the compose plugin, Compose 2.17 or newer (the builds use `additional_contexts`). Nothing is installed on the host. Run the harness through `make`: it creates the cache directories the compose builds name as build contexts, and a plain `docker compose -f tests/ui/docker-compose.yml up` on a fresh checkout fails until they exist.
 
 ```bash
 make ui-unit       # Vitest against app.js, no browser
@@ -33,7 +33,7 @@ Useful overrides, passed as environment variables to `make`:
 
 ## CI
 
-The [`ui` workflow](../../.github/workflows/ui.yml) runs `make ui-unit` and `make ui-test` on pushes and pull requests that touch the server, `tests/ui/`, the Go module files or `scripts/vendor.sh`. Docs-only and bats-only changes skip it. It is not a required check, since a required check with a paths filter would block the pull requests that skip it. The regular `ci` workflow stays browser-free.
+The [`ui` workflow](../../.github/workflows/ui.yml) runs `make ui-unit` and `make ui-test` on pushes and pull requests that touch `internal/`, `cmd/`, `tests/ui/`, `go.mod`, `go.sum`, the root `Dockerfile`, `scripts/vendor.sh`, `scripts/ui-test-cache.sh`, `scripts/go-mod-cache.sh`, the three cache actions (`.github/actions/vendor/`, `.github/actions/ui-test-cache/`, `.github/actions/go-mod-cache/`) or the workflow itself. Docs-only and bats-only changes skip it. It is not a required check, since a required check with a paths filter would block the pull requests that skip it. The regular `ci` workflow stays browser-free.
 
 In CI, a failing e2e test is retried once. A test that still fails keeps its trace, and the workflow uploads `tests/ui/test-results/` as the `ui-test-results` artifact. To read it, download and unzip the artifact, then from `tests/ui/`:
 
@@ -45,6 +45,33 @@ npx playwright show-trace test-results/artifacts/<test>/trace.zip
 The trace has the DOM, network and console at every step. Running `npx playwright` there needs a local `npm ci` first. Use the same Playwright version as `package.json`, or the trace viewer may refuse the file. A local `make ui-test` writes the same directory.
 
 The [`screenshots` workflow](../../.github/workflows/screenshots.yml) runs `make screenshots` on demand (Actions tab, "Run workflow") and uploads the images as an artifact. It does not commit them.
+
+## Download caches
+
+On a cold build the harness images download the vendored frontend assets (`scripts/vendor.sh`, from the npm registry), the Logpond builder's Go modules (`go mod download`, from proxy.golang.org), the harness's npm packages (`npm ci`) and the Playwright browsers (Playwright's browser CDN). Three caches let a build skip those downloads:
+
+| Cache | Filled by | Holds | Read by |
+| --- | --- | --- | --- |
+| `.vendor-cache/` | `make vendor` | npm tarballs of the vendored assets, checked against `internal/ui/package-lock.json` | `scripts/vendor.sh` in every Logpond build, from the main build context |
+| `.go-mod-cache/` | `make go-mod-cache` | Go module zips, `.mod` and `.info` files (no `.ziphash`, so Go checks every zip against `go.sum` when it reads it) | `go mod download` in both Logpond Dockerfiles, as the `gomodcache` build context |
+| `.ui-test-cache/` | `make ui-test-cache` | an npm cache for `tests/ui/package-lock.json` (`npm/`) and the Playwright browsers (`ms-playwright/`) | `tests/ui/Dockerfile.playwright`, as the `uinpm` and `uibrowsers` build contexts |
+
+All three are gitignored. The last two are dockerignored and reach only the builds that read them, through named build contexts, so the other builds don't send them. `make go-mod-cache` and `make ui-test-cache` run in the Dockerfiles' own Go and Node images, as you, in scratch folders inside the container: your `tests/ui/node_modules` and Go module cache are left alone. Each Dockerfile has an empty `FROM scratch` stage of the same name as each context, so a build without the context downloads as before. That makes the Logpond Dockerfiles, the root one included, BuildKit-only (`RUN --mount`).
+
+Locally all three are opt-in: `make ui-test` doesn't fill them, and a checkout that never ran the fill targets builds and downloads exactly as before.
+
+With all three warm, a build still needs the network for:
+
+- Docker Hub, for base images that aren't already pulled (`golang`, `debian`, `node`).
+- The Debian apt mirrors, for the Logpond builder's packages (`build-essential`, `curl`, `jq`, `openssl`) and the Playwright image's (`playwright install --with-deps`, `webp`, `fonts-noto-color-emoji`).
+- In CI, the GitHub Actions cache service, to restore the caches at all.
+- The npm registry, proxy.golang.org or Playwright's CDN for anything a cache misses: the first build after a lockfile, `go.sum` or Playwright change, or after CI evicts an entry.
+
+The builder image sets `GOTOOLCHAIN=local`, so if `go.mod` ever asks for a newer Go than the builder image has, the build fails rather than downloading a toolchain; bump the image's `FROM` line.
+
+A cached Go module zip that doesn't match `go.sum` fails `make go-mod-cache` and the build with a `checksum mismatch`; unlike `scripts/vendor.sh`, nothing evicts it. Delete `.go-mod-cache/` and fill it again.
+
+In CI three composite actions restore the caches and run the fill steps on the runner: `.github/actions/vendor` before `make ui-test` (and in the `ci` workflow's `test` and `vendor` jobs), `.github/actions/go-mod-cache` before `make ui-test` and `make screenshots`, and `.github/actions/ui-test-cache` before `make ui-unit`, `make ui-test` and `make screenshots`. The release workflow uses the first two. `.vendor-cache/` is keyed on `internal/ui/package-lock.json` with a prefix fallback, since `scripts/vendor.sh` drops tarballs the lockfile no longer names. The other two are keyed on the runner's OS and arch and the files that decide their contents (`go.sum`, the root `Dockerfile` and the fill script; `tests/ui/package-lock.json`, `tests/ui/Dockerfile.playwright` and the fill script), with no fallback. Only pushes to main save any of them; pull requests and tags read what main left. The npm packages and Go modules are checked against their lockfile or `go.sum` when used. The browsers have no pinned checksum, so the main-only writes are what keep a pull request from planting one.
 
 ## How it works
 

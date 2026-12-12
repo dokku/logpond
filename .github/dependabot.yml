@@ -36,8 +36,14 @@ updates:
         patterns:
           - "*"
 
+  # "/" covers .github/workflows only; the local composite actions are
+  # listed on their own.
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/vendor
+      - /.github/actions/ui-test-cache
+      - /.github/actions/go-mod-cache
     schedule:
       interval: weekly
       day: monday
@@ -97,10 +103,11 @@ updates:
           - "*"
 
   # The frontend assets vendored by scripts/vendor.sh. Nothing is installed
-  # from npm: the script reads the resolved versions out of package-lock.json
-  # and curls the files from a CDN. package.json carries exact pins so every
-  # bump is a reviewable one-line diff that vendor.sh cross-checks against
-  # the lockfile. Do NOT set versioning-strategy: lockfile-only here - with
+  # from npm: the script reads the resolved versions, tarball URLs and
+  # integrity hashes out of package-lock.json, downloads and verifies the
+  # tarballs and extracts the files it serves. package.json carries exact
+  # pins so every bump is a reviewable one-line diff that vendor.sh
+  # cross-checks against the lockfile. Do NOT set versioning-strategy: lockfile-only here - with
   # exact pins the lockfile can never move on its own, so that would yield
   # zero updates.
   - package-ecosystem: npm
