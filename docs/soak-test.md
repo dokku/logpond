@@ -353,6 +353,12 @@ Every accepted event was stored. At 4KB, the throughput, seal time, CPU and disk
 
 **Disk and retention for a 7-day run.** With random filler, sealed 4KB events take about 2,800 bytes each, about 225GiB a day at 1,000 a second, so the 250GiB volume (about 232GiB usable) cannot hold seven days. Outside of sealed segments, the data directory needed up to about 62GiB at about 820 events a second: the closed hour, its spill, the next hour's active segment and the Parquet file being written. That is about 75GiB at 1,000 a second. Set `retention.max_size: 140GB`, which leaves that plus about 15GiB of margin. It keeps about 15 hours of sealed segments, so retention deletes (or archives and deletes) by size from the first day of the run, before a 24h `max_age` would.
 
+## Measuring sealed reads
+
+`internal/query/measure173_test.go` times each read of sealed segments (searches, facets, the histogram, the count, exports, type suggestions and whole Search page loads) through the real query executor on generated fixtures, one child process per read, and reports its time and peak resident memory in `M173` lines. It is behind the `measure173` build tag, so `go test ./...` skips it; `go vet -tags measure173 ./internal/query` checks it still builds. The `1kb` part writes a full hour of 1KB events (3.6 million rows) and 24 hours of 60,000 1KB events each; the `32kb` part writes hours of 8KB and 32KB events in message and of 32KB attributes, 12 row groups each.
+
+To compare two commits, check both out on the test droplet and run `deploy/soak/measure173.sh` there, for example `deploy/soak/measure173.sh 1kb 2 3g /root/m173-data /root/m173-out main=/root/main branch=/root/branch`. It writes the fixtures once, then runs each tree back to back in its own container with the CPUs and memory given, and writes `<label>-<part>.txt` and a `status.txt` to the output folder. Copy the harness file into a checkout that predates it, and add `:unbounded` to a tree's path to run it without the sealed-read pool. The script takes no host names or credentials; run it over `ssh` in the background and copy the output folder back when `status.txt` says `done`. Remove its containers (named `lp173-<label>-<part>`, or with `$PREFIX` in place of `lp173`), its `lp173-gocache` and `lp173-gomod` volumes, and the data and output folders when you are done. Record the rows in [the performance history](internals/perf-history.md).
+
 ## Rolling back a failed soak
 
 If the run fails before 168 hours:

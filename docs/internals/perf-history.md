@@ -41,7 +41,7 @@ Part c's page is a search with a term and the four built-in facets, a histogram,
 
 ## Adding a row
 
-In the PR that changes the speed of a read action, run the measurement harness or the soak on the droplet or host you used for the earlier rows, on the same shape and setup, once for main and once for the change if main has no recent row. Then add one row to each action's table with the fields above: the date and time window in UTC, the commit, the PR or issue, the droplet and setup, the time in seconds, the peak RSS in MiB, and `ok` or `FAIL` with the reason. Put the row with the other rows of the same shape. If the setup differs from every earlier row, say so in the setup column rather than comparing it with them.
+In the PR that changes the speed of a read action, run the measurement harness (`internal/query/measure173_test.go`, build tag `measure173`, run on a droplet with `deploy/soak/measure173.sh`; see [Measuring sealed reads](../soak-test.md#measuring-sealed-reads)) or the soak on the droplet or host you used for the earlier rows, on the same shape and setup, once for main and once for the change if main has no recent row. Then add one row to each action's table with the fields above: the date and time window in UTC, the commit, the PR or issue, the droplet and setup, the time in seconds, the peak RSS in MiB, and `ok` or `FAIL` with the reason. Put the row with the other rows of the same shape. If the setup differs from every earlier row, say so in the setup column rather than comparing it with them.
 
 ## Tables
 
