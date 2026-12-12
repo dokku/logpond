@@ -286,3 +286,70 @@ func TestFacetCandidates_Cut(t *testing.T) {
 		t.Errorf("K = %d %d %d", facetK(50), facetK(1000), facetK(5000))
 	}
 }
+
+// R2-1 (#173 review round 2): the busy rule counts only the requests
+// served before a waiter. The oldest waiter, past its cap with six newer
+// requests behind it, keeps waiting; the newest, past its cap with more
+// than busyQueueAhead ahead of it, is busy.
+func TestGrantPool_BusyCountsOnlyAhead(t *testing.T) {
+	defer func(d time.Duration) { busyRecheck = d }(busyRecheck)
+	busyRecheck = 5 * time.Millisecond
+	p := newGrantPool(64 * mib)
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 64*mib, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	oldest := make(chan error, 1)
+	go func() {
+		_, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 64*mib, 1, 20*time.Millisecond)
+		if err == nil {
+			p.release(64 * mib)
+		}
+		oldest <- err
+	}()
+	waitWaiters(t, p, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	for i := 0; i < busyQueueAhead+1; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := p.acquire(ctx, &poolQueue{}, 64*mib, 64*mib, 1, 0); err == nil {
+				p.release(64 * mib)
+			}
+		}()
+	}
+	waitWaiters(t, p, busyQueueAhead+2)
+	// The newest: the oldest and five more ahead of it.
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 64*mib, 1, 20*time.Millisecond); !errors.Is(err, errPoolBusy) {
+		t.Fatalf("newest past its wait: %v, want errPoolBusy", err)
+	}
+	select {
+	case err := <-oldest:
+		t.Fatalf("oldest past its wait with only newer requests behind it: %v, want to keep waiting", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	p.release(64 * mib)
+	if err := <-oldest; err != nil {
+		t.Fatalf("oldest: %v, want its grant", err)
+	}
+	cancel()
+	wg.Wait()
+}
+
+// R2-2: a statement whose one-thread grant is more than its first
+// thread's share of a multi-thread grant (a full-row search) gets the
+// whole one-thread figure when the pool holds one thread only.
+func TestGrantPool_OneThreadShape(t *testing.T) {
+	p := newGrantPool(1023 * mib)
+	if got, err := p.acquireShape(context.Background(), &poolQueue{}, 656*mib, 560*mib, 463*mib, 4, 0); err != nil || got != 2 || p.inUse() != 1023*mib {
+		t.Fatalf("whole pool: %d threads, %dMiB in use, %v; want 2 and 1023MiB", got, p.inUse()>>20, err)
+	}
+	p.release(1023 * mib)
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 323*mib, 323*mib, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	// 700MiB free: two threads (1023MiB) do not fit, one thread gets 656.
+	if got, err := p.acquireShape(context.Background(), &poolQueue{}, 656*mib, 560*mib, 463*mib, 4, 0); err != nil || got != 1 || p.inUse() != (323+656)*mib {
+		t.Fatalf("700MiB free: %d threads, %dMiB in use, %v; want 1 and 979MiB", got, p.inUse()>>20, err)
+	}
+}

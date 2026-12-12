@@ -93,7 +93,7 @@ func grantFor(f *footer, s needShape, t int) int64 {
 	if s.threadCap > 0 {
 		t = min(t, s.threadCap)
 	}
-	return grantBytes(first, step, t)
+	return grantBytes(max(first, n), first, step, t)
 }
 
 func TestSealedReadNeed(t *testing.T) {
@@ -181,6 +181,14 @@ func TestSealedReadNeed(t *testing.T) {
 	f := needFooters["1kb-hour"].footer()
 	if n := f.need(fetchReads()) >> 20; n < 54 || n > 58 {
 		t.Errorf("1KB hour fetch need %dMiB, want about 56", n)
+	}
+	// A full-row search alone on one thread is granted its whole need
+	// (#173 review round 2): halfway is only the base for two threads.
+	for name, nf := range needFooters {
+		f := nf.footer()
+		if n, g := f.need(needShapes["search_term"].reads), grantFor(f, needShapes["search_term"], 1); g < n {
+			t.Errorf("%s: one-thread full-row grant %d under its need %d", name, g, n)
+		}
 	}
 	// The 1KB pool still gives an aggregation and a full-row search two
 	// threads.

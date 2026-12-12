@@ -73,7 +73,7 @@ type SealedReadObserver interface {
 // Errors of bounded sealed reads.
 var (
 	// ErrSealedReadsBusy: a request's first sealed statement waited 30s
-	// for a grant while more than four other requests were waiting (503
+	// for a grant while more than four other requests were queued ahead of it (503
 	// sealed_reads_busy).
 	ErrSealedReadsBusy = errors.New("sealed_reads_busy")
 	// ErrSealedReadOutOfMemory: a statement ran out of memory within
@@ -441,11 +441,12 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 		first, step := n, n
 		if st.stepReads != nil {
 			// A full-row search decodes its select list only for the top
-			// rows, so its first thread takes halfway between the scan's
-			// need and n: the 32KB probe's term search read at 384MiB on
-			// one thread and 704MiB on two where n is 656MiB and the scan
-			// 463MiB, and step 0's 8KB term search ran out at 128MB where
-			// n is 144MiB and the scan 111MiB.
+			// rows, so on two threads or more its first thread takes
+			// halfway between the scan's need and n: the 32KB probe's
+			// term search read at 704MiB on two threads where n is 656MiB
+			// and the scan 463MiB. On one thread it takes n: step 0's 8KB
+			// term search ran out at 128MB on one thread where halfway is
+			// 127.5MiB (#173 review round 2).
 			step = min(n, f.need(st.stepReads(f.layout)))
 			first = (n + step) / 2
 		}
@@ -460,14 +461,17 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 		if step > 0 {
 			threads = min(threads, 1+int((L-first)/step))
 		}
+		// One thread is granted at least n (more than first only for a
+		// full-row search).
+		one := max(first, n)
 		if retry {
-			first, step, threads = L, 0, 1
+			one, first, step, threads = L, L, 0, 1
 		}
 		maxWait := time.Duration(0)
 		if !sess.granted {
 			maxWait = sr.opts.FirstWait
 		}
-		t, err := sr.pool.acquire(ctx, sess.queue, first, step, threads, maxWait)
+		t, err := sr.pool.acquireShape(ctx, sess.queue, one, first, step, threads, maxWait)
 		if err != nil {
 			if errors.Is(err, errPoolBusy) {
 				return ErrSealedReadsBusy
@@ -475,7 +479,7 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 			return err
 		}
 		sess.granted = true
-		grant := grantBytes(first, step, t)
+		grant := grantBytes(one, first, step, t)
 		res := e.attemptSealed(ctx, sess, st, seg, f, grant, t, n, attempt)
 		switch {
 		case res.rewait:

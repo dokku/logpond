@@ -67,7 +67,7 @@ The metrics divide cleanly into a few groups:
 | `logpond_query_count_duration_seconds`       | Histogram. Live-count indicator latency, same 100 ms p95 budget.           |
 | `logpond_search_bar_parse_duration_seconds`  | Histogram. The Datadog-style parser. p99 budget is 5 ms.                   |
 | `logpond_sealed_read_waits_total`            | Counter. Statements on sealed segments that waited for memory from `memory_limits.sealed_reads`. |
-| `logpond_sealed_read_wait_seconds`           | Histogram. How long those statements waited. A request whose first statement waits 30 seconds gets `503 sealed_reads_busy` when more than four other requests are waiting too. |
+| `logpond_sealed_read_wait_seconds`           | Histogram. How long those statements waited. A request whose first statement waits 30 seconds gets `503 sealed_reads_busy` when more than four other requests are queued ahead of it. |
 | `logpond_sealed_read_granted_bytes`          | Gauge, bytes. How much of `memory_limits.sealed_reads` running statements hold now. |
 | `logpond_sealed_read_skipped_total{reason}`  | Counter. Sealed segments a read skipped; `reason` is `too_large` (reading it needs more than `memory_limits.sealed_reads`). |
 | `logpond_sealed_read_out_of_memory_total{retried}` | Counter. Statements on sealed segments that ran out of memory within their grant: `retried="true"` when it was run again on one thread with the whole pool, `"false"` when it failed. |

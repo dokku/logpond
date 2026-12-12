@@ -11,6 +11,7 @@ import (
 
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/limits"
+	"github.com/dokku/logpond/internal/metrics"
 	"github.com/dokku/logpond/internal/query"
 )
 
@@ -533,5 +534,91 @@ func TestSealedReads_AggregationGrants(t *testing.T) {
 	}
 	if switches < 2 {
 		t.Errorf("statement order %v: the requests did not alternate", order)
+	}
+}
+
+// R2-3 (#173 review round 2): out-of-memory retries are counted in
+// logpond_sealed_read_out_of_memory_total, retried="true" for each retry
+// and retried="false" for each statement whose retry ran out too, so a
+// soak can watch how often the whole-pool retry runs.
+func TestSealedReads_OutOfMemoryCounted(t *testing.T) {
+	e := newSealedEnv(t)
+	e.hour(10, 300, 1024, nil)
+	m := metrics.New(metrics.Options{})
+	if err := e.exec.SetSealedReads(query.SealedReadOptions{Limit: 256_000_000, MaxThreads: 2, Floor: 64_000_000, Observer: metrics.SealedReadObserver{M: m}}); err != nil {
+		t.Fatal(err)
+	}
+	counted := func(retried string) float64 {
+		mfs, err := m.Registry.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, mf := range mfs {
+			if mf.GetName() != "logpond_sealed_read_out_of_memory_total" {
+				continue
+			}
+			for _, mt := range mf.GetMetric() {
+				for _, l := range mt.GetLabel() {
+					if l.GetName() == "retried" && l.GetValue() == retried {
+						return mt.GetCounter().GetValue()
+					}
+				}
+			}
+		}
+		return 0
+	}
+	req := sealedReq(t, "needle", hm(10, 0), hm(11, 0))
+	// The first try runs out; the whole-pool retry reads.
+	t.Cleanup(query.SetSealedStmtHookForTest(func(r query.StmtRecord) error {
+		if r.Attempt == 0 {
+			return query.ForcedOOM
+		}
+		return nil
+	}))
+	if _, err := e.exec.Histogram(e.ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if counted("true") != 1 || counted("false") != 0 {
+		t.Errorf("after a retry that read: retried=true %v, false %v; want 1 and 0", counted("true"), counted("false"))
+	}
+	// Both tries run out.
+	query.SetSealedStmtHookForTest(func(query.StmtRecord) error { return query.ForcedOOM })
+	if _, err := e.exec.Histogram(e.ctx, req); !errors.Is(err, query.ErrSealedReadOutOfMemory) {
+		t.Fatalf("histogram: %v, want query_out_of_memory", err)
+	}
+	if counted("true") != 2 || counted("false") != 1 {
+		t.Errorf("after a retry that ran out: retried=true %v, false %v; want 2 and 1", counted("true"), counted("false"))
+	}
+}
+
+// R2-4 (#173 review round 2): when the exact set (service, level and
+// source in one statement) runs out of memory even alone with the whole
+// pool, each field is retried on its own, so only the one that runs out
+// again is unavailable.
+func TestSealedFacets_ExactSetSplits(t *testing.T) {
+	e := newSealedEnv(t)
+	e.hour(10, 300, 256, nil)
+	e.pool(256_000_000, 2)
+	var sets atomic.Int64
+	t.Cleanup(query.SetFacetStmtHookForTest(func(seg, form string) error {
+		// The set's statement and the first single-field one run out.
+		if form == "facet" && sets.Add(1) <= 3 {
+			return query.ForcedOOM
+		}
+		return nil
+	}))
+	req := sealedReq(t, "", hm(10, 0), hm(11, 0))
+	req.Facets = []query.FacetSpec{{Name: "service", Field: "service", CardinalityCap: 10}, {Name: "level", Field: "level", CardinalityCap: 10}}
+	resp, err := e.exec.Run(e.ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Shared try and whole-pool retry of the set, then service alone runs
+	// out; level alone reads.
+	if resp.Facets["service"].Unavailable != query.FacetOutOfMemory {
+		t.Errorf("service: %+v, want out_of_memory", resp.Facets["service"])
+	}
+	if fr := resp.Facets["level"]; fr.Unavailable != "" || len(fr.Values) != 1 {
+		t.Errorf("level: %+v, want its one value", fr)
 	}
 }

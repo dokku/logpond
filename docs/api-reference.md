@@ -214,7 +214,7 @@ A facet over a field with many distinct values is approximate (see [Facets](face
 }
 ```
 
-**Errors:** `400 bad_request` (an unknown `sort` field or order, or a `cursor` with more than one sort key), `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large`, `400 filter_too_deep`, `410 cursor_invalidated`, `500 query_out_of_memory` (a statement on a sealed segment ran out of memory within its share of `memory_limits.sealed_reads`, again after a retry on one thread with the whole pool), and `503 sealed_reads_busy` with `Retry-After: 1` (the request's first statement on a sealed segment waited 30 seconds for memory while more than four other requests were waiting for it too; with fewer it keeps waiting, so one Search page alone never gets it; see [Troubleshooting](troubleshooting.md#searches-are-busy)). Count and histogram return the same errors.
+**Errors:** `400 bad_request` (an unknown `sort` field or order, or a `cursor` with more than one sort key), `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large`, `400 filter_too_deep`, `410 cursor_invalidated`, `500 query_out_of_memory` (a statement on a sealed segment ran out of memory within its share of `memory_limits.sealed_reads`, again after a retry on one thread with the whole pool), and `503 sealed_reads_busy` with `Retry-After: 1` (the request's first statement on a sealed segment waited 30 seconds for memory while more than four other requests were queued ahead of it; otherwise it keeps waiting, so one Search page alone never gets it; see [Troubleshooting](troubleshooting.md#searches-are-busy)). Count and histogram return the same errors.
 
 ## `GET /api/query/export`
 

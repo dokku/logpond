@@ -76,10 +76,11 @@ func TestSealedReads_NeedAboveThreadWithinLimit(t *testing.T) {
 	}
 	fetches := 0
 	for _, r := range rec.take() {
-		// A full-row search's first thread takes less than its need
-		// (halfway to the scan's), since its select list is decoded only
-		// for the top rows.
-		if r.Need <= 0 || r.MemoryLimit > limit || r.MemoryLimit < r.Need && r.Form != "full_row" {
+		// A full-row search on two threads or more takes less than its
+		// need for its first thread (halfway to the scan's), since its
+		// select list is decoded only for the top rows; on one thread it
+		// takes its need.
+		if r.Need <= 0 || r.MemoryLimit > limit || r.MemoryLimit < r.Need && (r.Form != "full_row" || r.Threads == 1) {
 			t.Errorf("4KB statement %+v outside its grant or the pool", r)
 		}
 		// The fetch reads every body: its need is the footer's (about

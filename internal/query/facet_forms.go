@@ -103,6 +103,11 @@ type facetQuery struct {
 	scan  func(*sql.Rows) error
 	// failed is set when the statement ran out of memory.
 	failed bool
+	// split, set on an exact set of more than one field, gives a query
+	// for each field, run alone when the set runs out of memory even
+	// with the whole pool, so one field's failure does not take the
+	// others with it.
+	split func() []*facetQuery
 }
 
 // computeFacets computes every facet over the sample. A request's facet
@@ -258,6 +263,15 @@ func facetWhere(base *segmentWhere, layout Layout) (string, []any, error) {
 // them. NULL values are left out.
 func (e *Executor) exactSetQuery(jobs []*facetJob, promoted promote.Snapshot, base *segmentWhere) *facetQuery {
 	q := &facetQuery{form: formFacet, jobs: jobs}
+	if len(jobs) > 1 {
+		q.split = func() []*facetQuery {
+			parts := make([]*facetQuery, 0, len(jobs))
+			for _, j := range jobs {
+				parts = append(parts, e.exactSetQuery([]*facetJob{j}, promoted, base))
+			}
+			return parts
+		}
+	}
 	q.reads = func(l Layout) readSet {
 		r := base.reads(l)
 		for _, j := range jobs {
@@ -530,30 +544,57 @@ func (e *Executor) runFacetQueries(ctx context.Context, s catalog.Segment, base 
 		if !q.failed {
 			continue
 		}
+		q.failed = false
 		if sr == nil || (shared.grant >= sr.opts.Limit && shared.threads == 1) {
-			// The shared try already had the whole pool on one thread.
-			markOOM(q)
+			// The shared try already had the whole pool on one thread:
+			// only a set's fields alone read less.
+			if q.split == nil {
+				markOOM(q)
+				continue
+			}
+			for _, part := range q.split() {
+				if err := e.retryFacetQuery(ctx, s, part); err != nil {
+					return err
+				}
+			}
 			continue
 		}
-		if o := sr.opts.Observer; o != nil {
-			o.SealedReadOutOfMemory(true)
-		}
-		q.failed = false
-		err := e.runSealed(ctx, sealedStmt{
-			seg: s, form: q.form, agg: true, wholePool: true, reads: q.reads,
-			run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
-				return false, e.execFacetQuery(ctx, conn, seg, f, q)
-			},
-		})
-		switch {
-		case err == nil:
-		case skipSealed(ctx, err):
-			return nil
-		case errors.Is(err, ErrSealedReadOutOfMemory) || isOOM(err):
-			markOOM(q)
-		default:
+		if err := e.retryFacetQuery(ctx, s, q); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// retryFacetQuery runs q alone on one thread with the whole pool, after
+// it ran out of memory under the shared grant. An exact set that runs
+// out again is retried field by field; a facet whose retry runs out is
+// unavailable.
+func (e *Executor) retryFacetQuery(ctx context.Context, s catalog.Segment, q *facetQuery) error {
+	if o := e.sealed.opts.Observer; o != nil {
+		o.SealedReadOutOfMemory(true)
+	}
+	err := e.runSealed(ctx, sealedStmt{
+		seg: s, form: q.form, agg: true, wholePool: true, reads: q.reads,
+		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
+			return false, e.execFacetQuery(ctx, conn, seg, f, q)
+		},
+	})
+	switch {
+	case err == nil:
+	case skipSealed(ctx, err):
+	case errors.Is(err, ErrSealedReadOutOfMemory) || isOOM(err):
+		if q.split == nil {
+			markOOM(q)
+			return nil
+		}
+		for _, part := range q.split() {
+			if err := e.retryFacetQuery(ctx, s, part); err != nil {
+				return err
+			}
+		}
+	default:
+		return err
 	}
 	return nil
 }
