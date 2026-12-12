@@ -179,7 +179,7 @@ func (m *Manager) windowClosed(id string) bool {
 // markSealedFromDisk marks an active catalog row sealed from the Parquet
 // file at path.
 func (m *Manager) markSealedFromDisk(ctx context.Context, id, path string) error {
-	rows, lo, hi, sources, err := inspectParquet(ctx, path)
+	rows, lo, hi, sources, err := m.inspectParquet(ctx, path)
 	if err != nil {
 		return err
 	}

@@ -52,6 +52,9 @@ func TestApplyLimitsDefaults(t *testing.T) {
 	if m.eventSize != 1024 || m.maxThreads != limits.MaxThreads(0) {
 		t.Errorf("event size %d, max threads %d", m.eventSize, m.maxThreads)
 	}
+	if m.sealedReadLimit != r.SealedReads.Bytes || m.sealedReadLimit != limits.DeriveSealedReads(1024) {
+		t.Errorf("sealed read limit = %d, want L_read %d (#255)", m.sealedReadLimit, r.SealedReads.Bytes)
+	}
 	if got := seg.conn.CheckpointThreshold(); got != duckdb.DefaultCheckpointBytes {
 		t.Errorf("checkpoint = %d", got)
 	}

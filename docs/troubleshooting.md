@@ -42,7 +42,7 @@ Ingest resumes on its own once free space is back above the reserve plus half of
 
 ### `recovery deferred: disk full` from `/healthz`
 
-Logpond started on a full disk and could not write to its catalog, so it put those writes off: the log says `recovery: a catalog write failed on a full disk; it is retried once space frees, and ingest is paused meanwhile`. Ingest is paused until they are done. Free space as for [`429 disk_full`](#429-disk_full-from-ingestsource); Logpond finishes the writes (`recovery: finished a catalog write deferred for a full disk`) and resumes on its own. Do not restart.
+Logpond started on a full disk and could not write to its catalog, so it put those writes off: the log says `recovery: a catalog write failed on a full disk; it is retried once space frees, and ingest is paused meanwhile`. Ingest is paused until they are done. Free space as for [`429 disk_full`](#429-disk_full-from-ingestsource); Logpond finishes the writes (`recovery: finished a catalog write deferred for a full disk`) and resumes on its own. Do not restart, unless a write keeps failing because its check of a sealed Parquet runs out of memory (see [Startup fails checking a sealed Parquet](#startup-fails-checking-a-sealed-parquet)).
 
 ### `503 shutting_down` from `/ingest/<source>`
 
@@ -283,6 +283,12 @@ After a seal, Logpond removes the segment's files, and one of them could not go.
 ### Files in `orphans/`
 
 At startup Logpond moves into `data_dir/orphans/` the files it cannot place: an active segment's files whose rows do not match the window's Parquet, a Parquet in `segments/sealed/` that cannot be read (`a Parquet at a segment's path cannot be read or registered; moved it to orphans/`, also logged by a seal that finds one at its path), and a WAL (`*.duckdb.wal` or `*.duckdb.b.wal`) with no database file next to it (`recovery: moved a WAL with no database file to orphans/; it may hold rows`). They are kept since they can hold rows. When a file of the same name is already there, the new one gets a timestamp suffix, so nothing in `orphans/` is overwritten. Check them with the `duckdb` CLI before you delete them.
+
+### Startup fails checking a sealed Parquet
+
+At startup Logpond reads the rows, time range and sources of each Parquet in `segments/sealed/` that the catalog doesn't know, under `memory_limits.sealed_reads`. When that runs out of memory, even on a retry with the whole of `memory_limits.sealed_reads`, startup fails with `checking the sealed parquet <path> ran out of memory at <limit> (memory_limits.sealed_reads is <value>)`. Running out of memory is never taken as a damaged file, so the Parquet stays where it is. Raise `memory_limits.sealed_reads` and start again. A damaged file whose footer claims huge sizes can also fail this way: if raising the limit doesn't help, move the file out of `segments/sealed/` and check it with the `duckdb` CLI. It isn't registered while it's out.
+
+The same check runs during a seal, a late seal, the check of leftover files against a sealed window, or a catalog write delayed by a full disk, on one thread at 64MB with no retry. When a delayed catalog write's check runs out of memory, the write stays queued and Logpond logs `a deferred catalog write could not check its sealed parquet in memory` at error level, naming the file. Seals wait and ingest stays paused (`/healthz` reports `recovery deferred: disk full`) until the write succeeds, even once the disk has room. Restart Logpond: startup's check can use all of `memory_limits.sealed_reads`, so raise it if that runs out too. Or, if the file is damaged, move it out of `segments/sealed/` and restart Logpond: moving it alone leaves the write queued. The leftover-files check is different: it runs at 64MB after a restart too, whatever `memory_limits.sealed_reads` is. Reading two narrow columns at 64MB fails only on a damaged file, so move that file out of `segments/sealed/` and restart Logpond. Until then the check is retried with a growing delay, and the leftover files stay where they are.
 
 ### Restoring `segments/active/` from a backup
 
