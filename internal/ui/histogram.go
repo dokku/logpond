@@ -102,6 +102,10 @@ func (s *Server) handleHistogram(w http.ResponseWriter, r *http.Request) {
 		s.renderReopening(w, err)
 		return
 	}
+	if errors.Is(err, query.ErrSealedReadsBusy) {
+		s.renderBusy(w)
+		return
+	}
 	if err != nil {
 		s.logger.Debug("histogram failed", "err", err)
 		w.WriteHeader(http.StatusOK)

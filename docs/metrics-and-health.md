@@ -66,6 +66,13 @@ The metrics divide cleanly into a few groups:
 | `logpond_search_suggest_duration_seconds`    | Histogram. Autocomplete p95 budget is 100 ms.                              |
 | `logpond_query_count_duration_seconds`       | Histogram. Live-count indicator latency, same 100 ms p95 budget.           |
 | `logpond_search_bar_parse_duration_seconds`  | Histogram. The Datadog-style parser. p99 budget is 5 ms.                   |
+| `logpond_sealed_read_waits_total`            | Counter. Statements on sealed segments that waited for memory from `memory_limits.sealed_reads`. |
+| `logpond_sealed_read_wait_seconds`           | Histogram. How long those statements waited. A request whose first statement waits 30 seconds gets `503 sealed_reads_busy`. |
+| `logpond_sealed_read_granted_bytes`          | Gauge, bytes. How much of `memory_limits.sealed_reads` running statements hold now. |
+| `logpond_sealed_read_skipped_total{reason}`  | Counter. Sealed segments a read skipped; `reason` is `too_large` (reading it needs more than `memory_limits.sealed_reads`). |
+| `logpond_sealed_read_out_of_memory_total{retried}` | Counter. Statements on sealed segments that ran out of memory within their grant: `retried="true"` when it was run again on one thread, `"false"` when it failed. |
+| `logpond_facet_unavailable_total{reason}`    | Counter. Facets a search could not compute: `out_of_memory` or `not_supported` (`message` and `raw`). |
+| `logpond_facet_approximate_total`            | Counter. Facets counted from each segment's top values because they have too many distinct values to count exactly. |
 
 ### Segments and disk
 
@@ -128,7 +135,7 @@ The standard Go process collector ships with `process_resident_memory_bytes`, `p
 | Metric                          | What it tells you                                                       |
 | ------------------------------- | ----------------------------------------------------------------------- |
 | `logpond_memory_inuse_bytes`    | Gauge, Go runtime in-use memory (heap, stacks and runtime structures). Compared against `GOMEMLIMIT`. Memory DuckDB allocates outside the Go heap is not included; `process_resident_memory_bytes` covers both. |
-| `logpond_limit_bytes{limit,source}` | Gauge, bytes. The internal limits in effect: `duckdb_open`, `duckdb_seal`, `ring_buffer`, `ingest_requests`, `checkpoint`, `checkpoint_during_seal`, `go_memory` and `disk_reserve`. `source` is `derived` (from `expected_load`), `explicit` (set in the config, or `GOMEMLIMIT` set in the environment) or `capped` (derived, then lowered to fit the host's memory or `GOMEMLIMIT`); `disk_reserve` can also be `observed`, when ingest's write rate sets it. `go_memory` is absent with `GOMEMLIMIT=off`. See [Sizing for your event size and rate](configuration.md#sizing-for-your-event-size-and-rate). |
+| `logpond_limit_bytes{limit,source}` | Gauge, bytes. The internal limits in effect: `duckdb_open`, `duckdb_seal`, `sealed_reads`, `ring_buffer`, `ingest_requests`, `checkpoint`, `checkpoint_during_seal`, `go_memory` and `disk_reserve`. `source` is `derived` (from `expected_load`), `explicit` (set in the config, or `GOMEMLIMIT` set in the environment) or `capped` (derived, then lowered to fit the host's memory or `GOMEMLIMIT`); `disk_reserve` can also be `observed`, when ingest's write rate sets it. `go_memory` is absent with `GOMEMLIMIT=off`. See [Sizing for your event size and rate](configuration.md#sizing-for-your-event-size-and-rate). |
 | `logpond_active_row_group_rows{source}` | Gauge, rows per row group in the open segment's file, `derived` or `explicit`. |
 | `logpond_host_memory_bytes`     | Gauge, the memory Logpond has: the container's cgroup limit, or the machine's memory. Read at startup and again on every reload; absent when unknown. |
 | `logpond_host_cpus`             | Gauge, the CPUs Logpond has: the container's cgroup CPU quota, or the machine's CPUs. Read at startup and again on every reload. |

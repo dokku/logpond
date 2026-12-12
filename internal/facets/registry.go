@@ -116,6 +116,19 @@ func hiddenUIWarning(name string, by Kind) string {
 	return fmt.Sprintf("ui facet %q hidden by %s definition", name, by)
 }
 
+// unsupportedField reports whether field can't be a facet: message and
+// raw, whose every value is distinct (#173).
+func unsupportedField(field string) bool {
+	return field == "message" || field == "raw"
+}
+
+// unsupportedMessage is the refusal of a facet on message or raw.
+const unsupportedMessage = "message and raw can't be used as facets"
+
+func unsupportedWarning(name, field string) string {
+	return fmt.Sprintf("facet %q is on %s, which can't be used as a facet; it is shown as unavailable", name, field)
+}
+
 func overCapWarning(name string, stored int64) string {
 	return fmt.Sprintf("ui facet %q cap %d is over %d; using %d", name, stored, MaxBuiltinCap, MaxBuiltinCap)
 }
@@ -347,6 +360,9 @@ func (r *Registry) rebuildLocked(cfg *config.Config, uiRows []catalog.CustomFace
 			if d.CardinalityCap <= 0 {
 				d.CardinalityCap = defaultCap
 			}
+			if unsupportedField(d.Field) {
+				warnings = append(warnings, unsupportedWarning(d.Name, d.Field))
+			}
 			defs[d.Name] = d
 			order = append(order, d.Name)
 		}
@@ -390,6 +406,9 @@ func (r *Registry) rebuildLocked(cfg *config.Config, uiRows []catalog.CustomFace
 			Source:         SourceUI,
 			CreatedAt:      row.CreatedAt,
 			UpdatedAt:      row.UpdatedAt,
+		}
+		if unsupportedField(d.Field) {
+			warnings = append(warnings, unsupportedWarning(d.Name, d.Field))
 		}
 		defs[d.Name] = d
 		order = append(order, d.Name)
@@ -656,6 +675,7 @@ func (r *Registry) DeleteUI(ctx context.Context, name string) (Definition, error
 		}
 	}
 	r.dropOverCapWarningLocked(name)
+	r.dropWarningLocked(unsupportedWarning(name, existing.Field))
 	return existing, nil
 }
 
@@ -709,6 +729,9 @@ func validateCreate(in CreateInput) error {
 	}
 	if in.Field == "" {
 		return fmt.Errorf("%w: field is required", ErrInvalid)
+	}
+	if unsupportedField(in.Field) {
+		return &FieldError{Field: "field", Err: ErrInvalid, Message: unsupportedMessage}
 	}
 	for _, r := range in.Name {
 		if !nameValidChars[r] {

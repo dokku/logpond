@@ -57,7 +57,7 @@ func runRead(args []string, stdout, stderr io.Writer) error {
 	limit := fs.Int("limit", 100, "most events to print; 0 prints every match")
 	sortOrder := fs.String("sort", "desc", "timestamp order: desc (newest first, as the search view) or asc")
 	format := fs.String("format", reader.FormatText, "output format: text, json (NDJSON) or csv")
-	memLimit := fs.String("memory-limit", reader.DefaultMemoryLimit, "DuckDB memory limit")
+	memLimit := fs.String("memory-limit", "", "DuckDB memory limit (default 64MB, or more when a file needs it)")
 	color := fs.String("color", "auto", "color levels in text output: auto, always or never")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, readUsage)
@@ -121,9 +121,13 @@ func runRead(args []string, stdout, stderr io.Writer) error {
 	default:
 		return usage("read: --format must be text, json or csv")
 	}
-	memBytes, err := config.ParseSize(*memLimit)
-	if err != nil || memBytes <= 0 {
-		return usage("read: --memory-limit %q is not a size such as 64MB", *memLimit)
+	duckLimit := ""
+	if *memLimit != "" {
+		memBytes, err := config.ParseSize(*memLimit)
+		if err != nil || memBytes <= 0 {
+			return usage("read: --memory-limit %q is not a size such as 64MB", *memLimit)
+		}
+		duckLimit = fmt.Sprintf("%dKB", max(memBytes/1000, 1))
 	}
 	useColor := false
 	switch *color {
@@ -145,7 +149,7 @@ func runRead(args []string, stdout, stderr io.Writer) error {
 		From:        fromT,
 		To:          toT,
 		Desc:        *sortOrder == "desc",
-		MemoryLimit: fmt.Sprintf("%dKB", max(memBytes/1000, 1)),
+		MemoryLimit: duckLimit,
 	})
 	if err != nil {
 		switch {

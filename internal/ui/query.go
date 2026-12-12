@@ -122,6 +122,7 @@ func (s *Server) buildResultsView(resp query.Response, req query.Request) result
 		Stats:       resp.Stats,
 		Sidebar:     sidebar,
 		Unavailable: resp.Unavailable,
+		TooLarge:    tooLargeIDs(resp.TooLarge),
 	}
 	if resp.NextCursor != "" {
 		saved := savedFromRequest(req)
@@ -295,6 +296,11 @@ func (s *Server) renderQueryError(w http.ResponseWriter, err error) {
 		s.renderError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 	case errors.Is(err, segments.ErrSegmentReopening):
 		s.renderReopening(w, err)
+	case errors.Is(err, query.ErrSealedReadsBusy):
+		s.renderBusy(w)
+	case errors.Is(err, query.ErrSealedReadOutOfMemory):
+		s.logger.Warn("ui query ran out of memory", "err", err)
+		s.renderError(w, http.StatusOK, "query_out_of_memory", err.Error())
 	default:
 		s.logger.Error("ui query failed", "err", err)
 		s.renderError(w, http.StatusInternalServerError, "internal_error", err.Error())
@@ -315,6 +321,19 @@ func (s *Server) renderReopening(w http.ResponseWriter, err error) {
 	s.renderError(w, http.StatusOK, "segment_reopening", segmentReopeningMessage)
 }
 
+// sealedReadsBusyMessage is what the Search view shows in place of
+// results, the count or the histogram when the sealed-read pool stayed
+// full for the request's first statement's wait (#173). It does not
+// retry on its own, so it says so plainly.
+const sealedReadsBusyMessage = "Searches are busy. Try again in a few seconds."
+
+// renderBusy shows sealedReadsBusyMessage with a 200, since htmx swaps
+// only a successful response, and the API's Retry-After.
+func (s *Server) renderBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	s.renderError(w, http.StatusOK, "sealed_reads_busy", sealedReadsBusyMessage)
+}
+
 func (s *Server) renderError(w http.ResponseWriter, status int, code, msg string) {
 	body, err := s.tmpl.render("fragments/error.html", map[string]any{"Code": code, "Message": msg})
 	if err != nil {
@@ -324,4 +343,16 @@ func (s *Server) renderError(w http.ResponseWriter, status int, code, msg string
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
+}
+
+// tooLargeIDs is the ids of segments skipped as too large.
+func tooLargeIDs(segs []query.TooLargeSegment) []string {
+	if len(segs) == 0 {
+		return nil
+	}
+	out := make([]string, len(segs))
+	for i, t := range segs {
+		out[i] = t.ID
+	}
+	return out
 }

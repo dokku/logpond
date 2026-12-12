@@ -36,9 +36,21 @@ const row = (page, label) => panel(page).locator(".fs79-row").filter({ has: page
 const saveSet = (page) => panel(page).getByRole("button", { name: "Save set", exact: true });
 const activeLabel = (page) => page.locator(".fs79-active");
 
-// The demo's facets. Other specs may add a custom facet for a moment;
-// the order checks leave those out.
+// The demo's facets. Other specs may add a custom facet for a moment
+// (admin.spec.mjs adds and deletes one); the order checks leave those
+// out, and so do the saves (onlyKnown): a set that names one is refused
+// with a 400 if that spec deletes it before Save (#261).
 const KNOWN = new Set(["service", "level", "host", "source", "endpoint", "status_code"]);
+
+// Unticks every panel row that isn't a demo facet, so the set saved
+// next names only facets that nothing deletes. Rows are found by facet
+// name, since another spec's display label isn't known here.
+async function onlyKnown(page) {
+  const names = await panel(page).locator(".fs79-row").evaluateAll((rows) => rows.map((r) => r.dataset.facetRow));
+  for (const name of names.filter((n) => !KNOWN.has(n))) {
+    await panel(page).locator(`[data-facet-row="${name}"] input[type=checkbox]`).uncheck();
+  }
+}
 
 // The facets the sidebar shows, in order.
 async function sidebarOrder(page) {
@@ -79,6 +91,7 @@ for (const theme of ["light", "dark"]) {
       expect((await sidebarOrder(page)).slice(0, 4)).toEqual(["service", "level", "host", "source"]);
 
       await openPanel(page);
+      await onlyKnown(page);
       await expect(customize(page)).toHaveAttribute("aria-expanded", "true");
       await expect(page.locator("#facets")).toBeHidden();
       await row(page, "Host").getByRole("checkbox", { name: "Host" }).uncheck();
@@ -135,6 +148,7 @@ for (const theme of ["light", "dark"]) {
       expect((await sidebarOrder(page)).slice(0, 2)).toEqual(["service", "level"]);
 
       await openPanel(page);
+      await onlyKnown(page);
       expect((await rowOrder(page)).slice(0, 2)).toEqual(["service", "level"]);
       await row(page, "Status code").dragTo(row(page, "Service"));
       const name = uniqueName("Dragged");

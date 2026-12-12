@@ -40,3 +40,65 @@ func SetAfterActiveKeysForTest(fn func(id string, keys [][]any)) func() {
 	afterActiveKeys = fn
 	return func() { afterActiveKeys = nil }
 }
+
+// SetSealedStmtHookForTest sets the function that sees every sealed
+// statement before it runs (#173): its segment, form, memory_limit and
+// threads; an error it returns is the statement's. It returns a
+// function that removes it.
+func SetSealedStmtHookForTest(fn func(StmtRecord) error) func() {
+	sealedStmtHook = fn
+	return func() { sealedStmtHook = nil }
+}
+
+// SetFacetStmtHookForTest sets the function run before every facet
+// statement, open or sealed, with the segment and the form ("facet",
+// "facet_approx", "facet_candidates"); an error it returns is the
+// statement's. ForcedOOM is an out-of-memory error for it to return.
+func SetFacetStmtHookForTest(fn func(segment, form string) error) func() {
+	facetStmtHook = fn
+	return func() { facetStmtHook = nil }
+}
+
+// ForcedOOM is a DuckDB out-of-memory error, for test hooks.
+var ForcedOOM = errForcedOOM
+
+// SealedPoolInUseForTest is the bytes the sealed-read pool has granted
+// now; 0 without a pool.
+func (e *Executor) SealedPoolInUseForTest() int64 {
+	if e.sealed == nil {
+		return 0
+	}
+	return e.sealed.pool.inUse()
+}
+
+// SealedPoolWaitersForTest is the number of statements waiting for a
+// grant now.
+func (e *Executor) SealedPoolWaitersForTest() int {
+	if e.sealed == nil {
+		return 0
+	}
+	p := e.sealed.pool
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, q := range p.ring {
+		n += len(q.waiters)
+	}
+	return n
+}
+
+// SetFacetExactMaxForTest sets the distinct estimate up to which a facet
+// is counted exactly, and returns a function that restores it.
+func SetFacetExactMaxForTest(n int64) func() {
+	old := facetExactMaxDistinct
+	facetExactMaxDistinct = n
+	return func() { facetExactMaxDistinct = old }
+}
+
+// SetFacetCutHookForTest sets the function that sees each approximate
+// facet's candidate union and the candidates its cut kept, and returns
+// a function that removes it.
+func SetFacetCutHookForTest(fn func(union, kept []string)) func() {
+	facetCutHook = fn
+	return func() { facetCutHook = nil }
+}

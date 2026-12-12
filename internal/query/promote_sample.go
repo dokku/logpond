@@ -10,27 +10,17 @@ import (
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/promote"
-	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
 // #154: the promote dialog suggests a type from a sample of recent
 // values, and shows how many sampled values each type's column would
 // leave NULL ("wouldn't fit").
 
-// PromoteSampleMemoryLimit is the memory_limit of the reader the
-// sampler opens for sealed segments. With threads=1 a read holds at most
-// one row group's attributes chunk, and the query passes two booleans
-// per row up, never the value.
-const PromoteSampleMemoryLimit = "32MB"
-
-// PromoteSampleMaxChunkBytes is the largest uncompressed attributes
-// column chunk the sampler reads from a sealed segment. DuckDB's Parquet
-// reader allocates a whole column chunk at once (rounded up to a power
-// of two), and a sealed row group holds at least 2,048 rows, so 8KB and
-// 32KB events give 17MB and 67MB chunks the 32MB reader can't hold. Such
-// segments are skipped (from the footer, which is cheap to read) and the
-// sample is partial; the active segment still counts.
-const PromoteSampleMaxChunkBytes = 12 << 20
+// Sealed segments are sampled under the sealed-read pool (#173): one
+// statement per segment, on one thread, with a grant sized from the
+// file's footer (attributes at k = 4). A segment too large for the pool
+// makes the sample partial; a pool busy past the sample's budget ends
+// it, partial.
 
 // promoteSampleSlot lets one sample run at a time in the process, so
 // type suggestions add at most one small reader next to a seal.
@@ -44,9 +34,9 @@ type FitSample struct {
 	// Segments is how many segments were read.
 	Segments int
 	// Partial is true when the sample is incomplete: the context ended
-	// (budget or cancel), the sampler was busy, or a segment was skipped
-	// (unreadable, or its attributes chunks are too large to read within
-	// PromoteSampleMemoryLimit).
+	// (budget or cancel), the sampler or the sealed-read pool was busy,
+	// or a segment was skipped (unreadable, or too large for
+	// memory_limits.sealed_reads).
 	Partial bool
 	// WouldntFit counts the sampled values each type's column would
 	// leave NULL. TypeString is always 0.
@@ -69,6 +59,8 @@ func (e *Executor) SamplePromoteFit(ctx context.Context, field string, maxValues
 	if maxSegments <= 0 {
 		maxSegments = 24
 	}
+	ctx, done := e.withSession(ctx)
+	defer done()
 	select {
 	case promoteSampleSlot <- struct{}{}:
 		defer func() { <-promoteSampleSlot }()
@@ -99,12 +91,6 @@ func (e *Executor) SamplePromoteFit(ctx context.Context, field string, maxValues
 			" WHERE " + text + " IS NOT NULL LIMIT " + fmt.Sprint(limit) + ")"
 	}
 
-	var reader *duckdb.Connection
-	defer func() {
-		if reader != nil {
-			_ = reader.Close()
-		}
-	}()
 	for _, s := range segs {
 		if out.Sampled >= maxValues {
 			break
@@ -120,25 +106,14 @@ func (e *Executor) SamplePromoteFit(ctx context.Context, field string, maxValues
 		if s.State == catalog.StateActive {
 			read, err = e.samplePromoteActive(ctx, s, sqlFor("events", remaining), &n, &notNum, &notBool)
 		} else {
-			if reader == nil {
-				reader, err = openPromoteSampleReader(ctx)
-				if err != nil {
-					if ctx.Err() != nil {
-						out.Partial = true
-						break
-					}
-					return out, err
-				}
-			}
-			src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(s.LocalPath.String))
-			read, err = e.samplePromoteSealed(ctx, reader, s, sqlFor(src, remaining), &n, &notNum, &notBool)
+			read, err = e.samplePromoteSealed(ctx, s, func(src string) string { return sqlFor(src, remaining) }, &n, &notNum, &notBool)
 		}
 		if err != nil {
 			out.Partial = true
-			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrSealedReadsBusy) {
 				break
 			}
-			if errors.Is(err, errPromoteSampleTooLarge) {
+			if errors.Is(err, ErrSegmentTooLarge) || errors.Is(err, errSegmentGone) {
 				continue
 			}
 			e.logger.Warn("type suggestion: skipping a segment it couldn't read", "segment", s.ID, "field", field, "err", err)
@@ -157,7 +132,8 @@ func (e *Executor) SamplePromoteFit(ctx context.Context, field string, maxValues
 
 // promoteSampleSegments picks the newest segments with readable data:
 // active, sealed and rehydrated ones, and archived ones that still have
-// a local file. Never lost.
+// a local file. Never lost. Newest is by the segment's window (#231),
+// which a late event can't move.
 func promoteSampleSegments(all []catalog.Segment, n int) []catalog.Segment {
 	out := make([]catalog.Segment, 0, len(all))
 	for _, s := range all {
@@ -170,25 +146,11 @@ func promoteSampleSegments(all []catalog.Segment, n int) []catalog.Segment {
 			}
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].TimeStart.After(out[j].TimeStart) })
+	sort.SliceStable(out, func(i, j int) bool { return out[i].WindowStart.After(out[j].WindowStart) })
 	if len(out) > n {
 		out = out[:n]
 	}
 	return out
-}
-
-// openPromoteSampleReader opens the in-memory reader used for sealed
-// segments: PromoteSampleMemoryLimit and one thread.
-func openPromoteSampleReader(ctx context.Context) (*duckdb.Connection, error) {
-	conn, err := duckdb.Open(ctx, "", PromoteSampleMemoryLimit)
-	if err != nil {
-		return nil, fmt.Errorf("opening sample reader: %w", err)
-	}
-	if _, err := conn.Conn().ExecContext(ctx, "SET threads=1"); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("configuring sample reader: %w", err)
-	}
-	return conn, nil
 }
 
 func (e *Executor) samplePromoteActive(ctx context.Context, s catalog.Segment, sqlText string, n, notNum, notBool *int) (bool, error) {
@@ -218,23 +180,19 @@ func (e *Executor) samplePromoteActive(ctx context.Context, s catalog.Segment, s
 	return true, rows.Err()
 }
 
-// errPromoteSampleTooLarge marks a sealed segment skipped for its
-// column chunk size.
-var errPromoteSampleTooLarge = errors.New("attributes column chunk too large to sample")
-
-func (e *Executor) samplePromoteSealed(ctx context.Context, reader *duckdb.Connection, s catalog.Segment, sqlText string, n, notNum, notBool *int) (bool, error) {
-	release := e.acquireSegment(s.ID)
-	defer release()
-	var chunk sql.NullInt64
-	if err := reader.Conn().QueryRowContext(ctx, fmt.Sprintf(
-		`SELECT max(total_uncompressed_size) FROM parquet_metadata('%s') WHERE path_in_schema = 'attributes'`,
-		escapeSingleQuotes(s.LocalPath.String))).Scan(&chunk); err != nil {
-		return false, err
-	}
-	if chunk.Int64 > PromoteSampleMaxChunkBytes {
-		return false, errPromoteSampleTooLarge
-	}
-	if err := reader.Conn().QueryRowContext(ctx, sqlText).Scan(n, notNum, notBool); err != nil {
+// samplePromoteSealed samples one sealed segment under the pool: one
+// thread, attributes at k = 4, and like any statement that parses JSON
+// at least the aggregation floor.
+func (e *Executor) samplePromoteSealed(ctx context.Context, s catalog.Segment, sqlFor func(src string) string, n, notNum, notBool *int) (bool, error) {
+	err := e.runSealed(ctx, sealedStmt{
+		seg: s, form: formSample, threadCap: 1, aggJSON: true,
+		reads: func(Layout) readSet { return readSet{colAttributes: readJSON} },
+		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, _ *footer) (bool, error) {
+			src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(seg.LocalPath.String))
+			return false, conn.QueryRowContext(ctx, sqlFor(src)).Scan(n, notNum, notBool)
+		},
+	})
+	if err != nil {
 		return false, err
 	}
 	return true, nil

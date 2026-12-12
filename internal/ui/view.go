@@ -290,6 +290,9 @@ type resultsView struct {
 	// Unavailable lists the open segments the search skipped because
 	// they cannot be read while the disk is full (#144).
 	Unavailable []string
+	// TooLarge lists the sealed segments the search skipped because
+	// reading them needs more than memory_limits.sealed_reads (#173).
+	TooLarge []string
 	// IsAdmin is true when the viewer may use admin actions, such as
 	// the rehydrate banner's button (#157).
 	IsAdmin bool
@@ -383,6 +386,13 @@ type facetView struct {
 	Truncated      bool
 	TruncatedCount int
 	SampleSegments int
+	// Approximate and DistinctEstimate describe a facet computed from
+	// each segment's top values (#173); Unavailable is the reason one
+	// could not be computed, with UnavailableText its sentence.
+	Approximate      bool
+	DistinctEstimate int64
+	Unavailable      string
+	UnavailableText  string
 	// Promotable and EditInAdmin drive the facet header menu (#154; see
 	// promote.go): an admin may promote this attribute field, and may
 	// open the facet on the Admin page.
@@ -414,6 +424,10 @@ type countView struct {
 	Display    string
 	LowerBound bool
 	DurationMs int64
+	// Skipped is set when the count left out segments: open ones
+	// unreadable while the disk is full (#144) or sealed ones too large
+	// for memory_limits.sealed_reads (#173).
+	Skipped bool
 }
 
 // tailEventView is the body of one event row in the live tail.
@@ -470,13 +484,22 @@ func toFacetViews(defs []facets.Definition, results map[string]query.FacetResult
 			continue
 		}
 		fv := facetView{
-			Name:           d.Name,
-			Label:          d.DisplayLabel,
-			Field:          facetQueryField(d),
-			ValueType:      d.ValueType,
-			Truncated:      fr.Truncated,
-			TruncatedCount: fr.TruncatedCount,
-			SampleSegments: fr.SampleSegments,
+			Name:             d.Name,
+			Label:            d.DisplayLabel,
+			Field:            facetQueryField(d),
+			ValueType:        d.ValueType,
+			Truncated:        fr.Truncated,
+			TruncatedCount:   fr.TruncatedCount,
+			SampleSegments:   fr.SampleSegments,
+			Approximate:      fr.Approximate,
+			DistinctEstimate: fr.DistinctEstimate,
+			Unavailable:      fr.Unavailable,
+		}
+		switch fr.Unavailable {
+		case query.FacetNotSupported:
+			fv.UnavailableText = "Message and raw can't be used as facets."
+		case query.FacetOutOfMemory:
+			fv.UnavailableText = "Too many values to count in memory. Narrow the search or the time range."
 		}
 		for _, v := range fr.Values {
 			fv.Values = append(fv.Values, facetValueView{Value: v.Value, Count: v.Count})

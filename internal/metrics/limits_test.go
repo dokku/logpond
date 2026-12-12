@@ -49,6 +49,7 @@ func TestSetLimits(t *testing.T) {
 		`logpond_limit_bytes{limit="go_memory",source="derived"} 2.5165824e+08`,
 		`logpond_limit_bytes{limit="ingest_requests",source="derived"} 3.3554432e+07`,
 		`logpond_limit_bytes{limit="ring_buffer",source="explicit"} 1.048576e+07`,
+		`logpond_limit_bytes{limit="sealed_reads",source="derived"} 1.09051904e+08`,
 	}
 	if got := series(t, m); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
