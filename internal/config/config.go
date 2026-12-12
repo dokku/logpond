@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/url"
 	"os"
@@ -585,6 +586,21 @@ func ParseSize(s string) (int64, error) {
 	return int64(n * float64(mult)), nil
 }
 
+// ParseLogLevel parses log_level (#257): "" means info, and anything
+// else is slog's level syntax (debug, info, warn or error in any case,
+// with an optional integer offset such as debug+2). Validate reports
+// the user-facing error.
+func ParseLogLevel(s string) (slog.Level, error) {
+	if s == "" {
+		return slog.LevelInfo, nil
+	}
+	var lvl slog.Level
+	if err := lvl.UnmarshalText([]byte(s)); err != nil {
+		return slog.LevelInfo, err
+	}
+	return lvl, nil
+}
+
 // Validate ensures all fields are within accepted ranges. Errors from
 // validation are concatenated so the operator sees every problem at once.
 func (c *Config) Validate() error {
@@ -603,6 +619,10 @@ func (c *Config) Validate() error {
 		if !match {
 			errs = append(errs, fmt.Sprintf("segment_window: must be one of %v; got %s", validSegmentWindows, w))
 		}
+	}
+
+	if _, err := ParseLogLevel(c.LogLevel); err != nil {
+		errs = append(errs, fmt.Sprintf("log_level: unknown level %q (use debug, info, warn or error)", c.LogLevel))
 	}
 
 	if _, err := ParseDuration(c.SealingInterval); err != nil {

@@ -93,7 +93,7 @@ func run() error {
 		return fmt.Errorf("loading config: %w", err)
 	}
 
-	logger := newLogger(cfg.LogLevel)
+	logger, logLevel := newLogger(os.Stdout, cfg.LogLevel)
 	slog.SetDefault(logger)
 
 	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
@@ -360,6 +360,7 @@ func run() error {
 	reloader.detectHost = limits.DetectHost
 	reloader.metrics = m
 	reloader.runCtx = ctx
+	reloader.logLevel = logLevel
 
 	healthCheck := func(ctx context.Context) error {
 		if cat == nil {
@@ -634,13 +635,17 @@ func newIngestFlusher(buf *ingest.Buffer, mgr segmentFlusher, fanout *ingest.Fan
 	return flusher
 }
 
-func newLogger(level string) *slog.Logger {
-	var lvl slog.Level
-	if err := lvl.UnmarshalText([]byte(level)); err != nil {
-		lvl = slog.LevelInfo
-	}
-	h := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lvl})
-	return slog.New(h)
+// newLogger builds the process's one JSON handler on w. Its level is a
+// LevelVar, so a reload can change it for every logger derived from
+// this one, slog.Default included (#257).
+func newLogger(w io.Writer, level string) (*slog.Logger, *slog.LevelVar) {
+	lv := new(slog.LevelVar)
+	// The config is validated, so an error here can't happen; info is
+	// the fallback all the same.
+	lvl, _ := config.ParseLogLevel(level)
+	lv.Set(lvl)
+	h := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: lv})
+	return slog.New(h), lv
 }
 
 // buildAlerts builds the saved-query alert evaluator from the alerts
@@ -977,6 +982,9 @@ type reloader struct {
 	archiveObserver archive.InvocationObserver
 	scriptLock      *archive.InvocationLock
 	archiveInfoSink func(ui.ArchiveInfo)
+	// logLevel is the level of the process's logger; a reload sets it
+	// from log_level (#257). nil skips.
+	logLevel *slog.LevelVar
 	// runCtx is the process's run context: a reload's background script
 	// probe runs on it, not on the request's context.
 	runCtx context.Context
@@ -1068,10 +1076,11 @@ func (r *reloader) HandleReload(w http.ResponseWriter, req *http.Request) {
 
 // Reload reads the on-disk config, validates reloadability, and applies
 // the changes that we can hot-swap. The current implementation reloads
-// the facet registry (the most operator-visible reloadable surface);
-// other reloadable values are accepted and recorded but applied lazily
-// the next time their reader looks them up. It also checks the limits
-// against the host as detected now (#192) and returns the warnings.
+// the facet registry (the most operator-visible reloadable surface) and
+// the logger's level (log_level, #257); other reloadable values are
+// accepted and recorded but applied lazily the next time their reader
+// looks them up. It also checks the limits against the host as
+// detected now (#192) and returns the warnings.
 //
 // #207: every step that can fail runs before anything is applied, so a
 // failed reload leaves the old config in force. The retention policy and,
@@ -1163,11 +1172,35 @@ func (r *reloader) reload(ctx context.Context, dryRun bool) ([]string, []string,
 	}
 	warnings := r.limitWarnings(true)
 	r.logger.Info("config reload applied", "changed_fields", changed)
+	r.applyLogLevel(next.LogLevel)
 	r.current = next
 	for _, set := range r.configSinks {
 		set(next)
 	}
 	return changed, warnings, startProbe, nil
+}
+
+// applyLogLevel sets the logger's level to log_level (#257). Its line
+// is logged under the more verbose of the two levels, so it shows when
+// either includes info: a more verbose level is set before the line and
+// a quieter one after it.
+func (r *reloader) applyLogLevel(level string) {
+	if r.logLevel == nil {
+		return
+	}
+	// Validate has already accepted the value.
+	to, _ := config.ParseLogLevel(level)
+	from := r.logLevel.Level()
+	if to == from {
+		return
+	}
+	if to < from {
+		r.logLevel.Set(to)
+	}
+	r.logger.Info("log level reloaded", "from", from.String(), "to", to.String())
+	if to > from {
+		r.logLevel.Set(to)
+	}
 }
 
 // archiveSettingsChanged reports whether the active archive backend's
