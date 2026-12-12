@@ -179,10 +179,13 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	windowStart, windowEnd := segments.ImportWindow(manifest, s.segmentWindow)
 	if err := s.catalog.InsertImportedSegment(r.Context(), catalog.ImportedSegment{
 		ID:             manifest.SegmentID,
 		TimeStart:      manifest.TimeStart,
 		TimeEnd:        manifest.TimeEnd,
+		WindowStart:    windowStart,
+		WindowEnd:      windowEnd,
 		RowCount:       manifest.RowCount,
 		SizeBytes:      manifest.SizeBytes,
 		SizeCompressed: manifest.SizeCompressed,
@@ -276,6 +279,7 @@ type ImportWatcher struct {
 	catalog *catalog.Catalog
 	ttl     time.Duration
 	ttlDays func() int
+	window  time.Duration
 	logger  interface{ Warn(msg string, args ...any) }
 	audit   *audit.Recorder
 }
@@ -289,7 +293,10 @@ type ImportWatcherOptions struct {
 	// rehydration.ttl_days reaches the watcher (#156); it takes
 	// precedence over TTL.
 	TTLDays func() int
-	Logger  interface{ Warn(msg string, args ...any) }
+	// SegmentWindow is segment_window, for the window of an imported
+	// segment whose manifest has none (#231). Zero means one hour.
+	SegmentWindow time.Duration
+	Logger        interface{ Warn(msg string, args ...any) }
 	// Audit records each import as a system event (#157). Nil records
 	// nothing.
 	Audit *audit.Recorder
@@ -302,6 +309,7 @@ func NewImportWatcher(opts ImportWatcherOptions) *ImportWatcher {
 		catalog: opts.Catalog,
 		ttl:     opts.TTL,
 		ttlDays: opts.TTLDays,
+		window:  opts.SegmentWindow,
 		logger:  opts.Logger,
 		audit:   opts.Audit,
 	}
@@ -414,10 +422,13 @@ func (w *ImportWatcher) processOne(ctx context.Context, importDir, stem string) 
 			sourcesJSON = string(buf)
 		}
 	}
+	windowStart, windowEnd := segments.ImportWindow(manifest, w.window)
 	if err := w.catalog.InsertImportedSegment(ctx, catalog.ImportedSegment{
 		ID:             manifest.SegmentID,
 		TimeStart:      manifest.TimeStart,
 		TimeEnd:        manifest.TimeEnd,
+		WindowStart:    windowStart,
+		WindowEnd:      windowEnd,
 		RowCount:       manifest.RowCount,
 		SizeBytes:      manifest.SizeBytes,
 		SizeCompressed: manifest.SizeCompressed,

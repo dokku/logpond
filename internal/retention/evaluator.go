@@ -9,13 +9,11 @@ package retention
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,6 +48,9 @@ type Action struct {
 	Reason    string    `json:"reason"`
 	SizeBytes int64     `json:"size_bytes"`
 	TimeEnd   time.Time `json:"time_end"`
+	// WindowEnd is the end of the segment's window, the time max_age
+	// counts from (#231); TimeEnd is its latest event.
+	WindowEnd time.Time `json:"window_end"`
 	State     string    `json:"state"`
 	NextState string    `json:"next_state,omitempty"`
 
@@ -422,30 +423,7 @@ func (e *Evaluator) archiveThenDelete(ctx context.Context, backend archive.Backe
 	if !seg.LocalPath.Valid || seg.LocalPath.String == "" {
 		return fmt.Errorf("segment %s missing local_path", a.SegmentID)
 	}
-	parquetSHA := ""
-	if seg.ParquetSHA256.Valid {
-		parquetSHA = seg.ParquetSHA256.String
-	}
-	sources := []string{}
-	if seg.SourceNames.Valid && seg.SourceNames.String != "" {
-		if strings.HasPrefix(strings.TrimSpace(seg.SourceNames.String), "[") {
-			if err := json.Unmarshal([]byte(seg.SourceNames.String), &sources); err != nil {
-				e.opts.Logger.Warn("retention: bad source_names", "segment_id", seg.ID, "err", err)
-				sources = nil
-			}
-		}
-	}
-	ref := archive.SegmentRef{
-		ID:            seg.ID,
-		TimeStart:     seg.TimeStart,
-		TimeEnd:       seg.TimeEnd,
-		RowCount:      seg.RowCount,
-		SizeBytes:     seg.SizeBytes,
-		ParquetPath:   seg.LocalPath.String,
-		ParquetSHA256: parquetSHA,
-		SourceNames:   sources,
-	}
-	res, err := backend.Archive(ctx, ref)
+	res, err := backend.Archive(ctx, archive.RefFromSegment(seg, e.opts.Logger))
 	if err != nil {
 		return fmt.Errorf("archive: %w", err)
 	}
@@ -506,10 +484,12 @@ func (e *Evaluator) plan(ctx context.Context, snap snapshot) (Result, error) {
 		// Rehydrated segments are exempt from max_age: they were brought
 		// back on purpose, usually from further back than max_age, and
 		// leave through their rehydrate TTL (§7.10) instead. They still
-		// count toward max_size below (§7.8).
+		// count toward max_size below (§7.8). Age counts from the end of
+		// the segment's window, not its latest event, so an event dated
+		// ahead of the clock never keeps a window on disk (#231).
 		if p.MaxAge > 0 && s.State != catalog.StateRehydrated {
 			ageCutoff := now.Add(-p.MaxAge)
-			if s.TimeEnd.Before(ageCutoff) {
+			if s.WindowEnd.Before(ageCutoff) {
 				c.ageReason = fmt.Sprintf("age > %s", p.MaxAge)
 			}
 		}
@@ -533,7 +513,7 @@ func (e *Evaluator) plan(ctx context.Context, snap snapshot) (Result, error) {
 		}
 		if total > p.MaxSize {
 			// candidates is already oldest-first (ListLocalSegments
-			// orders by time_end ASC). Evict oldest non-protected
+			// orders by window end, #231). Evict oldest non-protected
 			// segments until total drops under the cap.
 			over := total - p.MaxSize
 			for _, c := range candidates {
@@ -562,6 +542,7 @@ func (e *Evaluator) plan(ctx context.Context, snap snapshot) (Result, error) {
 			Reason:    reason,
 			SizeBytes: c.seg.SizeBytes,
 			TimeEnd:   c.seg.TimeEnd,
+			WindowEnd: c.seg.WindowEnd,
 			State:     c.seg.State,
 			localPath: c.seg.LocalPath.String,
 		}

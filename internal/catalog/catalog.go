@@ -87,15 +87,26 @@ type Segment struct {
 	ArchivedAt     sql.NullTime
 	RehydratedAt   sql.NullTime
 	EvictAfter     sql.NullTime
+	// WindowStart and WindowEnd are the segment's window (#231): the
+	// time range its id names, fixed when the row is created. Lifecycle
+	// decisions (retention's max_age and max_size order, archive keys,
+	// the Segments list) use the window; TimeStart and TimeEnd are the
+	// events' earliest and latest times once sealed, which search uses.
+	// A row the startup backfill has not filled yet reads its time
+	// bounds as its window.
+	WindowStart time.Time
+	WindowEnd   time.Time
 }
 
 const segmentColumns = `id, state, time_start, time_end, row_count, size_bytes, size_compressed,
         local_path, s3_url, archive_ref, manifest_sha256, parquet_sha256, source_names,
-        created_at, sealed_at, archived_at, rehydrated_at, evict_after`
+        created_at, sealed_at, archived_at, rehydrated_at, evict_after, window_start, window_end`
 
-// ListSegments returns every segment ordered by time_start descending.
+// ListSegments returns every segment ordered by window start
+// descending, then id descending, so a late segment sits next to its
+// window (#231).
 func (c *Catalog) ListSegments(ctx context.Context) ([]Segment, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT `+segmentColumns+` FROM segments ORDER BY time_start DESC`)
+	rows, err := c.db.QueryContext(ctx, `SELECT `+segmentColumns+` FROM segments ORDER BY COALESCE(window_start, time_start) DESC, id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("listing segments: %w", err)
 	}
@@ -124,13 +135,22 @@ type rowScanner interface {
 
 func scanSegment(r rowScanner) (Segment, error) {
 	var s Segment
+	var ws, we sql.NullTime
 	err := r.Scan(
 		&s.ID, &s.State, &s.TimeStart, &s.TimeEnd, &s.RowCount, &s.SizeBytes, &s.SizeCompressed,
 		&s.LocalPath, &s.S3URL, &s.ArchiveRef, &s.ManifestSHA256, &s.ParquetSHA256, &s.SourceNames,
-		&s.CreatedAt, &s.SealedAt, &s.ArchivedAt, &s.RehydratedAt, &s.EvictAfter,
+		&s.CreatedAt, &s.SealedAt, &s.ArchivedAt, &s.RehydratedAt, &s.EvictAfter, &ws, &we,
 	)
 	if err != nil {
 		return Segment{}, err
+	}
+	// The window columns are selected as plain columns and the fallback
+	// is done here: modernc.org/sqlite parses a TIMESTAMP only for a
+	// column declared as one, so a COALESCE in the select list would
+	// come back as text (#231).
+	s.WindowStart, s.WindowEnd = s.TimeStart, s.TimeEnd
+	if ws.Valid && we.Valid {
+		s.WindowStart, s.WindowEnd = ws.Time.UTC(), we.Time.UTC()
 	}
 	return s, nil
 }
@@ -147,7 +167,7 @@ const (
 
 // InsertSegment writes a new segments row. State defaults to
 // StateActive when empty; CreatedAt defaults to time.Now().UTC() when
-// zero.
+// zero; a zero window defaults to the row's time bounds.
 func (c *Catalog) InsertSegment(ctx context.Context, s Segment) error {
 	if s.State == "" {
 		s.State = StateActive
@@ -155,14 +175,18 @@ func (c *Catalog) InsertSegment(ctx context.Context, s Segment) error {
 	if s.CreatedAt.IsZero() {
 		s.CreatedAt = time.Now().UTC()
 	}
+	if s.WindowStart.IsZero() || s.WindowEnd.IsZero() {
+		s.WindowStart, s.WindowEnd = s.TimeStart, s.TimeEnd
+	}
 	_, err := c.db.ExecContext(ctx, `INSERT INTO segments(
         id, state, time_start, time_end, row_count, size_bytes, size_compressed,
         local_path, s3_url, archive_ref, manifest_sha256, parquet_sha256, source_names,
-        created_at, sealed_at, archived_at, rehydrated_at, evict_after
-    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        created_at, sealed_at, archived_at, rehydrated_at, evict_after, window_start, window_end
+    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.ID, s.State, s.TimeStart.UTC(), s.TimeEnd.UTC(), s.RowCount, s.SizeBytes, s.SizeCompressed,
 		s.LocalPath, s.S3URL, s.ArchiveRef, s.ManifestSHA256, s.ParquetSHA256, s.SourceNames,
 		s.CreatedAt.UTC(), s.SealedAt, s.ArchivedAt, s.RehydratedAt, s.EvictAfter,
+		s.WindowStart.UTC(), s.WindowEnd.UTC(),
 	)
 	if err != nil {
 		return fmt.Errorf("inserting segment %s: %w", s.ID, err)
@@ -326,10 +350,11 @@ func (c *Catalog) SegmentsForSearch(ctx context.Context, from, to time.Time) ([]
 }
 
 // ListSegmentsByState returns segments in the given state ordered by
-// time_start ascending so callers process them oldest-first.
+// window start ascending, then id, so callers process them oldest
+// window first (#231).
 func (c *Catalog) ListSegmentsByState(ctx context.Context, state string) ([]Segment, error) {
 	rows, err := c.db.QueryContext(ctx,
-		`SELECT `+segmentColumns+` FROM segments WHERE state = ? ORDER BY time_start ASC`, state)
+		`SELECT `+segmentColumns+` FROM segments WHERE state = ? ORDER BY COALESCE(window_start, time_start) ASC, id ASC`, state)
 	if err != nil {
 		return nil, fmt.Errorf("listing segments in state %s: %w", state, err)
 	}
@@ -346,14 +371,16 @@ func (c *Catalog) ListSegmentsByState(ctx context.Context, state string) ([]Segm
 }
 
 // ListLocalSegments returns every segment whose local_path points at a
-// file on disk, ordered oldest-first by time_end. These are the rows
-// retention reasons about per PRD §7.8.
+// file on disk, ordered oldest-first by window end, then id. These are
+// the rows retention reasons about per PRD §7.8. It evicts under
+// max_size in this order, so the window decides, not an event's time
+// (#231).
 func (c *Catalog) ListLocalSegments(ctx context.Context) ([]Segment, error) {
 	rows, err := c.db.QueryContext(ctx, `
         SELECT `+segmentColumns+` FROM segments
         WHERE local_path IS NOT NULL AND local_path != ''
           AND state IN (?, ?, ?)
-        ORDER BY time_end ASC`,
+        ORDER BY COALESCE(window_end, time_end) ASC, id ASC`,
 		StateSealed, StateArchived, StateRehydrated)
 	if err != nil {
 		return nil, fmt.Errorf("listing local segments: %w", err)
@@ -808,9 +835,13 @@ func (c *Catalog) ListRehydratedSegments(ctx context.Context) ([]Segment, error)
 // ImportedSegment captures the inputs needed to register a newly
 // sideloaded segment that has no prior catalog row.
 type ImportedSegment struct {
-	ID             string
-	TimeStart      time.Time
-	TimeEnd        time.Time
+	ID        string
+	TimeStart time.Time
+	TimeEnd   time.Time
+	// WindowStart and WindowEnd default to the time bounds when zero;
+	// callers take them from segments.ImportWindow (#231).
+	WindowStart    time.Time
+	WindowEnd      time.Time
 	RowCount       int64
 	SizeBytes      int64
 	SizeCompressed int64
@@ -825,11 +856,14 @@ type ImportedSegment struct {
 // segment. Returns the inserted row.
 func (c *Catalog) InsertImportedSegment(ctx context.Context, s ImportedSegment) error {
 	now := time.Now().UTC()
+	if s.WindowStart.IsZero() || s.WindowEnd.IsZero() {
+		s.WindowStart, s.WindowEnd = s.TimeStart, s.TimeEnd
+	}
 	_, err := c.db.ExecContext(ctx, `INSERT INTO segments(
         id, state, time_start, time_end, row_count, size_bytes, size_compressed,
         local_path, s3_url, archive_ref, manifest_sha256, parquet_sha256, source_names,
-        created_at, sealed_at, archived_at, rehydrated_at, evict_after
-    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        created_at, sealed_at, archived_at, rehydrated_at, evict_after, window_start, window_end
+    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.ID, StateRehydrated, s.TimeStart.UTC(), s.TimeEnd.UTC(), s.RowCount, s.SizeBytes,
 		sql.NullInt64{Int64: s.SizeCompressed, Valid: s.SizeCompressed > 0},
 		sql.NullString{String: s.LocalPath, Valid: s.LocalPath != ""},
@@ -839,6 +873,7 @@ func (c *Catalog) InsertImportedSegment(ctx context.Context, s ImportedSegment) 
 		sql.NullString{String: s.SourceNames, Valid: s.SourceNames != ""},
 		now, sql.NullTime{}, sql.NullTime{}, sql.NullTime{Time: now, Valid: true},
 		sql.NullTime{Time: derefTime(s.EvictAfter), Valid: s.EvictAfter != nil},
+		s.WindowStart.UTC(), s.WindowEnd.UTC(),
 	)
 	if err != nil {
 		return fmt.Errorf("inserting imported segment %s: %w", s.ID, err)

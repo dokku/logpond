@@ -335,11 +335,16 @@ func (m *Manager) sealLate(ctx context.Context, lid, path string, o duckdb.Priva
 			return m.catalog.InsertSegment(ctx, s)
 		}
 	}
+	// The late Parquet's window is its window's, whatever its events'
+	// times (#231).
+	ws, we := m.windowOf(lid, res.TimeStart, res.TimeEnd)
 	if err := insert(context.WithoutCancel(ctx), catalog.Segment{
 		ID:             lid,
 		State:          catalog.StateSealed,
 		TimeStart:      res.TimeStart,
 		TimeEnd:        res.TimeEnd,
+		WindowStart:    ws,
+		WindowEnd:      we,
 		RowCount:       res.Rows,
 		SizeBytes:      sz,
 		SizeCompressed: sql.NullInt64{Int64: sz, Valid: true},

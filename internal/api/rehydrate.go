@@ -235,7 +235,7 @@ func (s *Server) runRehydrateJob(ctx context.Context, backend archive.Backend, j
 		_ = s.jobs.AttachScriptOutput(ctx, jobID, stdoutAcc, stderrAcc)
 	}
 	retrieve := func(ctx context.Context, seg catalog.Segment) (catalog.RehydrateUpdate, error) {
-		res, err := backend.Retrieve(ctx, buildSegmentRef(seg), rehydratedDir)
+		res, err := backend.Retrieve(ctx, archive.RefFromSegment(seg, s.logger), rehydratedDir)
 		stdoutAcc = appendSegmentBlock(stdoutAcc, seg.ID, res.Stdout)
 		stderrAcc = appendSegmentBlock(stderrAcc, seg.ID, res.Stderr)
 		if err != nil {
@@ -283,30 +283,6 @@ func rehydrateUpdateFrom(res archive.RetrieveResult) catalog.RehydrateUpdate {
 		ParquetSHA256:  res.Manifest.ParquetSHA256,
 		SourceNames:    sourcesJSON,
 	}
-}
-
-func buildSegmentRef(seg catalog.Segment) archive.SegmentRef {
-	parquetSHA := ""
-	if seg.ParquetSHA256.Valid {
-		parquetSHA = seg.ParquetSHA256.String
-	}
-	return archive.SegmentRef{
-		ID:            seg.ID,
-		TimeStart:     seg.TimeStart,
-		TimeEnd:       seg.TimeEnd,
-		RowCount:      seg.RowCount,
-		SizeBytes:     seg.SizeBytes,
-		ParquetPath:   nullString(seg.LocalPath),
-		ParquetSHA256: parquetSHA,
-		SourceNames:   decodeSourceNames(seg.SourceNames),
-	}
-}
-
-func nullString(n sql.NullString) string {
-	if !n.Valid {
-		return ""
-	}
-	return n.String
 }
 
 // handleDeleteRehydrated removes a rehydrated segment from local disk

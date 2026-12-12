@@ -146,7 +146,8 @@ func (s *Server) selectArchiveCandidates(ctx context.Context, req archiveRequest
 		if !seg.LocalPath.Valid || seg.LocalPath.String == "" {
 			continue
 		}
-		if seg.TimeEnd.Before(cutoff) {
+		// The window decides, not the latest event (#231).
+		if seg.WindowEnd.Before(cutoff) {
 			out = append(out, seg)
 		}
 	}
@@ -166,22 +167,7 @@ func (s *Server) runArchiveJob(ctx context.Context, backend archive.Backend, job
 			flushOutput()
 			return err
 		}
-		parquetSHA := ""
-		if seg.ParquetSHA256.Valid {
-			parquetSHA = seg.ParquetSHA256.String
-		}
-		sources := decodeSourceNames(seg.SourceNames)
-		ref := archive.SegmentRef{
-			ID:            seg.ID,
-			TimeStart:     seg.TimeStart,
-			TimeEnd:       seg.TimeEnd,
-			RowCount:      seg.RowCount,
-			SizeBytes:     seg.SizeBytes,
-			ParquetPath:   seg.LocalPath.String,
-			ParquetSHA256: parquetSHA,
-			SourceNames:   sources,
-		}
-		res, err := backend.Archive(ctx, ref)
+		res, err := backend.Archive(ctx, archive.RefFromSegment(seg, s.logger))
 		stdoutAcc = appendSegmentBlock(stdoutAcc, seg.ID, res.Stdout)
 		stderrAcc = appendSegmentBlock(stderrAcc, seg.ID, res.Stderr)
 		if err != nil {
@@ -214,17 +200,6 @@ func appendSegmentBlock(existing, id, addition string) string {
 		return "--- " + id + " ---\n" + addition
 	}
 	return existing + "\n--- " + id + " ---\n" + addition
-}
-
-func decodeSourceNames(ns sql.NullString) []string {
-	if !ns.Valid || ns.String == "" {
-		return nil
-	}
-	var out []string
-	if err := json.Unmarshal([]byte(ns.String), &out); err != nil {
-		return nil
-	}
-	return out
 }
 
 type verifyRequest struct {

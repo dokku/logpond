@@ -50,6 +50,9 @@ type Server struct {
 
 	// dataDir is required by import / segment handlers to stage uploads.
 	dataDir string
+	// segmentWindow is segment_window, for the window of an imported
+	// segment (#231).
+	segmentWindow time.Duration
 	// rehydrationDays is the default rehydration time limit in days,
 	// reloadable (#156). Read it through RehydrationTTLDays.
 	rehydrationDays atomic.Int64
@@ -109,9 +112,12 @@ type Options struct {
 	FacetSampleSize int
 	DataDir         string
 	RehydrationTTL  time.Duration
-	Archive         ArchiveInfo
-	RetentionInfo   RetentionInfo
-	LiveTail        http.Handler
+	// SegmentWindow is segment_window: the width of the window an
+	// imported segment's id names (#231). Zero means one hour.
+	SegmentWindow time.Duration
+	Archive       ArchiveInfo
+	RetentionInfo RetentionInfo
+	LiveTail      http.Handler
 	// Promotions is the promoted attribute registry (#154): the facet
 	// menu offers Promote only for fields it doesn't know.
 	Promotions *promote.Registry
@@ -177,6 +183,7 @@ func New(opts Options) (*Server, error) {
 		maxTimeRange:    opts.MaxTimeRange,
 		facetSampleSize: opts.FacetSampleSize,
 		dataDir:         opts.DataDir,
+		segmentWindow:   opts.SegmentWindow,
 	}
 	srv.SetRehydrationTTLDays(int(opts.RehydrationTTL / rehydration.Day))
 	srv.SetArchiveInfo(opts.Archive)

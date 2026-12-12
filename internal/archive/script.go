@@ -304,11 +304,7 @@ func (b *ScriptBackend) Archive(ctx context.Context, ref SegmentRef) (ArchiveRes
 	if err != nil {
 		return ArchiveResult{}, err
 	}
-	manifest, err := segments.BuildManifest(
-		ref.ID, ref.TimeStart, ref.TimeEnd,
-		ref.RowCount, ref.SizeBytes, st.Size(),
-		ref.SourceNames, ref.ParquetPath, sha, ref.Persistent,
-	)
+	manifest, err := manifestFor(ref, st.Size(), sha)
 	if err != nil {
 		return ArchiveResult{}, err
 	}
@@ -638,17 +634,22 @@ func isScrubbedEnvKey(key string) bool {
 
 // segmentEnv returns the PRD §7.9.3 LOGPOND_SEGMENT_* env entries for
 // ref. Empty values are omitted so the script sees only fields the
-// catalog actually populated.
+// catalog actually populated. TIME_START and TIME_END are the
+// segment's window, as documented (#231).
 func segmentEnv(ref SegmentRef) map[string]string {
 	out := map[string]string{}
 	if ref.ID != "" {
 		out["LOGPOND_SEGMENT_ID"] = ref.ID
 	}
-	if !ref.TimeStart.IsZero() {
-		out["LOGPOND_SEGMENT_TIME_START"] = ref.TimeStart.UTC().Format(time.RFC3339)
+	if start := ref.windowStart(); !start.IsZero() {
+		out["LOGPOND_SEGMENT_TIME_START"] = start.UTC().Format(time.RFC3339)
 	}
-	if !ref.TimeEnd.IsZero() {
-		out["LOGPOND_SEGMENT_TIME_END"] = ref.TimeEnd.UTC().Format(time.RFC3339)
+	end := ref.WindowEnd
+	if end.IsZero() {
+		end = ref.TimeEnd
+	}
+	if !end.IsZero() {
+		out["LOGPOND_SEGMENT_TIME_END"] = end.UTC().Format(time.RFC3339)
 	}
 	if ref.RowCount != 0 {
 		out["LOGPOND_SEGMENT_ROW_COUNT"] = fmt.Sprintf("%d", ref.RowCount)

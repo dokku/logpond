@@ -238,3 +238,9 @@ func SetInspectOpen(fn func(ctx context.Context) error) (undo func()) {
 	}
 	return func() { openInspectConn = orig }
 }
+
+// RunDeferredInsertActive runs the deferred insert of an active row for
+// id, as recovery queues it on a full disk (#144), for #231's test.
+func RunDeferredInsertActive(ctx context.Context, m *Manager, id, path string) error {
+	return m.runDeferred(ctx, deferredAction{kind: deferInsertActive, id: id, path: path})
+}

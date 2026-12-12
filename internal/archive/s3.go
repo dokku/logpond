@@ -11,9 +11,11 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -118,18 +120,19 @@ func (b *S3Backend) CapabilityDetail() CapabilityDetail {
 }
 
 // parquetKey returns the object key used for the parquet file. The
-// layout matches PRD §7.9.2.
+// layout matches PRD §7.9.2: the folder is the hour the segment's
+// window starts in (#231), so late events never move it.
 func (b *S3Backend) parquetKey(ref SegmentRef) string {
-	return b.keyFor(ref, segments.ParquetFilename(ref.ID))
+	return b.keyAt(ref.windowStart(), segments.ParquetFilename(ref.ID))
 }
 
 // manifestKey returns the sibling manifest object key.
 func (b *S3Backend) manifestKey(ref SegmentRef) string {
-	return b.keyFor(ref, segments.ManifestFilename(ref.ID))
+	return b.keyAt(ref.windowStart(), segments.ManifestFilename(ref.ID))
 }
 
-func (b *S3Backend) keyFor(ref SegmentRef, filename string) string {
-	t := ref.TimeStart.UTC()
+func (b *S3Backend) keyAt(t time.Time, filename string) string {
+	t = t.UTC()
 	dir := fmt.Sprintf("segments/%04d/%02d/%02d/%02d", t.Year(), t.Month(), t.Day(), t.Hour())
 	parts := []string{}
 	if b.prefix != "" {
@@ -226,11 +229,7 @@ func (b *S3Backend) Archive(ctx context.Context, ref SegmentRef) (ArchiveResult,
 	// Build the manifest. The caller may have left ParquetPath as a
 	// full path; only the basename appears in the manifest's
 	// parquet_filename.
-	manifest, err := segments.BuildManifest(
-		ref.ID, ref.TimeStart, ref.TimeEnd,
-		ref.RowCount, ref.SizeBytes, st.Size(),
-		ref.SourceNames, ref.ParquetPath, sha, ref.Persistent,
-	)
+	manifest, err := manifestFor(ref, st.Size(), sha)
 	if err != nil {
 		return ArchiveResult{}, err
 	}
@@ -375,12 +374,11 @@ func (b *S3Backend) Retrieve(ctx context.Context, ref SegmentRef, outDir string)
 		return RetrieveResult{}, fmt.Errorf("mkdir %s: %w", outDir, err)
 	}
 
-	pkey := b.parquetKey(ref)
-	mkey := b.manifestKey(ref)
 	parquetPath := filepath.Join(outDir, segments.ParquetFilename(ref.ID))
 	manifestPath := filepath.Join(outDir, segments.ManifestFilename(ref.ID))
 
-	if err := b.downloadObject(ctx, mkey, manifestPath); err != nil {
+	pkey, err := b.fetchManifest(ctx, ref, manifestPath)
+	if err != nil {
 		return RetrieveResult{}, fmt.Errorf("manifest: %w", err)
 	}
 	manifest, err := segments.ReadManifestFile(manifestPath)
@@ -405,6 +403,73 @@ func (b *S3Backend) Retrieve(ctx context.Context, ref SegmentRef, outDir string)
 		ManifestPath: manifestPath,
 		Manifest:     manifest,
 	}, nil
+}
+
+// retrieveKeys lists the parquet keys a segment may be archived at,
+// most likely first, without repeats (#231): the key its catalog s3_url
+// records, in this backend's bucket whatever bucket the URL names (a
+// bucket migration copies objects at their keys); the key of its
+// window's hour, where this version archives; and the key of its
+// earliest event's hour, where versions before #231 archived it.
+func (b *S3Backend) retrieveKeys(ref SegmentRef) []string {
+	var keys []string
+	seen := map[string]bool{}
+	add := func(k string) {
+		if k != "" && !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	if ref.S3URL != "" {
+		bucket, key, err := ParseS3URL(ref.S3URL)
+		switch {
+		case err != nil:
+			b.logger.Warn("s3 retrieve: ignoring an s3_url that does not parse", "segment_id", ref.ID, "s3_url", ref.S3URL, "err", err)
+		case strings.HasSuffix(key, "/"+segments.ParquetFilename(ref.ID)):
+			if bucket != b.bucket {
+				b.logger.Info("s3 retrieve: s3_url names another bucket; looking for its key in this one",
+					"segment_id", ref.ID, "s3_url", ref.S3URL, "bucket", b.bucket)
+			}
+			add(key)
+		}
+	}
+	add(b.parquetKey(ref))
+	if !ref.TimeStart.IsZero() {
+		add(b.keyAt(ref.TimeStart, segments.ParquetFilename(ref.ID)))
+	}
+	return keys
+}
+
+// fetchManifest downloads the manifest next to the first of
+// retrieveKeys that has one, and returns that parquet key. A key that
+// is missing, or denied (S3 answers 403 for a missing key to a caller
+// without s3:ListBucket), moves on to the next. When none has one it
+// returns the first error that is neither, else the first error, so a
+// real permission problem still shows.
+func (b *S3Backend) fetchManifest(ctx context.Context, ref SegmentRef, dst string) (string, error) {
+	var first, meaningful error
+	for _, pkey := range b.retrieveKeys(ref) {
+		mkey := path.Join(path.Dir(pkey), segments.ManifestFilename(ref.ID))
+		err := b.downloadObject(ctx, mkey, dst)
+		if err == nil {
+			return pkey, nil
+		}
+		if first == nil {
+			first = err
+		}
+		if !isNotFound(err) && !isAccessDenied(err) {
+			if meaningful == nil {
+				meaningful = err
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+	}
+	if meaningful != nil {
+		return "", meaningful
+	}
+	return "", first
 }
 
 func (b *S3Backend) downloadObject(ctx context.Context, key, dst string) error {
@@ -529,6 +594,19 @@ func isNotFound(err error) bool {
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "NotFound") || strings.Contains(msg, "NoSuchKey") || strings.Contains(msg, "status code: 404")
+}
+
+// isAccessDenied reports whether err is S3's 403 AccessDenied.
+func isAccessDenied(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ae interface{ ErrorCode() string } // smithy.APIError
+	if errors.As(err, &ae) && ae.ErrorCode() == "AccessDenied" {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "AccessDenied") || strings.Contains(msg, "StatusCode: 403") || strings.Contains(msg, "status code: 403")
 }
 
 // ParseS3URL splits an s3://bucket/key URL into its components. Used by

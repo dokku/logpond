@@ -6,18 +6,28 @@ package archive
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
+	"strings"
 	"time"
 
+	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/segments"
 )
 
 // SegmentRef carries the catalog metadata an archive backend needs to
-// describe and locate a sealed segment.
+// describe and locate a sealed segment. TimeStart and TimeEnd are its
+// events' earliest and latest times; WindowStart and WindowEnd its
+// window, which places it in the archive (#231). Build one from a
+// catalog row with RefFromSegment.
 type SegmentRef struct {
 	ID            string
 	TimeStart     time.Time
 	TimeEnd       time.Time
+	WindowStart   time.Time
+	WindowEnd     time.Time
+	S3URL         string // the catalog's s3_url: where the S3 backend put it
 	RowCount      int64
 	SizeBytes     int64
 	ParquetPath   string
@@ -25,6 +35,71 @@ type SegmentRef struct {
 	ParquetSHA256 string // empty if the seal pass didn't record one
 	SourceNames   []string
 	Persistent    bool
+}
+
+// RefFromSegment builds the SegmentRef of a catalog row. source_names
+// is decoded only when it is a JSON array; any other value is logged
+// and taken as no sources. logger may be nil.
+func RefFromSegment(seg catalog.Segment, logger *slog.Logger) SegmentRef {
+	ref := SegmentRef{
+		ID:          seg.ID,
+		TimeStart:   seg.TimeStart,
+		TimeEnd:     seg.TimeEnd,
+		WindowStart: seg.WindowStart,
+		WindowEnd:   seg.WindowEnd,
+		RowCount:    seg.RowCount,
+		SizeBytes:   seg.SizeBytes,
+		SourceNames: []string{},
+	}
+	if seg.LocalPath.Valid {
+		ref.ParquetPath = seg.LocalPath.String
+	}
+	if seg.ParquetSHA256.Valid {
+		ref.ParquetSHA256 = seg.ParquetSHA256.String
+	}
+	if seg.S3URL.Valid {
+		ref.S3URL = seg.S3URL.String
+	}
+	if seg.SourceNames.Valid && strings.HasPrefix(strings.TrimSpace(seg.SourceNames.String), "[") {
+		if err := json.Unmarshal([]byte(seg.SourceNames.String), &ref.SourceNames); err != nil {
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.Warn("archive: bad source_names", "segment_id", seg.ID, "err", err)
+			ref.SourceNames = []string{}
+		}
+	}
+	return ref
+}
+
+// windowStart is where the segment goes in the archive: its window's
+// start, else the window its id names, else its earliest event (an
+// imported segment whose id names no window).
+func (r SegmentRef) windowStart() time.Time {
+	if !r.WindowStart.IsZero() {
+		return r.WindowStart
+	}
+	if t, err := segments.ParseSealedID(r.ID); err == nil {
+		return t
+	}
+	return r.TimeStart
+}
+
+// manifestFor builds the manifest of ref's Parquet with its window.
+func manifestFor(ref SegmentRef, compressed int64, sha string) (segments.Manifest, error) {
+	m, err := segments.BuildManifest(
+		ref.ID, ref.TimeStart, ref.TimeEnd,
+		ref.RowCount, ref.SizeBytes, compressed,
+		ref.SourceNames, ref.ParquetPath, sha, ref.Persistent,
+	)
+	if err != nil {
+		return segments.Manifest{}, err
+	}
+	m.WindowStart, m.WindowEnd = ref.WindowStart.UTC(), ref.WindowEnd.UTC()
+	if ref.WindowStart.IsZero() || ref.WindowEnd.IsZero() {
+		m.WindowStart, m.WindowEnd = time.Time{}, time.Time{}
+	}
+	return m, nil
 }
 
 // ArchiveResult records what the backend stored. Catalog fields are

@@ -177,6 +177,15 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("parsing segment_window: %w", err)
 	}
+	// #231: fill the window of rows from before migration v9 before
+	// recovery or any retention pass reads them.
+	if err := backfillWindows(ctx, cat, window, logger); err != nil {
+		if ctx.Err() != nil {
+			logger.Info("stopped while filling segment windows")
+			return nil
+		}
+		return err
+	}
 	sealInterval, err := config.ParseDuration(cfg.SealingInterval)
 	if err != nil {
 		return fmt.Errorf("parsing sealing_interval: %w", err)
@@ -383,6 +392,7 @@ func run() error {
 		FacetSampleSize: cfg.Facets.SegmentSampleSize,
 		DataDir:         cfg.DataDir,
 		RehydrationTTL:  rehydrationTTL,
+		SegmentWindow:   window,
 		Fanout:          fanout,
 		LiveTail:        http.HandlerFunc(liveTail.Handle),
 		HealthCheck:     healthCheck,
@@ -409,6 +419,7 @@ func run() error {
 		FacetSampleSize: cfg.Facets.SegmentSampleSize,
 		DataDir:         cfg.DataDir,
 		RehydrationTTL:  rehydrationTTL,
+		SegmentWindow:   window,
 		Archive:         describeArchive(cfg, builtBackend),
 		RetentionInfo:   retentionInfo(cfg),
 		Auth:            authSvc,
@@ -425,11 +436,12 @@ func run() error {
 	wireArchive(reloader, archiveBackend, scriptLock, scriptObserver, uiSrv)
 
 	importWatcher := api.NewImportWatcher(api.ImportWatcherOptions{
-		DataDir: cfg.DataDir,
-		Catalog: cat,
-		TTLDays: watcherTTLDays,
-		Logger:  logger,
-		Audit:   recorder,
+		DataDir:       cfg.DataDir,
+		Catalog:       cat,
+		TTLDays:       watcherTTLDays,
+		SegmentWindow: window,
+		Logger:        logger,
+		Audit:         recorder,
 	})
 	evictor := api.NewEvictor(api.EvictorOptions{
 		Catalog:  cat,
