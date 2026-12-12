@@ -415,7 +415,10 @@ func TestRedacted_HidesSecrets(t *testing.T) {
 	c.Archive.S3.SecretAccessKey = "supersecret"
 	c.Archive.Script.Env = map[string]string{"PASSWORD": "x"}
 	c.Sources = []Source{{Name: "default", IngestTokens: []string{"lpk_live_abc"}}}
-	r := c.Redacted()
+	r, err := c.Redacted()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if r.Archive.S3.SecretAccessKey != "***" {
 		t.Errorf("secret not redacted: %q", r.Archive.S3.SecretAccessKey)
 	}

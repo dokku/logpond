@@ -48,6 +48,7 @@ var auth157Routes = map[string]string{
 	"GET /api/admin/audit":                "5",
 	"GET /api/admin/audit/{id}":           "5",
 	"GET /api/admin/audit/export":         "5",
+	"GET /api/admin/config":               "5",
 	// #154's promoted attributes: admin (rule 5), GETs read, the rest write.
 	"GET /api/admin/promoted-attributes":              "5",
 	"POST /api/admin/promoted-attributes":             "5",

@@ -100,14 +100,21 @@ func run() error {
 		return fmt.Errorf("ensuring data_dir %s: %w", cfg.DataDir, err)
 	}
 
-	redactedJSON, _ := json.Marshal(cfg.Redacted())
-	logger.Info("logpond starting",
+	// A config the secret rule can't walk is logged as null, never
+	// unredacted (#202).
+	startAttrs := []any{
 		"version", version,
 		"config_path", configPath,
 		"data_dir", cfg.DataDir,
 		"listen", fmt.Sprintf("%s:%d", cfg.ListenAddress, cfg.Port),
-		"config", json.RawMessage(redactedJSON),
-	)
+	}
+	if redacted, err := cfg.Redacted(); err != nil {
+		startAttrs = append(startAttrs, "config", nil, "config_redaction_error", err.Error())
+	} else {
+		redactedJSON, _ := json.Marshal(redacted)
+		startAttrs = append(startAttrs, "config", json.RawMessage(redactedJSON))
+	}
+	logger.Info("logpond starting", startAttrs...)
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -405,6 +412,8 @@ func run() error {
 		Auth:            authSvc,
 		Audit:           recorder,
 		AuditReader:     auditReader,
+		Config:          cfg,
+		Limits:          &lim,
 	}, UI: ui.Options{
 		Logger:          logger,
 		Executor:        executor,
@@ -431,6 +440,7 @@ func run() error {
 		return err
 	}
 	reloader.sourceSink = srv.SetSources
+	wireConfig(reloader, srv)
 	watcherTTLDays := wireRehydrationTTL(reloader, srv, uiSrv)
 	wireRetention(reloader, retentionEval, uiSrv)
 	wireArchive(reloader, archiveBackend, scriptLock, scriptObserver, uiSrv)
@@ -922,6 +932,12 @@ func wireRehydrationTTL(r *reloader, apiSrv *api.Server, uiSrv *ui.Server) func(
 	return apiSrv.RehydrationTTLDays
 }
 
+// wireConfig lets GET /api/admin/config show the config of every
+// reload that applies (#202).
+func wireConfig(r *reloader, apiSrv *api.Server) {
+	r.configSinks = []func(*config.Config){apiSrv.SetConfig}
+}
+
 // reloader implements PRD §13.20's POST /api/admin/reload as well as
 // the SIGHUP handler (PRD §7.11.2, §8.4). Only fields tagged
 // reloadable:"true" are allowed to differ; non-reloadable diffs cause
@@ -949,6 +965,9 @@ type reloader struct {
 	// recordAudit replaces audit.Record when set (tests).
 	recordAudit func(context.Context, audit.Event)
 
+	// configSinks get the config a reload applied, for
+	// GET /api/admin/config (#202).
+	configSinks []func(*config.Config)
 	// retentionSinks get the new retention policy (#207).
 	retentionSinks []func(retention.Policy, *config.Config)
 	// archive is swapped when a reload changes the active backend's
@@ -1144,6 +1163,9 @@ func (r *reloader) reload(ctx context.Context, dryRun bool) ([]string, []string,
 	warnings := r.limitWarnings(true)
 	r.logger.Info("config reload applied", "changed_fields", changed)
 	r.current = next
+	for _, set := range r.configSinks {
+		set(next)
+	}
 	return changed, warnings, startProbe, nil
 }
 
