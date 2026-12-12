@@ -49,12 +49,13 @@ type poolWaiter struct {
 // bytes is the grant of t threads.
 func (w *poolWaiter) bytes(t int) int64 { return grantBytes(w.one, w.first, w.step, t) }
 
-// grantBytes is one on one thread, and first + (t-1) × step on more.
+// grantBytes is one on one thread, and first + (t-1) × step on more,
+// never less than one.
 func grantBytes(one, first, step int64, t int) int64 {
 	if t <= 1 {
 		return one
 	}
-	return first + int64(t-1)*step
+	return max(one, first+int64(t-1)*step)
 }
 
 // busyQueueAhead is how many other requests may be served before a first
@@ -79,9 +80,10 @@ var errPoolBusy = errors.New("sealed reads busy")
 // acquire waits for a grant of first + (t-1) × step bytes for t threads,
 // 1 <= t <= threads, returning t. It gives ctx's error when ctx ends
 // first. When maxWait is positive and the statement has waited that
-// long, it gives errPoolBusy if more than busyQueueAhead other requests
-// are queued ahead of it in the ring, then or at any later check; otherwise it
-// keeps waiting. A statement runs on fewer threads, down to one, rather
+// long, it gives errPoolBusy if more than busyQueueAhead requests with a
+// waiting statement are served before its own in the ring, then or at
+// any later check; requests queued after it are not counted. Otherwise
+// it keeps waiting. A statement runs on fewer threads, down to one, rather
 // than wait for more (the one-thread fallback).
 func (p *grantPool) acquire(ctx context.Context, q *poolQueue, first, step int64, threads int, maxWait time.Duration) (int, error) {
 	return p.acquireShape(ctx, q, first, first, step, threads, maxWait)
@@ -200,8 +202,11 @@ func (p *grantPool) dispatchLocked() {
 			if w.bytes(w.threads) <= p.free {
 				t = w.threads
 			}
-		case w.threads > 1 && w.first+w.step <= p.free:
+		case w.threads > 1 && w.bytes(2) <= p.free:
 			t = min(1+int((p.free-w.first)/w.step), w.threads)
+			for t > 2 && w.bytes(t) > p.free {
+				t--
+			}
 		}
 		if t == 0 {
 			if w.one > p.free {

@@ -545,7 +545,12 @@ func (e *Executor) runFacetQueries(ctx context.Context, s catalog.Segment, base 
 			continue
 		}
 		q.failed = false
-		if sr == nil || (shared.grant >= sr.opts.Limit && shared.threads == 1) {
+		if sr == nil {
+			// No pool: nothing larger to retry with.
+			markOOM(q)
+			continue
+		}
+		if shared.grant >= sr.opts.Limit && shared.threads == 1 {
 			// The shared try already had the whole pool on one thread:
 			// only a set's fields alone read less.
 			if q.split == nil {
@@ -571,8 +576,8 @@ func (e *Executor) runFacetQueries(ctx context.Context, s catalog.Segment, base 
 // out again is retried field by field; a facet whose retry runs out is
 // unavailable.
 func (e *Executor) retryFacetQuery(ctx context.Context, s catalog.Segment, q *facetQuery) error {
-	if o := e.sealed.opts.Observer; o != nil {
-		o.SealedReadOutOfMemory(true)
+	if sr := e.sealed; sr != nil && sr.opts.Observer != nil {
+		sr.opts.Observer.SealedReadOutOfMemory(true)
 	}
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: q.form, agg: true, wholePool: true, reads: q.reads,

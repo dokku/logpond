@@ -54,6 +54,11 @@ func TestMeasure173(t *testing.T) {
 		t.Skip("set LP173_MEASURE")
 	}
 	root := os.Getenv("LP173_DIR")
+	if root == "" {
+		// The fixtures would land in the package folder, and stale ones
+		// are removed: refuse rather than write there.
+		t.Fatal("set LP173_DIR to the folder for the fixtures")
+	}
 	paths := []string{"search_term", "search_all", "search_attr", "facets_core", "facet_request_id", "histogram", "count", "export_ndjson", "export_csv", "sampler"}
 	switch part {
 	case "32kb":

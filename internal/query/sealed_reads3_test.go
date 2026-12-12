@@ -622,3 +622,28 @@ func TestSealedFacets_ExactSetSplits(t *testing.T) {
 		t.Errorf("level: %+v, want its one value", fr)
 	}
 }
+
+// R3-1 (#173 review round 3): with no sealed-read pool, a facet
+// statement that runs out of memory makes its facets unavailable rather
+// than retrying with a pool that is not there.
+func TestSealedFacets_OutOfMemoryWithoutPool(t *testing.T) {
+	e := newSealedEnv(t)
+	e.hour(10, 300, 256, nil)
+	t.Cleanup(query.SetFacetStmtHookForTest(func(seg, form string) error {
+		if form == "facet" {
+			return query.ForcedOOM
+		}
+		return nil
+	}))
+	req := sealedReq(t, "", hm(10, 0), hm(11, 0))
+	req.Facets = []query.FacetSpec{{Name: "service", Field: "service", CardinalityCap: 10}, {Name: "level", Field: "level", CardinalityCap: 10}}
+	resp, err := e.exec.Run(e.ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"service", "level"} {
+		if resp.Facets[name].Unavailable != query.FacetOutOfMemory {
+			t.Errorf("%s: %+v, want out_of_memory", name, resp.Facets[name])
+		}
+	}
+}

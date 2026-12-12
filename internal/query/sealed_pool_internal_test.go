@@ -69,9 +69,9 @@ func TestGrantPool_OneThreadFallback(t *testing.T) {
 }
 
 // A first statement past its wait gives errPoolBusy only when more than
-// busyQueueAhead other requests wait in the pool (the user's decision
-// after the droplet runs): a page alone, up to five requests, never
-// does, however long its statements run.
+// busyQueueAhead requests are queued ahead of it in the ring (the user's
+// decision after the droplet runs): a page alone, up to five requests,
+// never does, however long its statements run.
 func TestGrantPool_BusyAndCancel(t *testing.T) {
 	defer func(d time.Duration) { busyRecheck = d }(busyRecheck)
 	busyRecheck = 5 * time.Millisecond
@@ -351,5 +351,71 @@ func TestGrantPool_OneThreadShape(t *testing.T) {
 	// 700MiB free: two threads (1023MiB) do not fit, one thread gets 656.
 	if got, err := p.acquireShape(context.Background(), &poolQueue{}, 656*mib, 560*mib, 463*mib, 4, 0); err != nil || got != 1 || p.inUse() != (323+656)*mib {
 		t.Fatalf("700MiB free: %d threads, %dMiB in use, %v; want 1 and 979MiB", got, p.inUse()>>20, err)
+	}
+}
+
+// R3-3: "ahead" wraps around the ring. A request whose first statement
+// was just served keeps its place at the front of the ring while the
+// ring's next moves past it, so its second statement has every other
+// request ahead of it, and past its cap with six of them it is busy.
+func TestGrantPool_BusyAheadWraps(t *testing.T) {
+	defer func(d time.Duration) { busyRecheck = d }(busyRecheck)
+	busyRecheck = 5 * time.Millisecond
+	p := newGrantPool(64 * mib)
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 64*mib, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	q := &poolQueue{}
+	firstGranted := make(chan error, 1)
+	go func() {
+		_, err := p.acquire(context.Background(), q, 64*mib, 64*mib, 1, 0)
+		firstGranted <- err
+	}()
+	waitWaiters(t, p, 1)
+	second := make(chan error, 1)
+	go func() {
+		_, err := p.acquire(context.Background(), q, 64*mib, 64*mib, 1, 20*time.Millisecond)
+		if err == nil {
+			p.release(64 * mib)
+		}
+		second <- err
+	}()
+	waitWaiters(t, p, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var wg sync.WaitGroup
+	for i := 0; i < busyQueueAhead+2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := p.acquire(ctx, &poolQueue{}, 64*mib, 64*mib, 1, 0); err == nil {
+				p.release(64 * mib)
+			}
+		}()
+	}
+	waitWaiters(t, p, busyQueueAhead+4)
+	// The holder's release serves q's first statement; next moves past q.
+	p.release(64 * mib)
+	if err := <-firstGranted; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; !errors.Is(err, errPoolBusy) {
+		t.Fatalf("second statement with six requests ahead after the wrap: %v, want errPoolBusy", err)
+	}
+	cancel()
+	p.release(64 * mib)
+	wg.Wait()
+}
+
+// R3-2: a statement's grant on two threads or more is never less than
+// its one-thread grant.
+func TestGrantPool_MultiThreadNotUnderOne(t *testing.T) {
+	p := newGrantPool(1023 * mib)
+	got, err := p.acquireShape(context.Background(), &poolQueue{}, 656*mib, 300*mib, 100*mib, 4, 0)
+	if err != nil || got != 4 || p.inUse() != 656*mib {
+		t.Fatalf("%d threads, %dMiB in use, %v; want 4 threads on 656MiB", got, p.inUse()>>20, err)
+	}
+	if b := grantBytes(656*mib, 300*mib, 100*mib, 2); b != 656*mib {
+		t.Errorf("2 threads: %dMiB, want the one-thread 656MiB", b>>20)
 	}
 }
