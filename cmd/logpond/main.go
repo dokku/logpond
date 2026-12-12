@@ -885,7 +885,8 @@ func describeArchive(cfg *config.Config, backend archive.Backend) ui.ArchiveInfo
 	switch kind {
 	case "s3":
 		info.Detail = fmt.Sprintf("s3://%s/%s", cfg.Archive.S3.Bucket, cfg.Archive.S3.Prefix)
-		info.Endpoint = cfg.Archive.S3.Endpoint
+		// Credentials hidden, as in GET /api/admin/config (#258).
+		info.Endpoint = config.RedactURL(cfg.Archive.S3.Endpoint)
 		info.Bucket = cfg.Archive.S3.Bucket
 		info.Prefix = cfg.Archive.S3.Prefix
 	case "script":

@@ -73,7 +73,7 @@ archive:
     secret_access_key: minio-secret-key
 ```
 
-Plain HTTP is allowed for `endpoint`; in production prefer HTTPS, ideally with a trusted certificate.
+Plain HTTP is allowed for `endpoint`; in production prefer HTTPS, ideally with a trusted certificate. `endpoint` must be an `http://` or `https://` URL with a host, and no query string, fragment (`#`) or `@` in its path; Logpond refuses to start, and a reload fails, with any other value. Any credentials in `endpoint` are shown as `***` in the Admin view and in `GET /api/admin/config`.
 
 ### Object key layout
 

@@ -114,8 +114,8 @@ func TestRedactURL(t *testing.T) {
 		"user:p/a://ss@host":               "***@host",
 		"://user:pass@host":                "***@host",
 	} {
-		if got := redactURL(in); got != want {
-			t.Errorf("redactURL(%q) = %q, want %q", in, got, want)
+		if got := RedactURL(in); got != want {
+			t.Errorf("RedactURL(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
