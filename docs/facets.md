@@ -160,7 +160,7 @@ Which set is active is remembered per browser, in local storage, so it stays in 
 
 ### When a facet is deleted
 
-If a custom facet in a set is deleted, applying the set skips it and shows the rest. The panel notes which facets are gone, and the next **Save set** drops them from the set. A new custom facet is not added to existing sets; tick it in the panel to add it.
+If a custom facet in a set is deleted, applying the set skips it and shows the rest. The panel notes which facets are gone, and the next **Save set** drops them from the set. If a ticked facet is deleted while the panel is open, **Save set** doesn't save yet: the panel removes that facet's row and shows the same note, and the next **Save set** saves the rest. A new custom facet is not added to existing sets; tick it in the panel to add it.
 
 ## How facets are computed
 

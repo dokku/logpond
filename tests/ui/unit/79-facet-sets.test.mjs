@@ -77,6 +77,29 @@ describe("facet set helpers", () => {
     ]);
   });
 
+  it("reconciles panel rows with reloaded facets", () => {
+    const { window } = loadApp();
+    const rows = [
+      { name: "level", shown: true, expanded: false, label: "Level" },
+      { name: "gone", shown: true, expanded: true, label: "Gone" },
+      { name: "old", shown: false, expanded: true, label: "Old" },
+      { name: "service", shown: false, expanded: true, label: "Service" },
+    ];
+    const defs = [
+      { name: "service", display_label: "Svc" },
+      { name: "level", display_label: "Level" },
+      { name: "fresh" },
+    ];
+    expect(window.facetSetReconcile(rows, defs)).toEqual({
+      rows: [
+        { name: "level", shown: true, expanded: false, label: "Level" },
+        { name: "service", shown: false, expanded: true, label: "Svc" },
+        { name: "fresh", shown: false, expanded: true, label: "fresh" },
+      ],
+      dropped: ["gone"],
+    });
+  });
+
   it("moves rows and ignores moves past either end", () => {
     const { window } = loadApp();
     const rows = ["a", "b", "c"].map((name) => ({ name }));
@@ -138,11 +161,22 @@ describe("facetSets component", () => {
     return { ...app, c };
   }
 
-  function api(sets) {
+  // A fake API over `sets` and the facet definitions `defs`. Like the
+  // server, a save naming a facet not in `defs` is refused with a 400.
+  function api(sets, defs = DEFS) {
     return async (url, opts = {}) => {
       const method = opts.method || "GET";
-      if (url === "/api/facets") return jsonResponse(200, { facets: DEFS });
+      if (url === "/api/facets") return jsonResponse(200, { facets: defs.slice() });
       if (url === "/api/facet-sets" && method === "GET") return jsonResponse(200, { facet_sets: sets });
+      if (method === "POST" || method === "PATCH") {
+        const facets = JSON.parse(opts.body).facets || [];
+        const i = facets.findIndex((f) => !defs.some((d) => d.name === f.name));
+        if (i >= 0) {
+          return jsonResponse(400, {
+            error: { code: "bad_request", message: `no facet named "${facets[i].name}"`, details: { field: `facets[${i}].name` } },
+          });
+        }
+      }
       if (url === "/api/facet-sets" && method === "POST") {
         const body = JSON.parse(opts.body);
         if (sets.some((s) => s.name === body.name)) return jsonResponse(409, { error: { code: "facet_set_conflict", message: "taken" } });
@@ -289,6 +323,133 @@ describe("facetSets component", () => {
     expect(shown(document)).toEqual(NAMES);
     await c.openPanel();
     expect(c.rows[0].shown).toBe(true);
+  });
+
+  // #265: a ticked facet deleted while the panel is open.
+  it("drops a facet deleted while the panel is open after the save is refused", async () => {
+    const sets = [];
+    const defs = DEFS.slice();
+    const { c, window } = setup(api(sets, defs));
+    c.init();
+    await c.openPanel();
+    c.move(4, -4); // endpoint to the top
+    c.rows[2].shown = false; // level
+    c.name = "Without endpoint";
+    defs.splice(defs.findIndex((d) => d.name === "endpoint"), 1);
+
+    await c.save(false);
+    expect(c.open).toBe(true);
+    expect(c.error).toBe("");
+    expect(c.rows.map((r) => r.name)).toEqual(["service", "level", "host", "source"]);
+    expect(c.rows.map((r) => r.shown)).toEqual([true, false, true, true]);
+    expect(c.missing).toEqual(["endpoint"]);
+    expect(c.missingText).toContain("endpoint");
+    expect(c.status).toBe(c.missingText);
+    expect(sets).toEqual([]);
+
+    await c.save(false);
+    expect(c.open).toBe(false);
+    const posts = window.fetch.mock.calls.filter(([, o]) => o && o.method === "POST");
+    expect(JSON.parse(posts[1][1].body).facets.map((f) => f.name)).toEqual(["service", "host", "source"]);
+    expect(c.activeLabel).toBe("Without endpoint");
+  });
+
+  it("drops every deleted facet from one refused save", async () => {
+    const defs = DEFS.slice();
+    const { c } = setup(api([], defs));
+    c.init();
+    await c.openPanel();
+    c.name = "Two gone";
+    defs.splice(3, 2); // source and endpoint; the server names only the first
+    await c.save(false);
+    expect(c.rows.map((r) => r.name)).toEqual(["service", "level", "host"]);
+    expect(c.missing).toEqual(["source", "endpoint"]);
+    expect(c.missingText).toBe("2 selected facets no longer exist (source, endpoint) and will be dropped when you save.");
+    await c.save(false);
+    expect(c.open).toBe(false);
+  });
+
+  it("leaves Save disabled when every ticked facet was deleted", async () => {
+    const defs = DEFS.slice();
+    const { c } = setup(api([], defs));
+    c.init();
+    await c.openPanel();
+    c.rows.forEach((r) => (r.shown = r.name === "endpoint"));
+    c.name = "Only endpoint";
+    defs.pop();
+    await c.save(false);
+    expect(c.missingText).toBe("1 selected facet no longer exists (endpoint) and will be dropped when you save.");
+    expect(c.rows.some((r) => r.shown)).toBe(false);
+    expect(c.canSave).toBe(false);
+  });
+
+  it("keeps the rows and shows the reload's error when the facets can't be reloaded", async () => {
+    const defs = DEFS.slice();
+    const base = api([], defs);
+    let facetsDown = false;
+    const { c } = setup(async (url, opts) =>
+      url === "/api/facets" && facetsDown ? jsonResponse(500, { error: { code: "internal_error", message: "boom" } }) : base(url, opts),
+    );
+    c.init();
+    await c.openPanel();
+    c.name = "Down";
+    defs.pop();
+    facetsDown = true;
+    await c.save(false);
+    expect(c.error).toBe("Could not load facets: boom");
+    expect(c.rows.map((r) => r.name)).toEqual(NAMES);
+    expect(c.missing).toEqual([]);
+    expect(c.open).toBe(true);
+  });
+
+  it("leaves the panel alone if it switched sets or closed during the reload", async () => {
+    const sets = [{ ...INCIDENTS }];
+    const defs = DEFS.slice();
+    const base = api(sets, defs);
+    let during = null;
+    const { c } = setup(async (url, opts) => {
+      if (url === "/api/facets" && during) {
+        const fn = during;
+        during = null;
+        fn();
+      }
+      return base(url, opts);
+    });
+    c.init();
+    await c.openPanel();
+    c.name = "Switched";
+    defs.pop();
+    during = () => c.pick("fs-1");
+    await c.save(false);
+    expect(c.editId).toBe("fs-1");
+    expect(c.missing).toEqual(["gone"]);
+    // Laid out from the facets known when it was picked; not reconciled.
+    expect(c.rows.map((r) => r.name)).toEqual(["level", "service", "host", "source", "endpoint"]);
+    expect(c.error).toBe("");
+
+    c.pick("");
+    c.name = "Closed";
+    defs.pop(); // source
+    during = () => c.close();
+    await c.save(false);
+    expect(c.open).toBe(false);
+    expect(c.missing).toEqual([]);
+    expect(c.error).toBe("");
+  });
+
+  it("keeps the server's message for a refused facet that still exists", async () => {
+    const { c } = setup(async (url, opts = {}) => {
+      if (url === "/api/facets") return jsonResponse(200, { facets: DEFS });
+      if (url === "/api/facet-sets" && !opts.method) return jsonResponse(200, { facet_sets: [] });
+      return jsonResponse(400, { error: { code: "bad_request", message: 'facet "level" is listed twice', details: { field: "facets[1].name" } } });
+    });
+    c.init();
+    await c.openPanel();
+    c.name = "Twice";
+    await c.save(false);
+    expect(c.error).toBe('facet "level" is listed twice');
+    expect(c.missing).toEqual([]);
+    expect(c.rows.map((r) => r.name)).toEqual(NAMES);
   });
 
   it("reorders by drag and drop", async () => {
