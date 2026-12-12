@@ -97,8 +97,8 @@ func (e *Executor) Stream(ctx context.Context, req Request, cols StreamColumns, 
 //
 // For a sort on timestamp, the order is exactly the order search pages
 // give (#232), across segments whose time ranges overlap. Other sorts,
-// reachable only from Go, keep the order of each segment read in turn
-// (#245).
+// reachable only from Go, keep the order of each segment read in turn;
+// search pages merge them across segments since #245, exports do not.
 type Export struct {
 	e        *Executor
 	req      Request
@@ -1059,7 +1059,8 @@ func rowSize(ev ResultEvent) int64 {
 }
 
 // streamLegacy is the export for a sort not on timestamp: each segment
-// read in turn, in the order Run walks them, sorted on its own (#245).
+// read in turn, in catalog order, sorted on its own. Search pages merge
+// such sorts across segments (#245); this export does not.
 func (x *Export) streamLegacy(ctx context.Context, cols StreamColumns, fn func(ResultEvent) error) (int, error) {
 	ctx = x.withSess(ctx)
 	segs := make([]catalog.Segment, len(x.snap.segs))

@@ -260,16 +260,17 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 
 	queryStart := time.Now()
 	resp, err := s.executor.Run(r.Context(), query.Request{
-		From:            req.TimeRange.From.UTC(),
-		To:              req.TimeRange.To.UTC(),
-		Filter:          root,
-		Search:          search,
-		Sort:            req.Sort,
-		Limit:           req.Limit,
-		Cursor:          req.Cursor,
-		MaxTimeRange:    s.maxTimeRange,
-		Facets:          specs,
-		FacetSampleSize: s.facetSampleSize,
+		From:             req.TimeRange.From.UTC(),
+		To:               req.TimeRange.To.UTC(),
+		Filter:           root,
+		Search:           search,
+		Sort:             req.Sort,
+		Limit:            req.Limit,
+		Cursor:           req.Cursor,
+		MaxTimeRange:     s.maxTimeRange,
+		MaxTermSortRange: s.maxTermSort,
+		Facets:           specs,
+		FacetSampleSize:  s.facetSampleSize,
 	})
 	if s.metrics != nil {
 		s.metrics.QueryDuration.Observe(time.Since(queryStart).Seconds())

@@ -77,6 +77,12 @@ func (s *Server) handleLoadMore(w http.ResponseWriter, r *http.Request) {
 	}
 	req := saved.toRequest()
 	req.Cursor = cursor
+	// The token comes from the client: keep it to what the Search view
+	// sends, a sort on timestamp alone within query.max_time_range
+	// (#245 review).
+	req.Sort = searchSortKeys(timestampOrder(saved.Sort))
+	req.MaxTimeRange = time.Duration(s.maxTimeRange) * time.Second
+	req.MaxTermSortRange = s.maxTermSort
 	resp, err := s.executor.Run(r.Context(), req)
 	if err != nil {
 		s.renderQueryError(w, err)
@@ -206,13 +212,14 @@ func (s *Server) buildQueryRequest(in queryFormInput, defaultLimit int) (query.R
 		limit = defaultLimit
 	}
 	req := query.Request{
-		From:            from,
-		To:              to,
-		Limit:           limit,
-		Cursor:          in.Cursor,
-		Sort:            searchSortKeys(in.Sort),
-		MaxTimeRange:    time.Duration(s.maxTimeRange) * time.Second,
-		FacetSampleSize: s.facetSampleSize,
+		From:             from,
+		To:               to,
+		Limit:            limit,
+		Cursor:           in.Cursor,
+		Sort:             searchSortKeys(in.Sort),
+		MaxTimeRange:     time.Duration(s.maxTimeRange) * time.Second,
+		MaxTermSortRange: s.maxTermSort,
+		FacetSampleSize:  s.facetSampleSize,
 	}
 	if in.Q != "" {
 		pres, perr := parser.Parse(in.Q)
@@ -290,6 +297,8 @@ func (s *Server) renderQueryError(w http.ResponseWriter, err error) {
 		s.renderError(w, http.StatusBadRequest, "time_range_too_large", err.Error())
 	case errors.Is(err, query.ErrCursorInvalidated):
 		s.renderError(w, http.StatusGone, "cursor_invalidated", err.Error())
+	case errors.Is(err, query.ErrInvalidSort):
+		s.renderError(w, http.StatusBadRequest, "bad_request", err.Error())
 	case query.IsFilterTooDeep(err):
 		s.renderError(w, http.StatusBadRequest, "filter_too_deep", err.Error())
 	case errors.Is(err, query.ErrInvalidFilter):

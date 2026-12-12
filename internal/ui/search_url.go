@@ -149,6 +149,16 @@ func searchSortKeys(sort string) []query.SortKey {
 	return nil
 }
 
+// timestampOrder is "asc" for a sort on timestamp ascending alone, the
+// only sort other than the default the Search view sends, and "" for
+// any other.
+func timestampOrder(keys []query.SortKey) string {
+	if len(keys) == 1 && keys[0].Field == "timestamp" && keys[0].Order == "asc" {
+		return "asc"
+	}
+	return ""
+}
+
 func searchSortParam(s string) string {
 	if s == "asc" || s == "desc" {
 		return s

@@ -442,56 +442,31 @@ func TestOpenSegment_ChangesBetweenKeysAndFetch(t *testing.T) {
 }
 
 // runOrder is the messages of the first n rows Run returns from the
-// active segment, worked out from one query: the first n+1 rows in that
-// query's order for keys, sorted the way Run sorts the rows it collects
-// (in Go, stable, a NULL as an empty string), less the last.
+// active segment, worked out from one query in the order Run reads in:
+// the keys with NULL last in both directions (#245), then ties by file
+// and rowid in the first key's direction (#232).
 func runOrder(t *testing.T, mgr *segments.Manager, keys []query.SortKey, n int) []string {
 	t.Helper()
 	order := make([]string, 0, len(keys)+2)
 	for _, k := range keys {
 		order = append(order, fmt.Sprintf("%q %s NULLS LAST", k.Field, strings.ToUpper(k.Order)))
 	}
-	// Ties go by file and rowid in the first key's direction (#232).
 	tie := strings.ToUpper(keys[0].Order)
 	order = append(order, duckdb.KeyFileColumn+" "+tie, duckdb.KeyRowColumn+" "+tie)
 	rows, ok, err := mgr.QueryActive(context.Background(), mgr.CurrentSegmentID(), fmt.Sprintf(
-		`SELECT message, epoch_us("timestamp"), COALESCE(service, ''), COALESCE(level, ''), COALESCE(host, '') FROM %s ORDER BY %s LIMIT %d`,
-		duckdb.KeyedEventsView, strings.Join(order, ", "), n+1))
+		`SELECT message FROM %s ORDER BY %s LIMIT %d`,
+		duckdb.KeyedEventsView, strings.Join(order, ", "), n))
 	if err != nil || !ok {
 		t.Fatalf("reference: %v %v", ok, err)
 	}
 	defer rows.Close()
-	type row struct {
-		msg    string
-		fields map[string]string
-	}
-	var out []row
+	var msgs []string
 	for rows.Next() {
-		var r row
-		var ts int64
-		var service, level, host string
-		if err := rows.Scan(&r.msg, &ts, &service, &level, &host); err != nil {
+		var m string
+		if err := rows.Scan(&m); err != nil {
 			t.Fatal(err)
 		}
-		r.fields = map[string]string{"timestamp": fmt.Sprintf("%020d", ts), "service": service, "level": level, "host": host}
-		out = append(out, r)
-	}
-	slices.SortStableFunc(out, func(a, b row) int {
-		for _, k := range keys {
-			c := strings.Compare(a.fields[k.Field], b.fields[k.Field])
-			if k.Order == "desc" {
-				c = -c
-			}
-			if c != 0 {
-				return c
-			}
-		}
-		return 0
-	})
-	out = out[:min(n, len(out))]
-	msgs := make([]string, len(out))
-	for i, r := range out {
-		msgs[i] = r.msg
+		msgs = append(msgs, m)
 	}
 	return msgs
 }

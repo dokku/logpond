@@ -64,6 +64,7 @@ type Server struct {
 	archiveBackend  archive.Backend
 	jobs            *jobs.Manager
 	maxTimeRange    time.Duration
+	maxTermSort     time.Duration
 	facetSampleSize int
 	dataDir         string
 	segmentWindow   time.Duration
@@ -103,21 +104,23 @@ type Metrics = metrics.Metrics
 
 // Options bundles construction parameters.
 type Options struct {
-	Logger          *slog.Logger
-	Buffer          *ingest.Buffer
-	Metrics         *Metrics
-	Extractors      map[string]*ingest.Extractor
-	Executor        *query.Executor
-	Facets          *facets.Registry
-	Promoted        *promote.Set // promoted attribute fields, for field suggestions
-	Retention       *retention.Evaluator
-	Catalog         *catalog.Catalog
-	ArchiveBackend  archive.Backend
-	Jobs            *jobs.Manager
-	MaxTimeRange    time.Duration
-	FacetSampleSize int
-	DataDir         string
-	RehydrationTTL  time.Duration
+	Logger         *slog.Logger
+	Buffer         *ingest.Buffer
+	Metrics        *Metrics
+	Extractors     map[string]*ingest.Extractor
+	Executor       *query.Executor
+	Facets         *facets.Registry
+	Promoted       *promote.Set // promoted attribute fields, for field suggestions
+	Retention      *retention.Evaluator
+	Catalog        *catalog.Catalog
+	ArchiveBackend archive.Backend
+	Jobs           *jobs.Manager
+	MaxTimeRange   time.Duration
+	// MaxTermSortRange is query.max_term_sort_range (#245).
+	MaxTermSortRange time.Duration
+	FacetSampleSize  int
+	DataDir          string
+	RehydrationTTL   time.Duration
 	// SegmentWindow is segment_window: the width of the window an
 	// imported segment's id names (#231). Zero means one hour.
 	SegmentWindow time.Duration
@@ -205,6 +208,7 @@ func New(opts Options) *Server {
 		archiveBackend:  opts.ArchiveBackend,
 		jobs:            opts.Jobs,
 		maxTimeRange:    opts.MaxTimeRange,
+		maxTermSort:     opts.MaxTermSortRange,
 		facetSampleSize: opts.FacetSampleSize,
 		dataDir:         opts.DataDir,
 		segmentWindow:   opts.SegmentWindow,

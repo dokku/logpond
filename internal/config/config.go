@@ -139,6 +139,10 @@ const (
 
 type Query struct {
 	MaxTimeRange string `yaml:"max_time_range" reloadable:"true"`
+	// MaxTermSortRange caps the range of a search with a word term whose
+	// first sort key is not timestamp, which reads every body in the
+	// range (#245). 0 removes the cap.
+	MaxTermSortRange string `yaml:"max_term_sort_range" reloadable:"false"`
 }
 
 type Facets struct {
@@ -247,7 +251,7 @@ func Defaults() *Config {
 		SealingInterval: "60s",
 		LogLevel:        "info",
 		ExpectedLoad:    ExpectedLoad{EventSize: "1KB", EventsPerSecond: 1000},
-		Query:           Query{MaxTimeRange: "7d"},
+		Query:           Query{MaxTimeRange: "7d", MaxTermSortRange: "24h"},
 		Facets: Facets{
 			SegmentSampleSize:     24,
 			DefaultCardinalityCap: 50,
@@ -636,6 +640,9 @@ func (c *Config) Validate() error {
 
 	if _, err := ParseDuration(c.SealingInterval); err != nil {
 		errs = append(errs, fmt.Sprintf("sealing_interval: invalid duration %q", c.SealingInterval))
+	}
+	if d, err := ParseDuration(c.Query.MaxTermSortRange); err != nil || d < 0 || strings.TrimSpace(c.Query.MaxTermSortRange) == "" {
+		errs = append(errs, fmt.Sprintf("query.max_term_sort_range: invalid duration %q", c.Query.MaxTermSortRange))
 	}
 	if _, err := ParseDuration(c.Query.MaxTimeRange); err != nil {
 		errs = append(errs, fmt.Sprintf("query.max_time_range: invalid duration %q", c.Query.MaxTimeRange))
