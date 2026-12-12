@@ -14,12 +14,28 @@ package query_test
 //
 // LP173_BUILD_ONLY=1 only writes the fixtures; LP173_UNBOUNDED=1 leaves
 // the executor without a sealed-read pool, as before #173.
+//
+// Fixtures are kept in LP173_DIR between runs. Each one's done file
+// holds a fingerprint of the generator that wrote it (its code here,
+// the internal/catalog and internal/storage/duckdb sources and the
+// DuckDB version) and its shape (m173Stamp); a fixture with another
+// fingerprint is written again. LP173_REGENERATE=1 writes every fixture
+// again; LP173_REUSE=1 takes any finished fixture as it is and fails on
+// a missing one, so that a tree whose generator differs measures the
+// fixtures another tree wrote. Setting both is an error. A measured
+// tree opens a fixture's catalog.db with its own catalog code, which
+// applies that tree's migrations to the kept fixture.
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	goparser "go/parser"
+	"go/token"
 	"io"
 	"log/slog"
 	"math"
@@ -28,6 +44,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -360,11 +377,11 @@ func s0Small(t *testing.T, dir string, hours, rows int) { s0SmallW(t, dir, hours
 // s0SmallW is s0Small with words words a message (150 is about 1KB,
 // 600 about 4KB).
 func s0SmallW(t *testing.T, dir string, hours, rows, words int) {
-	if _, err := os.Stat(filepath.Join(dir, "done")); err == nil {
+	stamp, kept := m173Kept(t, dir, fmt.Sprintf("s0SmallW hours=%d rows=%d words=%d", hours, rows, words))
+	if kept {
 		return
 	}
 	ctx := context.Background()
-	_ = os.RemoveAll(dir)
 	if err := os.MkdirAll(filepath.Join(dir, "sealed"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +427,7 @@ func s0SmallW(t *testing.T, dir string, hours, rows, words int) {
 		s0Exec(t, db, fmt.Sprintf(`COPY (SELECT %s FROM (%s)) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL 3, ROW_GROUP_SIZE_BYTES '8MB')`, s0Cols, sel, path))
 		s0Register(t, cat, from.Format("200601021504"), path, from, from.Add(time.Hour-time.Microsecond), int64(rows))
 	}
-	if err := os.WriteFile(filepath.Join(dir, "done"), nil, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "done"), []byte(stamp), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -418,11 +435,11 @@ func s0SmallW(t *testing.T, dir string, hours, rows, words int) {
 // s0Large writes one sealed segment of rows events of size bytes,
 // random bodies in message (or attributes.pad) and raw.
 func s0Large(t *testing.T, dir string, size, rows int, attrs bool) {
-	if _, err := os.Stat(filepath.Join(dir, "done")); err == nil {
+	stamp, kept := m173Kept(t, dir, fmt.Sprintf("s0Large size=%d rows=%d attrs=%t", size, rows, attrs))
+	if kept {
 		return
 	}
 	ctx := context.Background()
-	_ = os.RemoveAll(dir)
 	if err := os.MkdirAll(filepath.Join(dir, "sealed"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -458,9 +475,165 @@ func s0Large(t *testing.T, dir string, size, rows int, attrs bool) {
 	path := filepath.Join(dir, "sealed", "segment-202605121000.parquet")
 	s0Exec(t, db, fmt.Sprintf(`COPY (SELECT %s FROM ev) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL 3, ROW_GROUP_SIZE_BYTES '8MB')`, s0Cols, path))
 	s0Register(t, cat, "202605121000", path, s0Hour, s0Hour.Add(time.Hour-time.Microsecond), int64(rows))
-	if err := os.WriteFile(filepath.Join(dir, "done"), nil, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "done"), []byte(stamp), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// m173Kept reports whether dir holds a finished fixture of shape to
+// measure: one whose done file holds its stamp, or with LP173_REUSE set
+// any finished one, without reading the generator (a tree that predates
+// it may not have it). Otherwise it removes dir and returns the stamp
+// for the caller to write the fixture again.
+func m173Kept(t *testing.T, dir, shape string) (string, bool) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Join(dir, "done"))
+	if os.Getenv("LP173_REUSE") != "" && os.Getenv("LP173_REGENERATE") != "" {
+		t.Fatal("LP173_REUSE and LP173_REGENERATE are both set; set one")
+	}
+	if os.Getenv("LP173_REUSE") != "" {
+		if err != nil {
+			t.Fatalf("LP173_REUSE is set but %s has no finished fixture: %v", dir, err)
+		}
+		t.Logf("M173 fixture %s reused as it is", filepath.Base(dir))
+		return "", true
+	}
+	stamp := m173Stamp(t, shape)
+	if err == nil && string(got) == stamp && os.Getenv("LP173_REGENERATE") == "" {
+		t.Logf("M173 fixture %s reused (%.12s)", filepath.Base(dir), stamp)
+		return stamp, true
+	}
+	why := "missing"
+	switch {
+	case os.Getenv("LP173_REGENERATE") != "":
+		why = "LP173_REGENERATE"
+	case err == nil:
+		why = "generator or shape changed"
+	}
+	t.Logf("M173 fixture %s written (%s, %.12s)", filepath.Base(dir), why, stamp)
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	return stamp, false
+}
+
+// m173GenDecls are the declarations in this package that decide a
+// fixture's bytes, and m173GenPackages the packages (relative to this
+// one) whose non-test files the generator writes through; a change to
+// any of them changes every fixture's stamp.
+var (
+	m173GenDecls    = []string{"randomText", "s0Cols", "s0Exec", "s0Hour", "s0Large", "s0Register", "s0SmallW"}
+	m173GenPackages = []string{"../catalog", "../storage/duckdb"}
+)
+
+var (
+	m173GenOnce sync.Once
+	m173Gen     string
+	m173GenWarn string
+	m173GenErr  error
+)
+
+// m173Stamp is the fingerprint of a fixture of shape: the source of
+// m173GenDecls, read from the package's files, the non-test source of
+// m173GenPackages, the DuckDB modules the test binary was built with,
+// and the shape.
+func m173Stamp(t *testing.T, shape string) string {
+	t.Helper()
+	m173GenOnce.Do(func() {
+		m173Gen, m173GenWarn, m173GenErr = m173Generator()
+		if m173GenWarn != "" {
+			t.Logf("M173 warning: %s", m173GenWarn)
+		}
+	})
+	if m173GenErr != nil {
+		t.Fatalf("fixture fingerprint: %v", m173GenErr)
+	}
+	sum := sha256.Sum256([]byte(m173Gen + "\nshape " + shape))
+	return hex.EncodeToString(sum[:])
+}
+
+func m173Generator() (gen, warn string, err error) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		return "", "", err
+	}
+	src := map[string]string{}
+	fset := token.NewFileSet()
+	for _, name := range files {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			return "", "", err
+		}
+		f, err := goparser.ParseFile(fset, name, b, 0)
+		if err != nil {
+			return "", "", err
+		}
+		text := func(n ast.Node) string {
+			return string(b[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset])
+		}
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					src[d.Name.Name] = text(d)
+				}
+			case *ast.GenDecl:
+				for _, s := range d.Specs {
+					if vs, ok := s.(*ast.ValueSpec); ok {
+						for _, id := range vs.Names {
+							src[id.Name] = text(vs)
+						}
+					}
+				}
+			}
+		}
+	}
+	var sb strings.Builder
+	for _, name := range m173GenDecls {
+		s, ok := src[name]
+		if !ok {
+			return "", "", fmt.Errorf("%s not found in the package's files", name)
+		}
+		sb.WriteString(s + "\n")
+	}
+	// The catalog rows and the DuckDB connection the generator writes
+	// through: every non-test file of those packages.
+	for _, pkg := range m173GenPackages {
+		files, err := filepath.Glob(filepath.Join(pkg, "*.go"))
+		if err != nil {
+			return "", "", err
+		}
+		sort.Strings(files)
+		n := 0
+		for _, name := range files {
+			if strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			b, err := os.ReadFile(name)
+			if err != nil {
+				return "", "", err
+			}
+			sb.WriteString("file " + filepath.ToSlash(name) + "\n")
+			sb.Write(b)
+			n++
+		}
+		if n == 0 {
+			return "", "", fmt.Errorf("no source files in %s", pkg)
+		}
+	}
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return sb.String(), "build info unavailable: the fingerprint leaves out the DuckDB version", nil
+	}
+	for _, m := range bi.Deps {
+		if strings.Contains(m.Path, "duckdb") {
+			sb.WriteString(m.Path + "@" + m.Version + "\n")
+			if m.Replace != nil {
+				sb.WriteString("=> " + m.Replace.Path + "@" + m.Replace.Version + "\n")
+			}
+		}
+	}
+	return sb.String(), "", nil
 }
 
 func m173OneLine(s string, n int) string {
