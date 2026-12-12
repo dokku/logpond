@@ -363,12 +363,21 @@ func TestExport_ErrorEnvelope(t *testing.T) {
 }
 
 // TestExport_MemoryBounded exports a capped result from a large
-// dataset in sealed hourly segments through a real HTTP connection,
-// reading the body in small chunks, and checks the Go heap stays flat
-// while the body is several MiB. It logs the Go heap and the process
-// RSS (sampled with ps) before and during each export. Set
-// LOGPOND_EXPORT_MEM_ROWS to change the rows per hour (default 50,000
-// over four hours); skipped with -short.
+// dataset in sealed hourly segments through a real HTTP connection
+// and checks the Go heap the export holds stays bounded while the body
+// is several MiB. The bound is on the live heap (HeapAlloc after a
+// forced GC), taken in the handler's goroutine at checkpoints where
+// everything the export holds is still reachable: after the CSV's
+// attributes pass and at each flush of the response, the last of which
+// ends the stream. Garbage the GC has not yet freed depends on GC
+// pacing, and so on other work on the host, and is not counted (#288);
+// the peak heap in use is only checked against a loose backstop. With
+// the default 16MB window a window holds the whole capped result, so
+// the "small window" case sets a 1MB window, under which an export
+// that buffers its rows fails. DuckDB's memory is outside the Go heap
+// and is not checked: the process RSS (sampled with ps) is only
+// logged. Set LOGPOND_EXPORT_MEM_ROWS to change the rows per hour
+// (default 50,000 over four hours); skipped with -short.
 func TestExport_MemoryBounded(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large dataset")
@@ -407,86 +416,198 @@ func TestExport_MemoryBounded(t *testing.T) {
 			t.Fatalf("seal: %v", err)
 		}
 	}
-	ts := httptest.NewServer(srv.Handler())
+	cp := &exportCheckpoints{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.Handler().ServeHTTP(&exportCheckpointWriter{ResponseWriter: w, cp: cp}, r)
+	}))
 	defer ts.Close()
+	afterCSVKeys = func() { cp.take("after the CSV attributes pass") }
+	t.Cleanup(func() { afterCSVKeys = nil })
 
-	for _, format := range []string{"ndjson", "csv"} {
-		runtime.GC()
-		var base runtime.MemStats
-		runtime.ReadMemStats(&base)
-		baseRSS := exportCurrentRSS()
-
-		var peakHeap, peakRSS atomic.Int64
-		stop := make(chan struct{})
-		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			var ms runtime.MemStats
-			for {
-				runtime.ReadMemStats(&ms)
-				if v := int64(ms.HeapInuse); v > peakHeap.Load() {
-					peakHeap.Store(v)
-				}
-				if v := exportCurrentRSS(); v > peakRSS.Load() {
-					peakRSS.Store(v)
-				}
-				select {
-				case <-stop:
-					return
-				case <-time.After(10 * time.Millisecond):
-				}
-			}
-		}()
-
-		began := time.Now()
-		resp, err := http.Get(ts.URL + "/api/query/export?format=" + format +
-			"&from=2026-05-12T10:00:00Z&to=2026-05-12T14:00:00Z")
-		if err != nil {
-			t.Fatalf("get: %v", err)
-		}
-		br := bufio.NewReaderSize(resp.Body, 4096)
-		lines, bytesRead := 0, 0
-		var readErr error
-		for {
-			line, err := br.ReadString('\n')
-			bytesRead += len(line)
-			if line != "" {
-				lines++
-			}
-			if err != nil {
-				readErr = err
-				break
-			}
-		}
-		_ = resp.Body.Close()
-		close(stop)
-		wg.Wait()
-
-		if readErr != io.EOF {
-			t.Errorf("%s: body ended with %v, want a clean EOF", format, readErr)
-		}
-		want := query.ExportMaxRows
-		if format == "csv" {
-			want++
-		}
-		if lines != want || resp.Header.Get(exportTruncatedHeader) != "true" {
-			t.Errorf("%s: lines = %d (want %d), truncated = %q", format, lines, want, resp.Header.Get(exportTruncatedHeader))
-		}
-		growth := peakHeap.Load() - int64(base.HeapInuse)
-		const mib = 1 << 20
-		t.Logf("%s: %d rows in %d sealed segments; %d lines, %.1f MiB body in %s; Go heap in use %.1f MiB before, peak %.1f MiB (+%.1f MiB); RSS %.0f MiB before, peak %.0f MiB (+%.0f MiB)",
-			format, perHour*hours, hours, lines, float64(bytesRead)/mib, time.Since(began).Round(time.Millisecond),
-			float64(base.HeapInuse)/mib, float64(peakHeap.Load())/mib, float64(growth)/mib,
-			float64(baseRSS)/mib, float64(peakRSS.Load())/mib, float64(peakRSS.Load()-baseRSS)/mib)
-		// The body is several MiB; the Go heap must not grow by anything
-		// close to it. A sealed run is buffered a window (16MB) at a time
-		// under its read grant before it is written (#173), so the bound
-		// allows a window over the streamed export's few MiB: 24MiB.
-		if limit := int64(24 * mib); growth > limit {
-			t.Errorf("%s: heap grew %d bytes during export, want < %d", format, growth, limit)
-		}
+	const mib = 1 << 20
+	cases := []struct {
+		name string
+		// window is the export's buffered window in bytes; 0 keeps the
+		// default.
+		window int64
+		// limit bounds the live heap's growth. A sealed run is buffered
+		// a window at a time under its read grant before it is written
+		// (#173). At the default 16MB window that is the whole capped
+		// result, about 10MiB live, so 24MiB allows a window over the
+		// streamed export's few MiB. At a 1MB window the export holds
+		// about 2MiB live (a window of rows and the write buffers), so
+		// 5MiB leaves room for that while an export that buffers the
+		// capped result (about 9MiB live) fails.
+		limit int64
+	}{
+		{name: "default window", limit: 24 * mib},
+		{name: "small window", window: 1 << 20, limit: 5 * mib},
 	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.window > 0 {
+				t.Cleanup(query.SetExportWindowForTest(256, c.window))
+			}
+			for _, format := range []string{"ndjson", "csv"} {
+				runtime.GC()
+				var base runtime.MemStats
+				runtime.ReadMemStats(&base)
+				baseRSS := exportCurrentRSS()
+				cp.reset()
+
+				var peakInuse, peakRSS atomic.Int64
+				stop := make(chan struct{})
+				var wg sync.WaitGroup
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					var ms runtime.MemStats
+					for {
+						runtime.ReadMemStats(&ms)
+						if v := int64(ms.HeapInuse); v > peakInuse.Load() {
+							peakInuse.Store(v)
+						}
+						if v := exportCurrentRSS(); v > peakRSS.Load() {
+							peakRSS.Store(v)
+						}
+						select {
+						case <-stop:
+							return
+						case <-time.After(10 * time.Millisecond):
+						}
+					}
+				}()
+
+				began := time.Now()
+				resp, err := http.Get(ts.URL + "/api/query/export?format=" + format +
+					"&from=2026-05-12T10:00:00Z&to=2026-05-12T14:00:00Z")
+				if err != nil {
+					t.Fatalf("get: %v", err)
+				}
+				br := bufio.NewReaderSize(resp.Body, 4096)
+				lines, bytesRead := 0, 0
+				var readErr error
+				for {
+					line, err := br.ReadString('\n')
+					bytesRead += len(line)
+					if line != "" {
+						lines++
+					}
+					if err != nil {
+						readErr = err
+						break
+					}
+				}
+				_ = resp.Body.Close()
+				close(stop)
+				wg.Wait()
+
+				if readErr != io.EOF {
+					t.Errorf("%s: body ended with %v, want a clean EOF", format, readErr)
+				}
+				want := query.ExportMaxRows
+				if format == "csv" {
+					want++
+				}
+				if lines != want || resp.Header.Get(exportTruncatedHeader) != "true" {
+					t.Errorf("%s: lines = %d (want %d), truncated = %q", format, lines, want, resp.Header.Get(exportTruncatedHeader))
+				}
+				peak, where, n := cp.result()
+				if n == 0 {
+					t.Fatalf("%s: no heap checkpoints were taken", format)
+				}
+				growth := int64(peak) - int64(base.HeapAlloc)
+				inuseGrowth := peakInuse.Load() - int64(base.HeapInuse)
+				t.Logf("%s: %d rows in %d sealed segments; %d lines, %.1f MiB body in %s; Go live heap %.1f MiB before, peak %.1f MiB (+%.1f MiB) %s, of %d checkpoints; heap in use +%.1f MiB at peak; RSS %.0f MiB before, peak %.0f MiB (+%.0f MiB)",
+					format, perHour*hours, hours, lines, float64(bytesRead)/mib, time.Since(began).Round(time.Millisecond),
+					float64(base.HeapAlloc)/mib, float64(peak)/mib, float64(growth)/mib, where, n,
+					float64(inuseGrowth)/mib,
+					float64(baseRSS)/mib, float64(peakRSS.Load())/mib, float64(peakRSS.Load()-baseRSS)/mib)
+				// The body is several MiB; the live heap must not grow by
+				// anything close to it.
+				if growth > c.limit {
+					t.Errorf("%s: live heap grew %d bytes during export (%s), want < %d", format, growth, where, c.limit)
+				}
+				// A buffer that grows and is freed between two
+				// checkpoints is not in the live heap; the heap in use,
+				// garbage included, still bounds a gross blow-up.
+				if backstop := int64(64 * mib); inuseGrowth > backstop {
+					t.Errorf("%s: heap in use grew %d bytes during export, want < %d", format, inuseGrowth, backstop)
+				}
+			}
+		})
+	}
+}
+
+// exportCheckpoints records the largest live heap an export's
+// checkpoints saw and where.
+type exportCheckpoints struct {
+	mu      sync.Mutex
+	n       int
+	flushes int
+	peak    uint64
+	where   string
+}
+
+// take forces a GC and records the live heap (HeapAlloc) at where.
+func (c *exportCheckpoints) take(where string) {
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.n++
+	if ms.HeapAlloc > c.peak {
+		c.peak, c.where = ms.HeapAlloc, where
+	}
+}
+
+// flushed takes the checkpoint of a flush, written bytes in.
+func (c *exportCheckpoints) flushed(written int64) {
+	c.mu.Lock()
+	c.flushes++
+	k := c.flushes
+	c.mu.Unlock()
+	c.take(fmt.Sprintf("at flush %d, %.1f MiB written", k, float64(written)/(1<<20)))
+}
+
+func (c *exportCheckpoints) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.n, c.flushes, c.peak, c.where = 0, 0, 0, ""
+}
+
+func (c *exportCheckpoints) result() (uint64, string, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.peak, c.where, c.n
+}
+
+// exportCheckpointWriter is a ResponseWriter that takes a heap
+// checkpoint at each flush, in the handler's goroutine, before passing
+// it on. Unwrap lets http.NewResponseController reach the connection's
+// write deadline.
+type exportCheckpointWriter struct {
+	http.ResponseWriter
+	cp      *exportCheckpoints
+	written int64
+}
+
+func (w *exportCheckpointWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	w.written += int64(n)
+	return n, err
+}
+
+func (w *exportCheckpointWriter) FlushError() error {
+	w.cp.flushed(w.written)
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *exportCheckpointWriter) Flush() { _ = w.FlushError() }
+
+func (w *exportCheckpointWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 // exportCurrentRSS is the test process's resident set size in bytes,
