@@ -54,6 +54,32 @@ function facetSetMove(rows, from, to) {
   return out;
 }
 
+// `rows` brought up to date with the facet definitions `defs`: rows
+// whose facet no longer exists are removed, the rest keep their order,
+// ticks and expanded state with fresh labels, and facets with no row
+// are added at the end unticked. `dropped` names the removed rows that
+// were ticked, the ones a save would have listed. An unticked row that
+// is gone is removed without being reported on purpose: it was never
+// part of the set being saved.
+function facetSetReconcile(rows, defs) {
+  const labels = new Map(defs.map((d) => [d.name, d.display_label || d.name]));
+  const dropped = [];
+  const out = [];
+  const seen = new Set();
+  for (const row of rows) {
+    if (!labels.has(row.name)) {
+      if (row.shown) dropped.push(row.name);
+      continue;
+    }
+    seen.add(row.name);
+    out.push({ ...row, label: labels.get(row.name) });
+  }
+  for (const d of defs) {
+    if (!seen.has(d.name)) out.push({ name: d.name, shown: false, expanded: true, label: labels.get(d.name) });
+  }
+  return { rows: out, dropped };
+}
+
 // The facets list to save: the shown rows, in order.
 function facetSetPayload(rows) {
   return rows.filter((r) => r.shown).map((r) => ({ name: r.name, expanded: !!r.expanded }));
@@ -113,15 +139,22 @@ function facetSetStore(set) {
   }
 }
 
-// The message of an API error envelope, or a fallback.
-async function facetSetErrorMessage(res) {
+// The message and details.field of an API error envelope, or a
+// fallback message with no field.
+async function facetSetError(res) {
   try {
     const body = await res.json();
-    if (body && body.error && body.error.message) return body.error.message;
+    const err = body && body.error;
+    if (err && err.message) return { message: err.message, field: (err.details && err.details.field) || "" };
   } catch (_) {
     // not JSON
   }
-  return `Request failed (${res.status}).`;
+  return { message: `Request failed (${res.status}).`, field: "" };
+}
+
+// The message of an API error envelope, or a fallback.
+async function facetSetErrorMessage(res) {
+  return (await facetSetError(res)).message;
 }
 
 document.addEventListener("alpine:init", () => {
@@ -136,6 +169,7 @@ document.addEventListener("alpine:init", () => {
     name: "",
     rows: [],
     missing: [],
+    draft: 0, // bumped whenever edit() loads new rows
     dragIndex: -1,
     saving: false,
     error: "",
@@ -176,7 +210,7 @@ document.addEventListener("alpine:init", () => {
     get missingText() {
       const n = this.missing.length;
       if (!n) return "";
-      return `${n === 1 ? "1 facet" : n + " facets"} in this set no longer ${n === 1 ? "exists" : "exist"} (${this.missing.join(", ")}) and will be dropped when you save.`;
+      return `${n === 1 ? "1 selected facet" : n + " selected facets"} no longer ${n === 1 ? "exists" : "exist"} (${this.missing.join(", ")}) and will be dropped when you save.`;
     },
     apply(force) {
       facetSetApply(document.getElementById("facets"), this.active, force);
@@ -206,15 +240,37 @@ document.addEventListener("alpine:init", () => {
         }
       }
     },
+    // Loads the facet definitions; false (with the error shown) when
+    // the request fails.
     async loadDefs() {
       try {
         const res = await fetch("/api/facets");
         if (!res.ok) throw new Error(await facetSetErrorMessage(res));
         const body = await res.json();
         this.defs = body.facets || [];
+        return true;
       } catch (err) {
         this.error = "Could not load facets: " + err.message;
+        return false;
       }
+    },
+    // After a save refused for a facet that doesn't exist (deleted since
+    // the panel opened), reloads the facets and drops the rows of those
+    // that are gone, noting the ticked ones in `missing` (#265). Returns
+    // "dropped" when a ticked row was dropped, so the next save can
+    // succeed; "none" when nothing ticked is gone; "failed" when the
+    // reload failed (its error is shown); "moved" when the panel was
+    // closed or switched to another set during the reload, so the rows
+    // are left alone.
+    async dropDeleted() {
+      const draft = this.draft;
+      if (!(await this.loadDefs())) return "failed";
+      if (!this.open || this.draft !== draft) return "moved";
+      const { rows, dropped } = facetSetReconcile(this.rows, this.defs);
+      if (!dropped.length) return "none";
+      this.rows = rows;
+      this.missing = [...new Set([...this.missing, ...dropped])];
+      return "dropped";
     },
     async openPanel() {
       this.open = true;
@@ -250,6 +306,7 @@ document.addEventListener("alpine:init", () => {
       this.name = set ? set.name : "";
       this.rows = facetSetDraft(this.defs, set);
       this.missing = facetSetMissing(this.defs.map((d) => d.name), set);
+      this.draft++;
       this.error = "";
     },
     // The panel's set picker: switching applies the set right away.
@@ -305,9 +362,22 @@ document.addEventListener("alpine:init", () => {
           this.close();
           return;
         }
-        this.error = res.status === 409
-          ? `A facet set named "${name}" already exists.`
-          : await facetSetErrorMessage(res);
+        if (res.status === 409) {
+          this.error = `A facet set named "${name}" already exists.`;
+          return;
+        }
+        const err = await facetSetError(res);
+        const outcome = res.status === 400 && /^facets\[\d+\]\.name$/.test(err.field) ? await this.dropDeleted() : "none";
+        if (outcome === "dropped") {
+          // The note above the rows says what was dropped; Save again
+          // saves the rest. If nothing is ticked any more, Save stays
+          // disabled until the user ticks a facet, on purpose.
+          this.error = "";
+          this.status = this.missingText;
+        } else if (outcome === "none") {
+          this.error = err.message;
+        }
+        // "failed" keeps the reload's error; "moved" shows nothing.
       } catch (err) {
         this.error = "Could not save the facet set: " + err.message;
       } finally {

@@ -44,10 +44,11 @@ const KNOWN = new Set(["service", "level", "host", "source", "endpoint", "status
 
 // Unticks every panel row that isn't a demo facet, so the set saved
 // next names only facets that nothing deletes. Rows are found by facet
-// name, since another spec's display label isn't known here.
-async function onlyKnown(page) {
+// name, since another spec's display label isn't known here. Facets in
+// `keep` stay as they are.
+async function onlyKnown(page, keep = []) {
   const names = await panel(page).locator(".fs79-row").evaluateAll((rows) => rows.map((r) => r.dataset.facetRow));
-  for (const name of names.filter((n) => !KNOWN.has(n))) {
+  for (const name of names.filter((n) => !KNOWN.has(n) && !keep.includes(n))) {
     await panel(page).locator(`[data-facet-row="${name}"] input[type=checkbox]`).uncheck();
   }
 }
@@ -222,6 +223,47 @@ test("skips a custom facet deleted after the set was saved", async ({ page, requ
   await expect(panel(page).locator(`[data-facet-row="${facet}"]`)).toHaveCount(0);
   await page.keyboard.press("Escape");
   expect(await sidebarOrder(page)).toEqual(["level"]);
+});
+
+// #265: a ticked facet deleted while the panel is open makes Save fail
+// once; the panel then drops its row and shows the note, and the next
+// Save saves the rest.
+test("drops a facet deleted while the panel is open", async ({ page, request, consoleErrors }) => {
+  const facet = `fs265_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const res = await request.post("/api/facets", { data: { name: facet, field: "attributes.http.method", display_label: "Method" } });
+  expect(res.status()).toBe(201);
+  createdFacets.push(facet);
+
+  await search(page, "");
+  await openPanel(page);
+  const facetRow = panel(page).locator(`[data-facet-row="${facet}"]`);
+  await expect(facetRow.getByRole("checkbox")).toBeChecked();
+  await onlyKnown(page, [facet]);
+  const name = uniqueName("Deleted");
+  await nameInput(page).fill(name);
+
+  expect((await request.delete(`/api/facets/${facet}`)).status()).toBe(204);
+  createdFacets.pop();
+  await saveSet(page).click();
+  await expect(facetRow).toHaveCount(0);
+  await expect(panel(page)).toBeVisible();
+  await expect(panel(page).locator(".fs79-note")).toContainText(facet);
+  await expect(panel(page).locator("#fs79-error")).toBeHidden();
+
+  await saveSet(page).click();
+  await expect(panel(page)).toBeHidden();
+  await expect(activeLabel(page)).toHaveText(name);
+  const saved = (await apiSets(request)).find((s) => s.name === name);
+  expect(saved).toBeTruthy();
+  createdSets.push(saved.id);
+  expect(saved.facets.some((f) => f.name === facet)).toBe(false);
+  expect(saved.facets.map((f) => f.name)).toContain("service");
+
+  // The one refused save is expected; Chromium logs it as a console
+  // error. A second 400 would still fail the test.
+  const refused = consoleErrors.filter((e) => /status of 400 .*\/api\/facet-sets/.test(e));
+  expect(refused).toHaveLength(1);
+  consoleErrors.splice(consoleErrors.indexOf(refused[0]), 1);
 });
 
 // #122: a long set name is shown in full, wrapping inside the sidebar
