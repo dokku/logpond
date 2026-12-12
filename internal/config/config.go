@@ -666,6 +666,10 @@ func (c *Config) Validate() error {
 	default:
 		errs = append(errs, fmt.Sprintf("archive.backend: must be one of none|s3|script; got %q", c.Archive.Backend))
 	}
+	if c.Archive.Backend == "s3" && c.Archive.S3.Endpoint != "" && !validS3Endpoint(c.Archive.S3.Endpoint) {
+		// Only the redacted value: url.Parse's error quotes the raw one.
+		errs = append(errs, fmt.Sprintf(`archive.s3.endpoint: must be an http or https URL with a host, and no query string, fragment or "@" in its path; got %q`, RedactURL(c.Archive.S3.Endpoint)))
+	}
 
 	if (c.Archive.Backend == "s3" || c.Archive.Backend == "script") && c.Retention.ArchiveBeforeDelete {
 		if c.Retention.MaxAge == "" && c.Retention.MaxSize == "" {
@@ -785,6 +789,27 @@ func diffStruct(a, b reflect.Value, path string, viol *[]string) {
 			}
 		}
 	}
+}
+
+// validS3Endpoint reports whether s is an endpoint the S3 client can use
+// without repeating its credentials in an error (#258). The SDK refuses
+// an endpoint that doesn't parse, has a query or isn't http(s), with an
+// error that quotes it whole, and when part of a password is read as
+// the host, the rest lands in the query, fragment or path, which
+// net/http's errors repeat. An empty query ("https://host?") is refused
+// too; an encoded "%40" in the path is not an "@" and passes.
+func validS3Endpoint(s string) bool {
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if u.Hostname() == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return false
+	}
+	return !strings.Contains(u.EscapedPath(), "@")
 }
 
 // validate checks the alerts block (PRD §7.13).

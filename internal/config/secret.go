@@ -8,10 +8,13 @@ import (
 )
 
 // Secrets (#202). The startup log and GET /api/admin/config show the
-// config with its secrets blanked, by one rule: every string is hidden
-// unless the field holding it, or a field above it, is tagged
-// secret:"false". So a new section, or a new string in archive, auth or
-// sources, stays hidden until someone marks it public.
+// config with its secrets blanked, and the Admin view's archive info and
+// the archive.s3.endpoint validation error hide the endpoint's
+// credentials with the same URL rule (#258). The config is blanked by
+// one rule: every string is hidden unless the field holding it, or a
+// field above it, is tagged secret:"false". So a new section, or a new
+// string in archive, auth or sources, stays hidden until someone marks
+// it public.
 //
 // The secret tag takes:
 //
@@ -70,19 +73,20 @@ func redactString(s string, mode secretMode) string {
 		}
 		return RedactedValue
 	case modeURL:
-		return redactURL(s)
+		return RedactURL(s)
 	}
 	return RedactedValue
 }
 
-// redactURL replaces the credentials in a URL with "***". It does not
+// RedactURL replaces the credentials in a URL with "***". It does not
 // parse the URL: "user:pass@minio:9000" has no scheme, and url.Parse
 // reads "user" as one, and a password may hold a raw "?", "#" or "/".
 // A leading "scheme://" is kept when the scheme is a valid one, and
 // everything after it up to the last "@" in the string is hidden. A
 // path or query with an "@" in it loses the host too, which hides more
-// than needed and never less.
-func redactURL(s string) string {
+// than needed and never less. It is the secret:"url" rule, and the
+// Admin view's archive info uses it for archive.s3.endpoint (#258).
+func RedactURL(s string) string {
 	start := 0
 	if i := strings.Index(s, "://"); i > 0 && urlScheme.MatchString(s[:i]) {
 		start = i + 3
