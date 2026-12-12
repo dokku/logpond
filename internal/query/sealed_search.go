@@ -1,0 +1,169 @@
+package query
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+
+	"github.com/dokku/logpond/internal/catalog"
+)
+
+// querySealed reads the first limit rows of sealed segment s that match
+// w and cursorC, in orderBy's order (#173). When the clause reads no
+// body (an unfiltered search, or one filtered only on core non-body
+// columns and attributes) it picks the rows by their keys first and
+// then fetches them by position; with a search term or a message or raw
+// filter, which already reads every body, it reads the full rows in one
+// statement. RowsScanned is the rows the keys query (or the full-row
+// statement) returned.
+func (e *Executor) querySealed(ctx context.Context, s catalog.Segment, w *segmentWhere, cursorC Compiled, orderBy string, limit int) ([]ResultEvent, int64, error) {
+	f, err := e.footerOf(ctx, s)
+	if err != nil {
+		return nil, 0, err
+	}
+	if w.reads(f.layout).readsBody() {
+		return e.querySealedFullRow(ctx, s, w, cursorC, orderBy, limit)
+	}
+	return e.querySealedKeysFirst(ctx, s, w, cursorC, orderBy, limit)
+}
+
+// querySealedFullRow is the single statement: the event's columns,
+// sorted and limited.
+func (e *Executor) querySealedFullRow(ctx context.Context, s catalog.Segment, w *segmentWhere, cursorC Compiled, orderBy string, limit int) ([]ResultEvent, int64, error) {
+	var out []ResultEvent
+	var n int64
+	err := e.runSealed(ctx, sealedStmt{
+		seg: s, form: formFullRow,
+		reads: func(l Layout) readSet { return w.reads(l).union(fetchReads()) },
+		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
+			where, err := w.forLayout(f.layout)
+			if err != nil {
+				return false, err
+			}
+			where = andCompiled(where, cursorC)
+			sqlText := "SELECT " + selectColumns + ", file_row_number FROM " + parquetSource(seg.LocalPath.String)
+			if where.SQL != "" {
+				sqlText += " WHERE " + where.SQL
+			}
+			sqlText += " ORDER BY " + orderBy + fmt.Sprintf(" LIMIT %d", limit)
+			rows, err := conn.QueryContext(ctx, sqlText, where.Args...)
+			if err != nil {
+				return false, fmt.Errorf("querying sealed: %w", err)
+			}
+			defer rows.Close()
+			out, n, err = scanEvents(rows, seg.ID)
+			return false, err
+		},
+	})
+	return out, n, err
+}
+
+// querySealedKeysFirst picks the rows by position with a keys query,
+// then fetches them. The fetch re-checks the segment after its grant
+// and reads only the file the keys came from.
+func (e *Executor) querySealedKeysFirst(ctx context.Context, s catalog.Segment, w *segmentWhere, cursorC Compiled, orderBy string, limit int) ([]ResultEvent, int64, error) {
+	var positions []int64
+	var keySeg catalog.Segment
+	err := e.runSealed(ctx, sealedStmt{
+		seg: s, form: formKeys,
+		// A keys query that runs JSON over attributes takes the
+		// aggregation floor (review r4 finding 6).
+		aggJSON: true,
+		reads:   w.reads,
+		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
+			keySeg = seg
+			where, err := w.forLayout(f.layout)
+			if err != nil {
+				return false, err
+			}
+			where = andCompiled(where, cursorC)
+			q := "SELECT file_row_number FROM " + parquetSource(seg.LocalPath.String)
+			if where.SQL != "" {
+				q += " WHERE " + where.SQL
+			}
+			q += " ORDER BY " + orderBy + fmt.Sprintf(" LIMIT %d", limit)
+			rows, err := conn.QueryContext(ctx, q, where.Args...)
+			if err != nil {
+				return false, fmt.Errorf("querying sealed keys: %w", err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var p int64
+				if err := rows.Scan(&p); err != nil {
+					return false, fmt.Errorf("scanning sealed keys: %w", err)
+				}
+				positions = append(positions, p)
+			}
+			return false, rows.Err()
+		},
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	scanned := int64(len(positions))
+	if len(positions) == 0 {
+		return nil, 0, nil
+	}
+	key, err := footerKey(keySeg)
+	if err != nil {
+		return nil, 0, errSegmentGone
+	}
+	evs, err := e.fetchSealedRows(ctx, keySeg, key, w.window(), positions)
+	if err != nil {
+		return nil, 0, err
+	}
+	return evs, scanned, nil
+}
+
+// fetchSealedRows reads the rows at positions of sealed segment s, in
+// positions' order, within window (the request's time range, so
+// row-group statistics prune before positions are matched). sameFile
+// is the file the positions came from: the fetch skips the segment
+// (errSegmentGone) if its row names another by then.
+func (e *Executor) fetchSealedRows(ctx context.Context, s catalog.Segment, sameFile string, window Compiled, positions []int64) ([]ResultEvent, error) {
+	byPos := make(map[int64]ResultEvent, len(positions))
+	err := e.runSealed(ctx, sealedStmt{
+		seg: s, form: formFetch, sameFile: sameFile,
+		reads: func(Layout) readSet { return fetchReads() },
+		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, _ *footer) (bool, error) {
+			for start := 0; start < len(positions); start += exportInMax {
+				part := positions[start:min(start+exportInMax, len(positions))]
+				args := append([]any{}, window.Args...)
+				for _, p := range part {
+					args = append(args, p)
+				}
+				q := "SELECT " + selectColumns + ", file_row_number FROM " + parquetSource(seg.LocalPath.String) + " WHERE "
+				if window.SQL != "" {
+					q += "(" + window.SQL + ") AND "
+				}
+				q += "file_row_number IN (" + strings.TrimSuffix(strings.Repeat("?, ", len(part)), ", ") + ")"
+				rows, err := conn.QueryContext(ctx, q, args...)
+				if err != nil {
+					return false, fmt.Errorf("fetching sealed rows: %w", err)
+				}
+				evs, _, err := scanEvents(rows, seg.ID)
+				rows.Close()
+				if err != nil {
+					return false, err
+				}
+				for _, ev := range evs {
+					byPos[ev.row.num] = ev
+				}
+			}
+			return false, nil
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ResultEvent, 0, len(positions))
+	for _, p := range positions {
+		ev, ok := byPos[p]
+		if !ok {
+			return nil, fmt.Errorf("segment %s: row %d went missing between its key and its fetch", s.ID, p)
+		}
+		out = append(out, ev)
+	}
+	return out, nil
+}

@@ -20,7 +20,7 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   }
   ```
 
-  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `internal_error`.
+  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `internal_error`.
 - **Redirects.** Trailing slashes redirect with `308`. Wrong method returns `405` with `Allow`.
 - **CORS.** `GET` and `OPTIONS` allow any origin. Mutations are same-origin only.
 - **Authentication.** With sign-in on (see [Authentication](authentication.md)), every route except `POST /ingest/:source_name` and `GET /healthz` needs a principal: a browser session cookie, a trusted proxy's user header, or `Authorization: Bearer lp_...`. A request with none gets `401 unauthorized`; one without the role gets `403 forbidden`; a read-only token on a write gets `403 forbidden`; a user who must change their password gets `403 password_change_required`; a cross-site browser write gets `403 cross_origin`. `GET /metrics` takes a token only. The roles:
@@ -181,9 +181,40 @@ An open segment that cannot be read while the disk is full is skipped, and the r
 }
 ```
 
+A sealed segment that needs more memory to read than `memory_limits.sealed_reads` holds is skipped the same way, with a `segment_too_large` warning whose message names the memory it needs and the size of its events:
+
+```json
+{
+  "code": "segment_too_large",
+  "message": "segment 202605121000 needs about 709MB of memory to read (events of about 32KB), more than memory_limits.sealed_reads (128MB); their events are missing from these results",
+  "segments": ["202605121000"]
+}
+```
+
 `/api/query/count` and `/api/query/histogram` add the same `warnings`.
 
-**Errors:** `400 bad_request` (an unknown `sort` field or order, or a `cursor` with more than one sort key), `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large`, `400 filter_too_deep`, `410 cursor_invalidated`.
+A facet over a field with many distinct values is approximate (see [Facets](facets.md#how-facets-are-computed)): its block has `approximate: true`, `truncated: true`, and `distinct_estimate`, the largest one segment's estimate of its distinct values, so "at least about" that many; its `values` have exact counts and it has no `truncated_count`. A facet that could not be computed has `values: []` and `unavailable`, with the code `out_of_memory` (its statements ran out of memory) or `not_supported` (a facet on `message` or `raw`), and the response gets a `facet_unavailable` warning naming it. The results and the other facets are complete.
+
+```json
+{
+  "facets": {
+    "request_id": {
+      "values": [ { "value": "r-882", "count": 3 } ],
+      "cardinality_cap": 25, "truncated": true, "sample_segments": 24,
+      "approximate": true, "distinct_estimate": 3600000
+    },
+    "body": {
+      "values": [], "cardinality_cap": 50, "truncated": false, "sample_segments": 0,
+      "unavailable": { "code": "not_supported", "message": "Message and raw can't be used as facets." }
+    }
+  },
+  "warnings": [
+    { "code": "facet_unavailable", "message": "some facets could not be computed; the results and the other facets are complete", "facets": ["body"] }
+  ]
+}
+```
+
+**Errors:** `400 bad_request` (an unknown `sort` field or order, or a `cursor` with more than one sort key), `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large`, `400 filter_too_deep`, `410 cursor_invalidated`, `500 query_out_of_memory` (a statement on a sealed segment ran out of memory within its share of `memory_limits.sealed_reads`, again after a retry on one thread), and `503 sealed_reads_busy` with `Retry-After: 1` (the request's first statement on a sealed segment waited 30 seconds for memory; see [Troubleshooting](troubleshooting.md#searches-are-busy)). Count and histogram return the same errors.
 
 ## `GET /api/query/export`
 
@@ -232,7 +263,7 @@ timestamp,level,service,host,source,message,attributes.http.status_code,attribut
 
 Rows come out in the requested order across all segments, including segments whose time ranges overlap (late events, an [import](rehydration-and-import.md)), and rows with the same timestamp in the order search pages show them. A CSV export reads the rows twice, once to find its columns and once to write them.
 
-**Errors:** returned with the usual envelope before any row is sent: `400 bad_request` (unknown `format` or `sort`), `400 invalid_time_range`, `400 time_range_too_large`, `400 invalid_query_syntax`, `400 invalid_filter`, `400 filter_too_deep`, `503 segment_reopening` (an open segment's database is being reopened, as for `/api/query`), and `503 segment_sealing` (an open segment in the range is being sealed; its rows can be read once the seal ends). Both `503`s carry `Retry-After: 5`. A failure after rows have been sent, such as a segment that cannot be read, an open segment that starts sealing, or a client that stops reading for 5 minutes, closes the connection without finishing the body, so the download fails instead of ending early as if it were complete.
+**Errors:** returned with the usual envelope before any row is sent: `400 bad_request` (unknown `format` or `sort`), `400 invalid_time_range`, `400 time_range_too_large`, `400 invalid_query_syntax`, `400 invalid_filter`, `400 filter_too_deep`, `503 segment_reopening` (an open segment's database is being reopened, as for `/api/query`), and `503 segment_sealing` (an open segment in the range is being sealed; its rows can be read once the seal ends). Both `503`s carry `Retry-After: 5`. `422 segment_too_large` means a sealed segment the export would read needs more memory than `memory_limits.sealed_reads` holds; the message names it and what it needs. `503 sealed_reads_busy` and `500 query_out_of_memory` are as for `/api/query`. A failure after rows have been sent, such as a segment that cannot be read, an open segment that starts sealing, or a client that stops reading for 5 minutes, closes the connection without finishing the body, so the download fails instead of ending early as if it were complete.
 
 ## `POST /api/query/count`
 
@@ -641,7 +672,7 @@ Add a custom facet (UI-managed).
 
 `cardinality_cap` is from 1 to 1000; `0` or leaving it out uses `facets.default_cardinality_cap`.
 
-**Response `201 Created`** (same shape as the list entry). **Errors:** `400 bad_request` with `details.field: "cardinality_cap"` for a cap below 0, above 1000 or not a whole number; `409 facet_conflict` if the name is taken.
+**Response `201 Created`** (same shape as the list entry). **Errors:** `400 bad_request` with `details.field: "cardinality_cap"` for a cap below 0, above 1000 or not a whole number, or with `details.field: "field"` for a facet on `message` or `raw` ("message and raw can't be used as facets"); `409 facet_conflict` if the name is taken.
 
 ## `PATCH /api/facets/:name`
 
@@ -833,6 +864,8 @@ Return the config Logpond is running with and the internal limits it derived, wi
       "memory_limits.ingest_requests": { "value": 67108864, "unit": "bytes", "source": "explicit" },
       "memory_limits.ring_buffer": { "value": 52428800, "unit": "bytes", "source": "derived" },
       "memory_limits.seal": { "value": 64000000, "unit": "bytes", "source": "derived", "setting": "64MB" },
+      "memory_limits.sealed_reads": { "value": 109051904, "unit": "bytes", "source": "derived", "setting": "109052KB" },
+      "duckdb.sealed_read_threads": { "value": 2, "unit": "threads", "source": "capped" },
       "storage.active_row_group_rows": { "value": 16384, "unit": "rows", "source": "derived" },
       "storage.checkpoint_threshold": { "value": 16777216, "unit": "bytes", "source": "derived" },
       "storage.seal_checkpoint_threshold": { "value": 33554432, "unit": "bytes", "source": "derived" }
@@ -858,7 +891,7 @@ Each entry of `values` is keyed by the setting that overrides it, with its `valu
 - `explicit`: set in the config or the environment.
 - `capped`: derived, then lowered: the ring buffer or in-flight limit to fit the host's memory or an explicit `GOMEMLIMIT`, `GOMEMLIMIT` to 90% of the host's memory, or the thread count to the host's CPUs. A `capped` thread count is not a problem: it only means the host has fewer CPUs than the open limit has room for reader threads.
 
-Two entries have no setting of their own. `GOMEMLIMIT` is the environment variable: `explicit` when you set it, and `value` `0` with `setting` `off` when it is `off` or a limit too large to matter. `duckdb.open_threads` is the number of DuckDB threads an open segment starts with at its limit; it runs one while it seals, and fewer when its limit is lowered. With host CPUs unknown, the cap is the CPUs Go sees. `setting` is the value handed to DuckDB for the DuckDB limits.
+Two entries have no setting of their own. `GOMEMLIMIT` is the environment variable: `explicit` when you set it, and `value` `0` with `setting` `off` when it is `off` or a limit too large to matter. `duckdb.open_threads` is the number of DuckDB threads an open segment starts with at its limit; it runs one while it seals, and fewer when its limit is lowered. `duckdb.sealed_read_threads` is the most threads a statement on a sealed segment plans for: `memory_limits.sealed_reads` divided by 32,768 times the event size, at most the host's CPUs. With host CPUs unknown, the cap is the CPUs Go sees. `setting` is the value handed to DuckDB for the DuckDB limits.
 
 `lowered` lists the limits the host cap lowered (`name`, `from`, `to` in bytes), `short` what the expected load lacks on this host (`cpu`, `writer`, `memory`, `go_memory`, `watchdog_off`), and `warnings` the startup warnings about the limits. `storage.disk_reserve` is not here; it changes with ingest's write rate, and `logpond_limit_bytes{limit="disk_reserve"}` shows it.
 

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
-	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
 // Event-count histogram (PRD §7.12.5, §13.26): matching events counted
@@ -62,6 +61,8 @@ type HistogramResult struct {
 	DurationMs int64
 	// Unavailable lists the open segments skipped (#144).
 	Unavailable []string
+	// TooLarge lists the sealed segments skipped as too large (#173).
+	TooLarge []TooLargeSegment
 }
 
 // Histogram counts matching events per bucket. The time range, filter
@@ -70,8 +71,11 @@ type HistogramResult struct {
 // cursor and facets on the request are ignored.
 func (e *Executor) Histogram(ctx context.Context, req Request) (HistogramResult, error) {
 	ctx, un := WithUnavailable(ctx)
+	ctx, done := e.withSession(ctx)
+	defer done()
 	out, err := e.histogram(ctx, req)
 	out.Unavailable = un.IDs()
+	out.TooLarge = un.TooLarge()
 	return out, err
 }
 
@@ -145,19 +149,31 @@ func (e *Executor) histogram(ctx context.Context, req Request) (HistogramResult,
 }
 
 // histogramSegment runs the bucket GROUP BY on one segment and calls add
-// with each (bucket index, count) row. The bucket index is the event's
-// epoch milliseconds divided by the interval.
+// with each (bucket index, count) row once the statement has succeeded,
+// so a failed statement adds nothing (#173). The bucket index is the
+// event's epoch milliseconds divided by the interval.
 func (e *Executor) histogramSegment(ctx context.Context, s catalog.Segment, w *segmentWhere, ivMs int64, add func(b, n int64)) error {
-	release := e.acquireSegment(s.ID)
-	defer release()
 	// Concatenated rather than formatted: the WHERE clause can hold a
 	// literal %.
 	sqlFor := func(src string, where Compiled) string {
 		return fmt.Sprintf(`SELECT epoch_ms("timestamp") // %d AS b, COUNT(*) FROM `, ivMs) + src +
 			" WHERE " + where.SQL + " GROUP BY b"
 	}
-	var rows *sql.Rows
+	collect := func(rows *sql.Rows) (map[int64]int64, error) {
+		got := map[int64]int64{}
+		for rows.Next() {
+			var b, n int64
+			if err := rows.Scan(&b, &n); err != nil {
+				return nil, fmt.Errorf("scanning histogram row: %w", err)
+			}
+			got[b] += n
+		}
+		return got, rows.Err()
+	}
+	var got map[int64]int64
 	if s.State == catalog.StateActive {
+		release := e.acquireSegment(s.ID)
+		defer release()
 		if e.active == nil {
 			return nil
 		}
@@ -172,34 +188,41 @@ func (e *Executor) histogramSegment(ctx context.Context, s catalog.Segment, w *s
 		if err != nil || !open {
 			return err
 		}
-		rows = r
+		defer r.Close()
+		if got, err = collect(r); err != nil {
+			return err
+		}
 	} else {
 		if !s.LocalPath.Valid {
 			return nil
 		}
-		conn, err := duckdb.Open(ctx, "", "")
+		err := e.runSealed(ctx, sealedStmt{
+			seg: s, form: formHistogram, agg: true,
+			reads: w.reads,
+			run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
+				where, err := w.forLayout(f.layout)
+				if err != nil {
+					return false, err
+				}
+				src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(seg.LocalPath.String))
+				r, err := conn.QueryContext(ctx, sqlFor(src, where), where.Args...)
+				if err != nil {
+					return false, err
+				}
+				defer r.Close()
+				got, err = collect(r)
+				return false, err
+			},
+		})
 		if err != nil {
-			return fmt.Errorf("opening sealed reader: %w", err)
-		}
-		defer conn.Close()
-		where, err := e.sealedWhere(ctx, conn, s, w)
-		if err != nil {
+			if skipSealed(ctx, err) {
+				return nil
+			}
 			return err
 		}
-		src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(s.LocalPath.String))
-		r, err := conn.DB().QueryContext(ctx, sqlFor(src, where), where.Args...)
-		if err != nil {
-			return err
-		}
-		rows = r
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var b, n int64
-		if err := rows.Scan(&b, &n); err != nil {
-			return fmt.Errorf("scanning histogram row: %w", err)
-		}
+	for b, n := range got {
 		add(b, n)
 	}
-	return rows.Err()
+	return nil
 }

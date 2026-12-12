@@ -1,0 +1,216 @@
+package query
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// #173: the sealed-read pool never grants more than its limit, serves
+// requests round-robin with each request's statements in order, lets a
+// head that does not fit block later waiters, gives a first statement
+// errPoolBusy after its wait, and returns a cancelled context's error.
+
+const mib = int64(1) << 20
+
+func TestGrantPool_NeverOverLimit(t *testing.T) {
+	p := newGrantPool(256 * mib)
+	var inUse, peak atomic.Int64
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			q := &poolQueue{}
+			for j := 0; j < 20; j++ {
+				per := int64(16+i*8) * mib
+				threads, err := p.acquire(context.Background(), q, per, 4, 0)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				n := inUse.Add(int64(threads) * per)
+				for {
+					old := peak.Load()
+					if n <= old || peak.CompareAndSwap(old, n) {
+						break
+					}
+				}
+				time.Sleep(time.Millisecond)
+				inUse.Add(-int64(threads) * per)
+				p.release(int64(threads) * per)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if peak.Load() > 256*mib {
+		t.Errorf("peak grant %d over the pool", peak.Load())
+	}
+	if p.inUse() != 0 {
+		t.Errorf("in use after all released: %d", p.inUse())
+	}
+}
+
+// With less free than two threads' need, a statement runs on one thread
+// at once instead of waiting (the one-thread fallback).
+func TestGrantPool_OneThreadFallback(t *testing.T) {
+	p := newGrantPool(100 * mib)
+	held, err := p.acquire(context.Background(), &poolQueue{}, 50*mib, 1, 0)
+	if err != nil || held != 1 {
+		t.Fatal(held, err)
+	}
+	got, err := p.acquire(context.Background(), &poolQueue{}, 40*mib, 4, 0)
+	if err != nil || got != 1 {
+		t.Fatalf("threads = %d, %v; want 1 at once", got, err)
+	}
+}
+
+func TestGrantPool_BusyAndCancel(t *testing.T) {
+	p := newGrantPool(64 * mib)
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 1, 30*time.Millisecond); !errors.Is(err, errPoolBusy) {
+		t.Fatalf("first statement past its wait: %v, want errPoolBusy", err)
+	}
+	if time.Since(start) < 30*time.Millisecond {
+		t.Error("gave up before its wait")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := p.acquire(ctx, &poolQueue{}, 64*mib, 1, 0); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("later statement: %v, want its context's error", err)
+	}
+	p.release(64 * mib)
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 64*mib, 1, 0); err != nil {
+		t.Fatalf("after release: %v", err)
+	}
+}
+
+// A large head statement is served before later small ones, and two
+// requests' statements alternate.
+func TestGrantPool_Order(t *testing.T) {
+	p := newGrantPool(100 * mib)
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 60*mib, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var order []string
+	run := func(name string, q *poolQueue, per int64, started chan<- struct{}) {
+		if started != nil {
+			close(started)
+		}
+		if _, err := p.acquire(context.Background(), q, per, 1, 0); err != nil {
+			t.Error(err)
+			return
+		}
+		mu.Lock()
+		order = append(order, name)
+		mu.Unlock()
+	}
+	// big needs 100MiB: it waits for the held 60MiB. small, later, would
+	// fit the 40MiB free but waits behind it.
+	big := make(chan struct{})
+	done := make(chan struct{}, 2)
+	go func() { run("big", &poolQueue{}, 100*mib, big); done <- struct{}{} }()
+	<-big
+	waitWaiters(t, p, 1)
+	go func() { run("small", &poolQueue{}, 10*mib, nil); done <- struct{}{} }()
+	waitWaiters(t, p, 2)
+	mu.Lock()
+	if len(order) != 0 {
+		t.Fatalf("served before the head: %v", order)
+	}
+	mu.Unlock()
+	p.release(60 * mib)
+	<-done
+	mu.Lock()
+	if len(order) != 1 || order[0] != "big" {
+		t.Fatalf("order %v, want big first", order)
+	}
+	mu.Unlock()
+	p.release(100 * mib)
+	<-done
+	p.release(10 * mib) // small's grant
+
+	// Two requests, each with three statements needing the whole pool,
+	// queued while the pool is held: they alternate.
+	if _, err := p.acquire(context.Background(), &poolQueue{}, 100*mib, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	order = nil
+	a, b := &poolQueue{}, &poolQueue{}
+	var wg sync.WaitGroup
+	enqueue := func(name string, q *poolQueue, want int) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := p.acquire(context.Background(), q, 100*mib, 1, 0); err != nil {
+				t.Error(err)
+				return
+			}
+			mu.Lock()
+			order = append(order, name)
+			mu.Unlock()
+			p.release(100 * mib)
+		}()
+		waitWaiters(t, p, want)
+	}
+	enqueue("a", a, 1)
+	enqueue("a", a, 2)
+	enqueue("a", a, 3)
+	enqueue("b", b, 4)
+	enqueue("b", b, 5)
+	enqueue("b", b, 6)
+	p.release(100 * mib)
+	wg.Wait()
+	// The goroutines of one request race for their own queue's turns,
+	// so only the alternation between requests is checked.
+	for i := 1; i < len(order); i++ {
+		if order[i] == order[i-1] {
+			t.Fatalf("order %v: requests do not alternate", order)
+		}
+	}
+}
+
+// waitWaiters waits until the pool has n statements waiting.
+func waitWaiters(t *testing.T, p *grantPool, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		p.mu.Lock()
+		got := 0
+		for _, q := range p.ring {
+			got += len(q.waiters)
+		}
+		p.mu.Unlock()
+		if got >= n {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("waiters never reached %d", n)
+}
+
+// The cut keeps the facetMaxCandidates best scores; ties go by text.
+func TestFacetCandidates_Cut(t *testing.T) {
+	var passes []phaseA
+	for s := 0; s < 30; s++ {
+		p := phaseA{rows: 1000}
+		for r := 0; r < 200; r++ {
+			p.top = append(p.top, string(rune('a'+s%26))+string(rune('A'+s/26))+"-"+string(rune('0'+r/100))+string(rune('0'+r/10%10))+string(rune('0'+r%10)))
+		}
+		passes = append(passes, p)
+	}
+	got := facetCandidates(passes, 200)
+	if len(got) != facetMaxCandidates {
+		t.Fatalf("kept %d, want %d", len(got), facetMaxCandidates)
+	}
+	if facetK(50) != 200 || facetK(1000) != 1001 || facetK(5000) != 1001 {
+		t.Errorf("K = %d %d %d", facetK(50), facetK(1000), facetK(5000))
+	}
+}

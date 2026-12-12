@@ -175,7 +175,7 @@ curl -o heap.pprof http://localhost:8080/debug/pprof/heap
 
 The memory budget has no room for unbounded growth, so a monotonic rise is the signal of a leak.
 
-The heap profile only covers Go's memory. Most of Logpond's resident memory is DuckDB's, outside Go's heap, and on Linux it stays within budget only because Logpond tells DuckDB's allocator to return freed memory at once. If resident memory sits far above `logpond_memory_inuse_bytes` plus DuckDB's 128 MB limit, check that the host does not set `DUCKDB_JE_MALLOC_CONF` to something else (see [Configuration](configuration.md#environment-variables)).
+The heap profile only covers Go's memory. Most of Logpond's resident memory is DuckDB's, outside Go's heap, and on Linux it stays within budget only because Logpond tells DuckDB's allocator to return freed memory at once. Searches of sealed hours take their memory from a separate pool, `memory_limits.sealed_reads` (109MB at 1KB), so while `querybench` or the UI searches past the open hour, resident memory can be up to that much higher; read the 256 MB gate against it, and say in the soak notes whether queries ran during the window. If resident memory sits far above `logpond_memory_inuse_bytes` plus DuckDB's 128 MB limit and the sealed-read pool in use (`logpond_sealed_read_granted_bytes`), check that the host does not set `DUCKDB_JE_MALLOC_CONF` to something else (see [Configuration](configuration.md#environment-variables)).
 
 ### Breaking down resident memory
 

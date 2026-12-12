@@ -146,9 +146,10 @@ func (t FitTerms) NeedCPUs(load Load) float64 {
 }
 
 // WorstMiB is the model's worst case, every limit full at once:
-// N + L_open + SealFactor × L_seal + the Go term, all in MiB (§8.6.2).
-func (t FitTerms) WorstMiB(load Load, openBytes, sealBytes int64, goMiB float64) float64 {
-	return t.N(incomingMB(load)) + mib(openBytes) + t.SealFactor*mib(sealBytes) + goMiB
+// N + L_open + SealFactor × L_seal + L_read + the Go term, all in MiB
+// (§8.6.2; L_read is the sealed-read pool, #173).
+func (t FitTerms) WorstMiB(load Load, openBytes, sealBytes, readBytes int64, goMiB float64) float64 {
+	return t.N(incomingMB(load)) + mib(openBytes) + t.SealFactor*mib(sealBytes) + mib(readBytes) + goMiB
 }
 
 // DiskDayBytes is a day of sealed segments plus the data directory's

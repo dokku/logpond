@@ -160,6 +160,12 @@ If the archive backend can't retrieve segments, for example a script backend wit
 
 When the disk is full, an open segment can become unreadable for a while, for example after a seal failed and its database could not be reopened. Its events are safe in its files, but search cannot read them until space frees. The results then show a yellow banner such as "The open hour 202605121300 is unavailable while the disk is full. Its events are safe and show again once space frees." Everything else in the range is searched as usual, and the histogram and count leave that hour out too. See [troubleshooting](troubleshooting.md#search-warns-that-an-open-hour-is-unavailable-while-the-disk-is-full).
 
+## Busy searches and segments too large to read
+
+Every read of a sealed hour shares one memory pool, `memory_limits.sealed_reads`. When it stays full for 30 seconds, the results, the count or the histogram show "Searches are busy. Try again in a few seconds." in their place; search again. A sealed hour whose events are much larger than `expected_load.event_size` can need more memory than the whole pool; it is left out, and a yellow banner names it, such as "The hour 202605121000 needs more memory to read than memory_limits.sealed_reads allows, so its events are missing from these results." The count notes "some segments skipped" beside it. See [troubleshooting](troubleshooting.md#search-warns-that-a-segment-is-too-large-to-read).
+
+In the facet sidebar, a facet over a field with many values is approximate and says so below its values: "Top 10 of at least about 3,600,000 values (approximate)". The counts shown are exact; see [how facets are computed](facets.md#how-facets-are-computed). A facet that could not be computed shows why in place of its values: "Too many values to count in memory. Narrow the search or the time range.", or for `message` and `raw`, "Message and raw can't be used as facets."
+
 ## Quick filter actions
 
 An expanded result row lets you narrow the search from the event in front of you. Hover over an attribute, or move keyboard focus onto it, and two buttons appear at the end of its row:

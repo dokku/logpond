@@ -293,7 +293,7 @@ func combinatorSuggestions(partial string, max int) []suggestionItem {
 }
 
 func (s *Server) valueSuggestions(ctx context.Context, field, partial string, tr *timeRange, max int) []suggestionItem {
-	if s.executor == nil || field == "" {
+	if s.executor == nil || field == "" || !query.FacetSupported(field) {
 		return []suggestionItem{}
 	}
 	// Default to the last hour when no time_range is supplied; the UI

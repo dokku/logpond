@@ -211,13 +211,16 @@ func TestSamplePromoteFit_MatchesSealedColumns(t *testing.T) {
 	}
 }
 
-// Sealed 32KB-event segments have attributes chunks too large for the
-// sampler's 32MB reader: they are skipped from their footer (no out of
-// memory error) and the sample is partial; the active segment still
-// counts. (The seal itself needs more than the fixture's usual 128MB.)
+// A sealed 32KB-event segment needs more than a 64MB sealed-read pool
+// to sample: it is skipped from its footer (no out of memory error) and
+// the sample is partial; the active segment still counts (#173). (The
+// seal itself needs more than the fixture's usual 128MB.)
 func TestSamplePromoteFit_LargeEventsSkipped(t *testing.T) {
 	f := promote154NewFixtureMem(t, "2GB")
 	ctx := context.Background()
+	if err := f.exec.SetSealedReads(query.SealedReadOptions{Limit: 64_000_000, TempDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
 	pad := strings.Repeat("x", 32*1024)
 	flush := func(hour, n int) {
 		*f.clock = time.Date(2026, 5, 12, hour, 30, 0, 0, time.UTC)

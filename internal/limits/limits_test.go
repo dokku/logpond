@@ -167,7 +167,9 @@ func TestFormatDuckDB(t *testing.T) {
 }
 
 // table86 is PRD §8.6.4's table: the 1-CPU, 2GB verdict and the Needs
-// column (CPUs, GiB, GB of disk) where it prints one.
+// column (CPUs, GiB, GB of disk) where it prints one. The worst case
+// includes the sealed-read pool (#173), which flips RAM to "no" at 2KB
+// and 10,000/s, 4KB and 5,000/s, and 8KB and 2,000/s.
 var table86 = []struct {
 	size, rate      int64
 	cpuOK, ramOK    bool
@@ -184,13 +186,13 @@ var table86 = []struct {
 	{2048, 1000, true, true, 0, 0, 0}, // "fits on CPU, but 429s during seals": the 429s are #204
 	{2048, 2000, false, true, 2, 2, 313},
 	{2048, 5000, false, true, 4, 2, 782},
-	{2048, 10000, false, true, 8, 4, 1563},
+	{2048, 10000, false, false, 8, 4, 1563},
 	{4096, 1000, false, true, 2, 2, 319},
 	{4096, 2000, false, true, 4, 2, 639},
-	{4096, 5000, false, true, 8, 4, 1597},
+	{4096, 5000, false, false, 8, 4, 1597},
 	{4096, 10000, false, false, 16, 8, 3193},
 	{8192, 1000, false, true, 4, 2, 656},
-	{8192, 2000, false, true, 8, 4, 1312},
+	{8192, 2000, false, false, 8, 4, 1312},
 	{8192, 5000, false, false, 16, 8, 3281},
 	{8192, 10000, false, false, 32, 16, 6562},
 	{32768, 1000, false, false, 16, 8, 2831},
@@ -212,7 +214,7 @@ func TestTable86(t *testing.T) {
 		if cpuOK != c.cpuOK {
 			t.Errorf("%dB at %d/s: CPU fits = %v, table says %v (u_i %.2f)", c.size, c.rate, cpuOK, c.cpuOK, u)
 		}
-		uncapped := PRD86.WorstMiB(load, r.Open.Bytes, r.Seal.Bytes, mib(r.GoMemory.Bytes))
+		uncapped := PRD86.WorstMiB(load, r.Open.Bytes, r.Seal.Bytes, r.SealedReads.Bytes, mib(r.GoMemory.Bytes))
 		if ramOK := uncapped <= ReferenceHostMiB; ramOK != c.ramOK {
 			t.Errorf("%dB at %d/s: RAM fits = %v (worst %.0fMiB), table says %v", c.size, c.rate, ramOK, uncapped, c.ramOK)
 		}
@@ -231,19 +233,48 @@ func TestTable86(t *testing.T) {
 	}
 }
 
-// TestCapAt2GiBMatchesTable: with the PRD's terms, the floors don't fit
-// a 2GiB host exactly where §8.6.4 says RAM, and the cap lowers limits
-// in three more rows without a memory warning.
+// TestCapAt2GiBMatchesTable: with the PRD's terms, what the host cap
+// does on a 2GiB, 1-CPU host for each row of §8.6.4. "short" is a
+// memory warning, with the buffers lowered as far as they go;
+// "lowered" lowers them with no warning; "ok" is neither. The RAM
+// column has no headroom and the cap budgets host / 1.25, so the two
+// can disagree for a row between 1,638 and 2,048MiB: such a row is
+// listed in gap (#173).
 func TestCapAt2GiBMatchesTable(t *testing.T) {
-	lowered := map[[2]int64]bool{{2048, 10000}: true, {4096, 5000}: true, {8192, 2000}: true}
+	outcome := map[[2]int64]string{
+		{2048, 10000}: "lowered",
+		{4096, 5000}:  "short", {4096, 10000}: "short",
+		{8192, 2000}: "short", {8192, 5000}: "short", {8192, 10000}: "short",
+		{32768, 1000}: "short", {32768, 2000}: "short", {32768, 5000}: "short", {32768, 10000}: "short",
+	}
+	// gap: RAM does not fit by the column, yet the cap lowers the
+	// buffers enough to start without a warning.
+	gap := map[[2]int64]bool{{2048, 10000}: true}
 	for _, c := range table86 {
+		key := [2]int64{c.size, c.rate}
 		r := Derive(Load{c.size, c.rate}, Overrides{}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, PRD86)
-		if short := hasShort(r.Short, ShortMemory); short == c.ramOK {
-			t.Errorf("%dB at %d/s: memory short = %v, table RAM fits = %v", c.size, c.rate, short, c.ramOK)
+		short, lowered := hasShort(r.Short, ShortMemory), len(r.Lowered) > 0
+		got := "ok"
+		switch {
+		case short && lowered:
+			got = "short"
+		case short:
+			got = "short, nothing lowered"
+		case lowered:
+			got = "lowered"
 		}
-		wantLowered := lowered[[2]int64{c.size, c.rate}] || !c.ramOK
-		if got := len(r.Lowered) > 0; got != wantLowered {
-			t.Errorf("%dB at %d/s: lowered = %v, want %v", c.size, c.rate, got, wantLowered)
+		want := outcome[key]
+		if want == "" {
+			want = "ok"
+		}
+		if got != want {
+			t.Errorf("%dB at %d/s: cap = %s, want %s", c.size, c.rate, got, want)
+		}
+		if short && c.ramOK && !gap[key] {
+			t.Errorf("%dB at %d/s: memory short, but the table says RAM fits and it is not a gap row", c.size, c.rate)
+		}
+		if !c.ramOK && !short && !gap[key] {
+			t.Errorf("%dB at %d/s: RAM does not fit, but no memory warning and not a gap row", c.size, c.rate)
 		}
 	}
 }
@@ -267,35 +298,38 @@ func TestHostCapExamples(t *testing.T) {
 	if len(r.Lowered) != 0 || len(r.Short) != 0 || len(r.Warnings) != 0 || len(r.Infos) != 0 {
 		t.Errorf("1KB at 1,000/s on 2GiB: %+v %v %v %v", r.Lowered, r.Short, r.Warnings, r.Infos)
 	}
-	if math.Abs(r.WorstMiB-698.9) > 0.1 {
-		t.Errorf("1KB worst = %.1f, want 698.9", r.WorstMiB)
+	// 698.9MiB before the sealed-read pool, plus its 104MiB (#173).
+	if math.Abs(r.WorstMiB-802.9) > 0.1 {
+		t.Errorf("1KB worst = %.1f, want 802.9", r.WorstMiB)
 	}
 
-	r = Derive(Load{4 * kb, 5000}, Overrides{}, GoMem{}, host, Stopgap)
+	// 2KB at 10,000/s: the cap lowers the ring buffer to fit, with no
+	// memory warning (4KB at 5,000/s did this before #173's pool).
+	r = Derive(Load{2 * kb, 10000}, Overrides{}, GoMem{}, host, Stopgap)
 	if hasShort(r.Short, ShortMemory) {
-		t.Errorf("4KB at 5,000/s: memory short")
+		t.Errorf("2KB at 10,000/s: memory short")
 	}
 	if len(r.Lowered) != 1 || r.Lowered[0].Name != "memory_limits.ring_buffer" {
-		t.Fatalf("4KB at 5,000/s lowered %+v", r.Lowered)
+		t.Fatalf("2KB at 10,000/s lowered %+v", r.Lowered)
 	}
-	if got := mib(r.RingBuffer.Bytes); math.Abs(got-213.5) > 0.5 || r.RingBuffer.Source != Capped {
-		t.Errorf("4KB ring = %.1fMiB %s, want about 213.5 capped", got, r.RingBuffer.Source)
+	if got := mib(r.RingBuffer.Bytes); math.Abs(got-177.5) > 0.5 || r.RingBuffer.Source != Capped {
+		t.Errorf("2KB ring = %.1fMiB %s, want about 177.5 capped", got, r.RingBuffer.Source)
 	}
 	if r.Inflight.Bytes != 32<<20 {
-		t.Errorf("4KB inflight = %d", r.Inflight.Bytes)
+		t.Errorf("2KB inflight = %d", r.Inflight.Bytes)
 	}
 	if Headroom*r.WorstMiB > 2048+0.01 {
-		t.Errorf("4KB worst %.1f doesn't fit", r.WorstMiB)
+		t.Errorf("2KB worst %.1f doesn't fit", r.WorstMiB)
 	}
 	if r.GoMemory.Bytes != goFormula(r.RingBuffer.Bytes, r.Inflight.Bytes) || r.GoMemory.Source != Capped {
-		t.Errorf("4KB GOMEMLIMIT = %+v", r.GoMemory)
+		t.Errorf("2KB GOMEMLIMIT = %+v", r.GoMemory)
 	}
 	if len(r.Infos) != 1 || !strings.Contains(r.Infos[0], "limits lowered to fit host memory") {
-		t.Errorf("4KB infos = %v", r.Infos)
+		t.Errorf("2KB infos = %v", r.Infos)
 	}
 	for _, w := range r.Warnings {
 		if strings.Contains(w, "may be killed") {
-			t.Errorf("4KB warns about memory: %s", w)
+			t.Errorf("2KB warns about memory: %s", w)
 		}
 	}
 
@@ -315,7 +349,7 @@ func TestSmallHostsAtDefaults(t *testing.T) {
 	for _, c := range []struct {
 		mib  int64
 		warn bool
-	}{{512, true}, {850, true}, {874, false}, {900, false}, {1024, false}} {
+	}{{512, true}, {1000, true}, {1004, false}, {1024, false}} {
 		r := Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{}, Host{MemoryBytes: c.mib << 20, CPUs: 2}, Stopgap)
 		if got := hasShort(r.Short, ShortMemory); got != c.warn {
 			t.Errorf("%dMiB: memory short = %v, want %v", c.mib, got, c.warn)

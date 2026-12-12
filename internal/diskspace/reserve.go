@@ -27,9 +27,16 @@ type Terms struct {
 	// SealSeconds is §8.6.2's estimate of a full window's seal, used
 	// for the seal's duration until one has been measured.
 	SealSeconds float64
+	// QuerySpill is S_spill, the spill every sealed-segment read shares
+	// (#173); TermsFrom sets it to QuerySpillBytes.
+	QuerySpill int64
 	// Explicit is storage.disk_reserve; 0 derives the reserve.
 	Explicit int64
 }
+
+// QuerySpillBytes is S_spill: the most that all sealed-segment reads
+// together may spill to <data_dir>/query-tmp (#173).
+const QuerySpillBytes = int64(1) << 30
 
 // TermsFrom builds the terms from #192's derived limits.
 func TermsFrom(r limits.Result, window time.Duration, explicit int64) Terms {
@@ -44,6 +51,7 @@ func TermsFrom(r limits.Result, window time.Duration, explicit int64) Terms {
 		ExpectedGrowth: r.Terms.ActiveBytesPerByte(s) * s * float64(r.Load.Rate),
 		Window:         window,
 		SealSeconds:    r.Terms.SealSeconds(r.Load) * scale,
+		QuerySpill:     QuerySpillBytes,
 		Explicit:       explicit,
 	}
 }
@@ -84,7 +92,9 @@ func (t Terms) Reserve(openSegments int, growth float64) (int64, string) {
 	// Twice the ring buffer: the ingest journal holds up to that at a
 	// stop (#166).
 	f := 2*t.RingBuffer + 4*t.Checkpoint + int64(max(1, openSegments))*t.SpillPerSegment() + int64(ReserveGrowthSeconds*g)
-	return max(MinReserve, f), source
+	// The sealed-read spill is on top of the floor, which is for small
+	// loads and other writers on the host (#173).
+	return max(MinReserve, f) + t.QuerySpill, source
 }
 
 // ReleaseThreshold is the free space flood is released at: F plus the

@@ -246,9 +246,17 @@ func TestExport_WideRowsKeepTheWindowBound(t *testing.T) {
 				t.Fatalf("rows = %v", got)
 			}
 			// The first query reads 1MB / 64KB = 16 rows, then 1MB /
-			// 200KB = 5 a query for the other 24: 6 queries.
-			if n := fetches.Load(); n != 6 {
-				t.Errorf("%d fetch queries, want 6", n)
+			// 200KB = 5 a query for the other 24: 6 queries. A streamed
+			// run buffers a quarter window, 256KB, under its grant
+			// (#173): its first query would read 4 rows but stops after
+			// the 2nd, whose actual bytes pass 256KB; then one row a
+			// query for the other 38: 39 queries.
+			want := int64(6)
+			if mode.run == 1 {
+				want = 39
+			}
+			if n := fetches.Load(); n != want {
+				t.Errorf("%d fetch queries, want %d", n, want)
 			}
 		})
 	}

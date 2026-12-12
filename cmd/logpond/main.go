@@ -289,6 +289,13 @@ func run() error {
 	}
 	executor := query.NewExecutor(cat, mgr, logger)
 	executor.SetPromoted(promoted)
+	// #173: every sealed-segment read takes its memory from one pool of
+	// memory_limits.sealed_reads, and spills under data_dir/query-tmp.
+	if err := executor.SetSealedReads(sealedReadOptions(cfg, lim, diskMon, m)); err != nil {
+		return err
+	}
+	logger.Info("sealed reads ready", "limit_bytes", lim.SealedReads.Bytes, "source", lim.SealedReads.Source,
+		"threads", limits.SealedReaderThreads(lim.SealedReads.Bytes, lim.Load.EventSize, lim.Host.CPUs))
 
 	facetRegistry := facets.New(facets.Options{Catalog: cat, Logger: logger})
 	if err := facetRegistry.Load(ctx, cfg); err != nil {

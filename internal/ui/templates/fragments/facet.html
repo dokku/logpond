@@ -9,6 +9,9 @@
     </button>
     {{- template "slot/facet-header-actions" .}}
   </header>
+  {{if .UnavailableText}}
+  <p class="facet-unavailable muted" x-show="expanded">{{.UnavailableText}}</p>
+  {{end}}
   <ul class="facet-values" x-show="expanded">
     {{range .Values}}
     <li class="facet-value">
@@ -24,7 +27,9 @@
     </li>
     {{end}}
   </ul>
-  {{if .Truncated}}
+  {{if .Approximate}}
+  <p class="facet-truncated muted">Top {{len .Values}} of at least about {{formatCount .DistinctEstimate}} values (approximate)</p>
+  {{else if .Truncated}}
   <p class="facet-truncated muted">+ {{.TruncatedCount}} more</p>
   {{end}}
 </section>

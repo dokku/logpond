@@ -251,6 +251,11 @@ func (e *Evaluator) count(ctx context.Context, a catalog.SavedQueryAlert, now ti
 	if ids := unavailable.IDs(); len(ids) > 0 {
 		return 0, false, fmt.Errorf("segments unavailable while the disk is full: %s", strings.Join(ids, ", "))
 	}
+	// A sealed segment too large for memory_limits.sealed_reads is
+	// skipped the same way, and fails the evaluation the same way (#173).
+	if tl := unavailable.TooLarge(); len(tl) > 0 {
+		return 0, false, fmt.Errorf("%s", query.TooLargeMessage(tl, 0))
+	}
 	if !exact {
 		// The count stopped at the guard: report the guard's floor, as
 		// /api/query/count does.

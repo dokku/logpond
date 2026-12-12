@@ -164,7 +164,13 @@ If a custom facet in a set is deleted, applying the set skips it and shows the r
 
 ## How facets are computed
 
-When you run a query, Logpond computes the result list and every enabled facet's value counts in a single DuckDB scan per segment. The facet aggregation is `GROUP BY <field> ORDER BY count DESC LIMIT <cap>`.
+When you run a query, Logpond computes the result list, then each enabled facet with its own statements on each segment of the sample. How a facet is counted depends on its field:
+
+- **`service`, `level` and `source`** have few values and are counted exactly: one `GROUP BY` per segment.
+- **Every other field** is first estimated on each segment: how many distinct values it has, and its top values (`approx_count_distinct` and `approx_top_k`, the top 200, or the facet's cap plus one when that is larger). When no segment has more than 10,000 distinct values, the facet is counted exactly, as above. Otherwise it is **approximate**: the top values of all the segments are scored by their rank and their segment's rows, the best 4,096 are counted exactly on every segment, and the sidebar shows the top of those with their exact counts. An approximate facet says so: "Top 25 of at least about 3,600,000 values (approximate)". The estimate is the largest of one segment's, so the time range holds at least about that many values. A value that is frequent overall but never near the top of any one segment may be missing.
+- **`message` and `raw`** can't be facets: almost every value is distinct, and even an estimate takes too long and too much memory on a full hour. Creating a facet on either is refused, a facet already stored on one (in config or the catalog) loads with a warning in the log and shows "Message and raw can't be used as facets.", and the search bar suggests no values for them.
+
+A facet whose statements run out of memory, even after a retry, shows "Too many values to count in memory. Narrow the search or the time range." in place of its values; the results and the other facets are complete. Facet statements on sealed segments share `memory_limits.sealed_reads` with every other sealed read, at least 64MB a thread (see [Configuration](configuration.md#full-configuration-reference)).
 
 Facet values are derived from **the N most recent segments overlapping the time range**, where N is `facets.segment_sample_size` (default 24, range 1-168). The active segment and segments that fit entirely inside the time range are always included; older segments contribute up to N total.
 
@@ -174,9 +180,9 @@ The flip side: a value that only exists in segments outside the sample window wi
 
 ## Cardinality overflow
 
-If a facet has more distinct values than its cap, the sidebar shows the top N by count plus an indicator: "+ 1,238 more (showing top 25)." The API response sets `truncated: true` and includes `truncated_count: 1238`. The truncated values are still queryable; they just are not in the sidebar.
+If a facet has more distinct values than its cap, the sidebar shows the top N by count plus an indicator: "+ 1,238 more (showing top 25)." The API response sets `truncated: true` and includes `truncated_count: 1238`. The truncated values are still queryable; they just are not in the sidebar. An approximate facet is always `truncated`, with `approximate: true` and `distinct_estimate` in place of `truncated_count`.
 
-Configuring a facet on a unique-per-row field (a UUID, a request ID with no repeats) is allowed but discouraged - you will get exactly `cardinality_cap` essentially random values, which is rarely useful.
+Configuring a facet on a unique-per-row field (a UUID, a request ID with no repeats) is allowed but discouraged - it is approximate, and you will get `cardinality_cap` values that each appear about once, which is rarely useful.
 
 ## When changes take effect
 

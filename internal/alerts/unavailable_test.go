@@ -10,10 +10,14 @@ import (
 
 // #144: a count that skipped an open segment unavailable while the disk
 // is full fails the evaluation: the alert keeps its state and sends
-// nothing, for an above and a below alert.
+// nothing, for an above and a below alert. #173: so does a sealed
+// segment skipped as too large to read.
 func TestEvaluator_UnavailableSegmentKeepsState(t *testing.T) {
-	for _, comparator := range []string{"above", "below"} {
-		t.Run(comparator, func(t *testing.T) {
+	for _, tc := range []struct{ comparator, reason string }{
+		{"above", "unavailable"}, {"below", "unavailable"}, {"above", "too_large"}, {"below", "too_large"},
+	} {
+		comparator := tc.comparator
+		t.Run(comparator+"/"+tc.reason, func(t *testing.T) {
 			ctx := context.Background()
 			c := openCatalog(t)
 			rcv := newReceiver(t)
@@ -24,7 +28,11 @@ func TestEvaluator_UnavailableSegmentKeepsState(t *testing.T) {
 			e := newTestEvaluator(c, counter, &now)
 			// A count that would change the state if it were trusted.
 			counter.set(map[string]int64{"above": 73, "below": 3}[comparator])
-			counter.unavailable = "202612081000"
+			if tc.reason == "too_large" {
+				counter.tooLarge = "202612080900"
+			} else {
+				counter.unavailable = "202612081000"
+			}
 			_ = e.CheckAll(ctx)
 			if ev := rcv.events(); len(ev) != 0 {
 				t.Fatalf("notified with an unavailable segment: %v", ev)
@@ -33,7 +41,7 @@ func TestEvaluator_UnavailableSegmentKeepsState(t *testing.T) {
 			if a.State == catalog.AlertStateTriggered {
 				t.Fatalf("state %s after a check with an unavailable segment", a.State)
 			}
-			counter.unavailable = ""
+			counter.unavailable, counter.tooLarge = "", ""
 			now = now.Add(time.Minute)
 			_ = e.CheckAll(ctx)
 			if ev := rcv.events(); len(ev) != 1 || ev[0] != EventTriggered {
