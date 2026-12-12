@@ -274,7 +274,11 @@ A closed segment's seal does not fit in free space beside the reserve. A seal ne
 
 Since the ingest journal, the reserve counts the ring buffer twice, so with large events (4KB and up at 1,000 events a second) seals are delayed, and the `low` warning comes, that much earlier than before: about 78MiB at 4KB, 156MiB at 8KB and 625MiB at 32KB.
 
-The earlier warning `free disk space is short of the open window's projected seal; free space or set retention.max_size` (`logpond_disk_level` 1) means the open segment, at the size it is heading for, will not fit its seal at the end of the window.
+The earlier warning `free disk space is short of the open window's projected seal; free space or set retention.max_size` (`logpond_disk_level` 1) means the open segment, at the size it is heading for, will not fit its seal at the end of the window. Its `projection` field says what the size was projected from: `window` (its size so far, scaled to the whole window), `observed` (ingest's observed write rate for the time left) or `expected_load` (in the first sixth of `segment_window` after a start or after the disk was at the reserve). It is logged at most once per window, and so is the line saying the level is back to `ok`.
+
+### `429 disk_full` from a rehydrate or an import
+
+A rehydrate or import is refused when its size does not fit beside the reserve and the next seal's need, not only when the disk is at the reserve. The message gives each part: `not enough free disk for this rehydrate: it needs 4.4GiB, and 2GiB must stay free for the reserve plus 5.3GiB for the open window's seal (projected from ingest's observed rate for the 50 minutes left), but 9.1GiB is free, short by 2.6GiB; rehydrate refused`. Free at least the shortfall, rehydrate fewer segments at a time, or wait: the open window's projected seal shrinks as its window runs out, and a closed window's seal frees its room once it runs. Right after a start, or after the disk was at the reserve, the open window is projected at `expected_load` for a sixth of `segment_window` (10 minutes at the default), which on a busy-sized `expected_load` can be much more than an idle instance needs; waiting that long lets the observed rate take over. See [Free disk space](configuration.md#free-disk-space).
 
 ### `could not finish removing a sealed segment's files`
 

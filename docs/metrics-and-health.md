@@ -97,7 +97,7 @@ See [Free disk space](configuration.md#free-disk-space) for the reserve and the 
 | `logpond_disk_free_bytes{dir}`                | Gauge, free bytes Logpond may use on the filesystem holding `dir`: `data`, and `active`, `tmp`, `sealed` or `upload_tmp` when on another filesystem. |
 | `logpond_disk_total_bytes{dir}`               | Gauge, the size of that filesystem. |
 | `logpond_disk_level`                          | Gauge: 0 `ok`, 1 `low`, 2 `seal_short`, 3 `flood` (ingest paused). |
-| `logpond_disk_watermark_bytes{watermark}`     | Gauge, free space thresholds: `seal` (the next pending seal's need plus the reserve) and `low` (the open window's projected seal need plus the reserve). |
+| `logpond_disk_watermark_bytes{watermark}`     | Gauge, free space thresholds: `seal` (the next pending seal's need plus the reserve) and `low` (the open window's projected seal need plus the reserve; projected from ingest's observed write rate for the rest of the window, or from `expected_load` for a sixth of `segment_window` after a start or a `flood`, see [Free disk space](configuration.md#free-disk-space)). |
 | `logpond_disk_reserved_bytes`                 | Gauge, bytes held for running rehydrates, imports, the running seal and recovery's background jobs. |
 | `logpond_ingest_disk_write_rate_bytes`        | Gauge, ingest's write rate into the open segments in bytes a second, as the reserve uses it: the highest one-minute rate in the last `segment_window`. |
 | `logpond_segment_seals_delayed_total{reason}` | Counter, seals not started for lack of free disk (`reason="disk"`). See [troubleshooting](troubleshooting.md#sealing-delayed-not-enough-free-disk). |

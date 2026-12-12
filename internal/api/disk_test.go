@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/archive"
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/diskspace/disktest"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/metrics"
@@ -100,6 +101,40 @@ func TestRehydrate_DiskFullRefused(t *testing.T) {
 	}
 	if mon.Reserved() != 0 {
 		t.Fatalf("refusals left %d bytes reserved", mon.Reserved())
+	}
+}
+
+// #284: an idle instance at the default expected load with modest free
+// space admits a rehydrate; it is not projected an hour of expected
+// load. A rehydrate that does not fit beside the reserve is refused
+// with the reserve and the shortfall in the message.
+func TestRehydrate_IdleInstanceAdmitted(t *testing.T) {
+	be := newRetrieveBackend()
+	srv, cat, _ := newRehydrateServer(t, be)
+	terms := diskspace.Terms{ExpectedGrowth: 1.6e6, SealSeconds: 252, QuerySpill: diskspace.QuerySpillBytes, Window: time.Hour}
+	mon, fs := disktest.NewWith(t, 3*disktest.GiB, terms, time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC))
+	srv.disk = mon
+	start := time.Date(2026, 4, 12, 0, 0, 0, 0, time.UTC)
+	registerArchivedSegment(t, cat, be, "202604120000", start, start.Add(time.Hour), bytes.Repeat([]byte("x"), 200))
+	body := `{"segment_id":"202604120000"}`
+
+	// Just started at :00, the hour is projected at the expected load.
+	rr := postJSON(t, srv, "/api/rehydrate", body)
+	mustErrorCode(t, rr, "disk_full")
+	if !strings.Contains(rr.Body.String(), "projected from expected_load for the 60 minutes left") {
+		t.Fatalf("just started: %s", rr.Body)
+	}
+	// Ten idle minutes later the observed rate, 0, projects the rest.
+	fs.Idle(10 * time.Minute)
+	fs.SetFree(2*disktest.GiB + 100)
+	rr = postJSON(t, srv, "/api/rehydrate", body)
+	mustErrorCode(t, rr, "disk_full")
+	if msg := rr.Body.String(); !strings.Contains(msg, "2GiB must stay free for the reserve, but") || !strings.Contains(msg, "short by") {
+		t.Fatalf("past the reserve: %s", msg)
+	}
+	fs.SetFree(3 * disktest.GiB)
+	if rr := postJSON(t, srv, "/api/rehydrate", body); rr.Code != http.StatusAccepted {
+		t.Fatalf("idle with 3GiB free: %d %s", rr.Code, rr.Body)
 	}
 }
 

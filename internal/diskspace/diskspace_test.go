@@ -146,7 +146,14 @@ func (f *fakeFS) clock() time.Time {
 
 func newFake(t *testing.T, free int64, terms Terms) (*Monitor, *fakeFS) {
 	t.Helper()
-	f := &fakeFS{free: free, total: 100 * gib, now: time.Date(2026, 5, 12, 14, 30, 0, 0, time.UTC)}
+	return newFakeAt(t, free, terms, time.Date(2026, 5, 12, 14, 30, 0, 0, time.UTC), false)
+}
+
+// newFakeAt starts the monitor at at; with oneFS upload_tmp is on the
+// data filesystem.
+func newFakeAt(t *testing.T, free int64, terms Terms, at time.Time, oneFS bool) (*Monitor, *fakeFS) {
+	t.Helper()
+	f := &fakeFS{free: free, total: 100 * gib, now: at}
 	if terms.Window == 0 {
 		terms.Window = time.Hour
 	}
@@ -155,7 +162,7 @@ func newFake(t *testing.T, free int64, terms Terms) (*Monitor, *fakeFS) {
 		Terms:   terms,
 		Measure: f.measure,
 		Device: func(p string) (uint64, error) {
-			if p == "/tmp" {
+			if p == "/tmp" && !oneFS {
 				return 2, nil
 			}
 			return 1, nil
@@ -183,8 +190,9 @@ func TestMonitor_LevelsMostSevereWins(t *testing.T) {
 	if l := m.Sample().Level; l != LevelOK {
 		t.Fatalf("level %s at 50GiB free", l)
 	}
-	// The open window projects 3 × 3.6GB + 100MB; 11GiB free is short.
-	f.set(func(f *fakeFS) { f.free = 11 * gib })
+	// Half the window is left at 14:30: it projects 3 × 1.8GB + 100MB
+	// of expected load (#284); 6GiB free is short of that plus F.
+	f.set(func(f *fakeFS) { f.free = 6 * gib })
 	if l := m.Sample().Level; l != LevelLow {
 		t.Fatalf("level %s, want low", l)
 	}
@@ -337,8 +345,8 @@ func TestMonitor_Reservations(t *testing.T) {
 
 func TestAdmit_ThresholdAndTickets(t *testing.T) {
 	m, f := newFake(t, 30*gib, Terms{ExpectedGrowth: 1e6, SealSeconds: 10})
-	// need_end is about 10.8GB + F 1GiB; 30GiB free fits one 12GiB job
-	// at a time, not two.
+	// need_end is about 5.4GB (half the window left) + F 1GiB; 30GiB
+	// free fits one 12GiB job at a time, not two.
 	t1, err := m.Admit(12*gib, "rehydrate")
 	if err != nil {
 		t.Fatalf("first job: %v", err)

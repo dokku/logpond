@@ -474,7 +474,7 @@ func (m *Manager) sealReserved(ctx context.Context, j leftoverJob) error {
 		d := m.disk.JobFits(need)
 		if !d.OK {
 			m.logger.Warn("sealing delayed: not enough free disk",
-				"id", j.id, "late_id", j.lid, "need_bytes", need, "free_bytes", d.Free, "reserved_bytes", d.Reserved, "reserve_bytes", d.Reserve)
+				"id", j.id, "late_id", j.lid, "need_bytes", need, "free_bytes", d.Free, "reserved_bytes", d.Reserved, "reserve_bytes", d.Reserve, "seal_need_bytes", d.SealNeed)
 			if m.diskObs != nil {
 				m.diskObs.ObserveSealDelayed("disk")
 			}

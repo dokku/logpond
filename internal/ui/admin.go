@@ -970,8 +970,7 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 // diskFullText is the Admin view's text for a job stopped for a full
 // disk (#144).
 func (s *Server) diskFullText(what string) string {
-	snap := s.disk.Last()
-	return (&diskspace.RefusedError{Free: snap.Free, Reserved: snap.Reserved, What: what}).Error()
+	return s.disk.FloodText(what)
 }
 
 // saveFormFile copies the form file name to dst through wrap, the disk

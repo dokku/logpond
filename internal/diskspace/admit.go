@@ -30,7 +30,7 @@ func (m *Monitor) Admit(n int64, what string) (*Ticket, error) {
 	}
 	d := m.JobFits(n)
 	if !d.OK {
-		return nil, &RefusedError{Free: d.Free, Reserved: d.Reserve, What: what}
+		return nil, d.refused(what)
 	}
 	return &Ticket{m: m, release: m.HoldBytes(n), what: what}, nil
 }
@@ -147,12 +147,16 @@ func (m *Monitor) AdmitUpload(r *http.Request) (*Upload, error) {
 	}
 	d := m.JobFits(onData)
 	if !d.OK {
-		return nil, &RefusedError{Free: d.Free, Reserved: d.Reserve, What: "import"}
+		e := d.refused("import")
+		if onData != n {
+			e.Upload = n
+		}
+		return nil, e
 	}
 	if m.upload > 0 && n > 0 {
 		s := m.Last()
 		if s.Dirs[m.upload].Free < n {
-			return nil, &RefusedError{Free: s.Dirs[m.upload].Free, What: "import"}
+			return nil, &RefusedError{Kind: RefusedTempDir, What: "import", Need: n, Free: s.Dirs[m.upload].Free}
 		}
 	}
 	u := &Upload{release: m.HoldBytes(onData)}
