@@ -3,11 +3,9 @@ package query
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/promote"
-	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
 // SetPromoted gives the executor the promoted attribute fields (PRD
@@ -36,12 +34,20 @@ type segmentWhere struct {
 	tail     []Compiled
 	promoted promote.Snapshot
 	static   *Compiled
+	// search is set when the tail holds a free-text search, which reads
+	// message and raw (#173).
+	search bool
 }
 
 // newSegmentWhere compiles filter between head and tail. A filter that
 // does not compile returns the error wrapped in ErrInvalidFilter.
 func newSegmentWhere(filter Node, promoted promote.Snapshot, head []Compiled, tail ...Compiled) (*segmentWhere, error) {
 	w := &segmentWhere{head: head, filter: filter, tail: tail, promoted: promoted}
+	for _, t := range tail {
+		if t.SQL != "" {
+			w.search = true
+		}
+	}
 	c, err := w.compile(nil)
 	if err != nil {
 		return nil, err
@@ -64,6 +70,9 @@ func (w *segmentWhere) compile(layout Layout) (Compiled, error) {
 	parts := append(append(append([]Compiled{}, w.head...), filterC), w.tail...)
 	return CombineAnd(parts...), nil
 }
+
+// window is the clause's head alone: the time range.
+func (w *segmentWhere) window() Compiled { return CombineAnd(w.head...) }
 
 // needsLayout reports whether the clause depends on the segment's
 // promoted columns.
@@ -96,53 +105,15 @@ func referencesPromoted(n Node, promoted promote.Snapshot) bool {
 }
 
 // sealedLayout returns the promoted columns stored in sealed segment s,
-// read from its Parquet schema through conn. Sealed files never change
-// under one path and checksum, so the answer is cached for the life of
-// the process.
-func (e *Executor) sealedLayout(ctx context.Context, conn *duckdb.Connection, s catalog.Segment) (Layout, error) {
-	key := s.LocalPath.String + "|" + s.ParquetSHA256.String
-	e.layoutMu.Lock()
-	l, ok := e.layouts[key]
-	e.layoutMu.Unlock()
-	if ok {
-		return l, nil
-	}
-	src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(s.LocalPath.String))
-	rows, err := conn.DB().QueryContext(ctx, "DESCRIBE SELECT * FROM "+src)
-	if err != nil {
-		return nil, fmt.Errorf("reading segment schema: %w", err)
-	}
-	defer rows.Close()
-	cols, err := rows.Columns()
+// read from its Parquet schema with its footer. Sealed files never
+// change under one path and checksum, so the answer is cached (#173's
+// footer cache, bounded and pruned when the segment is removed).
+func (e *Executor) sealedLayout(ctx context.Context, s catalog.Segment) (Layout, error) {
+	f, err := e.footerOf(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	l = Layout{}
-	for rows.Next() {
-		vals := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range vals {
-			ptrs[i] = &vals[i]
-		}
-		if err := rows.Scan(ptrs...); err != nil {
-			return nil, fmt.Errorf("scanning segment schema: %w", err)
-		}
-		name, _ := vals[0].(string)
-		typ, _ := vals[1].(string)
-		if strings.HasPrefix(name, AttributePrefix) {
-			l[name] = typ
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	e.layoutMu.Lock()
-	if e.layouts == nil {
-		e.layouts = map[string]Layout{}
-	}
-	e.layouts[key] = l
-	e.layoutMu.Unlock()
-	return l, nil
+	return f.layout, nil
 }
 
 // facetExpr returns the SQL that groups a facet's values on a segment

@@ -117,9 +117,25 @@ A search, count, histogram, facet or export over the open hour waited 30 seconds
 
 ### Search or export fails with `Out of Memory Error`
 
-A search, count, histogram, facet or export on the open hour fails with DuckDB's `Out of Memory Error: failed to allocate data`. Each DuckDB thread that reads the open segment holds batches of its message and raw columns, so the memory a search needs grows with the event size and the number of threads. Logpond sizes both from `expected_load.event_size`: the open segment's memory limit holds at least one reader thread, and it runs only as many threads as the limit holds (see [Sizing for your event size and rate](configuration.md#sizing-for-your-event-size-and-rate)).
+A search, count, histogram, facet or export on the open hour fails with DuckDB's `Out of Memory Error: failed to allocate data`. (On sealed segments, see [`query_out_of_memory`](#search-fails-with-query_out_of_memory).) Each DuckDB thread that reads the open segment holds batches of its message and raw columns, so the memory a search needs grows with the event size and the number of threads. Logpond sizes both from `expected_load.event_size`: the open segment's memory limit holds at least one reader thread, and it runs only as many threads as the limit holds (see [Sizing for your event size and rate](configuration.md#sizing-for-your-event-size-and-rate)).
 
 Check `expected_load.event_size` first: when your events are larger than it says, the limit and the threads are sized for smaller events. Set it to the typical size of your events and restart. If you set `memory_limits.duckdb` yourself, a value below the derived one leaves less room for each thread; remove it or raise it.
+
+### Searches are busy
+
+A search, count, histogram, facet or export answers `503 sealed_reads_busy` with `Retry-After: 1`, and the Search view shows "Searches are busy. Try again in a few seconds." Every read of a sealed segment takes its memory from one pool, `memory_limits.sealed_reads`, and this request's first statement waited 30 seconds for room in it while other requests' statements held it. Later statements of a request that has started wait as long as the request lasts. Retry it. When it happens often, `logpond_sealed_read_waits_total` and `logpond_sealed_read_wait_seconds` show how often and how long statements wait, and `logpond_sealed_read_granted_bytes` how much of the pool is in use: raise `memory_limits.sealed_reads` if the host has the memory, or narrow the searches' time ranges. Value suggestions in the search bar show nothing while the pool is busy, and type suggestions in the promote dialog give a partial sample.
+
+### Search warns that a segment is too large to read
+
+Search, the histogram and the count return everything else, with a `segment_too_large` warning naming the sealed segments they skipped, and the Search view shows a banner: reading one of them needs more memory on one thread than the whole of `memory_limits.sealed_reads`. That happens when its events are much larger than `expected_load.event_size`, which the derived pool is sized from. An export that would read such a segment fails before its first byte with `422 segment_too_large`, and a saved-query [alert](alerts.md) skips its check and keeps its state. The message names the memory each segment needs and the size of its events. Set `expected_load.event_size` to the size of your events, or set `memory_limits.sealed_reads` to at least the memory named, and restart. `logpond_sealed_read_skipped_total{reason="too_large"}` counts the skips.
+
+### Search fails with `query_out_of_memory`
+
+A search, count, histogram or export answers `500 query_out_of_memory`: a statement on a sealed segment ran out of memory within its grant from `memory_limits.sealed_reads`, was run again on one thread with twice the memory, and ran out again. A message that ends `and the disk is too full to spill` means the disk had less than 1GiB free above the [reserve](configuration.md#free-disk-space), so the statement could not spill; free disk space. Otherwise raise `memory_limits.sealed_reads`, or set `expected_load.event_size` to the size of your events and restart. `logpond_sealed_read_out_of_memory_total{retried}` counts the retries (`true`) and the failures (`false`), and the log line `sealed read ran out of memory` names the segment, the grant and the size of its largest columns.
+
+### A facet shows "Too many values to count in memory"
+
+One facet in the sidebar shows "Too many values to count in memory. Narrow the search or the time range." in place of its values, and the API's facet block has `unavailable` with the code `out_of_memory` and a `facet_unavailable` warning. Its statements ran out of memory; the results, the other facets, the histogram and the count are complete. Narrow the search or the time range, or raise `memory_limits.sealed_reads`. A facet on `message` or `raw` shows "Message and raw can't be used as facets." instead: those fields can't be faceted (see [Facets](facets.md#how-facets-are-computed)). `logpond_facet_unavailable_total{reason}` counts both.
 
 ### Query latency spikes after a seal
 

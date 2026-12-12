@@ -50,6 +50,10 @@ func exposedLogpondMetrics(t *testing.T) map[string]string {
 	m.DiskWatermarkBytes.WithLabelValues("seal")
 	m.SegmentSealsDelayed.WithLabelValues("disk")
 	m.IngestRefusedTotal.WithLabelValues("disk_full")
+	// #173: sealed reads.
+	m.SealedReadSkippedTotal.WithLabelValues("too_large")
+	m.SealedReadOutOfMemoryTotal.WithLabelValues("true")
+	m.FacetUnavailableTotal.WithLabelValues("out_of_memory")
 	// #192: the limits and the host, set at startup.
 	m.SetLimits(limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{}, limits.GoMem{}, limits.Host{MemoryBytes: 2 << 30, CPUs: 1}, limits.Stopgap))
 

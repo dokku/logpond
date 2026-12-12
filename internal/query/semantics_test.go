@@ -281,7 +281,9 @@ func TestSemantics_ExistsCountsIgnoreNull(t *testing.T) {
 		t.Run(q, func(t *testing.T) {
 			req := allWindows
 			req.Filter = parseFilter(t, q)
-			req.Facets = []query.FacetSpec{{Name: "message", Field: "message", CardinalityCap: 50}}
+			// source is set on every row; message and raw are not
+			// facets (#173).
+			req.Facets = []query.FacetSpec{{Name: "source", Field: "source", CardinalityCap: 50}}
 			n, exact, _, _, err := fx.exec.Count(ctx, req, 0)
 			if err != nil {
 				t.Fatal(err)
@@ -301,7 +303,7 @@ func TestSemantics_ExistsCountsIgnoreNull(t *testing.T) {
 				t.Fatal(err)
 			}
 			var facetTotal int64
-			for _, v := range resp.Facets["message"].Values {
+			for _, v := range resp.Facets["source"].Values {
 				facetTotal += v.Count
 			}
 			if facetTotal != 3*want {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"time"
 
 	"github.com/dokku/logpond/internal/query"
@@ -15,6 +16,10 @@ import (
 // segmentReopeningRetryAfter is the Retry-After of a 503
 // segment_reopening, in seconds (#233).
 const segmentReopeningRetryAfter = "5"
+
+// sealedReadsBusyRetryAfter is the Retry-After of a 503
+// sealed_reads_busy, in seconds (#173).
+const sealedReadsBusyRetryAfter = "1"
 
 // queryRequest is the wire shape of POST /api/query (§13.4). The
 // handler accepts Form A (`q`), Form B (`filter`), and Form C
@@ -46,11 +51,15 @@ type queryResponse struct {
 
 // warningDTO is a warning beside results that are otherwise complete:
 // segment_unavailable lists the open segments a query skipped because
-// they cannot be read while the disk is full (#144).
+// they cannot be read while the disk is full (#144); segment_too_large
+// the sealed segments it skipped because reading them needs more than
+// memory_limits.sealed_reads (#173); facet_unavailable the facets that
+// could not be computed (#173).
 type warningDTO struct {
 	Code     string   `json:"code"`
 	Message  string   `json:"message"`
 	Segments []string `json:"segments,omitempty"`
+	Facets   []string `json:"facets,omitempty"`
 }
 
 // unavailableWarnings is the warnings list for the skipped segments ids.
@@ -65,12 +74,79 @@ func unavailableWarnings(ids []string) []warningDTO {
 	}}
 }
 
+// segmentWarnings is unavailableWarnings plus a segment_too_large
+// warning for the segments skipped as too large.
+func (s *Server) segmentWarnings(ids []string, tooLarge []query.TooLargeSegment) []warningDTO {
+	out := unavailableWarnings(ids)
+	if len(tooLarge) == 0 {
+		return out
+	}
+	segs := make([]string, len(tooLarge))
+	for i, t := range tooLarge {
+		segs[i] = t.ID
+	}
+	var limit int64
+	if s.executor != nil {
+		limit = s.executor.SealedReadLimit()
+	}
+	return append(out, warningDTO{
+		Code:     "segment_too_large",
+		Message:  query.TooLargeMessage(tooLarge, limit) + "; their events are missing from these results",
+		Segments: segs,
+	})
+}
+
+// facetWarnings is a facet_unavailable warning naming the facets that
+// could not be computed.
+func facetWarnings(facets map[string]query.FacetResult) []warningDTO {
+	var names []string
+	for name, fr := range facets {
+		if fr.Unavailable != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+	return []warningDTO{{
+		Code:    "facet_unavailable",
+		Message: "some facets could not be computed; the results and the other facets are complete",
+		Facets:  names,
+	}}
+}
+
 type facetDTO struct {
 	Values         []facetValueDTO `json:"values"`
 	CardinalityCap int             `json:"cardinality_cap"`
 	Truncated      bool            `json:"truncated"`
 	TruncatedCount int             `json:"truncated_count,omitempty"`
 	SampleSegments int             `json:"sample_segments"`
+	// Approximate and DistinctEstimate are set for a facet computed from
+	// each segment's top values (#173); DistinctEstimate is a lower
+	// bound, "at least about".
+	Approximate      bool  `json:"approximate,omitempty"`
+	DistinctEstimate int64 `json:"distinct_estimate,omitempty"`
+	// Unavailable is set, with no values, for a facet that could not be
+	// computed (#173).
+	Unavailable *facetUnavailableDTO `json:"unavailable,omitempty"`
+}
+
+type facetUnavailableDTO struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// FacetUnavailableMessage is the text of a facet that could not be
+// computed, by its code (the UI shows the same).
+func FacetUnavailableMessage(code string) string {
+	switch code {
+	case query.FacetNotSupported:
+		return "Message and raw can't be used as facets."
+	case query.FacetOutOfMemory:
+		return "Too many values to count in memory. Narrow the search or the time range."
+	}
+	return ""
 }
 
 type facetValueDTO struct {
@@ -216,7 +292,7 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 			DurationMs:   resp.Stats.DurationMs,
 		},
 		Facets:   map[string]facetDTO{},
-		Warnings: unavailableWarnings(resp.Unavailable),
+		Warnings: append(s.segmentWarnings(resp.Unavailable, resp.TooLarge), facetWarnings(resp.Facets)...),
 	}
 	for _, ev := range resp.Events {
 		out.Events = append(out.Events, toEventDTO(ev))
@@ -265,13 +341,22 @@ func toFacetDTO(fr query.FacetResult) facetDTO {
 	for _, v := range fr.Values {
 		values = append(values, facetValueDTO{Value: v.Value, Count: v.Count})
 	}
-	return facetDTO{
-		Values:         values,
-		CardinalityCap: fr.CardinalityCap,
-		Truncated:      fr.Truncated,
-		TruncatedCount: fr.TruncatedCount,
-		SampleSegments: fr.SampleSegments,
+	dto := facetDTO{
+		Values:           values,
+		CardinalityCap:   fr.CardinalityCap,
+		Truncated:        fr.Truncated,
+		TruncatedCount:   fr.TruncatedCount,
+		SampleSegments:   fr.SampleSegments,
+		Approximate:      fr.Approximate,
+		DistinctEstimate: fr.DistinctEstimate,
 	}
+	if fr.Approximate {
+		dto.TruncatedCount = 0
+	}
+	if fr.Unavailable != "" {
+		dto.Unavailable = &facetUnavailableDTO{Code: fr.Unavailable, Message: FacetUnavailableMessage(fr.Unavailable)}
+	}
+	return dto
 }
 
 func (s *Server) writeQueryError(w http.ResponseWriter, err error) {
@@ -293,6 +378,20 @@ func (s *Server) writeQueryError(w http.ResponseWriter, err error) {
 		// of the read's wait (#233).
 		w.Header().Set("Retry-After", segmentReopeningRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "segment_reopening", err.Error(), nil)
+	case errors.Is(err, query.ErrSealedReadsBusy):
+		// The sealed-read pool stayed full for a request's first
+		// statement's wait (#173).
+		w.Header().Set("Retry-After", sealedReadsBusyRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "sealed_reads_busy",
+			"searches are busy; try again in a few seconds", nil)
+	case errors.Is(err, query.ErrSegmentTooLarge):
+		// An export's segment is too large for memory_limits.sealed_reads,
+		// found before its first byte (#173).
+		s.logger.Warn("export refused: segment too large to read", "err", err)
+		writeError(w, http.StatusUnprocessableEntity, "segment_too_large", err.Error(), nil)
+	case errors.Is(err, query.ErrSealedReadOutOfMemory):
+		s.logger.Warn("query ran out of memory", "err", err)
+		writeError(w, http.StatusInternalServerError, "query_out_of_memory", err.Error(), nil)
 	case errors.Is(err, query.ErrSegmentSealing):
 		// An export's open segment is sealing; its rows can be read once
 		// the seal ends (#230).

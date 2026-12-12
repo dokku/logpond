@@ -74,7 +74,7 @@ func (s *Server) handleQueryHistogram(w http.ResponseWriter, r *http.Request) {
 		Buckets:    make([]histogramBucketDTO, len(res.Buckets)),
 		Total:      res.Total,
 		DurationMs: res.DurationMs,
-		Warnings:   unavailableWarnings(res.Unavailable),
+		Warnings:   s.segmentWarnings(res.Unavailable, res.TooLarge),
 	}
 	for i, b := range res.Buckets {
 		out.Buckets[i] = histogramBucketDTO{Start: b.Start, End: b.End, Count: b.Count}

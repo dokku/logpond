@@ -40,6 +40,8 @@ type Metrics struct {
 	*diskMetrics
 	// #166: the ingest journal.
 	journalMetrics
+	// #173: the sealed-read pool.
+	sealedReadMetrics
 
 	// Histograms.
 	QueryDuration          prometheus.Histogram
@@ -83,6 +85,7 @@ func New(opts Options) *Metrics {
 	m.limitMetrics = newLimitMetrics(reg)
 	m.diskMetrics = newDiskMetrics(reg)
 	m.journalMetrics = newJournalMetrics(reg)
+	m.sealedReadMetrics = newSealedReadMetrics(reg)
 
 	m.IngestEventsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "logpond_ingest_events_total",

@@ -1,0 +1,362 @@
+package query
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/promote"
+	"github.com/dokku/logpond/internal/storage/duckdb"
+)
+
+// A sealed statement's need (#173). DuckDB decodes a body column a
+// vector at a time per thread, and the vector's buffers follow the
+// largest column chunk in the file: n = 16MiB + Σ k_c × (nextpow2(u_c) +
+// nextpow2(z_c)) over the body columns the statement reads, with u_c and
+// z_c the largest uncompressed and compressed chunk of column c in the
+// footer. k is 1 for a column only filtered on as text, 2 for one in
+// the select list, 4 for JSON over attributes.
+
+// Body columns.
+const (
+	colMessage    = "message"
+	colRaw        = "raw"
+	colAttributes = "attributes"
+)
+
+// Read factors.
+const (
+	readFilter = 1
+	readSelect = 2
+	readJSON   = 4
+)
+
+const needBase = int64(16) << 20
+
+// readSet is the body columns a statement reads, with each one's k. When
+// a column has more than one role the largest k wins.
+type readSet map[string]int
+
+func (r readSet) add(col string, k int) readSet {
+	if r == nil {
+		r = readSet{}
+	}
+	if k > r[col] {
+		r[col] = k
+	}
+	return r
+}
+
+func (r readSet) union(o readSet) readSet {
+	for c, k := range o {
+		r = r.add(c, k)
+	}
+	return r
+}
+
+// readsBody reports whether the set reads message or raw.
+func (r readSet) readsBody() bool { return r[colMessage] > 0 || r[colRaw] > 0 }
+
+// readsJSON reports whether the set runs JSON over attributes.
+func (r readSet) readsJSON() bool { return r[colAttributes] >= readJSON }
+
+// fetchReads is every body at k = 2: a fetch's or a full-row select
+// list's.
+func fetchReads() readSet {
+	return readSet{colMessage: readSelect, colRaw: readSelect, colAttributes: readSelect}
+}
+
+// reads is the body columns the clause reads on a segment with the
+// given layout: the search reads message and raw (k = 1), a core text
+// filter its column (k = 1), and an attribute filter attributes (k = 4)
+// unless the layout stores the field's promoted column.
+func (w *segmentWhere) reads(layout Layout) readSet {
+	var r readSet
+	if w.search {
+		r = r.add(colMessage, readFilter).add(colRaw, readFilter)
+	}
+	return r.union(nodeReads(w.filter, w.promoted, layout))
+}
+
+func nodeReads(n Node, promoted promote.Snapshot, layout Layout) readSet {
+	var r readSet
+	switch x := n.(type) {
+	case Group:
+		for _, c := range x.Children {
+			r = r.union(nodeReads(c, promoted, layout))
+		}
+	case Leaf:
+		switch {
+		case x.Field == colMessage || x.Field == colRaw:
+			r = r.add(x.Field, readFilter)
+		case strings.HasPrefix(x.Field, AttributePrefix):
+			if f, ok := promoted.Lookup(x.Field); ok && layout[f.Name] == f.Type.SQLType() {
+				return r
+			}
+			r = r.add(colAttributes, readJSON)
+		}
+	}
+	return r
+}
+
+// facetReads is what a facet statement on field reads beyond its
+// filter: attributes at k = 4 unless the field is a promoted column of
+// the layout; message and raw at k = 2 (not run, section 6).
+func facetReads(field string, promoted promote.Snapshot, layout Layout) readSet {
+	switch {
+	case field == colMessage || field == colRaw:
+		return readSet{field: readSelect}
+	case strings.HasPrefix(field, AttributePrefix):
+		if f, ok := promoted.Lookup(field); ok && layout[f.Name] == f.Type.SQLType() {
+			return nil
+		}
+		return readSet{colAttributes: readJSON}
+	}
+	return nil
+}
+
+// footer is what a sealed file's footer says: its promoted columns and,
+// per body column, the largest chunk, uncompressed and compressed.
+type footer struct {
+	layout    Layout
+	chunks    map[string][2]int64
+	rowGroups int
+	rows      int64
+}
+
+// need is n for a statement with reads r, in bytes, on one thread.
+func (f *footer) need(r readSet) int64 {
+	n := needBase
+	for c, k := range r {
+		ch := f.chunks[c]
+		n += int64(k) * (pow2(ch[0]) + pow2(ch[1]))
+	}
+	return n
+}
+
+// eventBytes is about how large the file's events are: its largest raw
+// chunk over the rows of a row group.
+func (f *footer) eventBytes() int64 {
+	if f.rowGroups <= 0 || f.rows <= 0 {
+		return 0
+	}
+	per := f.rows / int64(f.rowGroups)
+	if per <= 0 {
+		return 0
+	}
+	return f.chunks[colRaw][0] / per
+}
+
+// pow2 is the smallest power of two at least n (0 for n <= 0).
+func pow2(n int64) int64 {
+	if n <= 0 {
+		return 0
+	}
+	p := int64(1)
+	for p < n {
+		p <<= 1
+	}
+	return p
+}
+
+// SealedNeed is a sealed file's one-thread need for a statement that
+// selects every body (a search fetch or an export), and the file's
+// row groups, read from its footer on db. internal/reader sizes its
+// limit with it.
+func SealedNeed(ctx context.Context, db *sql.DB, path string) (need int64, rowGroups int, err error) {
+	f, err := readFooter(ctx, db, path)
+	if err != nil {
+		return 0, 0, err
+	}
+	return f.need(fetchReads().add(colAttributes, readJSON)), f.rowGroups, nil
+}
+
+// readFooter reads a Parquet's schema and per-column chunk maxima.
+func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
+	f := &footer{layout: Layout{}, chunks: map[string][2]int64{}}
+	src := escapeSingleQuotes(path)
+	rows, err := db.QueryContext(ctx, "DESCRIBE SELECT * FROM read_parquet('"+src+"')")
+	if err != nil {
+		return nil, fmt.Errorf("reading segment schema: %w", err)
+	}
+	cols, err := rows.Columns()
+	if err != nil {
+		rows.Close()
+		return nil, err
+	}
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scanning segment schema: %w", err)
+		}
+		name, _ := vals[0].(string)
+		typ, _ := vals[1].(string)
+		if strings.HasPrefix(name, AttributePrefix) {
+			f.layout[name] = typ
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	q := `SELECT path_in_schema, max(total_uncompressed_size), max(total_compressed_size), count(DISTINCT row_group_id), max(row_group_num_rows)
+		FROM parquet_metadata('` + src + `') GROUP BY path_in_schema`
+	mrows, err := db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("reading segment footer: %w", err)
+	}
+	defer mrows.Close()
+	for mrows.Next() {
+		var name string
+		var u, z, groups, perGroup int64
+		if err := mrows.Scan(&name, &u, &z, &groups, &perGroup); err != nil {
+			return nil, fmt.Errorf("scanning segment footer: %w", err)
+		}
+		switch name {
+		case colMessage, colRaw, colAttributes:
+			f.chunks[name] = [2]int64{u, z}
+		}
+		if int(groups) > f.rowGroups {
+			f.rowGroups = int(groups)
+		}
+		if name == colRaw {
+			f.rows = perGroup * groups
+		}
+	}
+	return f, mrows.Err()
+}
+
+// footerCacheMax bounds the footer cache (and so the layouts).
+const footerCacheMax = 4096
+
+// footerCache holds footers by path|sha256 (path|size|mtime without a
+// hash), with the segment id each came from so a removal can drop it.
+type footerCache struct {
+	mu      sync.Mutex
+	entries map[string]footerEntry
+	// db is the small instance footers are read on, outside the pool:
+	// opened on first use, one at a time.
+	dbMu sync.Mutex
+	db   *duckdb.Connection
+}
+
+type footerEntry struct {
+	f  *footer
+	id string
+}
+
+// footerKey is the cache key of segment s's file.
+func footerKey(s catalog.Segment) (string, error) {
+	path := s.LocalPath.String
+	if s.ParquetSHA256.Valid && s.ParquetSHA256.String != "" {
+		return path + "|" + s.ParquetSHA256.String, nil
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s|%d|%d", path, st.Size(), st.ModTime().UnixNano()), nil
+}
+
+// errSegmentGone is the answer for a sealed segment whose local file
+// is gone: it is skipped as removed.
+var errSegmentGone = errors.New("segment removed")
+
+// footerOf returns segment s's footer, from the cache or read on the
+// footer instance. A miss holds the segment for the read only.
+func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, error) {
+	key, err := footerKey(s)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, errSegmentGone
+		}
+		return nil, err
+	}
+	c := &e.footers
+	c.mu.Lock()
+	ent, ok := c.entries[key]
+	c.mu.Unlock()
+	if ok {
+		return ent.f, nil
+	}
+	release := e.acquireSegment(s.ID)
+	defer release()
+	if _, err := os.Stat(s.LocalPath.String); err != nil {
+		if os.IsNotExist(err) {
+			return nil, errSegmentGone
+		}
+		return nil, err
+	}
+	c.dbMu.Lock()
+	if c.db == nil {
+		db, err := duckdb.Open(ctx, "", "16MB")
+		if err != nil {
+			c.dbMu.Unlock()
+			return nil, fmt.Errorf("opening footer reader: %w", err)
+		}
+		if _, err := db.DB().ExecContext(ctx, "SET threads = 1"); err != nil {
+			_ = db.Close()
+			c.dbMu.Unlock()
+			return nil, err
+		}
+		c.db = db
+	}
+	f, err := readFooter(ctx, c.db.DB(), s.LocalPath.String)
+	c.dbMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = map[string]footerEntry{}
+	}
+	if len(c.entries) >= footerCacheMax {
+		// Random eviction: drop one entry; map order is random enough,
+		// and rand picks how far in.
+		skip := rand.IntN(len(c.entries))
+		for k := range c.entries {
+			if skip == 0 {
+				delete(c.entries, k)
+				break
+			}
+			skip--
+		}
+	}
+	c.entries[key] = footerEntry{f: f, id: s.ID}
+	c.mu.Unlock()
+	return f, nil
+}
+
+// forgetFooters drops the cached footers of segment id, when it is
+// removed.
+func (e *Executor) forgetFooters(id string) {
+	c := &e.footers
+	c.mu.Lock()
+	for k, ent := range c.entries {
+		if ent.id == id {
+			delete(c.entries, k)
+		}
+	}
+	c.mu.Unlock()
+}
+
+// closeFooters closes the footer instance.
+func (c *footerCache) close() {
+	c.dbMu.Lock()
+	if c.db != nil {
+		_ = c.db.Close()
+		c.db = nil
+	}
+	c.dbMu.Unlock()
+}

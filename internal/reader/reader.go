@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/query/parser"
@@ -55,7 +56,11 @@ type Options struct {
 	From, To time.Time
 	// Desc returns newest events first, as the search view does.
 	Desc bool
-	// MemoryLimit is DuckDB's memory_limit, for example "64MB".
+	// MemoryLimit is DuckDB's memory_limit, for example "64MB". Empty
+	// derives it from the files (#173): the larger of DefaultMemoryLimit
+	// and Threads times the most one thread needs to read one of them.
+	// A set limit too small for one thread fails Open, naming the file
+	// and the limit it needs.
 	MemoryLimit string
 	// BatchSize caps the rows one window query returns.
 	BatchSize int
@@ -122,7 +127,8 @@ func Open(ctx context.Context, opts Options) (*Reader, error) {
 	if len(opts.Paths) == 0 {
 		return nil, &InputError{Path: ".", Msg: "no files given"}
 	}
-	if opts.MemoryLimit == "" {
+	explicitLimit := opts.MemoryLimit != ""
+	if !explicitLimit {
 		opts.MemoryLimit = DefaultMemoryLimit
 	}
 	if opts.BatchSize <= 0 {
@@ -178,12 +184,65 @@ func Open(ctx context.Context, opts Options) (*Reader, error) {
 			r.files = append(r.files, f)
 		}
 	}
+	if err := r.sizeMemory(ctx, explicitLimit); err != nil {
+		_ = r.Close()
+		return nil, err
+	}
 	if err := r.compile(pres); err != nil {
 		_ = r.Close()
 		return nil, err
 	}
 	return r, nil
 }
+
+// MemoryError reports a set memory limit too small to read a file on
+// one thread (#173).
+type MemoryError struct {
+	Path  string
+	Need  int64
+	Limit string
+}
+
+func (e *MemoryError) Error() string {
+	return fmt.Sprintf("%s: reading it needs a memory limit of at least %s; --memory-limit is %s", e.Path, formatKB(e.Need), e.Limit)
+}
+
+// sizeMemory sizes the memory limit from the files' footers (#173): a
+// derived limit grows to Threads times the largest one-thread need, a
+// set one too small for one thread is an error.
+func (r *Reader) sizeMemory(ctx context.Context, explicit bool) error {
+	var need int64
+	var path string
+	for _, f := range r.files {
+		n, _, err := query.SealedNeed(ctx, r.conn.DB(), f.Path)
+		if err != nil {
+			return &InputError{Path: f.Path, Msg: err.Error()}
+		}
+		if n > need {
+			need, path = n, f.Path
+		}
+	}
+	if explicit {
+		limit, err := config.ParseDuckDBSize(r.opts.MemoryLimit)
+		if err == nil && limit > 0 && limit < need {
+			return &MemoryError{Path: path, Need: need, Limit: r.opts.MemoryLimit}
+		}
+		return nil
+	}
+	floor, _ := config.ParseDuckDBSize(DefaultMemoryLimit)
+	want := int64(r.opts.Threads) * need
+	if want <= floor {
+		return nil
+	}
+	r.opts.MemoryLimit = formatKB(want)
+	if err := r.conn.SetMemoryLimit(ctx, r.opts.MemoryLimit); err != nil {
+		return fmt.Errorf("setting the memory limit: %w", err)
+	}
+	return nil
+}
+
+// formatKB is n bytes as a DuckDB size in KB, rounded up.
+func formatKB(n int64) string { return fmt.Sprintf("%dKB", (n+999)/1000) }
 
 const (
 	minMicros = int64(-1) << 62

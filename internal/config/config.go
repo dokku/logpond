@@ -96,6 +96,11 @@ type MemoryLimits struct {
 	// IngestRequests bounds the decoded body bytes held by in-flight
 	// ingest requests; see docs/internals/notes/136-ingest-inflight.md.
 	IngestRequests string `yaml:"ingest_requests" reloadable:"false"`
+	// SealedReads is the memory every read of sealed Parquet segments
+	// shares (#173): DuckDB's memory_limit, split into per-statement
+	// grants. "" derives it from expected_load; an explicit value is
+	// at least MinSealedReadBytes.
+	SealedReads string `yaml:"sealed_reads" reloadable:"false"`
 }
 
 // Storage overrides the derived active-segment storage settings (#192).
@@ -118,6 +123,10 @@ const (
 	// MaxExplicitSize bounds an explicit limit (1PiB), so the sums the
 	// derived limits take of them cannot overflow int64.
 	MaxExplicitSize = int64(1) << 50
+	// MinSealedReadBytes is the smallest memory_limits.sealed_reads, as
+	// DuckDB reads "64MB" (#173): the most one aggregation statement on
+	// one thread is given (internal/limits.SealedReadFloor).
+	MinSealedReadBytes = int64(64_000_000)
 )
 
 // Active row group bounds DuckDB enforces on ROW_GROUP_SIZE at the
@@ -874,6 +883,7 @@ func (c *Config) validateLimits() []string {
 	}{
 		{"memory_limits.duckdb", c.MemoryLimits.DuckDB, ParseDuckDBSize},
 		{"memory_limits.seal", c.MemoryLimits.Seal, ParseDuckDBSize},
+		{"memory_limits.sealed_reads", c.MemoryLimits.SealedReads, ParseDuckDBSize},
 		{"memory_limits.ring_buffer", c.MemoryLimits.RingBuffer, ParseSize},
 		{"memory_limits.ingest_requests", c.MemoryLimits.IngestRequests, ParseSize},
 		{"storage.checkpoint_threshold", c.Storage.CheckpointThreshold, ParseSize},
@@ -887,6 +897,9 @@ func (c *Config) validateLimits() []string {
 		case n > MaxExplicitSize:
 			errs = append(errs, fmt.Sprintf("%s: must be at most 1PiB (1024TiB); got %q", f.name, f.value))
 		}
+	}
+	if n, err := ParseDuckDBSize(c.MemoryLimits.SealedReads); err == nil && n > 0 && n < MinSealedReadBytes {
+		errs = append(errs, fmt.Sprintf("memory_limits.sealed_reads: must be at least 64MB; got %q", c.MemoryLimits.SealedReads))
 	}
 	if n := c.Storage.ActiveRowGroupRows; n != 0 && (n < RowGroupMultiple || n > MaxRowGroupRows || n%RowGroupMultiple != 0) {
 		errs = append(errs, fmt.Sprintf("storage.active_row_group_rows: must be a multiple of %d from %d to %d; got %d", RowGroupMultiple, RowGroupMultiple, MaxRowGroupRows, n))

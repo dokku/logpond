@@ -27,6 +27,9 @@ type fakeCounter struct {
 	// unavailable, when set, is reported as an open segment the count
 	// skipped (#144).
 	unavailable string
+	// tooLarge, when set, is reported as a sealed segment the count
+	// skipped as too large to read (#173).
+	tooLarge string
 }
 
 func (f *fakeCounter) set(n int64) { f.mu.Lock(); f.count = n; f.mu.Unlock() }
@@ -37,6 +40,9 @@ func (f *fakeCounter) Count(ctx context.Context, req query.Request, guard int) (
 	f.reqs = append(f.reqs, req)
 	if f.unavailable != "" {
 		query.MarkUnavailable(ctx, f.unavailable)
+	}
+	if f.tooLarge != "" {
+		query.MarkTooLarge(ctx, query.TooLargeSegment{ID: f.tooLarge, Need: 900 << 20, EventBytes: 32 << 10})
 	}
 	if f.err != nil {
 		return 0, false, 0, 0, f.err

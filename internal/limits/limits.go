@@ -82,13 +82,14 @@ type GoMem struct {
 // Overrides are the explicit limits from the config. Empty strings and
 // zeros mean "derive".
 type Overrides struct {
-	OpenLimit      string // memory_limits.duckdb, as written
-	SealLimit      string // memory_limits.seal, as written
-	RingBuffer     int64  // memory_limits.ring_buffer
-	Inflight       int64  // memory_limits.ingest_requests
-	Checkpoint     int64  // storage.checkpoint_threshold
-	SealCheckpoint int64  // storage.seal_checkpoint_threshold
-	RowGroupRows   int    // storage.active_row_group_rows
+	OpenLimit       string // memory_limits.duckdb, as written
+	SealLimit       string // memory_limits.seal, as written
+	SealedReadLimit string // memory_limits.sealed_reads, as written (#173)
+	RingBuffer      int64  // memory_limits.ring_buffer
+	Inflight        int64  // memory_limits.ingest_requests
+	Checkpoint      int64  // storage.checkpoint_threshold
+	SealCheckpoint  int64  // storage.seal_checkpoint_threshold
+	RowGroupRows    int    // storage.active_row_group_rows
 }
 
 // Host is the memory and CPUs available to the process. Zero means
@@ -147,13 +148,17 @@ type Result struct {
 	// OpenRowsBytes is the open limit without its reader-thread term
 	// (#217): what the checkpoint thresholds and the disk reserve's
 	// spill bound follow. An explicit open limit is used as is.
-	OpenRowsBytes  int64
-	SealLimit      string
-	Seal           Limit
-	RingBuffer     Limit
-	Inflight       Limit
-	Checkpoint     Limit
-	SealCheckpoint Limit
+	OpenRowsBytes int64
+	SealLimit     string
+	Seal          Limit
+	// SealedReadLimit and SealedReads are L_read, the memory every read
+	// of sealed segments shares (#173).
+	SealedReadLimit string
+	SealedReads     Limit
+	RingBuffer      Limit
+	Inflight        Limit
+	Checkpoint      Limit
+	SealCheckpoint  Limit
 	// GoMemory is the GOMEMLIMIT in effect; Bytes is 0 with GoMemOff.
 	GoMemory Limit
 
@@ -187,6 +192,10 @@ func FromConfig(cfg *config.Config) (Load, Overrides, error) {
 		return load, o, err
 	}
 	o.SealLimit, err = duckDBOverride(cfg.MemoryLimits.Seal, "memory_limits.seal")
+	if err != nil {
+		return load, o, err
+	}
+	o.SealedReadLimit, err = duckDBOverride(cfg.MemoryLimits.SealedReads, "memory_limits.sealed_reads")
 	if err != nil {
 		return load, o, err
 	}
@@ -278,6 +287,15 @@ func Derive(load Load, o Overrides, gm GoMem, host Host, terms FitTerms) Result 
 
 	r.OpenRowsBytes = ckptBase
 
+	// The sealed-read pool (#173): never lowered by the cap.
+	if o.SealedReadLimit != "" {
+		n, _ := config.ParseDuckDBSize(o.SealedReadLimit)
+		r.SealedReadLimit, r.SealedReads = o.SealedReadLimit, Limit{n, Explicit}
+	} else {
+		n := DeriveSealedReads(s)
+		r.SealedReadLimit, r.SealedReads = FormatDuckDB(n), Limit{n, Derived}
+	}
+
 	// Checkpoint thresholds.
 	if o.Checkpoint > 0 {
 		r.Checkpoint = Limit{o.Checkpoint, Explicit}
@@ -306,7 +324,7 @@ func Derive(load Load, o Overrides, gm GoMem, host Host, terms FitTerms) Result 
 	// The uncapped worst case decides what the load needs, with the
 	// GOMEMLIMIT the load needs whatever the environment sets.
 	uncappedGo := float64(goFormula(uncappedRing, uncappedInflight))
-	r.Needs = terms.needs(load, terms.WorstMiB(load, r.Open.Bytes, r.Seal.Bytes, uncappedGo/float64(mi)))
+	r.Needs = terms.needs(load, terms.WorstMiB(load, r.Open.Bytes, r.Seal.Bytes, r.SealedReads.Bytes, uncappedGo/float64(mi)))
 
 	r.capMemory(terms)
 	r.checkCPU(terms)
@@ -317,7 +335,7 @@ func Derive(load Load, o Overrides, gm GoMem, host Host, terms FitTerms) Result 
 // capMemory applies the host cap and the GOMEMLIMIT rules (PRD §8.6.3).
 func (r *Result) capMemory(terms FitTerms) {
 	load := r.Load
-	fixed := terms.N(incomingMB(load)) + mib(r.Open.Bytes) + terms.SealFactor*mib(r.Seal.Bytes)
+	fixed := terms.N(incomingMB(load)) + mib(r.Open.Bytes) + terms.SealFactor*mib(r.Seal.Bytes) + mib(r.SealedReads.Bytes)
 	avail := mib(r.Host.MemoryBytes)
 
 	switch r.GoMem.Mode {
@@ -481,6 +499,17 @@ func (r *Result) compose() {
 		r.Warnings = append(r.Warnings, "GOMEMLIMIT=off: Go has no memory limit and the memory watchdog is off.")
 	}
 
+	if r.SealedReads.Source == Explicit {
+		if need := sealedFitNeed(load.EventSize); r.SealedReads.Bytes < need {
+			fits := "no sealed segment's bodies"
+			if sz := sealedFitSize(r.SealedReads.Bytes); sz > 0 {
+				fits = "sealed segments of events up to about " + FormatEventSize(roundEventSize(sz))
+			}
+			r.Warnings = append(r.Warnings, fmt.Sprintf(
+				"memory_limits.sealed_reads=%s is below the %s one search statement needs on a sealed segment of %s events; it fits %s, and larger segments are skipped as too large",
+				r.SealedReadLimit, FormatBytes(need), FormatEventSize(load.EventSize), fits))
+		}
+	}
 	if r.Host.MemoryBytes == 0 {
 		r.Infos = append(r.Infos, "host memory unknown; derived limits are not capped")
 	}

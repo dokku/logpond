@@ -5,12 +5,17 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 
 	"github.com/dokku/logpond/internal/config"
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/limits"
+	"github.com/dokku/logpond/internal/metrics"
+	"github.com/dokku/logpond/internal/query"
 )
 
 // goMemFromEnv reads how GOMEMLIMIT is set: the environment only tells
@@ -86,6 +91,7 @@ func logLimits(logger *slog.Logger, r limits.Result) {
 		"ingest_requests_bytes", r.Inflight.Bytes,
 		"checkpoint_bytes", r.Checkpoint.Bytes,
 		"checkpoint_during_seal_bytes", r.SealCheckpoint.Bytes,
+		"sealed_reads", r.SealedReadLimit,
 		"go_memory", goMemoryAttr(r.GoMemory),
 		"short", r.Short,
 	)
@@ -102,4 +108,31 @@ func goMemoryAttr(l limits.Limit) string {
 		return "off"
 	}
 	return fmt.Sprintf("%d (%s)", l.Bytes, l.Source)
+}
+
+// sealedReadOptions is the executor's sealed-read pool (#173): L_read,
+// the host's CPUs as a statement's thread cap, the spill folder under
+// the data directory, and spill only while the disk has room for
+// S_spill above the reserve.
+func sealedReadOptions(cfg *config.Config, r limits.Result, disk *diskspace.Monitor, m *metrics.Metrics) query.SealedReadOptions {
+	cpus := int(math.Ceil(r.Host.CPUs))
+	if cpus <= 0 {
+		cpus = runtime.NumCPU()
+	}
+	o := query.SealedReadOptions{
+		Limit:      r.SealedReads.Bytes,
+		EventSize:  r.Load.EventSize,
+		MaxThreads: cpus,
+		Floor:      limits.SealedReadFloor,
+		TempDir:    filepath.Join(cfg.DataDir, "query-tmp"),
+		SpillBytes: diskspace.QuerySpillBytes,
+		Observer:   metrics.SealedReadObserver{M: m},
+	}
+	if disk != nil {
+		o.SpillAllowed = func() bool {
+			s := disk.Last()
+			return s.Total == 0 || s.Free >= s.Reserve+diskspace.QuerySpillBytes
+		}
+	}
+	return o
 }
