@@ -14,16 +14,13 @@
 {{- template "slot/results-above-list" .}}
 
 {{if .Events}}
-<ul class="result-rows">
+<ul class="result-rows" id="result-rows">
   {{range .Events}}{{template "fragments/result_row.html" .}}{{end}}
 </ul>
 
 {{if .NextCursor}}
-<div class="load-more-wrap">
-  <button type="button" class="btn"
-    hx-get="/ui/load-more?cursor={{.NextCursor}}&request={{.RequestB64}}"
-    hx-target="this"
-    hx-swap="outerHTML">Load more</button>
+<div id="load-more" class="load-more-wrap">
+  {{template "fragments/load_more_button.html" .}}
 </div>
 {{end}}
 

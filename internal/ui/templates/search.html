@@ -75,6 +75,9 @@
           <p class="placeholder muted">Submit a search to see results.</p>
         </section>
       </div>
+      {{- /* #276: what Load more added, for screen readers only, while
+             #results is not a live region. */}}
+      <p id="results-status" class="auth-sr" role="status"></p>
     </div>
     {{end}}
   </main>

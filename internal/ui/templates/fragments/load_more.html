@@ -1,10 +1,26 @@
 {{define "fragments/load_more.html" -}}
+{{- /* #276: the button appends to #result-rows, so the next page's rows
+       join the first page's list. The control is swapped out of band:
+       the next page's button, or removed after the last page. The status
+       line tells a screen reader what arrived, since #results is not a
+       live region during Load more (static/js/276-load-more.js). */ -}}
 {{range .Events}}{{template "fragments/result_row.html" .}}{{end}}
 
 {{if .NextCursor}}
-<button type="button" class="btn"
-  hx-get="/ui/load-more?cursor={{.NextCursor}}&request={{.RequestB64}}"
-  hx-target="this"
-  hx-swap="outerHTML">Load more</button>
+<div id="load-more" class="load-more-wrap" hx-swap-oob="true">
+  {{template "fragments/load_more_button.html" .}}
+</div>
+{{else}}
+<div id="load-more" hx-swap-oob="delete"></div>
 {{end}}
+<p id="results-status" hx-swap-oob="innerHTML">
+  {{- with len .Events}}{{.}} more {{if eq . 1}}event{{else}}events{{end}} loaded.{{if not $.NextCursor}} No more to load.{{end}}{{else}}No more events.{{end -}}
+</p>
+{{- end}}
+
+{{define "fragments/load_more_button.html" -}}
+<button type="button" class="btn" data-load-more
+  hx-get="/ui/load-more?cursor={{.NextCursor}}&request={{.RequestB64}}"
+  hx-target="#result-rows"
+  hx-swap="beforeend">Load more</button>
 {{- end}}
