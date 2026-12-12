@@ -545,10 +545,10 @@ A facet definition:
 - `name` — unique identifier; the sidebar shows the value, and the search syntax can reference the facet as `@<field>:<value>` (the underlying field path, not the facet name).
 - `field` — the dotted field path (core column or `attributes.*` path).
 - `display_label` — what the sidebar shows as the section header. Defaults to a title-cased version of `name`.
-- `cardinality_cap` — max number of distinct values to surface per query. Defaults to 50.
+- `cardinality_cap` — max number of distinct values to surface per query, 1-1000. Unset or 0 uses `facets.default_cardinality_cap` (1-1000, with 0 meaning 50; default 50). Either setting below 0 or above 1000 fails validation: startup stops and a reload is refused (#185). A UI cap above 1000 stored before #185 is used as 1000, with a warning at startup and on reload.
 - `value_type` — optional. `string` (default), `number`, `bool`. Controls how values are parsed when clicked into the search bar.
 
-UI-managed facets are stored in the catalog and survive restarts. Config-defined facets are loaded at startup or reload; if a config facet conflicts in name with a UI facet, the config wins and the UI facet is hidden (surfaced as a warning in the admin UI).
+UI-managed facets are stored in the catalog and survive restarts. Config-defined facets are loaded at startup or reload; if a config facet conflicts in name with a UI facet, the config wins and the UI facet is hidden. The config facet's row on the Admin Facets tab shows a "config wins, UI facet hidden" badge and a Delete UI facet action, §13.16 lists the hidden facet as `hidden_ui_facet`, and §13.19 deletes it (#185).
 
 > **⚖ Trade-off.** Allowing UI-managed facets adds catalog state and the risk of operators leaving stale facet definitions around. We accept this because the typical workflow ("I just realized I want to see request_id values") shouldn't require editing config and reloading.
 
@@ -2132,6 +2132,8 @@ An optional `alert` object (the §13.29.2 body) saves the query's alert in the s
 }
 ```
 
+A config custom facet that hides a UI facet of the same name also carries `"hidden_ui_facet": { "field", "display_label", "cardinality_cap" }`, the hidden facet's values (#185); other facets leave it out.
+
 ### 13.17 `POST /api/facets`
 
 **Request.**
@@ -2141,6 +2143,8 @@ An optional `alert` object (the §13.29.2 body) saves the query's alert in the s
 ```
 
 **Response: 201 Created.** Same shape as the list entry.
+
+**Response: 400 Bad Request.** `bad_request` with `details.field: "cardinality_cap"` - a cap below 0, above 1000 or not an integer (#185). 0 uses the default cap.
 
 **Response: 409 Conflict.** `facet_conflict` — name already in use.
 
@@ -2154,13 +2158,15 @@ An optional `alert` object (the §13.29.2 body) saves the query's alert in the s
 
 **Response: 200 OK.** Updated facet.
 
+**Response: 400.** `bad_request` with `details.field: "cardinality_cap"` for a cap below 0, above 1000 or not an integer (#185); 0 goes back to the default cap.
+
 **Response: 409.** When facet is config-defined.
 
 **Built-in facets (#155).** Only `cardinality_cap` can change: 1-1000 sets the UI cap, `0` removes it, and the same value or no cap is a no-op. A `display_label` equal to the fixed label is ignored; a different one is `409 facet_conflict` with `details.field: "display_label"`. A cap outside 0-1000 or not an integer is `400 bad_request` with `details.field: "cardinality_cap"`. The list entry of a built-in carries `cap_source` (`default`, `config` or `ui`) and, when a UI cap is stored, `ui_cardinality_cap`; with config setting the cap, `cardinality_cap` is the config value.
 
 ### 13.19 `DELETE /api/facets/:name`
 
-**Response.** 204, 404, or 409.
+**Response.** 204, 404, or 409. Deletes a UI facet. On a config facet that hides a UI facet of the same name, 204 deletes the hidden UI facet and the config facet stays; on a config facet that hides nothing, or a built-in, 409 (#185). The audit record (`facet.delete`) holds the deleted UI facet.
 
 ### 13.20 `POST /api/admin/reload`
 

@@ -167,6 +167,12 @@ type facetRowView struct {
 	ConfigCap   int
 	Conflict    bool
 	Placeholder string
+
+	// Config custom facets (#185): whether this one hides a UI facet of
+	// the same name, and that facet's field and cap.
+	HiddenUI    bool
+	HiddenField string
+	HiddenCap   int
 }
 
 // storageView is rendered for both the initial page and the 10s

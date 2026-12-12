@@ -171,13 +171,13 @@ func TestRegistry_DeleteUIFacet(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateUI: %v", err)
 	}
-	if err := reg.DeleteUI(context.Background(), "request_id"); err != nil {
+	if _, err := reg.DeleteUI(context.Background(), "request_id"); err != nil {
 		t.Fatalf("DeleteUI: %v", err)
 	}
 	if _, ok := reg.Get("request_id"); ok {
 		t.Error("UI facet still present after delete")
 	}
-	if err := reg.DeleteUI(context.Background(), "service"); !errors.Is(err, ErrConflict) {
+	if _, err := reg.DeleteUI(context.Background(), "service"); !errors.Is(err, ErrConflict) {
 		t.Errorf("deleting builtin should be conflict, got %v", err)
 	}
 }

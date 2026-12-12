@@ -675,6 +675,7 @@ func (c *Config) Validate() error {
 
 	errs = append(errs, c.Alerts.validate()...)
 	errs = append(errs, validatePromoted(c.PromotedAttributes)...)
+	errs = append(errs, c.Facets.validateCaps()...)
 	errs = append(errs, c.Auth.validate()...)
 	errs = append(errs, c.Audit.validate()...)
 
@@ -688,6 +689,27 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("config invalid: %s", strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+// MaxFacetCap is the largest facet cap config takes (#185). It matches
+// facets.MaxBuiltinCap; config can't import that package.
+const MaxFacetCap = 1000
+
+// validateCaps checks the custom facets' caps and the default cap: 0
+// means the default (50 for the default cap itself), and anything below
+// 0 or above MaxFacetCap is refused (#185). Built-in caps keep #155's
+// rule: a value above MaxFacetCap is used as MaxFacetCap with a warning.
+func (f Facets) validateCaps() []string {
+	var errs []string
+	if v := f.DefaultCardinalityCap; v < 0 || v > MaxFacetCap {
+		errs = append(errs, fmt.Sprintf("facets.default_cardinality_cap: must be from 1 to %d, or 0 for 50; got %d", MaxFacetCap, v))
+	}
+	for i, cf := range f.Custom {
+		if v := cf.CardinalityCap; v < 0 || v > MaxFacetCap {
+			errs = append(errs, fmt.Sprintf("facets.custom[%d].cardinality_cap: must be from 1 to %d, or 0 for the default; got %d", i, MaxFacetCap, v))
+		}
+	}
+	return errs
 }
 
 func validatePromoted(list []PromotedAttribute) []string {

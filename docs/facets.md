@@ -62,7 +62,7 @@ The fields:
 - **`name`** is the unique identifier. It is what the sidebar section's heading uses internally and what `GET /api/facets` returns. It is not part of the search syntax - you still filter on the underlying field path with `@`.
 - **`field`** is the dotted JSON path. Core columns (`service`, `level`, `host`, `source`, `message`) and `attributes.<...>` paths are both valid.
 - **`display_label`** is what the sidebar header shows. Defaults to a title-cased version of `name`.
-- **`cardinality_cap`** caps how many distinct values appear. Defaults to `50` (overridden by `facets.default_cardinality_cap`).
+- **`cardinality_cap`** caps how many distinct values appear, from 1 to 1000. Unset or `0` uses `facets.default_cardinality_cap`, which is `50` unless config sets it (also 1-1000, with `0` meaning 50). A cap below 0 or above 1000, in either setting, stops Logpond from starting, and a reload with one is refused and keeps the running config.
 - **`value_type`** controls how a value parses when you click it. `string` (default), `number`, or `bool`. Click `42` on a `number`-typed facet and you get `@user.id:42`; click it on a `string`-typed facet and you get `@user.id:"42"`.
 
 Config-defined facets are loaded at startup and on `POST /api/admin/reload`. The `facets.custom` key is reloadable, so you can add a facet without restarting.
@@ -83,6 +83,8 @@ The `Authorization` header is needed only when sign-in is on, with an admin's to
 
 Adding, editing and deleting facets is for admins when [sign-in](authentication.md) is on. UI-managed facets are stored in the SQLite catalog and survive restarts. Edit with `PATCH /api/facets/<name>`; delete with `DELETE /api/facets/<name>`.
 
+A UI facet's cap is from 1 to 1000, as on the Facets tab, where a cap outside that range is refused with a message under the form. Through the API, `0` means the default cap. A cap above 1000 stored before this limit is used as 1000, and Logpond logs a warning at startup and on reload. Saving the row on the Facets tab writes an allowed value; a `PATCH` that only changes the label leaves the stored cap, which is still used as 1000.
+
 The Facets tab lists every facet, built-in and custom; the retention policy, storage usage and segment table are on the other Admin tabs:
 
 <picture>
@@ -92,9 +94,14 @@ The Facets tab lists every facet, built-in and custom; the retention policy, sto
 
 ### When config and UI facets collide
 
-If a config-defined facet and a UI-defined facet share a name, **config wins**. The UI facet is hidden and the admin view shows a warning so you know the conflict exists. The reason is consistency: an operator who put a facet in `config.yaml` for a reason should not see it silently overridden by something a previous admin clicked.
+If a config-defined facet and a UI-defined facet share a name, **config wins**. The UI facet is hidden: searches use the config facet, and the Facets tab lists only it. The reason is consistency: an operator who put a facet in `config.yaml` for a reason should not see it silently overridden by something a previous admin clicked. This happens when a facet is added on the tab first and config defines one with the same name later; the tab refuses a name that is already taken.
 
-To resolve, either rename one or remove the loser. UI facets are deleted with `DELETE /api/facets/<name>`; config facets are removed from the YAML or env var and a reload applied.
+The config facet's row on the Facets tab shows a **config wins, UI facet hidden** badge under its name. Hover over it to see the hidden facet's field and cap. Logpond also logs a warning at startup and on reload.
+
+To resolve, either rename one or remove the loser:
+
+- **Delete UI facet**, on the config facet's row, deletes the hidden UI facet after you confirm. The config facet stays, and the badge goes away. Scripts do the same with `DELETE /api/facets/<name>`. It is recorded in the audit log as `facet.delete`, with the hidden facet as it was.
+- To keep the UI facet instead, remove the config facet from the YAML or env var and reload: the UI facet is back.
 
 ## The facet header menu
 
@@ -208,7 +215,7 @@ curl -H "Authorization: Bearer $LOGPOND_TOKEN" http://localhost:8080/api/facets
 
 The `Authorization` header is needed only when sign-in is on; any token works (see [Authentication](authentication.md)).
 
-Each entry's `kind` is `builtin` or `custom`. For a custom facet, `source` tells you whether it came from config (`config`) or the admin UI (`ui`). For a built-in, `cap_source` says where its cap comes from (`default`, `config` or `ui`), and `ui_cardinality_cap` is the cap set from the UI or API, when there is one:
+Each entry's `kind` is `builtin` or `custom`. For a custom facet, `source` tells you whether it came from config (`config`) or the admin UI (`ui`). A config facet that hides a UI facet of the same name has `hidden_ui_facet`, with that facet's `field`, `display_label` and `cardinality_cap`. For a built-in, `cap_source` says where its cap comes from (`default`, `config` or `ui`), and `ui_cardinality_cap` is the cap set from the UI or API, when there is one:
 
 ```json
 {

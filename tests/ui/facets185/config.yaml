@@ -1,0 +1,15 @@
+# Test-only Logpond for the facet conflict e2e (#185), see entrypoint.sh.
+# The second start adds a config facet through LOGPOND_FACETS_JSON.
+port: 8080
+data_dir: /data/facets185
+segment_window: 1h
+sealing_interval: 60s
+
+sources:
+  - name: default
+    extract:
+      timestamp: [timestamp]
+      level: [level]
+      message: [message]
+      service: [service]
+      host: [host]

@@ -136,6 +136,8 @@ The **Reloadable** column says whether changing the value at runtime via `POST /
 | `audit.retention`                       | `LOGPOND_AUDIT_RETENTION`                  | `90d`                | Yes        |
 | `theme.default`                         | `LOGPOND_THEME_DEFAULT`                    | `auto`               | Yes        |
 
+Facet caps (`facets.default_cardinality_cap` and each `facets.custom` entry's `cardinality_cap`) are from 1 to 1000, with `0` meaning the default (50 for `facets.default_cardinality_cap` itself). A value below 0 or above 1000 stops startup, and a reload with one is refused. A built-in cap above 1000 is used as 1000 with a warning instead.
+
 A few of these need elaboration:
 
 - **`data_dir`** is where Logpond writes the SQLite catalog (`catalog.db`), the active DuckDB segment (`segments/active/`: two files, `<id>.duckdb` and `<id>.duckdb.b`, their `.wal` files and a spill folder `<id>.duckdb.tmp`; while the clock is inside a window that has already sealed, also a late segment's `<id>-late-<n>.duckdb` and `<id>-late-<n>.duckdb.b`), sealed Parquet files (`segments/sealed/`, including late Parquets `segment-<id>-late-<n>.parquet`, from [a downgrade](troubleshooting.md#late-parquet-files-after-a-downgrade) or [the clock going back](troubleshooting.md#the-clock-is-inside-a-window-that-has-already-sealed-writing-its-events-to-a-late-segment)), rehydrated Parquet files (`rehydrated/`), and the watched import drop directory (`import/`). Use a host volume in production so it survives restarts.

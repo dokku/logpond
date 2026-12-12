@@ -187,7 +187,7 @@ func TestFacetSets_KeepsDeletedFacet(t *testing.T) {
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("create: %d %s", rr.Code, rr.Body)
 	}
-	if err := reg.DeleteUI(ctx, "endpoint"); err != nil {
+	if _, err := reg.DeleteUI(ctx, "endpoint"); err != nil {
 		t.Fatalf("delete facet: %v", err)
 	}
 	list := listFacetSets(t, srv)
