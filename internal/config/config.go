@@ -825,20 +825,42 @@ func diffStruct(a, b reflect.Value, path string, viol *[]string) {
 // an endpoint that doesn't parse, has a query or isn't http(s), with an
 // error that quotes it whole, and when part of a password is read as
 // the host, the rest lands in the query, fragment or path, which
-// net/http's errors repeat. An empty query ("https://host?") is refused
-// too; an encoded "%40" in the path is not an "@" and passes.
+// net/http's errors repeat.
 func validS3Endpoint(s string) bool {
+	_, ok := plainURL(s)
+	return ok
+}
+
+// validBaseURL reports whether s can be alerts.base_url (#262). It is
+// copied into every notification's link, so on top of the endpoint's
+// rule a user name or password is refused. The endpoint's rule already
+// refuses the shapes a password with a raw "/", "?" or "#" takes when
+// url.Parse reads part of it as the host.
+func validBaseURL(s string) bool {
+	u, ok := plainURL(s)
+	return ok && u.User == nil
+}
+
+// plainURL parses s and reports whether it is an http or https URL with a
+// host, and no query string, fragment or "@" in its path, the rule
+// archive.s3.endpoint (#258) and alerts.base_url (#262) share. An empty
+// query ("https://host?") is refused too; an encoded "%40" in the path is
+// not an "@" and passes.
+func plainURL(s string) (*url.URL, bool) {
 	u, err := url.Parse(s)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return false
+		return nil, false
 	}
 	if u.Hostname() == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return false
+		return nil, false
 	}
-	return !strings.Contains(u.EscapedPath(), "@")
+	if strings.Contains(u.EscapedPath(), "@") {
+		return nil, false
+	}
+	return u, true
 }
 
 // validate checks the alerts block (PRD §7.13).
@@ -859,11 +881,10 @@ func (a Alerts) validate() []string {
 	if a.MaxConcurrentChecks < 1 || a.MaxConcurrentChecks > 16 {
 		errs = append(errs, fmt.Sprintf("alerts.max_concurrent_checks: must be 1-16; got %d", a.MaxConcurrentChecks))
 	}
-	if a.BaseURL != "" {
-		u, err := url.Parse(a.BaseURL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			errs = append(errs, fmt.Sprintf("alerts.base_url: must be an http or https URL; got %q", a.BaseURL))
-		}
+	if a.BaseURL != "" && !validBaseURL(a.BaseURL) {
+		// Only the redacted value, as in GET /api/admin/config: url.Parse's
+		// error quotes the raw one (#262).
+		errs = append(errs, fmt.Sprintf(`alerts.base_url: must be an http or https URL with a host, and no user name or password, query string, fragment or "@" in its path; got %q`, RedactURL(a.BaseURL)))
 	}
 	return errs
 }

@@ -18,10 +18,11 @@ func withSecrets(c *Config) []string {
 	c.Archive.Script.Env = map[string]string{"RESTIC_PASSWORD": "restic-pass-4", "EMPTY": ""}
 	c.Auth.BootstrapAdmin = "root:bootstrap-pass-5-long-enough"
 	c.Auth.Session.Secret = "session-secret-6-0123456789abcdefghijkl"
-	c.Alerts.BaseURL = "https://alert-user:baseurl-pass-7@logs.example"
+	c.Alerts.BaseURL = "https://alert-user:baseurl-pass-7@logs.example/?X-Token=query-secret-10"
 	c.Sources = []Source{{Name: "default", IngestTokens: []string{"lpk-token-8", "lpk-token-9"}, Extract: map[string][]string{"service": {"app"}}}}
 	return []string{"AKIA-SECRET-ID-1", "s3-secret-key-2", "endpoint-pass-3", "minio-user", "restic-pass-4",
-		"bootstrap-pass-5", "session-secret-6", "baseurl-pass-7", "alert-user", "lpk-token-8", "lpk-token-9"}
+		"bootstrap-pass-5", "session-secret-6", "baseurl-pass-7", "alert-user", "lpk-token-8", "lpk-token-9",
+		"query-secret-10"}
 }
 
 func TestEffective_RedactsSecrets(t *testing.T) {
@@ -43,7 +44,7 @@ func TestEffective_RedactsSecrets(t *testing.T) {
 		}
 	}
 	for _, s := range []string{"/data-dir-shown", "bucket-shown", `"root:***"`, `"https://***@minio.example:9000"`,
-		`"https://***@logs.example"`, `"ingest_tokens":["***","***"]`, `"RESTIC_PASSWORD":"***"`, `"EMPTY":""`,
+		`"https://***@logs.example/?X-Token=***"`, `"ingest_tokens":["***","***"]`, `"RESTIC_PASSWORD":"***"`, `"EMPTY":""`,
 		`"service":["app"]`, `"secret_access_key":"***"`} {
 		if !bytes.Contains(b, []byte(s)) {
 			t.Errorf("effective config lacks %s: %s", s, b)
@@ -102,17 +103,51 @@ func TestRedactURL(t *testing.T) {
 		"user:pass@minio:9000":             "***@minio:9000",
 		"user:p@ss@minio:9000":             "***@minio:9000",
 		"http://u:p/w@h/x":                 "http://***@h/x",
-		"https://host/path?x=y":            "https://host/path?x=y",
+		"https://host/path?x=y":            "https://host/path?x=***",
 		"https://host/a@b":                 "https://***@b",
 		"https://user:pa?ss@host":          "https://***@host",
 		"user:pa#ss@minio:9000":            "***@minio:9000",
-		"user:pass@host/x?u=http://y":      "***@host/x?u=http://y",
+		"user:pass@host/x?u=http://y":      "***@host/x?u=***",
 		"https://host/?email=a@b":          "https://***@b",
 		"HTTPS://user:pass@host":           "HTTPS://***@host",
 		"s3+https://user:pass@host":        "s3+https://***@host",
 		"https://user:pass@[::1]:9000":     "https://***@[::1]:9000",
 		"user:p/a://ss@host":               "***@host",
 		"://user:pass@host":                "***@host",
+		// #262: query values and the fragment are hidden too.
+		"https://host/p?token=abc&x=1":                "https://host/p?token=***&x=***",
+		"https://host/p?token=abc&x=":                 "https://host/p?token=***&x=",
+		"https://host/p?tok3n":                        "https://host/p?***",
+		"https://host/p?a=1&&b":                       "https://host/p?a=***&&***",
+		"https://host/p?":                             "https://host/p?",
+		"https://host/p?a==b":                         "https://host/p?a=***",
+		"https://host/p#frag":                         "https://host/p#***",
+		"https://host/p#":                             "https://host/p#",
+		"https://host/p?a=1#frag?b=2":                 "https://host/p?a=***#***",
+		"https://host/p#frag?b=2":                     "https://host/p#***",
+		"https://user:pass@host/p?t=x#f":              "https://***@host/p?t=***#***",
+		"minio:9000?token=abc":                        "minio:9000?token=***",
+		"https://u:p?a=b@host/p?t=x":                  "https://***@host/p?t=***",
+		"https://host/p?redirect=https://x/":          "https://host/p?redirect=***",
+		"https://host/?email=a@b&token=SECRET":        "https://***@***&token=***",
+		"https://host/?email=a@b;token=SECRET":        "https://***@***;token=***",
+		"https://host/?email=a@b=SECRET":              "https://***@b=***",
+		"https://host/?email=a@b&x=1?y=SECRET":        "https://***@***&x=***?y=***",
+		"https://host/?email=a@b&x=1#SECRET":          "https://***@***&x=***#***",
+		"https://host/?a=x@y#SECRET":                  "https://***@y#***",
+		"https://host/p?abc123tok;x=1":                "https://host/p?***;x=***",
+		"https://host/p?tok=abc==":                    "https://host/p?tok=***",
+		"https://host/p?u=http://y?a=b":               "https://host/p?u=***",
+		"https://host/p?u=http://u:p@y":               "https://***@y",
+		"https://host/p?a=1&a=2":                      "https://host/p?a=***&a=***",
+		"https://host/p?a%3Db=c%26d":                  "https://host/p?a%3Db=***",
+		"https://user:pa?ss@host/p":                   "https://***@host/p",
+		"https://host/#state=a@b&access_token=SECRET": "https://***@***&access_token=***",
+		"https://host/p#x@y;k=SECRET":                 "https://***@***;k=***",
+		"https://host/#k=v@x&y=SECRET":                "https://***@***&y=***",
+		"user:pa#ss@host/p":                           "***@host/p",
+		"https://host/#tok@en":                        "https://***@en",
+		"https://user:pa?ss@host/p?a&b":               "https://***@host/p?***&***",
 	} {
 		if got := RedactURL(in); got != want {
 			t.Errorf("RedactURL(%q) = %q, want %q", in, got, want)
