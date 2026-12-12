@@ -185,7 +185,7 @@ When the `GOMEMLIMIT` environment variable is not set, Logpond sets the Go memor
 
 Logpond also reads the memory and CPUs it has: the container's cgroup limits (v1 or v2) where there are any, otherwise the machine's. When the model's worst case for the expected load, plus a quarter for headroom, does not fit the host's memory, Logpond lowers the derived ring buffer toward 50MB and then the derived in-flight limit toward 32MB, and logs an info line naming what it lowered. It never lowers the DuckDB limits, the row group or the checkpoint thresholds, and never lowers a value you set. When even the floors do not fit, or the load needs more CPUs than the host has, or ingest alone needs more than 0.7 of a core (the writer uses about one core, #200), Logpond logs a warning that names what the load needs: CPUs, memory and disk for a day of sealed segments, as in PRD §8.6.4. The memory term in that warning is a stopgap until the model is refit (#205): it never needs less than PRD §8.6's model, and needs more for small and moderate loads, so the warning says "(PRD §8.6, with the stopgap memory term)". At the defaults, hosts with less than about 875MiB of memory get the warning. When host memory is unknown, nothing is capped and Logpond logs that at info.
 
-The startup log has a `limits` line with every value in effect, and `/metrics` has them as `logpond_limit_bytes`, `logpond_active_row_group_rows`, `logpond_host_memory_bytes` and `logpond_host_cpus` (see [Metrics and health](metrics-and-health.md)).
+The startup log has a `limits` line with every value in effect, `GET /api/admin/config` lists each with where it came from (see [Where to look for the current effective config](#where-to-look-for-the-current-effective-config)), and `/metrics` has them as `logpond_limit_bytes`, `logpond_active_row_group_rows`, `logpond_host_memory_bytes` and `logpond_host_cpus` (see [Metrics and health](metrics-and-health.md)).
 
 ## Free disk space
 
@@ -323,7 +323,7 @@ A reload re-reads the config file. A key set by an env var wins over the file (s
 
 ## Where to look for the current effective config
 
-`GET /api/admin/config` returns the merged YAML-plus-env config that Logpond is actually using, with secrets (S3 keys and every `archive.script.env.*` value) redacted:
+`GET /api/admin/config` returns the merged YAML-plus-env config that Logpond is actually using, as of startup or the last reload that applied, with secrets shown as `***`: the S3 keys, every `archive.script.env` value, every source's `ingest_tokens`, `auth.session.secret`, the password in `auth.bootstrap_admin`, and any credentials in `archive.s3.endpoint` or `alerts.base_url`. It also lists every internal limit derived at startup, with whether it was derived from `expected_load`, set explicitly, or lowered to fit the host (see [Sizing for your event size and rate](#sizing-for-your-event-size-and-rate) and the [API reference](api-reference.md#get-apiadminconfig)):
 
 ```bash
 curl -H "Authorization: Bearer $LOGPOND_TOKEN" http://localhost:8080/api/admin/config

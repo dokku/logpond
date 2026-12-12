@@ -797,17 +797,61 @@ Re-probe the script backend's capabilities. Useful after editing the script.
 
 ## `GET /api/admin/config`
 
-Return the effective merged config with all secrets redacted.
+Return the config Logpond is running with and the internal limits it derived, with secrets hidden. Admin only: with sign-in on it needs an admin (a read-only admin token is enough); with sign-in off, anyone who can reach the port can read it, as with every `/api/admin/*` route.
 
 ```json
 {
-  "data_dir": "/data",
-  "archive": {
-    "backend": "s3",
-    "s3": { "bucket": "logs-archive", "access_key_id": "***REDACTED***", "secret_access_key": "***REDACTED***" }
+  "config": {
+    "archive": {
+      "backend": "s3",
+      "s3": { "access_key_id": "***", "bucket": "logs-archive", "endpoint": "https://***@minio.internal:9000", "prefix": "", "region": "us-east-1", "secret_access_key": "***" },
+      "script": { "env": { "RESTIC_PASSWORD": "***" }, "path": "", "timeout": "1h" }
+    },
+    "auth": { "bootstrap_admin": "admin:***", "enabled": true, "session": { "idle_timeout": "24h", "secret": "***" } },
+    "data_dir": "/data",
+    "expected_load": { "event_size": "1KB", "events_per_second": 1000 },
+    "memory_limits": { "duckdb": "", "ingest_requests": "64MB", "ring_buffer": "", "seal": "" },
+    "port": 8080,
+    "sources": [ { "extract": {}, "ingest_tokens": ["***"], "name": "default" } ]
+  },
+  "limits": {
+    "expected_load": { "event_size": 1024, "events_per_second": 1000 },
+    "host": { "memory_bytes": 2147483648, "cpus": 2 },
+    "values": {
+      "GOMEMLIMIT": { "value": 337641472, "unit": "bytes", "source": "derived" },
+      "duckdb.open_threads": { "value": 2, "unit": "threads", "source": "capped" },
+      "memory_limits.duckdb": { "value": 128000000, "unit": "bytes", "source": "derived", "setting": "128MB" },
+      "memory_limits.ingest_requests": { "value": 67108864, "unit": "bytes", "source": "explicit" },
+      "memory_limits.ring_buffer": { "value": 52428800, "unit": "bytes", "source": "derived" },
+      "memory_limits.seal": { "value": 64000000, "unit": "bytes", "source": "derived", "setting": "64MB" },
+      "storage.active_row_group_rows": { "value": 16384, "unit": "rows", "source": "derived" },
+      "storage.checkpoint_threshold": { "value": 16777216, "unit": "bytes", "source": "derived" },
+      "storage.seal_checkpoint_threshold": { "value": 33554432, "unit": "bytes", "source": "derived" }
+    },
+    "lowered": [],
+    "short": [],
+    "warnings": []
   }
 }
 ```
+
+The example is shortened: `config` has every key of the [configuration reference](configuration.md#full-configuration-reference), nested as in the config file, with keys in alphabetical order.
+
+**`config`** is the merged defaults, config file and `LOGPOND_*` environment variables, as of startup or the last reload that applied. A dry-run reload, or one that is refused or fails, does not change it. Sizes and durations are shown as written.
+
+**Secrets.** A secret that is set is shown as `***`; one that is not set is `""`. The secrets are `archive.s3.access_key_id`, `archive.s3.secret_access_key`, every value of `archive.script.env` (its names are shown), every `sources[].ingest_tokens` entry, `auth.session.secret`, and the password in `auth.bootstrap_admin` (`name:***`). Credentials in `archive.s3.endpoint` and `alerts.base_url` are hidden too (`https://***@host`, or `***@host:9000` without a scheme). A setting added in a later version under `archive`, `auth` or `sources` is hidden until it is known to be safe to show.
+
+**`limits`** are the limits derived at startup (see [Sizing for your event size and rate](configuration.md#sizing-for-your-event-size-and-rate)). None of their settings can change on reload, so they are always the ones in effect. `host` is the memory and CPUs Logpond read at startup, `null` when unknown; a reload that finds a different host says so in its warnings and does not change these values.
+
+Each entry of `values` is keyed by the setting that overrides it, with its `value` in `bytes`, `rows` or `threads`, and its `source`:
+
+- `derived`: worked out from `expected_load`.
+- `explicit`: set in the config or the environment.
+- `capped`: derived, then lowered: the ring buffer or in-flight limit to fit the host's memory or an explicit `GOMEMLIMIT`, `GOMEMLIMIT` to 90% of the host's memory, or the thread count to the host's CPUs. A `capped` thread count is not a problem: it only means the host has fewer CPUs than the open limit has room for reader threads.
+
+Two entries have no setting of their own. `GOMEMLIMIT` is the environment variable: `explicit` when you set it, and `value` `0` with `setting` `off` when it is `off` or a limit too large to matter. `duckdb.open_threads` is the number of DuckDB threads an open segment starts with at its limit; it runs one while it seals, and fewer when its limit is lowered. With host CPUs unknown, the cap is the CPUs Go sees. `setting` is the value handed to DuckDB for the DuckDB limits.
+
+`lowered` lists the limits the host cap lowered (`name`, `from`, `to` in bytes), `short` what the expected load lacks on this host (`cpu`, `writer`, `memory`, `go_memory`, `watchdog_off`), and `warnings` the startup warnings about the limits. `storage.disk_reserve` is not here; it changes with ingest's write rate, and `logpond_limit_bytes{limit="disk_reserve"}` shows it.
 
 ## Promoted attributes
 

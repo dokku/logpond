@@ -37,7 +37,10 @@ func TestAuth157_DefaultsAndEnv(t *testing.T) {
 	if wide := c.Auth.Proxy.WideTrustedEntries(); len(wide) != 1 || wide[0] != "10.0.0.0/8" {
 		t.Errorf("wide entries = %v", wide)
 	}
-	r := c.Redacted()
+	r, err := c.Redacted()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if r.Auth.BootstrapAdmin != "root:***" {
 		t.Errorf("redacted bootstrap = %q", r.Auth.BootstrapAdmin)
 	}

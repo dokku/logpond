@@ -12,28 +12,28 @@ import (
 // Auth configures sign-in for the UI and API (issue #157). Every key is
 // read once at startup; a reload that changes one is refused.
 type Auth struct {
-	Enabled                   bool        `yaml:"enabled" reloadable:"false"`
-	BootstrapAdmin            string      `yaml:"bootstrap_admin" reloadable:"false"`
-	HideUnauthenticatedBanner bool        `yaml:"hide_unauthenticated_banner" reloadable:"false"`
+	Enabled                   bool        `yaml:"enabled" reloadable:"false" secret:"false"`
+	BootstrapAdmin            string      `yaml:"bootstrap_admin" reloadable:"false" secret:"password"`
+	HideUnauthenticatedBanner bool        `yaml:"hide_unauthenticated_banner" reloadable:"false" secret:"false"`
 	Session                   AuthSession `yaml:"session"`
 	Proxy                     AuthProxy   `yaml:"proxy"`
 }
 
 // AuthSession configures the built-in sign-in session cookie.
 type AuthSession struct {
-	IdleTimeout  string `yaml:"idle_timeout" reloadable:"false"`
-	MaxLifetime  string `yaml:"max_lifetime" reloadable:"false"`
-	SecureCookie string `yaml:"secure_cookie" reloadable:"false"`
-	Secret       string `yaml:"secret" reloadable:"false"`
+	IdleTimeout  string `yaml:"idle_timeout" reloadable:"false" secret:"false"`
+	MaxLifetime  string `yaml:"max_lifetime" reloadable:"false" secret:"false"`
+	SecureCookie string `yaml:"secure_cookie" reloadable:"false" secret:"false"`
+	Secret       string `yaml:"secret" reloadable:"false" secret:"true"`
 }
 
 // AuthProxy configures trusted reverse proxies: which peers may set
 // X-Forwarded-For / X-Forwarded-Proto, and the optional user header.
 type AuthProxy struct {
-	UserHeader     string   `yaml:"user_header" reloadable:"false"`
-	GroupsHeader   string   `yaml:"groups_header" reloadable:"false"`
-	AdminGroup     string   `yaml:"admin_group" reloadable:"false"`
-	TrustedProxies []string `yaml:"trusted_proxies" reloadable:"false"`
+	UserHeader     string   `yaml:"user_header" reloadable:"false" secret:"false"`
+	GroupsHeader   string   `yaml:"groups_header" reloadable:"false" secret:"false"`
+	AdminGroup     string   `yaml:"admin_group" reloadable:"false" secret:"false"`
+	TrustedProxies []string `yaml:"trusted_proxies" reloadable:"false" secret:"false"`
 
 	// TrustedProxiesExplicit records whether the operator set
 	// trusted_proxies (file or env). The built-in private-network
@@ -219,17 +219,6 @@ func (a Auth) validate() []string {
 		errs = append(errs, "auth.proxy.admin_group: requires auth.proxy.groups_header")
 	}
 	return errs
-}
-
-func (a *Auth) redact() {
-	if name, _, ok := a.BootstrapCredentials(); ok {
-		a.BootstrapAdmin = name + ":***"
-	} else if a.BootstrapAdmin != "" {
-		a.BootstrapAdmin = "***"
-	}
-	if a.Session.Secret != "" {
-		a.Session.Secret = "***"
-	}
 }
 
 // parseCommaList splits an env value on commas, trimming entries and

@@ -23,10 +23,12 @@ import (
 	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/auth"
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/jobs"
+	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/metrics"
 	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/query"
@@ -87,6 +89,11 @@ type Server struct {
 	exportSlot  chan struct{}
 	// disk is the free-space monitor (#144); nil turns the checks off.
 	disk *diskspace.Monitor
+	// config is the config in effect, swapped by SetConfig on reload,
+	// and limits the limits derived at startup, for
+	// GET /api/admin/config (#202). Either may be nil.
+	config atomic.Pointer[config.Config]
+	limits *limits.Result
 }
 
 // Metrics is the subset of the central metrics struct that the API
@@ -152,6 +159,10 @@ type Options struct {
 	// AuditReader is a read-only catalog handle for audit log reads.
 	// Nil falls back to Catalog.
 	AuditReader *catalog.Catalog
+	// Config is the config in effect and Limits the limits derived at
+	// startup, shown by GET /api/admin/config (#202). Nil shows null.
+	Config *config.Config
+	Limits *limits.Result
 }
 
 // New builds a Server with all currently-implemented routes registered.
@@ -212,7 +223,9 @@ func New(opts Options) *Server {
 		auditReader:     opts.AuditReader,
 		exportSlot:      make(chan struct{}, 1),
 		disk:            opts.Disk,
+		limits:          opts.Limits,
 	}
+	s.config.Store(opts.Config)
 	if s.auditReader == nil {
 		s.auditReader = opts.Catalog
 	}

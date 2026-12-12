@@ -77,7 +77,7 @@ The source is not in the config Logpond is running with. After adding it to the 
 - **`LOGPOND_SOURCES_JSON` is set.** It replaces the file's sources, and an env var changes only with a restart. Add the source to the env var and restart, or move the sources to the file.
 - **The file was replaced under a single-file mount.** A container that mounts the config file by itself (`-v logpond.yaml:/etc/logpond/config.yaml`) can keep seeing the old file after an editor or tool replaces it with a new one. Mount the directory that holds the file instead, or restart.
 
-The `logpond starting` line in the startup log shows the config Logpond started with, with secrets redacted; it does not reflect later reloads.
+The `logpond starting` line in the startup log shows the config Logpond started with, with secrets redacted; it does not reflect later reloads. `GET /api/admin/config` shows the config as of the last reload that applied.
 
 ### `LOGPOND_INGEST_TOKEN__<name>: no source named "<name>" is configured`
 

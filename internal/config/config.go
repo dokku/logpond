@@ -31,36 +31,41 @@ const EnvPrefix = "LOGPOND_"
 // SIGHUP / POST /api/admin/reload. Fields tagged `reloadable:"true"` may
 // differ between an old and a new Config in (*Config).Reloadable; others
 // require a process restart.
+//
+// Each field's `secret` tag marks what the startup log and
+// GET /api/admin/config may show (secret.go). A string is hidden unless
+// it or a field above it is tagged secret:"false", so a new field in an
+// untagged section (archive, auth, sources) is hidden until marked.
 type Config struct {
-	ListenAddress   string `yaml:"listen_address" reloadable:"false"`
-	Port            int    `yaml:"port" reloadable:"false"`
-	DataDir         string `yaml:"data_dir" reloadable:"false"`
-	SegmentWindow   string `yaml:"segment_window" reloadable:"false"`
-	SealingInterval string `yaml:"sealing_interval" reloadable:"false"`
-	LogLevel        string `yaml:"log_level" reloadable:"true"`
+	ListenAddress   string `yaml:"listen_address" reloadable:"false" secret:"false"`
+	Port            int    `yaml:"port" reloadable:"false" secret:"false"`
+	DataDir         string `yaml:"data_dir" reloadable:"false" secret:"false"`
+	SegmentWindow   string `yaml:"segment_window" reloadable:"false" secret:"false"`
+	SealingInterval string `yaml:"sealing_interval" reloadable:"false" secret:"false"`
+	LogLevel        string `yaml:"log_level" reloadable:"true" secret:"false"`
 
 	// ExpectedLoad is the event size and rate the internal limits are
 	// derived from (PRD §8.6.3, #192); see internal/limits.
-	ExpectedLoad ExpectedLoad `yaml:"expected_load"`
-	MemoryLimits MemoryLimits `yaml:"memory_limits"`
-	Storage      Storage      `yaml:"storage"`
-	Query        Query        `yaml:"query"`
-	Facets       Facets       `yaml:"facets"`
-	LiveTail     LiveTail     `yaml:"live_tail"`
-	Retention    Retention    `yaml:"retention"`
-	Rehydration  Rehydration  `yaml:"rehydration"`
+	ExpectedLoad ExpectedLoad `yaml:"expected_load" secret:"false"`
+	MemoryLimits MemoryLimits `yaml:"memory_limits" secret:"false"`
+	Storage      Storage      `yaml:"storage" secret:"false"`
+	Query        Query        `yaml:"query" secret:"false"`
+	Facets       Facets       `yaml:"facets" secret:"false"`
+	LiveTail     LiveTail     `yaml:"live_tail" secret:"false"`
+	Retention    Retention    `yaml:"retention" secret:"false"`
+	Rehydration  Rehydration  `yaml:"rehydration" secret:"false"`
 	Archive      Archive      `yaml:"archive"`
-	Alerts       Alerts       `yaml:"alerts"`
+	Alerts       Alerts       `yaml:"alerts" secret:"false"`
 	Auth         Auth         `yaml:"auth"`
-	Audit        Audit        `yaml:"audit"`
+	Audit        Audit        `yaml:"audit" secret:"false"`
 
 	// PromotedAttributes lists attribute fields sealing also stores as
 	// typed top-level columns (PRD §7.2). A reload applies to segments
 	// sealed afterwards; sealed segments keep the columns they have.
-	PromotedAttributes []PromotedAttribute `yaml:"promoted_attributes" reloadable:"true"`
+	PromotedAttributes []PromotedAttribute `yaml:"promoted_attributes" reloadable:"true" secret:"false"`
 
 	Sources []Source `yaml:"sources" reloadable:"true"`
-	Theme   Theme    `yaml:"theme"`
+	Theme   Theme    `yaml:"theme" secret:"false"`
 }
 
 // PromotedAttribute names one attribute field to promote and its type
@@ -173,7 +178,7 @@ type Alerts struct {
 	MaxConcurrentChecks int    `yaml:"max_concurrent_checks" reloadable:"false"`
 	WebhookTimeout      string `yaml:"webhook_timeout" reloadable:"false"`
 	ScriptTimeout       string `yaml:"script_timeout" reloadable:"false"`
-	BaseURL             string `yaml:"base_url" reloadable:"false"`
+	BaseURL             string `yaml:"base_url" reloadable:"false" secret:"url"`
 }
 
 type Rehydration struct {
@@ -188,33 +193,33 @@ type Rehydration struct {
 const MaxRehydrationTTLDays = 365
 
 type Archive struct {
-	Backend string `yaml:"backend" reloadable:"false"`
+	Backend string `yaml:"backend" reloadable:"false" secret:"false"`
 	S3      S3     `yaml:"s3"`
 	Script  Script `yaml:"script"`
 }
 
 type S3 struct {
-	Endpoint        string `yaml:"endpoint" reloadable:"true"`
-	Bucket          string `yaml:"bucket" reloadable:"true"`
-	Prefix          string `yaml:"prefix" reloadable:"true"`
-	Region          string `yaml:"region" reloadable:"true"`
-	AccessKeyID     string `yaml:"access_key_id" reloadable:"true"`
-	SecretAccessKey string `yaml:"secret_access_key" reloadable:"true"`
+	Endpoint        string `yaml:"endpoint" reloadable:"true" secret:"url"`
+	Bucket          string `yaml:"bucket" reloadable:"true" secret:"false"`
+	Prefix          string `yaml:"prefix" reloadable:"true" secret:"false"`
+	Region          string `yaml:"region" reloadable:"true" secret:"false"`
+	AccessKeyID     string `yaml:"access_key_id" reloadable:"true" secret:"true"`
+	SecretAccessKey string `yaml:"secret_access_key" reloadable:"true" secret:"true"`
 }
 
 type Script struct {
-	Path    string            `yaml:"path" reloadable:"true"`
-	Timeout string            `yaml:"timeout" reloadable:"true"`
-	Env     map[string]string `yaml:"env" reloadable:"true"`
+	Path    string            `yaml:"path" reloadable:"true" secret:"false"`
+	Timeout string            `yaml:"timeout" reloadable:"true" secret:"false"`
+	Env     map[string]string `yaml:"env" reloadable:"true" secret:"true"`
 }
 
 type Source struct {
-	Name string `yaml:"name" json:"name"`
+	Name string `yaml:"name" json:"name" secret:"false"`
 	// IngestTokens, if non-empty, requires every POST to /ingest/<name>
 	// to present a matching `Authorization: Bearer <token>`. An empty
 	// list preserves the local-Vector default (no auth). See PRD §7.1.5.
-	IngestTokens []string            `yaml:"ingest_tokens" json:"ingest_tokens,omitempty"`
-	Extract      map[string][]string `yaml:"extract" json:"extract"`
+	IngestTokens []string            `yaml:"ingest_tokens" json:"ingest_tokens,omitempty" secret:"true"`
+	Extract      map[string][]string `yaml:"extract" json:"extract" secret:"false"`
 }
 
 type Theme struct {
@@ -758,41 +763,6 @@ func diffStruct(a, b reflect.Value, path string, viol *[]string) {
 			}
 		}
 	}
-}
-
-// Redacted returns a copy of c with secret values blanked out. Use it
-// when writing the config to startup logs.
-func (c *Config) Redacted() *Config {
-	cp := *c
-	cp.Auth.redact()
-	if cp.Archive.S3.SecretAccessKey != "" {
-		cp.Archive.S3.SecretAccessKey = "***"
-	}
-	if cp.Archive.S3.AccessKeyID != "" {
-		cp.Archive.S3.AccessKeyID = "***"
-	}
-	if len(cp.Archive.Script.Env) > 0 {
-		env := make(map[string]string, len(cp.Archive.Script.Env))
-		for k := range cp.Archive.Script.Env {
-			env[k] = "***"
-		}
-		cp.Archive.Script.Env = env
-	}
-	if len(cp.Sources) > 0 {
-		srcs := make([]Source, len(cp.Sources))
-		for i, s := range cp.Sources {
-			srcs[i] = s
-			if len(s.IngestTokens) > 0 {
-				redacted := make([]string, len(s.IngestTokens))
-				for j := range s.IngestTokens {
-					redacted[j] = "***"
-				}
-				srcs[i].IngestTokens = redacted
-			}
-		}
-		cp.Sources = srcs
-	}
-	return &cp
 }
 
 // validate checks the alerts block (PRD §7.13).
