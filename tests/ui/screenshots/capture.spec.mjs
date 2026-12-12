@@ -161,9 +161,20 @@ const SHOTS = {
       const [timed, pinned] = (await res.json()).segments.slice(-2).map((s) => s.id);
       page.rh156Evict = [timed, pinned];
       for (const body of [{ segment_id: timed, ttl_days: 7 }, { segment_id: pinned, persistent: true }]) {
-        const job = await (await page.request.post(`${base}/api/rehydrate`, { data: body })).json();
+        const started = await page.request.post(`${base}/api/rehydrate`, { data: body });
+        if (!started.ok()) {
+          throw new Error(`POST /api/rehydrate: ${started.status()} ${started.statusText()}: ${await started.text()}`);
+        }
+        const job = await started.json();
         await expect
-          .poll(async () => (await (await page.request.get(`${base}/api/jobs/${job.job_id}`)).json()).state, { timeout: 30_000 })
+          .poll(
+            async () => {
+              const res = await page.request.get(`${base}/api/jobs/${job.job_id}`);
+              if (!res.ok()) throw new Error(`GET /api/jobs/${job.job_id}: ${res.status()} ${res.statusText()}: ${await res.text()}`);
+              return (await res.json()).state;
+            },
+            { timeout: 30_000 },
+          )
           .toBe("completed");
       }
       await page.goto(`${base}/admin/segments`);

@@ -29,8 +29,18 @@ async function searchWeek(page, base) {
   await expect(page.locator("#results .result-header")).toBeVisible();
 }
 
+// Fails with the request, status and body when res isn't 2xx, rather
+// than with whatever reading an error body as the answer would throw.
+async function expectOK(res, what) {
+  if (!res.ok()) {
+    throw new Error(`${what}: ${res.status()} ${res.statusText()}: ${await res.text()}`);
+  }
+  return res;
+}
+
 async function segmentsIn(request, state) {
   const res = await request.get(`${ARCHIVE_URL}/api/segments?state=${state}&limit=1000`);
+  await expectOK(res, `GET /api/segments?state=${state}`);
   return (await res.json()).segments;
 }
 
@@ -42,8 +52,18 @@ async function evictWhenRehydrated(request, ids) {
     await expect
       .poll(async () => (await segmentsIn(request, "rehydrated")).some((s) => s.id === id), { timeout: 30_000 })
       .toBe(true);
-    await request.delete(`${ARCHIVE_URL}/api/rehydrated/${id}`);
+    await expectOK(await request.delete(`${ARCHIVE_URL}/api/rehydrated/${id}`), `DELETE /api/rehydrated/${id}`);
   }
+}
+
+// Confirms the open rehydrate dialog on the Segments tab and fails
+// clearly if the server refuses it.
+async function confirmSegmentRehydrate(page, id) {
+  const started = page.waitForResponse(
+    (r) => r.url().endsWith(`/ui/admin/segments/${id}/rehydrate`) && r.request().method() === "POST",
+  );
+  await dialog(page).getByRole("button", { name: "Rehydrate", exact: true }).click();
+  await expectOK(await started, `POST /ui/admin/segments/${id}/rehydrate`);
 }
 
 // Lists the archived segments on the Segments tab.
@@ -97,8 +117,8 @@ test("rehydrating from the banner asks for a time limit, shows progress and make
     const started = page.waitForResponse((r) => r.url().endsWith("/api/rehydrate") && r.request().method() === "POST");
     const before = Date.now();
     await dialog(page).getByRole("button", { name: "Rehydrate", exact: true }).click();
-    const body = await (await started).json();
-    ids = body.segments;
+    const res = await expectOK(await started, "POST /api/rehydrate");
+    ids = (await res.json()).segments;
     expect(ids.length).toBeGreaterThan(0);
     await expect(dialog(page)).toBeHidden();
 
@@ -144,7 +164,7 @@ test("a segment rehydrated from the Segments tab shows its limit, extends and ev
     await expect(dialog(page).getByRole("radio", { name: /^7 days/ })).toBeFocused();
     await page.keyboard.press("ArrowUp");
     await expect(dialog(page).getByRole("radio", { name: /^1 day, until / })).toBeChecked();
-    await dialog(page).getByRole("button", { name: "Rehydrate", exact: true }).click();
+    await confirmSegmentRehydrate(page, id);
     rehydrating = true;
     await expect(dialog(page)).toBeHidden();
 
@@ -183,7 +203,7 @@ test("a segment kept until removed has no Extend", async ({ page, request }) => 
   try {
     await row.getByRole("button", { name: `Rehydrate ${id}` }).click();
     await dialog(page).getByRole("radio", { name: "Until removed" }).check();
-    await dialog(page).getByRole("button", { name: "Rehydrate", exact: true }).click();
+    await confirmSegmentRehydrate(page, id);
     rehydrating = true;
     await expect(row.locator(".rh156-limit")).toHaveText("kept until removed", { timeout: 30_000 });
     await expect(row.getByRole("button", { name: `Extend ${id}` })).toHaveCount(0);
