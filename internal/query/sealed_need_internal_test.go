@@ -85,6 +85,7 @@ func grantFor(f *footer, s needShape, t int) int64 {
 	first, step := n, n
 	if s.step != nil {
 		step = min(n, f.need(s.step))
+		first = (n + step) / 2
 	}
 	if s.agg || (s.json && s.reads.readsJSON()) {
 		first = max(testFloor, n)

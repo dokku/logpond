@@ -398,8 +398,10 @@ func isOOM(err error) bool {
 //
 // A statement on t threads is granted first + (t-1) × step: first is
 // its one-thread need n (an aggregation's at least the floor), step what
-// each further thread decodes (n, or for a full-row search the scan's
-// need without the select list, which is decoded once for the top rows).
+// each further thread decodes: n, or for a full-row search the scan's
+// need without the select list, which DuckDB decodes only for the top
+// rows; a full-row search's first thread takes halfway between that and
+// n. Whether a segment is too large is still judged by n.
 // A statement that runs out of memory although nothing was handed on is
 // retried once on one thread with the whole pool, waiting for it like
 // any grant (the user's decision after the code review), unless its
@@ -438,7 +440,14 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 		}
 		first, step := n, n
 		if st.stepReads != nil {
+			// A full-row search decodes its select list only for the top
+			// rows, so its first thread takes halfway between the scan's
+			// need and n: the 32KB probe's term search read at 384MiB on
+			// one thread and 704MiB on two where n is 656MiB and the scan
+			// 463MiB, and step 0's 8KB term search ran out at 128MB where
+			// n is 144MiB and the scan 111MiB.
 			step = min(n, f.need(st.stepReads(f.layout)))
+			first = (n + step) / 2
 		}
 		if st.agg || (st.aggJSON && reads.readsJSON()) {
 			first = min(L, max(sr.opts.Floor, n))
