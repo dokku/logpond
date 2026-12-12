@@ -147,7 +147,9 @@ func ValidateScriptPath(p string) error {
 }
 
 // RedactURL shortens a webhook URL to its scheme and host, so logs and
-// lists never show a token in the path, query or user info.
+// lists never show a token in the path, query or user info. It differs
+// from config.RedactURL, the secret:"url" rule for config values, which
+// keeps the path and query names (#262).
 func RedactURL(s string) string {
 	u, err := url.Parse(s)
 	if err != nil || u.Host == "" {

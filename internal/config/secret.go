@@ -9,19 +9,20 @@ import (
 
 // Secrets (#202). The startup log and GET /api/admin/config show the
 // config with its secrets blanked, and the Admin view's archive info and
-// the archive.s3.endpoint validation error hide the endpoint's
-// credentials with the same URL rule (#258). The config is blanked by
-// one rule: every string is hidden unless the field holding it, or a
-// field above it, is tagged secret:"false". So a new section, or a new
-// string in archive, auth or sources, stays hidden until someone marks
-// it public.
+// the archive.s3.endpoint (#258) and alerts.base_url (#262) validation
+// errors hide those URLs' credentials with the same URL rule. The config
+// is blanked by one rule: every string is hidden unless the field
+// holding it, or a field above it, is tagged secret:"false". So a new
+// section, or a new string in archive, auth or sources, stays hidden
+// until someone marks it public.
 //
 // The secret tag takes:
 //
 //	false     shown, and so is everything under it
 //	true      hidden: a non-empty string becomes "***"
 //	password  "name:password" keeps the name ("name:***")
-//	url       credentials in a URL become "***" ("https://***@host")
+//	url       credentials, query values and fragment in a URL become
+//	          "***" ("https://***@host/p?token=***#***")
 //
 // A field without the tag inherits its parent's. Only strings are
 // hidden: numbers and bools are always shown, map keys are kept, and an
@@ -78,24 +79,102 @@ func redactString(s string, mode secretMode) string {
 	return RedactedValue
 }
 
-// RedactURL replaces the credentials in a URL with "***". It does not
-// parse the URL: "user:pass@minio:9000" has no scheme, and url.Parse
-// reads "user" as one, and a password may hold a raw "?", "#" or "/".
-// A leading "scheme://" is kept when the scheme is a valid one, and
-// everything after it up to the last "@" in the string is hidden. A
-// path or query with an "@" in it loses the host too, which hides more
-// than needed and never less. It is the secret:"url" rule, and the
-// Admin view's archive info uses it for archive.s3.endpoint (#258).
+// RedactURL replaces the credentials in a URL with "***", and the
+// values in its query string and its fragment too (#262), keeping the
+// query's parameter names: "https://u:p@host/p?token=abc&x=#f" becomes
+// "https://***@host/p?token=***&x=#***". It does not parse the URL:
+// "user:pass@minio:9000" has no scheme, and url.Parse reads "user" as
+// one, and a password may hold a raw "?", "#" or "/". A leading
+// "scheme://" is kept when the scheme is a valid one, and everything
+// after it up to the last "@" in the string is hidden. A path or query
+// with an "@" in it loses the host too, which hides more than needed and
+// never less. The path is kept.
+//
+// The query is split into parameters on "&" and ";", and each at its
+// first "=": a value is hidden whole, an empty value stays empty, so it
+// reads as unset, and a parameter with no "=" is a value with no name
+// and is hidden whole. The fragment starts at the first "#", and the
+// query at the first "?" before it. When the span hidden up to the last
+// "@" held a "?" or "#", that "@" may be in a query value or fragment,
+// so when the text after it, up to the next "?" or "#", holds "&", ";"
+// or "=", it is hidden as parameters too ("?email=a@b&token=x" becomes
+// "***@***&token=***", "#state=a@b&access_token=x" becomes
+// "***@***&access_token=***"). Otherwise the tail of a query value or
+// fragment after its last "@" (the "b" in "?email=a@b", the "en" in
+// "#tok@en") is still shown.
+//
+// It is the secret:"url" rule, and the Admin view's archive info and
+// the archive.s3.endpoint and alerts.base_url validation errors use it.
+// It differs from alerts.RedactURL, which shortens a webhook target to
+// its scheme and host for alert logs and lists.
 func RedactURL(s string) string {
 	start := 0
 	if i := strings.Index(s, "://"); i > 0 && urlScheme.MatchString(s[:i]) {
 		start = i + 3
 	}
-	at := strings.LastIndexByte(s[start:], '@')
+	rest := s[start:]
+	at := strings.LastIndexByte(rest, '@')
 	if at < 0 {
-		return s
+		return s[:start] + redactQuery(rest)
 	}
-	return s[:start] + RedactedValue + s[start+at:]
+	out := s[:start] + RedactedValue + "@"
+	tail := rest[at+1:]
+	if strings.ContainsAny(rest[:at], "?#") {
+		end := strings.IndexAny(tail, "?#")
+		if end < 0 {
+			end = len(tail)
+		}
+		if strings.ContainsAny(tail[:end], "&;=") {
+			return out + redactParams(tail[:end]) + redactQuery(tail[end:])
+		}
+	}
+	return out + redactQuery(tail)
+}
+
+// redactQuery hides the query values and the fragment of rest, a URL
+// from its authority on.
+func redactQuery(rest string) string {
+	frag := ""
+	if i := strings.IndexByte(rest, '#'); i >= 0 {
+		if i+1 < len(rest) {
+			frag = "#" + RedactedValue
+		} else {
+			frag = "#"
+		}
+		rest = rest[:i]
+	}
+	q := strings.IndexByte(rest, '?')
+	if q < 0 {
+		return rest + frag
+	}
+	return rest[:q+1] + redactParams(rest[q+1:]) + frag
+}
+
+// redactParams hides the values of the query parameters in q, which are
+// separated by "&" or ";", keeping the names and separators.
+func redactParams(q string) string {
+	var b strings.Builder
+	for {
+		i := strings.IndexAny(q, "&;")
+		part := q
+		if i >= 0 {
+			part = q[:i]
+		}
+		name, value, ok := strings.Cut(part, "=")
+		switch {
+		case ok && value != "":
+			b.WriteString(name + "=" + RedactedValue)
+		case !ok && part != "":
+			b.WriteString(RedactedValue)
+		default:
+			b.WriteString(part)
+		}
+		if i < 0 {
+			return b.String()
+		}
+		b.WriteByte(q[i])
+		q = q[i+1:]
+	}
 }
 
 // urlScheme is a URL scheme (RFC 3986 section 3.1).
