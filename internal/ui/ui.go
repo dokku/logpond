@@ -46,6 +46,7 @@ type Server struct {
 	tmpl            *templates
 	staticHandler   http.Handler
 	maxTimeRange    int64 // seconds
+	maxTermSort     time.Duration
 	facetSampleSize int
 
 	// dataDir is required by import / segment handlers to stage uploads.
@@ -100,18 +101,20 @@ type ArchiveInfo struct {
 
 // Options bundles construction parameters.
 type Options struct {
-	Logger          *slog.Logger
-	Executor        *query.Executor
-	Facets          *facets.Registry
-	Promoted        *promote.Set // promoted attribute fields, for field suggestions
-	Jobs            *jobs.Manager
-	Catalog         *catalog.Catalog
-	Retention       *retention.Evaluator
-	ArchiveBackend  archive.Backend
-	MaxTimeRange    int64
-	FacetSampleSize int
-	DataDir         string
-	RehydrationTTL  time.Duration
+	Logger         *slog.Logger
+	Executor       *query.Executor
+	Facets         *facets.Registry
+	Promoted       *promote.Set // promoted attribute fields, for field suggestions
+	Jobs           *jobs.Manager
+	Catalog        *catalog.Catalog
+	Retention      *retention.Evaluator
+	ArchiveBackend archive.Backend
+	MaxTimeRange   int64
+	// MaxTermSortRange is query.max_term_sort_range (#245).
+	MaxTermSortRange time.Duration
+	FacetSampleSize  int
+	DataDir          string
+	RehydrationTTL   time.Duration
 	// SegmentWindow is segment_window: the width of the window an
 	// imported segment's id names (#231). Zero means one hour.
 	SegmentWindow time.Duration
@@ -181,6 +184,7 @@ func New(opts Options) (*Server, error) {
 		tmpl:            tmpl,
 		staticHandler:   staticHandler,
 		maxTimeRange:    opts.MaxTimeRange,
+		maxTermSort:     opts.MaxTermSortRange,
 		facetSampleSize: opts.FacetSampleSize,
 		dataDir:         opts.DataDir,
 		segmentWindow:   opts.SegmentWindow,

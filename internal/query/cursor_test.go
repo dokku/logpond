@@ -152,24 +152,176 @@ func TestRun_CursorFromBeforePositions(t *testing.T) {
 	}
 }
 
-// A cursor is refused with more than one sort key, and none is handed
-// out; one handed out for the other direction is invalidated.
-func TestRun_CursorNeedsOneSortKey(t *testing.T) {
+// A cursor fits only the sort it was handed out for (#245): one sent
+// with another sort, a key or a direction that differs, is invalidated.
+func TestRun_CursorFitsItsSort(t *testing.T) {
 	e := tiedLayout(t)
 	two := []query.SortKey{{Field: "timestamp", Order: "desc"}, {Field: "level", Order: "asc"}}
-	resp, err := e.page("", 2, "", two...)
-	if err != nil || len(resp.Events) != 2 || resp.NextCursor != "" {
-		t.Fatalf("two keys: %d events, cursor %q, %v", len(resp.Events), resp.NextCursor, err)
+	multi, err := e.page("", 2, "", two...)
+	if err != nil || len(multi.Events) != 2 || multi.NextCursor == "" {
+		t.Fatalf("two keys: %d events, cursor %q, %v", len(multi.Events), multi.NextCursor, err)
+	}
+	if _, err := e.page("", 2, multi.NextCursor, two...); err != nil {
+		t.Fatalf("cursor with its two keys: %v", err)
 	}
 	first, err := e.page("desc", 2, "")
 	if err != nil || first.NextCursor == "" {
 		t.Fatalf("first page: %v", err)
 	}
-	if _, err := e.page("", 2, first.NextCursor, two...); !errors.Is(err, query.ErrInvalidSort) {
-		t.Fatalf("cursor with two keys: %v, want invalid_sort", err)
+	for name, tc := range map[string]struct {
+		cursor string
+		keys   []query.SortKey
+	}{
+		"one key's cursor with two keys": {first.NextCursor, two},
+		"two keys' cursor with one key":  {multi.NextCursor, two[:1]},
+		"desc cursor on an asc sort":     {first.NextCursor, []query.SortKey{{Field: "timestamp", Order: "asc"}}},
+		"timestamp cursor on service":    {first.NextCursor, []query.SortKey{{Field: "service", Order: "desc"}}},
+	} {
+		if _, err := e.page("", 2, tc.cursor, tc.keys...); !errors.Is(err, query.ErrCursorInvalidated) {
+			t.Errorf("%s: %v, want cursor_invalidated", name, err)
+		}
 	}
-	if _, err := e.page("asc", 2, first.NextCursor); !errors.Is(err, query.ErrCursorInvalidated) {
-		t.Fatalf("desc cursor on an asc sort: %v, want cursor_invalidated", err)
+}
+
+// otherSortsLayout writes events with tied, distinct and missing
+// service and host values to a sealed segment (14:00) and an open one
+// (15:00), in an order that differs from every sort tested.
+func otherSortsLayout(t *testing.T) *lateEnv {
+	t.Helper()
+	e := newLateEnv(t, hm(14, 50))
+	ev := func(ts time.Time, raw, service, host, level string) ingest.Event {
+		x := rawEvent(ts, raw, service)
+		x.Host, x.Level = host, level
+		return x
+	}
+	e.flush(
+		ev(hm(14, 41), "s0", "web", "h2", "info"), ev(hm(14, 42), "s1", "", "h1", "warn"),
+		ev(hm(14, 42), "s2", "api", "", "info"), ev(hm(14, 43), "s3", "web", "h1", "error"),
+		ev(hm(14, 44), "s4", "api", "h2", "info"), ev(hm(14, 44), "s5", "", "", "warn"),
+		ev(hm(14, 45), "s6", "worker", "h3", "info"),
+	)
+	e.seal(hm(15, 2), "202605121400")
+	e.clock = hm(15, 30)
+	e.flush(
+		ev(hm(15, 21), "o0", "api", "h1", "error"), ev(hm(15, 22), "o1", "web", "", "info"),
+		ev(hm(15, 22), "o2", "", "h2", "info"), ev(hm(15, 23), "o3", "api", "h3", "warn"),
+		ev(hm(15, 24), "o4", "zeta", "h1", "info"),
+	)
+	return e
+}
+
+// orderedBy fails unless evs are in the order keys give, NULL after
+// every value in both directions.
+func orderedBy(t *testing.T, evs []query.ResultEvent, keys []query.SortKey) {
+	t.Helper()
+	val := func(ev query.ResultEvent, field string) (string, bool) {
+		switch field {
+		case "timestamp":
+			return ev.Timestamp.Format(time.RFC3339Nano), true
+		case "service":
+			return ev.Service.String, ev.Service.Valid
+		case "host":
+			return ev.Host.String, ev.Host.Valid
+		case "level":
+			return ev.Level.String, ev.Level.Valid
+		}
+		return ev.Source, true
+	}
+	for i := 1; i < len(evs); i++ {
+		for _, k := range keys {
+			a, aok := val(evs[i-1], k.Field)
+			b, bok := val(evs[i], k.Field)
+			if a == b && aok == bok {
+				continue
+			}
+			ok := aok && (!bok || (k.Order == "asc" && a < b) || (k.Order == "desc" && a > b))
+			if !ok {
+				t.Errorf("%s before %s on %v", evs[i-1].Raw, evs[i].Raw, keys)
+			}
+			break
+		}
+	}
+}
+
+// A search sorted on any keys pages through every event once, in the
+// order of one page holding them all, which is the sort's order across
+// segments (#245).
+func TestRun_PagesThroughOtherSorts(t *testing.T) {
+	e := otherSortsLayout(t)
+	k := func(f, o string) query.SortKey { return query.SortKey{Field: f, Order: o} }
+	for _, keys := range [][]query.SortKey{
+		{k("service", "asc")},
+		{k("service", "desc")},
+		{k("host", "desc"), k("timestamp", "asc")},
+		{k("level", "asc"), k("service", "desc")},
+		{k("timestamp", "desc"), k("level", "asc")},
+		{k("timestamp", "asc"), k("host", "desc")},
+	} {
+		all, err := e.exec.Run(e.ctx, query.Request{From: hm(14, 0), To: hm(16, 0), Limit: 100, MaxTimeRange: 24 * time.Hour, Sort: keys})
+		if err != nil || len(all.Events) != 12 || all.NextCursor != "" {
+			t.Fatalf("%v: one page: %d events, %v", keys, len(all.Events), err)
+		}
+		orderedBy(t, all.Events, keys)
+		var want []string
+		for _, ev := range all.Events {
+			want = append(want, ev.Raw)
+		}
+		for _, size := range []int{1, 2, 3, 5} {
+			var got []string
+			cursor := ""
+			for i := 0; ; i++ {
+				if i > 20 {
+					t.Fatal("too many pages")
+				}
+				resp, err := e.exec.Run(e.ctx, query.Request{
+					From: hm(14, 0), To: hm(16, 0), Limit: size, Cursor: cursor, MaxTimeRange: 24 * time.Hour, Sort: keys,
+				})
+				if err != nil {
+					t.Fatalf("%v, %d a page: %v", keys, size, err)
+				}
+				for _, ev := range resp.Events {
+					got = append(got, ev.Raw)
+				}
+				if cursor = resp.NextCursor; cursor == "" {
+					break
+				}
+			}
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("%v, %d a page: %v, want %v", keys, size, got, want)
+			}
+		}
+	}
+}
+
+// Page 1 of a sort on another field holds the best events of every
+// segment, whichever segment is read first, and a segment read once the
+// page is full returns only the rows that beat its last (#245).
+func TestRun_OtherSortReadsEverySegment(t *testing.T) {
+	e := newLateEnv(t, hm(14, 50))
+	for i := 0; i < 5; i++ {
+		e.flush(rawEvent(hm(14, 41+i), fmt.Sprintf("a%d", i), "alpha"))
+	}
+	e.seal(hm(15, 2), "202605121400")
+	e.clock = hm(15, 30)
+	for i := 0; i < 5; i++ {
+		e.flush(rawEvent(hm(15, 21+i), fmt.Sprintf("z%d", i), "zeta"))
+	}
+	var scanned int64
+	for order, want := range map[string]string{"asc": "alpha", "desc": "zeta"} {
+		resp, err := e.exec.Run(e.ctx, query.Request{
+			From: hm(14, 0), To: hm(16, 0), Limit: 1, MaxTimeRange: 24 * time.Hour,
+			Sort: []query.SortKey{{Field: "service", Order: order}},
+		})
+		if err != nil || len(resp.Events) != 1 || resp.Events[0].Service.String != want {
+			t.Fatalf("%s: %+v, %v", order, resp.Events, err)
+		}
+		scanned += resp.Stats.RowsScanned
+	}
+	// Each order reads 2 rows of the first segment it walks; the second
+	// returns 2 more in the order whose best rows are there, and none in
+	// the other.
+	if scanned != 6 {
+		t.Fatalf("rows scanned %d over both orders, want 6", scanned)
 	}
 }
 

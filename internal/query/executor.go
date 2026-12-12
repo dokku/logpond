@@ -46,6 +46,10 @@ type Request struct {
 	Limit        int
 	Cursor       string
 	MaxTimeRange time.Duration
+	// MaxTermSortRange caps the range of a search that reads message or
+	// raw and whose first sort key is not timestamp: such a search reads
+	// every body in the range (#245). Zero leaves it uncapped.
+	MaxTermSortRange time.Duration
 
 	// Facets is the resolved list of facets to compute. Empty disables
 	// facet aggregation; the API layer expands "all enabled" via the
@@ -382,6 +386,11 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 	if err != nil {
 		return Response{}, err
 	}
+	if f := sortKeys[0].Field; f != "timestamp" && req.MaxTermSortRange > 0 &&
+		req.To.Sub(req.From) > req.MaxTermSortRange && baseWhere.reads(nil).readsBody() {
+		return Response{}, fmt.Errorf("%w: a search with a word term sorted on %s may span at most %s (query.max_term_sort_range); narrow the time range or sort on timestamp",
+			ErrTimeRangeTooLarge, f, formatRange(req.MaxTermSortRange))
+	}
 	cursor, err := compileCursor(req.Cursor, sortKeys)
 	if err != nil {
 		return Response{}, err
@@ -394,7 +403,7 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 	if cursor != nil {
 		ok := false
 		for _, s := range segs {
-			if s.ID == cursor.SegmentID {
+			if s.ID == cursor.seg {
 				ok = true
 				break
 			}
@@ -416,20 +425,17 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 	// events), so each one is read for a full page and the loop stops
 	// only once the next segment cannot hold an event that beats the
 	// page's last one (#210). For disjoint segments that is where it
-	// stopped before. Other sorts keep the approximate merge.
+	// stopped before. A segment's time range says nothing of the other
+	// fields, so a sort whose first key is another reads every segment
+	// for a full page; once it holds one, each later segment reads only
+	// the rows that come before the page's last (#245).
 	byTime := sortKeys[0].Field == "timestamp"
 	desc := strings.EqualFold(sortKeys[0].Order, "desc")
+	var bound *cursorState
 	var rowsScanned int64
 	var segsTouched int
 	for i, s := range segs {
-		if len(resp.Events) >= needed && !byTime {
-			break
-		}
-		batchLimit := needed - len(resp.Events)
-		if byTime {
-			batchLimit = needed
-		}
-		evs, scanned, err := e.querySegment(ctx, s, baseWhere, cursor, sortKeys, orderBy, batchLimit)
+		evs, scanned, err := e.querySegment(ctx, s, baseWhere, cursor, bound, sortKeys, orderBy, needed)
 		if err != nil {
 			return Response{}, fmt.Errorf("segment %s: %w", s.ID, err)
 		}
@@ -438,11 +444,17 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 			segsTouched++
 		}
 		resp.Events = append(resp.Events, evs...)
-		if !byTime || len(resp.Events) < needed {
+		if len(resp.Events) < needed {
 			continue
 		}
 		sortEvents(resp.Events, sortKeys)
 		resp.Events = resp.Events[:needed]
+		if !byTime {
+			if b, ok := placeOf(resp.Events[needed-1], sortKeys); ok {
+				bound = &b
+			}
+			continue
+		}
 		if i+1 < len(segs) {
 			kth, next := resp.Events[needed-1].Timestamp, segs[i+1]
 			if (desc && next.TimeEnd.Before(kth)) || (!desc && next.TimeStart.After(kth)) {
@@ -454,13 +466,8 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 	sortEvents(resp.Events, sortKeys)
 
 	if len(resp.Events) > limit {
-		// A cursor moves only a single sort on timestamp: it is refused
-		// with more than one sort key and ignored on another field, so
-		// none is offered for those (#232, #245).
-		if len(sortKeys) == 1 && sortKeys[0].Field == "timestamp" {
-			if c, ok := cursorAfter(resp.Events[limit-1], sortKeys); ok {
-				resp.NextCursor = encodeCursor(c)
-			}
+		if c, ok := placeOf(resp.Events[limit-1], sortKeys); ok {
+			resp.NextCursor = encodeCursor(c)
 		}
 		resp.Events = resp.Events[:limit]
 	}
@@ -697,11 +704,15 @@ func buildFacetResult(spec FacetSpec, counts map[string]int64, sampleHit int) Fa
 	return res
 }
 
-// querySegment reads the first limit rows of segment s that match w and
-// come after cursor (which may be nil), in the order sortKeys give, ties
-// broken by the row's position in the segment (#232).
-func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segmentWhere, cursor *cursorState, sortKeys []SortKey, orderBy string, limit int) ([]ResultEvent, int64, error) {
+// querySegment reads the first limit rows of segment s that match w,
+// come after cursor and before bound (either may be nil), in the order
+// sortKeys give, ties broken by the row's position in the segment
+// (#232).
+func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segmentWhere, cursor, bound *cursorState, sortKeys []SortKey, orderBy string, limit int) ([]ResultEvent, int64, error) {
 	desc := strings.EqualFold(sortKeys[0].Order, "desc")
+	places := func(kind byte) Compiled {
+		return andCompiled(cursor.clause(s.ID, kind), bound.beforeClause(s.ID, kind))
+	}
 	if s.State == catalog.StateActive {
 		release := e.acquireSegment(s.ID)
 		defer release()
@@ -712,13 +723,13 @@ func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segme
 		if err != nil {
 			return nil, 0, err
 		}
-		where = andCompiled(where, cursor.clause(s.ID, rowOpen, desc))
+		where = andCompiled(where, places(rowOpen))
 		return e.queryActive(ctx, s.ID, where, sortKeys, limit)
 	}
 	if !s.LocalPath.Valid {
 		return nil, 0, nil
 	}
-	evs, n, err := e.querySealed(ctx, s, w, cursor.clause(s.ID, rowParquet, desc), orderBy+", "+parquetRowOrder(desc), limit)
+	evs, n, err := e.querySealed(ctx, s, w, places(rowParquet), orderBy+", "+parquetRowOrder(desc), limit)
 	if err != nil && skipSealed(ctx, err) {
 		return nil, 0, nil
 	}
@@ -860,6 +871,28 @@ func scanEvents(rows *sql.Rows, segmentID string) ([]ResultEvent, int64, error) 
 	return out, n, nil
 }
 
+// formatRange writes d as the config does: whole days as "7d",
+// otherwise Go's form ("24h0m0s" as "24h").
+func formatRange(d time.Duration) string {
+	if d%(24*time.Hour) == 0 && d >= 48*time.Hour {
+		return fmt.Sprintf("%dd", d/(24*time.Hour))
+	}
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
+}
+
+// nullableField reports whether a sortable field can be NULL: timestamp
+// and source never are, so their SQL stays as it was before #245.
+func nullableField(field string) bool {
+	return field == "service" || field == "level" || field == "host"
+}
+
 // orderBySQL converts SortKey list to a SQL ORDER BY clause body.
 func orderBySQL(keys []SortKey) string {
 	parts := make([]string, 0, len(keys))
@@ -867,6 +900,11 @@ func orderBySQL(keys []SortKey) string {
 		dir := "ASC"
 		if strings.EqualFold(k.Order, "desc") {
 			dir = "DESC"
+		}
+		if nullableField(k.Field) {
+			// NULL last in both directions, as compareEvents has it
+			// (#245).
+			dir += " NULLS LAST"
 		}
 		parts = append(parts, quoteIdent(k.Field)+" "+dir)
 	}
@@ -879,17 +917,18 @@ func sortEvents(evs []ResultEvent, keys []SortKey) {
 	})
 }
 
-// compareEvents orders two events by keys, then, so that no two events
-// tie, by segment id and then position in the segment, both in the
-// direction of the first key (#232). Each segment's query breaks ties
-// the same way.
+// compareEvents orders two events by keys, NULL after every value in
+// both directions as SQL's NULLS LAST has it (#245), then, so that no
+// two events tie, by segment id and then position in the segment, both
+// in the direction of the first key (#232). Each segment's query breaks
+// ties the same way.
 func compareEvents(a, b ResultEvent, keys []SortKey) int {
 	for _, k := range keys {
-		cmp := compareField(a, b, k.Field)
+		cmp, nulls := compareField(a, b, k.Field)
 		if cmp == 0 {
 			continue
 		}
-		if strings.EqualFold(k.Order, "desc") {
+		if !nulls && strings.EqualFold(k.Order, "desc") {
 			return -cmp
 		}
 		return cmp
@@ -904,26 +943,35 @@ func compareEvents(a, b ResultEvent, keys []SortKey) int {
 	return cmp
 }
 
-func compareField(a, b ResultEvent, field string) int {
+// compareField compares a and b on field. nulls is true when exactly one
+// of them is NULL; cmp then puts the NULL last whatever the direction.
+func compareField(a, b ResultEvent, field string) (cmp int, nulls bool) {
 	switch field {
 	case "timestamp":
-		switch {
-		case a.Timestamp.Before(b.Timestamp):
-			return -1
-		case a.Timestamp.After(b.Timestamp):
-			return 1
-		}
-		return 0
+		return a.Timestamp.Compare(b.Timestamp), false
 	case "service":
-		return strings.Compare(a.Service.String, b.Service.String)
+		return compareNullable(a.Service, b.Service)
 	case "level":
-		return strings.Compare(a.Level.String, b.Level.String)
+		return compareNullable(a.Level, b.Level)
 	case "host":
-		return strings.Compare(a.Host.String, b.Host.String)
+		return compareNullable(a.Host, b.Host)
 	case "source":
-		return strings.Compare(a.Source, b.Source)
+		return strings.Compare(a.Source, b.Source), false
 	}
-	return 0
+	return 0, false
+}
+
+// compareNullable compares two nullable strings, NULL last.
+func compareNullable(a, b sql.NullString) (int, bool) {
+	switch {
+	case a.Valid && b.Valid:
+		return strings.Compare(a.String, b.String), false
+	case a.Valid == b.Valid:
+		return 0, false
+	case a.Valid:
+		return -1, true
+	}
+	return 1, true
 }
 
 // orderSegments sorts the catalog list so that querying segments in

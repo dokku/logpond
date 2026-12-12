@@ -498,7 +498,7 @@ Passing both `q` and `filter` is an error (`bad_request` with `details.conflict:
 
 **Sort.** Defaults to `[{"field":"timestamp","order":"desc"}]`. Sortable fields: `timestamp`, `service`, `level`, `host`, `source`. Sorting on `attributes.*`, `message`, or `raw` is rejected with 400.
 
-**Pagination.** Cursor-based using `(timestamp, segment_id, intra_segment_row_number)`. Cursors invalidate if their segments are evicted (`cursor_invalidated`).
+**Pagination.** Cursor-based using `(sort keys..., segment_id, intra_segment_row_number)`, the last two in the direction of the first sort key, the way Elasticsearch's `search_after` pages (#245). NULL sorts after every value in both directions. Every sort pages and each page is exact across segments; a sort whose first key is not `timestamp` reads every segment in the range. Cursors invalidate if their segments are evicted, or when sent with a sort other than the one they were handed out for (`cursor_invalidated`).
 
 **Limit.** Default 100, max 1000 (silently clamped).
 
