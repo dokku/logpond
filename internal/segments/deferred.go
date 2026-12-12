@@ -95,7 +95,14 @@ func (m *Manager) retryDeferred(ctx context.Context) bool {
 	var left []deferredAction
 	for _, a := range todo {
 		if err := m.runDeferred(wctx, a); err != nil {
-			if !diskspace.IsFull(err) {
+			var oom *InspectOutOfMemoryError
+			switch {
+			case errors.As(err, &oom):
+				// It stays queued, so seals and the job queue wait and
+				// ingest stays paused until it succeeds (#255).
+				m.logger.Error("recovery: a deferred catalog write could not check its sealed parquet in memory; seals wait and ingest stays paused until it can. Restart Logpond, raising memory_limits.sealed_reads if startup's check runs out too, or move a damaged file out of segments/sealed/ and restart",
+					"action", a.kind.String(), "id", a.id, "path", oom.Path, "memory_limit_bytes", oom.MemoryLimit, "err", err)
+			case !diskspace.IsFull(err):
 				m.logger.Warn("recovery: retrying a deferred catalog write failed", "action", a.kind.String(), "id", a.id, "err", err)
 			}
 			left = append(left, a)

@@ -13,4 +13,5 @@ func (o *Options) ApplyLimits(r limits.Result) {
 	o.SealCheckpointBytes = r.SealCheckpoint.Bytes
 	o.EventSize = r.Load.EventSize
 	o.MaxThreads = limits.MaxThreads(r.Host.CPUs)
+	o.SealedReadLimit = r.SealedReads.Bytes
 }

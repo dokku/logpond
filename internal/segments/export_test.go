@@ -2,6 +2,7 @@ package segments
 
 import (
 	"context"
+	"database/sql"
 	"sort"
 	"time"
 
@@ -243,4 +244,41 @@ func SetInspectOpen(fn func(ctx context.Context) error) (undo func()) {
 // id, as recovery queues it on a full disk (#144), for #231's test.
 func RunDeferredInsertActive(ctx context.Context, m *Manager, id, path string) error {
 	return m.runDeferred(ctx, deferredAction{kind: deferInsertActive, id: id, path: path})
+}
+
+// InspectGrant is inspectGrant, for #255's tests.
+func InspectGrant(limit int64, maxThreads, rowGroups int) (int64, int) {
+	return inspectGrant(limit, maxThreads, rowGroups)
+}
+
+// ErrUnreadableParquet is errUnreadableParquet, for #255's tests.
+var ErrUnreadableParquet = errUnreadableParquet
+
+// SetInspectStmt runs fn after inspectParquet sets each attempt's
+// memory_limit and threads and before its statements, on the instance's
+// connection; an error from fn is the attempt's (#255). Undo it with
+// the returned func.
+func SetInspectStmt(fn func(ctx context.Context, conn *sql.Conn, memoryLimit int64, threads, attempt int) error) (undo func()) {
+	orig := inspectStmtHook
+	inspectStmtHook = fn
+	return func() { inspectStmtHook = orig }
+}
+
+// RetryDeferredRegisterSealed queues the registration of the sealed
+// Parquet at path for id, as a full disk defers it, runs the retry the
+// seal pass runs, and returns how many actions are still queued (#255).
+func RetryDeferredRegisterSealed(ctx context.Context, m *Manager, id, path string) int {
+	m.mu.Lock()
+	m.deferred = append(m.deferred, deferredAction{kind: deferRegisterSealed, id: id, path: path})
+	m.mu.Unlock()
+	return RetryDeferred(ctx, m)
+}
+
+// RetryDeferred runs the seal pass's retry of deferred actions and
+// returns how many are still queued.
+func RetryDeferred(ctx context.Context, m *Manager) int {
+	m.retryDeferred(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.deferred)
 }

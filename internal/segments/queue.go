@@ -350,7 +350,7 @@ func (m *Manager) copyCheck(ctx context.Context, j leftoverJob) error {
 	}
 	ref := j.rowCount
 	if j.parquet != "" {
-		if ref, _, _, _, err = inspectParquet(ctx, j.parquet); err != nil {
+		if ref, _, _, _, err = m.inspectParquet(withInspectCaller(ctx, InspectInQueue), j.parquet); err != nil {
 			return err
 		}
 	}

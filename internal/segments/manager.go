@@ -54,9 +54,14 @@ type Options struct {
 	// DuckDB's own thread count.
 	EventSize  int64
 	MaxThreads int
-	Catalog    *catalog.Catalog
-	Logger     *slog.Logger
-	Now        func() time.Time // injectable clock for tests
+	// SealedReadLimit is memory_limits.sealed_reads (L_read) in bytes:
+	// the most the reader that inspects a sealed Parquet's rows, time
+	// range and sources is given (#255). 0 gives it the floor, 64MB, on
+	// one thread.
+	SealedReadLimit int64
+	Catalog         *catalog.Catalog
+	Logger          *slog.Logger
+	Now             func() time.Time // injectable clock for tests
 	// Promoted holds the attribute fields sealing writes as columns
 	// (PRD §7.2). Each seal reads the list current at that moment, so a
 	// config reload applies from the next seal on. Nil promotes nothing.
@@ -118,6 +123,7 @@ type Manager struct {
 	checkpointBytes int64
 	eventSize       int64
 	maxThreads      int
+	sealedReadLimit int64
 	catalog         *catalog.Catalog
 	logger          *slog.Logger
 	now             func() time.Time
@@ -305,6 +311,7 @@ func New(opts Options) (*Manager, error) {
 		checkpointBytes: opts.CheckpointBytes,
 		eventSize:       opts.EventSize,
 		maxThreads:      opts.MaxThreads,
+		sealedReadLimit: opts.SealedReadLimit,
 	}
 	if opts.SealCheckpointBytes > 0 {
 		m.holdThreshold = fmt.Sprintf("%dB", opts.SealCheckpointBytes)

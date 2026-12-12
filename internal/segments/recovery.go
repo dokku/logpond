@@ -13,6 +13,7 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/diskspace"
+	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
@@ -70,6 +71,8 @@ type RecoverResult struct {
 // the seal pass retries them before it seals anything.
 func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 	var result RecoverResult
+	// Startup's inspections follow the whole sealed-read rule (#255).
+	ctx = withInspectCaller(ctx, InspectAtStartup)
 
 	// A late id's A file is a live late segment's, opened because the
 	// clock went back into a sealed window (#229); a reserved late file
@@ -368,7 +371,7 @@ func (m *Manager) findMissingFromDisk(ctx context.Context, active, sealed map[st
 }
 
 func (m *Manager) registerSealedFromDisk(ctx context.Context, id, path string) error {
-	rows, lo, hi, sources, err := inspectParquet(ctx, path)
+	rows, lo, hi, sources, err := m.inspectParquet(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -445,23 +448,136 @@ func scanIDs(dir, ext, prefix string, valid func(string) bool) (map[string]strin
 	return out, nil
 }
 
-// openInspectConn opens inspectParquet's in-memory instance; tests swap
-// it to fail.
+// openInspectConn opens inspectParquet's in-memory instance under the
+// floor; tests swap it to fail.
 var openInspectConn = func(ctx context.Context) (*duckdb.Connection, error) {
-	return duckdb.Open(ctx, "", "")
+	return duckdb.OpenWith(ctx, "", duckdb.OpenOptions{MemoryLimit: duckdbKiB(inspectFloor)})
 }
+
+// The inspect reader's share of the sealed-read rule (#173, #255). Its
+// statements read only timestamp and source, no body column, so their
+// footer need is the need's fixed term (internal/query's needBase):
+// the file's metadata, however wide, is allocated outside memory_limit.
+// They are aggregations, so the first thread takes the floor.
+const (
+	// inspectNeed is the statements' one-thread need, n: 16MiB.
+	inspectNeed = 16 << 20
+	// inspectFloor is the least an aggregation's first thread is given,
+	// DuckDB's 64MB.
+	inspectFloor = limits.SealedReadFloor
+)
+
+// inspectGrant is the memory_limit and threads inspectParquet runs under
+// at startup on a file of rowGroups row groups, by the sealed-read rule:
+// first = min(L_read, max(64MB, n)), step = n, threads = min(maxThreads,
+// row groups, 1 + (L_read - first) / step) and at least one, memory
+// first + (threads - 1) × step. A limit of 0 is the floor; maxThreads 0
+// is one thread (unlike an open segment, where 0 lets DuckDB pick).
+func inspectGrant(limit int64, maxThreads, rowGroups int) (memory int64, threads int) {
+	if limit <= 0 {
+		limit = inspectFloor
+	}
+	first := min(limit, max(int64(inspectFloor), inspectNeed))
+	step := int64(inspectNeed)
+	threads = max(maxThreads, 1)
+	threads = min(threads, max(rowGroups, 1))
+	threads = min(threads, 1+int((limit-first)/step))
+	threads = max(threads, 1)
+	return first + int64(threads-1)*step, threads
+}
+
+// duckdbKiB formats bytes for a DuckDB size setting, in KiB rounded up.
+func duckdbKiB(n int64) string { return fmt.Sprintf("%dKiB", (n+1023)/1024) }
+
+// inspectStmtHook, when set, is called with each attempt's memory_limit
+// and threads after they are set and before the statements run, on the
+// instance's connection; an error from it is the attempt's. Tests set it.
+var inspectStmtHook func(ctx context.Context, conn *sql.Conn, memoryLimit int64, threads, attempt int) error
+
+// InspectCaller says which kind of caller ran an inspection (#255).
+type InspectCaller int
+
+const (
+	// InspectAtRuntime: a seal, a late seal or a deferred catalog write,
+	// on one thread at the floor. After a restart Recover inspects the
+	// file itself.
+	InspectAtRuntime InspectCaller = iota
+	// InspectAtStartup: Recover, by the whole rule with the retry.
+	InspectAtStartup
+	// InspectInQueue: the leftover queue's copy check, on one thread at
+	// the floor, after a restart too.
+	InspectInQueue
+)
+
+// inspectCallerKey carries an InspectCaller in a context: Recover and
+// copyCheck mark theirs; any other is a runtime caller.
+type inspectCallerKey struct{}
+
+func withInspectCaller(ctx context.Context, c InspectCaller) context.Context {
+	return context.WithValue(ctx, inspectCallerKey{}, c)
+}
+
+func inspectCallerOf(ctx context.Context) InspectCaller {
+	c, _ := ctx.Value(inspectCallerKey{}).(InspectCaller)
+	return c
+}
+
+// InspectOutOfMemoryError is an inspection that ran out of memory, with
+// the file and the limit it last ran at. It is never
+// errUnreadableParquet.
+type InspectOutOfMemoryError struct {
+	Path        string
+	MemoryLimit int64 // the last attempt's memory_limit
+	SealedReads int64 // memory_limits.sealed_reads, 0 when unset
+	Caller      InspectCaller
+	Err         error
+}
+
+func (e *InspectOutOfMemoryError) Error() string {
+	const moveIt = "if the file is damaged, move it out of segments/sealed/"
+	// At runtime the deferred write or the copy check keeps failing on
+	// a moved file until a restart, which no longer sees it.
+	const moveAndRestart = moveIt + " and restart Logpond; it is then not registered"
+	var remedy string
+	switch e.Caller {
+	case InspectAtStartup:
+		remedy = "raise memory_limits.sealed_reads, or, " + moveIt + " and it is not registered"
+	case InspectInQueue:
+		// The copy check runs at the floor after a restart too, so
+		// neither a restart nor the setting changes it.
+		remedy = "this check always runs at 64MB, whatever memory_limits.sealed_reads is, so " + moveAndRestart
+	default:
+		remedy = "restart Logpond, whose startup check can use all of memory_limits.sealed_reads (raise it if that runs out too), or, " + moveAndRestart
+	}
+	return fmt.Sprintf("checking the sealed parquet %s ran out of memory at %s (memory_limits.sealed_reads is %s): %s: %v",
+		e.Path, decimalMB(e.MemoryLimit), decimalMB(max(e.SealedReads, inspectFloor)), remedy, e.Err)
+}
+
+func (e *InspectOutOfMemoryError) Unwrap() error { return e.Err }
+
+// decimalMB formats bytes in DuckDB's decimal MB, rounded up.
+func decimalMB(n int64) string { return fmt.Sprintf("%dMB", (n+999_999)/1_000_000) }
 
 // unreadable marks a failed read_parquet query as errUnreadableParquet,
 // so the file may go to orphans/ (#229). A cancelled context is not the
-// file's fault and is never marked.
+// file's fault and is never marked, nor is running out of memory (#255).
 func unreadable(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || duckdb.IsOutOfMemory(err) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", errUnreadableParquet, err)
 }
 
-func inspectParquet(ctx context.Context, path string) (rows int64, lo, hi time.Time, sources []string, err error) {
+// inspectParquet reads a sealed Parquet's row count, time range and
+// sources on an in-memory instance with no spill. At startup (Recover)
+// it runs by the sealed-read rule (inspectGrant), and one that runs out
+// of memory is retried once on one thread with the whole of
+// memory_limits.sealed_reads, as a sealed statement is. At runtime (a
+// seal, a late seal, a queued check, a deferred catalog write) it runs
+// on one thread at the 64MB floor, outside the pool, with no retry.
+// Running out of memory is an *InspectOutOfMemoryError, never
+// errUnreadableParquet.
+func (m *Manager) inspectParquet(ctx context.Context, path string) (rows int64, lo, hi time.Time, sources []string, err error) {
 	// A failure to open the in-memory instance is a memory or resource
 	// failure, never the file's: it is not marked unreadable.
 	conn, err := openInspectConn(ctx)
@@ -469,9 +585,76 @@ func inspectParquet(ctx context.Context, path string) (rows int64, lo, hi time.T
 		return 0, time.Time{}, time.Time{}, nil, fmt.Errorf("opening in-memory duckdb: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
+	c := conn.Conn()
+	caller := inspectCallerOf(ctx)
+	startup := caller == InspectAtStartup
+	limit := max(m.sealedReadLimit, inspectFloor)
+	oom := func(memory int64, err error) error {
+		return &InspectOutOfMemoryError{Path: path, MemoryLimit: memory, SealedReads: m.sealedReadLimit, Caller: caller, Err: err}
+	}
+
+	// The footer is read on one thread at the floor, with no spill.
+	if err := inspectSettings(ctx, c, inspectFloor, 1); err != nil {
+		return 0, time.Time{}, time.Time{}, nil, err
+	}
+	memory, threads := int64(inspectFloor), 1
+	if startup {
+		var rowGroups int
+		q := fmt.Sprintf("SELECT count(DISTINCT row_group_id) FROM parquet_metadata('%s')", escapeSingleQuotes(path))
+		if err := c.QueryRowContext(ctx, q).Scan(&rowGroups); err != nil {
+			if duckdb.IsOutOfMemory(err) && ctx.Err() == nil {
+				return 0, time.Time{}, time.Time{}, nil, oom(inspectFloor, err)
+			}
+			return 0, time.Time{}, time.Time{}, nil, unreadable(ctx, fmt.Errorf("reading parquet %s's footer: %w", path, err))
+		}
+		memory, threads = inspectGrant(limit, m.maxThreads, rowGroups)
+	}
+	for attempt := 0; ; attempt++ {
+		rows, lo, hi, sources, err = inspectWith(ctx, c, path, memory, threads, attempt)
+		if err == nil || ctx.Err() != nil || !duckdb.IsOutOfMemory(err) {
+			return rows, lo, hi, sources, err
+		}
+		if !startup || attempt > 0 || (memory == limit && threads == 1) {
+			return 0, time.Time{}, time.Time{}, nil, oom(memory, err)
+		}
+		// The retry runs both statements again.
+		m.logger.Warn("checking a sealed parquet ran out of memory; retrying on one thread with the whole of memory_limits.sealed_reads",
+			"path", path, "memory_limit_bytes", memory, "threads", threads, "err", err)
+		memory, threads = limit, 1
+	}
+}
+
+// inspectSettings sets the instance's memory_limit and threads, and no
+// spill: a statement that would spill runs out of memory instead. They
+// are raw SETs on c, outside the Connection's own tracking of its
+// limit, which is fine for a one-shot instance that only ever uses c.
+func inspectSettings(ctx context.Context, c *sql.Conn, memory int64, threads int) error {
+	for _, s := range []string{
+		"SET memory_limit = '" + duckdbKiB(memory) + "'",
+		fmt.Sprintf("SET threads = %d", threads),
+		"SET temp_directory = ''",
+	} {
+		if _, err := c.ExecContext(ctx, s); err != nil {
+			return fmt.Errorf("setting the inspect reader's limits (%s): %w", s, err)
+		}
+	}
+	return nil
+}
+
+// inspectWith sets memory_limit and threads on c and runs inspectParquet's
+// statements.
+func inspectWith(ctx context.Context, c *sql.Conn, path string, memory int64, threads, attempt int) (rows int64, lo, hi time.Time, sources []string, err error) {
+	if err := inspectSettings(ctx, c, memory, threads); err != nil {
+		return 0, time.Time{}, time.Time{}, nil, err
+	}
+	if inspectStmtHook != nil {
+		if err := inspectStmtHook(ctx, c, memory, threads, attempt); err != nil {
+			return 0, time.Time{}, time.Time{}, nil, err
+		}
+	}
 
 	q := fmt.Sprintf("SELECT count(*), min(timestamp), max(timestamp) FROM read_parquet('%s')", escapeSingleQuotes(path))
-	row := conn.Conn().QueryRowContext(ctx, q)
+	row := c.QueryRowContext(ctx, q)
 	var loNT, hiNT sql.NullTime
 	if err := row.Scan(&rows, &loNT, &hiNT); err != nil {
 		return 0, time.Time{}, time.Time{}, nil, unreadable(ctx, fmt.Errorf("inspecting parquet %s: %w", path, err))
@@ -483,7 +666,7 @@ func inspectParquet(ctx context.Context, path string) (rows int64, lo, hi time.T
 		hi = hiNT.Time.UTC()
 	}
 	q2 := fmt.Sprintf("SELECT DISTINCT source FROM read_parquet('%s') ORDER BY source", escapeSingleQuotes(path))
-	rs, err := conn.Conn().QueryContext(ctx, q2)
+	rs, err := c.QueryContext(ctx, q2)
 	if err != nil {
 		return 0, time.Time{}, time.Time{}, nil, unreadable(ctx, fmt.Errorf("listing sources in %s: %w", path, err))
 	}
@@ -491,14 +674,14 @@ func inspectParquet(ctx context.Context, path string) (rows int64, lo, hi time.T
 	for rs.Next() {
 		var s sql.NullString
 		if err := rs.Scan(&s); err != nil {
-			return 0, time.Time{}, time.Time{}, nil, err
+			return 0, time.Time{}, time.Time{}, nil, fmt.Errorf("listing sources in %s: %w", path, err)
 		}
 		if s.Valid {
 			sources = append(sources, s.String)
 		}
 	}
 	if err := rs.Err(); err != nil {
-		return 0, time.Time{}, time.Time{}, nil, err
+		return 0, time.Time{}, time.Time{}, nil, fmt.Errorf("listing sources in %s: %w", path, err)
 	}
 	return rows, lo, hi, sources, nil
 }
