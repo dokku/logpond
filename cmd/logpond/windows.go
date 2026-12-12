@@ -11,13 +11,19 @@ import (
 	"github.com/dokku/logpond/internal/segments"
 )
 
+// windowFiller is the catalog call backfillWindows makes; tests
+// replace it to reach the full-disk branch.
+type windowFiller interface {
+	BackfillSegmentWindows(ctx context.Context, derive catalog.WindowFunc) (int, error)
+}
+
 // backfillWindows fills the window of catalog rows that have none
 // (#231): rows from before migration v9, or ones an older Logpond wrote
 // after a downgrade. It runs at startup, after segment_window is parsed
 // and before the segment manager, recovery and retention read the
 // catalog. On a full disk it warns and startup goes on: such rows read
 // their time bounds as their window, and the next start fills them.
-func backfillWindows(ctx context.Context, cat *catalog.Catalog, window time.Duration, logger *slog.Logger) error {
+func backfillWindows(ctx context.Context, cat windowFiller, window time.Duration, logger *slog.Logger) error {
 	n, err := cat.BackfillSegmentWindows(ctx, segments.WindowBounds(window))
 	switch {
 	case err == nil:

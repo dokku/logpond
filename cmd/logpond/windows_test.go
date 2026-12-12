@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -59,6 +63,31 @@ func TestBackfillWindows_RetentionAgesByWindow(t *testing.T) {
 	}
 	if len(r.Actions) != 1 || r.Actions[0].SegmentID != id {
 		t.Fatalf("actions %+v, want %s", r.Actions, id)
+	}
+}
+
+// fillerErr is a windowFiller that fails with err.
+type fillerErr struct{ err error }
+
+func (f fillerErr) BackfillSegmentWindows(context.Context, catalog.WindowFunc) (int, error) {
+	return 0, f.err
+}
+
+// A full disk during the backfill warns and lets startup go on; any
+// other failure stops it.
+func TestBackfillWindows_FullDiskWarns(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	full := fmt.Errorf("filling: %w", syscall.ENOSPC)
+	if err := backfillWindows(context.Background(), fillerErr{full}, time.Hour, logger); err != nil {
+		t.Fatalf("full disk: %v, want startup to go on", err)
+	}
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "segment windows are filled at the next start") {
+		t.Fatalf("no warning logged: %s", logs.String())
+	}
+	other := errors.New("database is locked")
+	if err := backfillWindows(context.Background(), fillerErr{other}, time.Hour, logger); !errors.Is(err, other) {
+		t.Fatalf("other error: %v, want it returned", err)
 	}
 }
 

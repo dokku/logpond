@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/dokku/logpond/internal/catalog"
 )
 
 // #231: archives are placed by window, and rehydrate finds both the
@@ -83,14 +85,28 @@ func TestS3Backend_Retrieve_FindsLegacyAndWindowKeys(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		legacy bool   // the object sits at the event-hour key, as before #231
+		other  string // the object sits only under this folder of the bucket
 		s3URL  string // the catalog's s3_url
 		deny   bool
+		first  string // the first key asked for, when it matters
 	}{
 		{name: "window key", s3URL: "s3://bkt/p/segments/2026/05/12/14/segment-202605121400.parquet"},
 		{name: "legacy key from s3_url", legacy: true, s3URL: "s3://bkt/p/segments/2026/05/09/03/segment-202605121400.parquet"},
 		{name: "legacy key without s3_url", legacy: true},
 		{name: "s3_url from another bucket", legacy: true, s3URL: "s3://old-bucket/p/segments/2026/05/09/03/segment-202605121400.parquet"},
 		{name: "403 for missing keys", legacy: true, deny: true},
+		// Neither recomputed key matches (a prefix changed since), so
+		// only the stored s3_url finds it, and it is tried first.
+		{
+			name: "only at the s3_url key", other: "bkt/p-old/segments/2026/05/09/03/",
+			s3URL: "s3://old-bucket/p-old/segments/2026/05/09/03/segment-202605121400.parquet",
+			first: "p-old/segments/2026/05/09/03/segment-202605121400.manifest.json",
+		},
+		{
+			name: "only at the s3_url key, 403 elsewhere", other: "bkt/p-old/segments/2026/05/09/03/", deny: true,
+			s3URL: "s3://bkt/p-old/segments/2026/05/09/03/segment-202605121400.parquet",
+			first: "p-old/segments/2026/05/09/03/segment-202605121400.manifest.json",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -109,6 +125,9 @@ func TestS3Backend_Retrieve_FindsLegacyAndWindowKeys(t *testing.T) {
 			if tc.legacy {
 				fake.moveTo(t, windowDir, legacyDir)
 			}
+			if tc.other != "" {
+				fake.moveTo(t, windowDir, tc.other)
+			}
 			fake.deny = tc.deny
 			r.S3URL = tc.s3URL
 			res, err := b.Retrieve(ctx, r, filepath.Join(dir, "out"))
@@ -117,6 +136,9 @@ func TestS3Backend_Retrieve_FindsLegacyAndWindowKeys(t *testing.T) {
 			}
 			if res.Manifest.ParquetSHA256 != sha256Hex(body) {
 				t.Fatalf("manifest %+v", res.Manifest)
+			}
+			if tc.first != "" && fake.gets[0] != tc.first {
+				t.Fatalf("first GET %s, want %s (gets %v)", fake.gets[0], tc.first, fake.gets)
 			}
 			seen := map[string]bool{}
 			for _, k := range fake.gets {
@@ -167,6 +189,55 @@ func TestSegmentEnv_Window(t *testing.T) {
 	env := segmentEnv(r)
 	if env["LOGPOND_SEGMENT_TIME_START"] != "2026-05-12T14:00:00Z" || env["LOGPOND_SEGMENT_TIME_END"] != "2026-05-12T15:00:00Z" {
 		t.Fatalf("env %v", env)
+	}
+	// Without a window both ends are the time bounds, never a window
+	// start with an event's end.
+	r.WindowStart, r.WindowEnd = time.Time{}, time.Time{}
+	r.TimeEnd = time.Date(2027, 5, 12, 0, 0, 0, 0, time.UTC)
+	env = segmentEnv(r)
+	if env["LOGPOND_SEGMENT_TIME_START"] != "2026-05-09T03:17:00Z" || env["LOGPOND_SEGMENT_TIME_END"] != "2027-05-12T00:00:00Z" {
+		t.Fatalf("env without a window %v", env)
+	}
+}
+
+// A row the startup backfill skipped (a full disk) has no stored
+// window: its ref gets none, so its manifest carries no window and its
+// key comes from its id, not its earliest event.
+func TestRefFromSegment_UnfilledWindow(t *testing.T) {
+	ctx := context.Background()
+	cat, err := catalog.Open(ctx, filepath.Join(t.TempDir(), "catalog.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cat.Close() })
+	start := time.Date(2026, 5, 9, 3, 17, 0, 0, time.UTC)
+	if _, err := cat.DB().Exec(`INSERT INTO segments(id, state, time_start, time_end, row_count, size_bytes, created_at) VALUES('202605121400', 'sealed', ?, ?, 1, 1, ?)`,
+		start, start.Add(80*time.Hour), start); err != nil {
+		t.Fatal(err)
+	}
+	seg, err := cat.GetSegment(ctx, "202605121400")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seg.WindowStored() {
+		t.Fatal("an unfilled row reports a stored window")
+	}
+	r := RefFromSegment(seg, nil)
+	if !r.WindowStart.IsZero() || !r.WindowEnd.IsZero() {
+		t.Fatalf("ref window %s..%s, want none", r.WindowStart, r.WindowEnd)
+	}
+	if got := r.windowStart(); !got.Equal(time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC)) {
+		t.Fatalf("key time %s, want the id's window", got)
+	}
+	dir := t.TempDir()
+	body := []byte("x")
+	r.ParquetPath = writeFile(t, dir, "segment-202605121400.parquet", body)
+	m, err := manifestFor(r, 1, sha256Hex(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.WindowStart.IsZero() || !m.WindowEnd.IsZero() {
+		t.Fatalf("manifest window %s..%s, want none", m.WindowStart, m.WindowEnd)
 	}
 }
 

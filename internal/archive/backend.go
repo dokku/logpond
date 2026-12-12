@@ -39,17 +39,20 @@ type SegmentRef struct {
 
 // RefFromSegment builds the SegmentRef of a catalog row. source_names
 // is decoded only when it is a JSON array; any other value is logged
-// and taken as no sources. logger may be nil.
+// and taken as no sources. A row without a stored window (the startup
+// backfill skipped it on a full disk) gets no window, so its manifest
+// carries none and its key comes from its id. logger may be nil.
 func RefFromSegment(seg catalog.Segment, logger *slog.Logger) SegmentRef {
 	ref := SegmentRef{
 		ID:          seg.ID,
 		TimeStart:   seg.TimeStart,
 		TimeEnd:     seg.TimeEnd,
-		WindowStart: seg.WindowStart,
-		WindowEnd:   seg.WindowEnd,
 		RowCount:    seg.RowCount,
 		SizeBytes:   seg.SizeBytes,
 		SourceNames: []string{},
+	}
+	if seg.WindowStored() {
+		ref.WindowStart, ref.WindowEnd = seg.WindowStart, seg.WindowEnd
 	}
 	if seg.LocalPath.Valid {
 		ref.ParquetPath = seg.LocalPath.String

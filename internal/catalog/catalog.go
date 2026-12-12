@@ -93,10 +93,20 @@ type Segment struct {
 	// the Segments list) use the window; TimeStart and TimeEnd are the
 	// events' earliest and latest times once sealed, which search uses.
 	// A row the startup backfill has not filled yet reads its time
-	// bounds as its window.
+	// bounds as its window, and WindowStored reports false for it.
 	WindowStart time.Time
 	WindowEnd   time.Time
+
+	// windowUnset is true when the row read had no stored window, so
+	// WindowStart and WindowEnd are its time bounds.
+	windowUnset bool
 }
+
+// WindowStored reports whether WindowStart and WindowEnd were stored
+// in the catalog rather than taken from the time bounds of a row the
+// startup backfill has not filled (#231). A Segment built in code
+// reports true.
+func (s Segment) WindowStored() bool { return !s.windowUnset }
 
 const segmentColumns = `id, state, time_start, time_end, row_count, size_bytes, size_compressed,
         local_path, s3_url, archive_ref, manifest_sha256, parquet_sha256, source_names,
@@ -148,9 +158,9 @@ func scanSegment(r rowScanner) (Segment, error) {
 	// is done here: modernc.org/sqlite parses a TIMESTAMP only for a
 	// column declared as one, so a COALESCE in the select list would
 	// come back as text (#231).
-	s.WindowStart, s.WindowEnd = s.TimeStart, s.TimeEnd
+	s.WindowStart, s.WindowEnd, s.windowUnset = s.TimeStart, s.TimeEnd, true
 	if ws.Valid && we.Valid {
-		s.WindowStart, s.WindowEnd = ws.Time.UTC(), we.Time.UTC()
+		s.WindowStart, s.WindowEnd, s.windowUnset = ws.Time.UTC(), we.Time.UTC(), false
 	}
 	return s, nil
 }

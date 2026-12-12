@@ -93,7 +93,9 @@ logpond/segments/2026/05/12/14/segment-202605121400.manifest.json
 
 The keys are deterministic, so you can browse the bucket and find a segment by date without a catalog lookup. A late segment, such as `202605121400-late-1`, lands in its window's folder too, and late events stored in a segment never move it.
 
-Before this release a segment was placed by the hour of its earliest event instead, which differs from its window's hour only when the segment held an event from an earlier hour. Objects already archived stay where they are. A rehydrate first looks at the key recorded when the segment was archived (its `s3_url`, in the configured bucket), then at the window's key, then at the earliest event's key, so it finds segments archived before and after the change. If an archive was interrupted before the upgrade after its Parquet was uploaded, the next archive uploads the segment again at the window's key and the first Parquet stays in the bucket unreferenced; Verify does not report it, because it matches files by segment ID.
+Before this release a segment was placed by the hour of its earliest event instead, which differs from its window's hour only when the segment held an event from an earlier hour. Objects already archived stay where they are. A rehydrate first looks at the key recorded when the segment was archived (its `s3_url`, in the configured bucket), then at the window's key, then at the earliest event's key, so it finds segments archived before and after the change. If an archive was interrupted before the upgrade after its files were uploaded but before Logpond recorded the archive, the next archive uploads the segment again at the window's key, and what the first one uploaded (the Parquet, or the Parquet and its manifest) stays at the earliest event's key unreferenced; Verify does not report it, because it matches files by segment ID.
+
+A segment whose window was not filled at startup because the disk was full is archived at the key its ID names, and its manifest has no `window_start` or `window_end`.
 
 ### Idempotency
 
