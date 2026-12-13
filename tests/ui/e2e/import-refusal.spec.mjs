@@ -36,9 +36,28 @@ async function openImport(page) {
 }
 
 test("a refused upload shows the refusal", async ({ page }) => {
+  // Skip the check before uploading, so the upload itself is refused.
+  await page.route("**/ui/admin/import/check*", (route) => route.fulfill({ status: 204 }));
   const dialog = await openImport(page);
   await waitForSwap(page, "#import-result", () => dialog.getByRole("button", { name: "Upload" }).click());
   const error = page.locator("#import-result .inline-error");
   await expect(error).toContainText("Import failed:");
   await expect(error).toContainText("disk is nearly full");
+});
+
+test("the check before uploading refuses at once", async ({ page, consoleErrors }) => {
+  const requests = [];
+  page.on("request", (req) => requests.push(`${req.method()} ${new URL(req.url()).pathname}`));
+  const dialog = await openImport(page);
+  await waitForSwap(page, "#import-result", () => dialog.getByRole("button", { name: "Upload" }).click());
+  const error = page.locator("#import-result .inline-error");
+  await expect(error).toContainText("Import failed:");
+  await expect(error).toContainText("disk is nearly full");
+  expect(requests.filter((r) => r === "GET /ui/admin/import/check")).toHaveLength(1);
+  expect(requests.filter((r) => r === "POST /ui/admin/import")).toHaveLength(0);
+  // The refused check answers 409, which the browser logs as a console
+  // error.
+  for (let i = consoleErrors.length - 1; i >= 0; i--) {
+    if (/status of 409 .*\/ui\/admin\/import\/check/.test(consoleErrors[i])) consoleErrors.splice(i, 1);
+  }
 });

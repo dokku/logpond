@@ -185,7 +185,7 @@ An import is checked against free disk space the same way as a rehydrate, from t
 
 A refused upload is still read to its end and discarded, without writing any of it, so that a client that sends its whole body before it reads the answer, as browsers do, gets the refusal rather than a dropped connection. The rest of the upload must arrive within 5 minutes plus 4 seconds per remaining MiB, or the connection is closed. A client that sends `Expect: 100-continue`, as curl does for large files, gets the refusal before it sends the body.
 
-On the Admin view, the import form shows the same messages as its error: `not enough free disk for this import: …` when the upload does not fit, `disk is nearly full: …` at the reserve or when the disk reached it while the upload was read.
+On the Admin view, the import form shows the same messages as its error: `not enough free disk for this import: …` when the upload does not fit, `disk is nearly full: …` at the reserve or when the disk reached it while the upload was read. The form asks Logpond with the files' sizes before it uploads them, so an import that would be refused, for disk space or for being over 5GB, is answered at once rather than after the upload; if the disk fills between that check and the upload, the upload is refused as above.
 
 ### Via the watched directory
 

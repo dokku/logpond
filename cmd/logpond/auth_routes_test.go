@@ -124,6 +124,7 @@ var auth157Routes = map[string]string{
 	"POST /ui/admin/archive/verify":                   "5",
 	"POST /ui/admin/facets":                           "5",
 	"POST /ui/admin/import":                           "5",
+	"GET /ui/admin/import/check":                      "5",
 	"POST /ui/admin/retention/run":                    "5",
 	"POST /ui/admin/segments/{id}/archive":            "5",
 	"POST /ui/admin/segments/{id}/rehydrate":          "5",

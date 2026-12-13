@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -131,5 +132,48 @@ func TestAdminImport_OverCapRefusedUpFront(t *testing.T) {
 	}
 	if mon.Reserved() != 0 {
 		t.Fatalf("%d bytes reserved", mon.Reserved())
+	}
+}
+
+// The Admin form's check before uploading (#287) runs the upload's own
+// admission: 204 when it fits, 409 with X-Import-Refused and the
+// refusal when it does not, and holds nothing afterwards.
+func TestAdminImportCheck(t *testing.T) {
+	e := newRH156(t, 0)
+	mon, fs := disktest.New(t, 50*disktest.GiB)
+	e.srv.disk = mon
+	check := func(q string) *httptest.ResponseRecorder {
+		t.Helper()
+		rr := e.do(http.MethodGet, "/ui/admin/import/check?"+q, nil)
+		if mon.Reserved() != 0 {
+			t.Fatalf("%s: %d bytes still reserved", q, mon.Reserved())
+		}
+		return rr
+	}
+	refused := func(rr *httptest.ResponseRecorder, want string) {
+		t.Helper()
+		if rr.Code != http.StatusConflict || rr.Header().Get("X-Import-Refused") != "true" ||
+			!strings.Contains(rr.Body.String(), "Import failed:") || !strings.Contains(rr.Body.String(), want) {
+			t.Fatalf("want a refusal naming %q: %d %v %s", want, rr.Code, rr.Header(), rr.Body)
+		}
+	}
+
+	if rr := check("bytes=1048576"); rr.Code != http.StatusNoContent || rr.Header().Get("X-Import-Refused") != "" {
+		t.Fatalf("fits: %d %v %s", rr.Code, rr.Header(), rr.Body)
+	}
+	// Right at the cap the files fit; one byte more does not.
+	fs.SetFree(50 * disktest.GiB)
+	refused(check("bytes="+strconv.FormatInt(uploadbody.MaxImportBody+1, 10)), uploadbody.TooLargeText)
+	if rr := check("bytes=" + strconv.FormatInt(uploadbody.MaxImportBody, 10)); rr.Code != http.StatusNoContent {
+		t.Fatalf("at the cap: %d %s", rr.Code, rr.Body)
+	}
+	fs.SetFree(2 * disktest.GiB)
+	refused(check("bytes="+strconv.FormatInt(4*disktest.GiB, 10)), "not enough free disk for this import")
+	fs.Flood()
+	refused(check("bytes=1048576"), "disk is nearly full")
+	for _, q := range []string{"", "bytes=", "bytes=-1", "bytes=x"} {
+		if rr := check(q); rr.Code != http.StatusBadRequest {
+			t.Fatalf("%q: %d", q, rr.Code)
+		}
 	}
 }
