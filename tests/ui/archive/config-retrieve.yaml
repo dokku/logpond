@@ -4,6 +4,15 @@ port: 8080
 data_dir: /data/retrieve
 segment_window: 1h
 sealing_interval: 60s
+# Differs from the default on purpose (#266): events_per_second: 1, the
+# lowest allowed, near the seed's 10 events a minute, so the disk admission's projected seal
+# need is MBs, not ~17GB. This instance takes no ingest after the seed,
+# so in any hour with no open window of events (and before :10 of the
+# start hour) the projection is a full hour of expected_load, and at
+# the default that refused rehydrates with 429 disk_full on a Docker
+# disk with under ~19GB free. The product side of that is #284.
+expected_load:
+  events_per_second: 1
 
 sources:
   - name: default
