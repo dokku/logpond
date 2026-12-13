@@ -1,0 +1,19 @@
+# Test-only Logpond for the import refusal e2e (#287), see entrypoint.sh.
+# The reserve is far above any disk, so free space is always below it
+# (flood) and every import is refused with disk_full.
+port: 8080
+data_dir: /data/diskfull287
+segment_window: 1h
+sealing_interval: 60s
+
+storage:
+  disk_reserve: 1000TB
+
+sources:
+  - name: default
+    extract:
+      timestamp: [timestamp]
+      level: [level]
+      message: [message]
+      service: [service]
+      host: [host]

@@ -104,7 +104,7 @@
           <div x-show="importModal" x-cloak class="modal-overlay" x-on:click.self="importModal = false">
             <div class="modal" role="dialog" aria-label="Import segment">
               <h3>Import segment</h3>
-              <form hx-post="/ui/admin/import" hx-encoding="multipart/form-data" hx-target="#import-result" hx-swap="innerHTML">
+              <form data-import-check hx-post="/ui/admin/import" hx-encoding="multipart/form-data" hx-target="#import-result" hx-swap="innerHTML">
                 <label>Parquet file<input type="file" name="parquet" accept=".parquet" required></label>
                 <label>Manifest<input type="file" name="manifest" accept=".json" required></label>
                 <label><input type="checkbox" name="persistent" value="true"> Persistent (no TTL eviction)</label>

@@ -24,6 +24,7 @@ import (
 	"github.com/dokku/logpond/internal/rehydration"
 	"github.com/dokku/logpond/internal/segmentlock"
 	"github.com/dokku/logpond/internal/segments"
+	"github.com/dokku/logpond/internal/uploadbody"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -818,7 +819,17 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
-	persistent := r.URL.Query().Get("persistent") == "true"
+	// #287: over the cap, refused before anything is read or admitted.
+	if r.ContentLength > uploadbody.MaxImportBody {
+		view.Error = uploadbody.TooLargeText
+		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
+		return
+	}
+	// #287: whatever the answer, the rest of the upload is read and
+	// discarded before it is sent, so the browser, which sends the
+	// whole body before it reads the answer, sees it instead of a reset.
+	body := uploadbody.Track(r)
+	defer body.Drain(w, uploadbody.Options{Max: uploadbody.MaxImportBody})
 	// #144: refused at the reserve, or when the upload would take free
 	// space below it plus the next seal's need, before the body is read;
 	// the body stops if the disk fills while it is read.
@@ -829,7 +840,7 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer upload.Done()
-	r.Body = http.MaxBytesReader(w, r.Body, 5<<30)
+	r.Body = http.MaxBytesReader(w, r.Body, uploadbody.MaxImportBody)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		if r.MultipartForm != nil {
 			_ = r.MultipartForm.RemoveAll()
@@ -841,6 +852,9 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
+	// #287: the form's Persistent checkbox is a form field; FormValue
+	// sees it as well as a persistent query parameter.
+	persistent := r.FormValue("persistent") == "true"
 	rehydratedDir := filepath.Join(s.dataDir, "rehydrated")
 	if err := os.MkdirAll(rehydratedDir, 0o755); err != nil {
 		view.Error = err.Error()

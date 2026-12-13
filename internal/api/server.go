@@ -34,6 +34,7 @@ import (
 	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/rehydration"
 	"github.com/dokku/logpond/internal/retention"
+	"github.com/dokku/logpond/internal/uploadbody"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus"
@@ -44,6 +45,12 @@ import (
 // after gzip decoding (PRD §7.1). Compressed inputs that decode to more
 // than this many bytes return 413.
 const maxDecompressedBody = ingest.MaxBodyBytes // 32MB
+
+// maxIngestWireBody is the most of a refused ingest body read and
+// discarded so the sender sees the answer (#287): the decoded cap plus
+// 64KB, since gzip of incompressible data is a little larger than the
+// data. A batch declaring more is refused without reading.
+const maxIngestWireBody = maxDecompressedBody + 64<<10
 
 // Server wires extractors, the ring buffer, and the metrics handles to
 // the chi router.
@@ -376,6 +383,12 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "30")
 		writeError(w, http.StatusTooManyRequests, "disk_full",
 			fmt.Sprintf("disk is nearly full (%d bytes free, %d reserved); ingest is paused", snap.Free, snap.Reserve), nil)
+		// #287: the batch is read and discarded before the answer goes
+		// out, so a sender that writes the whole request before reading
+		// gets the 429 and its Retry-After rather than a reset. Only this
+		// refusal drains: it can last for minutes, and nothing has read
+		// the body yet. The accepted path is untouched.
+		uploadbody.DrainUnread(w, r, uploadbody.Options{Max: maxIngestWireBody, DrainUnknownLength: true})
 		return
 	}
 
