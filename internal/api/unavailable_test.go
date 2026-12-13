@@ -34,6 +34,15 @@ func (u *unavailableSource) QueryActive(ctx context.Context, id, sqlText string,
 	return u.mgr.QueryActive(ctx, id, sqlText, args...)
 }
 
+// CountActive injects the same fault, so counts take the path they take
+// in production (#241).
+func (u *unavailableSource) CountActive(ctx context.Context, id, sqlText string, args ...any) (int64, bool, error) {
+	if id == u.id {
+		return 0, true, fmt.Errorf("querying active segment %s: %w", id, diskspace.ErrSegmentUnavailable)
+	}
+	return u.mgr.CountActive(ctx, id, sqlText, args...)
+}
+
 func (u *unavailableSource) UnavailableIDs() []string { return []string{u.id} }
 
 // #144: search, histogram and count name an unavailable open segment in
@@ -103,6 +112,15 @@ func (r *reopeningSource) QueryActive(ctx context.Context, id, sqlText string, a
 		return nil, true, fmt.Errorf("querying active segment %s: %w", id, segments.ErrSegmentReopening)
 	}
 	return r.mgr.QueryActive(ctx, id, sqlText, args...)
+}
+
+// CountActive overrides the embedded unavailableSource's, whose fault
+// is the wrong one here.
+func (r *reopeningSource) CountActive(ctx context.Context, id, sqlText string, args ...any) (int64, bool, error) {
+	if id == r.id {
+		return 0, true, fmt.Errorf("querying active segment %s: %w", id, segments.ErrSegmentReopening)
+	}
+	return r.mgr.CountActive(ctx, id, sqlText, args...)
 }
 
 func (r *reopeningSource) UnavailableIDs() []string { return nil }

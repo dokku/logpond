@@ -446,62 +446,24 @@ func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql
 	if c.path == "" {
 		return c.DB().QueryContext(ctx, query, args...)
 	}
-	var reads, reopens int
-	budget := maxReopenWait
-	for {
-		first, gen := c.rt.start()
-		started := time.Now()
-		rows, err := c.DB().QueryContext(ctx, query, args...)
-		torn, regen, werr := c.rt.end(ctx, first, gen)
-		if werr != nil {
-			if rows != nil {
-				_ = rows.Close()
+	var rows *sql.Rows
+	var gen uint64
+	var started time.Time
+	err := c.readRetrying(ctx, func(db *sql.DB, g uint64) (func(), error) {
+		gen, started = g, time.Now()
+		r, err := db.QueryContext(ctx, query, args...)
+		rows = r
+		return func() {
+			if r != nil {
+				_ = r.Close()
 			}
-			return nil, werr
-		}
-		// A read that starts while a reopen waits for the old instance, or
-		// replays the WALs, finds the closed handle: it waits for the
-		// reopen and reads again, as one beside it does.
-		retry := torn || (err != nil && (IsInvalidated(err) || regen || isClosedDB(err) || c.reopening()))
-		if !retry {
-			if rows != nil {
-				c.held.add(heldRead{rows: rows, query: query, started: started, gen: gen})
-			}
-			return rows, err
-		}
-		if rows != nil {
-			_ = rows.Close()
-		}
-		if err == nil {
-			err = errTornRead
-		}
-		// A reopen ran across this attempt, or one is in progress that the
-		// next attempt waits for; otherwise the retry is one of the read's
-		// own attempts. Both bounds are checked before any wait.
-		reopen := regen || c.reopenedSince(gen)
-		if reopen {
-			if reopens >= maxReopenRetries {
-				return nil, errTornRead
-			}
-		} else {
-			reads++
-			if reads >= maxReadAttempts {
-				return nil, err
-			}
-		}
-		waited, werr := c.waitReopen(ctx, &budget)
-		if werr != nil {
-			return nil, werr
-		}
-		if waited && !reopen {
-			reopen = true
-			reads--
-		}
-		if reopen {
-			reopens++
-		}
-		c.readRetries.Add(1)
+			rows = nil
+		}, err
+	})
+	if rows != nil {
+		c.held.add(heldRead{rows: rows, query: query, started: started, gen: gen})
 	}
+	return rows, err
 }
 
 // maxReadAttempts bounds how often Query reads again for reasons other
@@ -677,9 +639,12 @@ func (c *Connection) drain(db *sql.DB, gen uint64) {
 // shorten it.
 var heldReadWarnAfter = 30 * time.Second
 
-// heldRead is a result Query returned on generation gen.
+// heldRead is a result Query returned on generation gen, or a count
+// CountUnordered is running on a connection it pinned (rows nil, done
+// set once that connection is closed).
 type heldRead struct {
 	rows    *sql.Rows
+	done    *atomic.Bool
 	query   string
 	started time.Time
 	gen     uint64
@@ -699,11 +664,18 @@ func (h *heldReads) add(r heldRead) {
 	h.reads = append(h.reads, r)
 }
 
-// pruneLocked drops the results that were closed. Rows.Columns fails
-// only on closed rows, and is safe beside the reader's own calls.
+// pruneLocked drops the results that were closed and the counts that
+// ended. Rows.Columns fails only on closed rows, and is safe beside the
+// reader's own calls.
 func (h *heldReads) pruneLocked() {
 	kept := h.reads[:0]
 	for _, r := range h.reads {
+		if r.rows == nil {
+			if !r.done.Load() {
+				kept = append(kept, r)
+			}
+			continue
+		}
 		if _, err := r.rows.Columns(); err == nil {
 			kept = append(kept, r)
 		}

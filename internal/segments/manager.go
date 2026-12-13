@@ -852,36 +852,13 @@ func (m *Manager) Close() error {
 // an error wrapping duckdb.ErrBroken (#233). Errors do not name the
 // segment's file; the log does.
 func (m *Manager) QueryActive(ctx context.Context, id, sqlText string, args ...any) (*sql.Rows, bool, error) {
-	m.mu.Lock()
-	seg, ok := m.active[id]
-	pending, reopening := m.reopenPending[id]
-	var pendingErr error
-	if reopening {
-		pendingErr = pending.reopenErr
-	}
-	openPending := m.openPending[id]
-	m.mu.Unlock()
-	if openPending || (reopening && diskspace.IsFull(pendingErr)) {
-		return nil, true, fmt.Errorf("querying active segment %s: %w", id, ErrSegmentUnavailable)
-	}
-	if reopening {
-		return nil, true, fmt.Errorf("querying active segment %s: %w", id, duckdb.ErrBroken)
-	}
-	if !ok {
-		return nil, false, nil
-	}
-	if broken, rerr := seg.conn.ReopenState(); broken && diskspace.IsFull(rerr) {
-		return nil, true, fmt.Errorf("querying active segment %s: %w", id, ErrSegmentUnavailable)
+	seg, open, err := m.activeForRead(id)
+	if seg == nil {
+		return nil, open, err
 	}
 	rows, err := seg.conn.Query(ctx, sqlText, args...)
 	if err != nil {
-		if broken, rerr := seg.conn.ReopenState(); broken {
-			if diskspace.IsFull(rerr) {
-				return nil, true, fmt.Errorf("querying active segment %s: %w", id, ErrSegmentUnavailable)
-			}
-			return nil, true, fmt.Errorf("querying active segment %s: %w", id, duckdb.ErrBroken)
-		}
-		return nil, true, fmt.Errorf("querying active segment %s: %w", id, err)
+		return nil, true, readError(seg, id, err)
 	}
 	return rows, true, nil
 }

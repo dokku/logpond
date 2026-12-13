@@ -40,6 +40,18 @@ func openWithRows(t *testing.T, onAttach func()) *Connection {
 	return c
 }
 
+// countAsyncFn is how readAcrossFailedCheckpoints reads: countAsync, or
+// a count through CountUnordered (#241).
+var countAsyncFn = countAsync
+
+// readStartedFn reports whether the read's attempt beside the k-th
+// failing checkpoint has started. A Query attempt holds its connection
+// from just after rt.start until the checkpoint beside it ends: one
+// more in use than baseline.
+var readStartedFn = func(c *Connection, baseline, k int) bool {
+	return c.DB().Stats().InUse > baseline
+}
+
 // countAsync runs a count through Query on its own goroutine.
 func countAsync(c *Connection) chan readResult {
 	res := make(chan readResult, 1)
@@ -109,10 +121,10 @@ func readAcrossFailedCheckpoints(t *testing.T, cycles int) (readResult, int) {
 		}
 	})
 
-	res := countAsync(c)
+	res := countAsyncFn(c)
 	for k := 0; k < cycles; k++ {
 		deadline := time.Now().Add(10 * time.Second)
-		for c.DB().Stats().InUse <= baseline {
+		for !readStartedFn(c, baseline, k) {
 			select {
 			case r := <-res:
 				return r, k

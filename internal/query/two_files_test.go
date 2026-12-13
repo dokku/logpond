@@ -149,3 +149,15 @@ func (r *rowsRecorder) QueryActive(ctx context.Context, id, sqlText string, args
 	}
 	return rows, ok, err
 }
+
+// CountActive forwards to the source when it counts, as the manager
+// does (#241).
+func (r *rowsRecorder) CountActive(ctx context.Context, id, sqlText string, args ...any) (int64, bool, error) {
+	counter, ok := r.next.(interface {
+		CountActive(ctx context.Context, id, sqlText string, args ...any) (int64, bool, error)
+	})
+	if !ok {
+		return 0, false, fmt.Errorf("rowsRecorder: source %T has no CountActive", r.next)
+	}
+	return counter.CountActive(ctx, id, sqlText, args...)
+}

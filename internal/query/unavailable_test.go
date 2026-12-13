@@ -34,6 +34,18 @@ func (u *unavailableSource) QueryActive(ctx context.Context, id, sqlText string,
 	return u.next.QueryActive(ctx, id, sqlText, args...)
 }
 
+// CountActive injects the same faults, so counts take the path they
+// take in production (#241).
+func (u *unavailableSource) CountActive(ctx context.Context, id, sqlText string, args ...any) (int64, bool, error) {
+	switch id {
+	case u.unavailable:
+		return 0, true, fmt.Errorf("querying active segment %s: %w", id, diskspace.ErrSegmentUnavailable)
+	case u.fail:
+		return 0, true, errors.New("boom")
+	}
+	return u.next.CountActive(ctx, id, sqlText, args...)
+}
+
 func (u *unavailableSource) UnavailableIDs() []string { return []string{u.unavailable} }
 
 // #144: search, histogram and count skip an open segment that cannot be

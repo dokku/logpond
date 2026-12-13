@@ -319,6 +319,9 @@ func TestSeal_FailedReopenIsRetried(t *testing.T) {
 	if _, _, err := e.mgr.QueryActive(context.Background(), w13, "SELECT 1"); !errors.Is(err, segments.ErrSegmentUnavailable) {
 		t.Fatalf("query a segment waiting for its reopen: %v", err)
 	}
+	if _, _, err := e.mgr.CountActive(context.Background(), w13, "SELECT 1"); !errors.Is(err, segments.ErrSegmentUnavailable) {
+		t.Fatalf("count a segment waiting for its reopen: %v", err)
+	}
 	reopenFails.Store(false)
 	_, _ = e.mgr.SealOnce(context.Background())
 	if st := segments.StateOf(e.mgr); len(st.ReopenPending) != 0 || fmt.Sprint(st.Active) != "["+w13+"]" {
@@ -461,6 +464,9 @@ func TestRecover_DeferredReopenOnFullDisk(t *testing.T) {
 	}
 	if _, _, err := e.mgr.QueryActive(ctx, w13, "SELECT 1"); !errors.Is(err, segments.ErrSegmentUnavailable) {
 		t.Fatalf("query: %v", err)
+	}
+	if _, _, err := e.mgr.CountActive(ctx, w13, "SELECT 1"); !errors.Is(err, segments.ErrSegmentUnavailable) {
+		t.Fatalf("count: %v", err)
 	}
 	// A flush for the current window and the seal pass race after space
 	// frees: one instance opens.
