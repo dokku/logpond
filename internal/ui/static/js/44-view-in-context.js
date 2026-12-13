@@ -45,7 +45,7 @@ document.addEventListener("alpine:init", () => {
       this._inline = null;
       this._hidden = [];
       document.addEventListener("click", (e) => this.onClick(e));
-      // A new search (or Load more) replaces #results, and with it the
+      // A new search replaces #results, and with it the
       // hidden results and the context list.
       document.addEventListener("htmx:beforeSwap", (e) => {
         const target = e.detail && e.detail.target;

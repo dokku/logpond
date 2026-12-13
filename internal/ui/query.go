@@ -59,6 +59,11 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLoadMore(w http.ResponseWriter, r *http.Request) {
+	// The button appends to the result list; an error answer replaces
+	// the button instead, so it never lands inside the list. A success
+	// clears the headers below (#276).
+	w.Header().Set("HX-Retarget", "this")
+	w.Header().Set("HX-Reswap", "outerHTML")
 	cursor := r.URL.Query().Get("cursor")
 	reqB64 := r.URL.Query().Get("request")
 	if cursor == "" || reqB64 == "" {
@@ -89,8 +94,11 @@ func (s *Server) handleLoadMore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := s.buildResultsViewQ(r, resp, req, saved.Q)
-	// Load-more replaces the button-row, so we emit only the rows + a new
-	// load-more button. Use a smaller fragment.
+	// Load more appends to the result list, so emit only the rows plus
+	// out-of-band swaps of the Load more control and the status line
+	// (#276).
+	w.Header().Del("HX-Retarget")
+	w.Header().Del("HX-Reswap")
 	s.renderHTML(w, "fragments/load_more.html", view, http.StatusOK)
 }
 

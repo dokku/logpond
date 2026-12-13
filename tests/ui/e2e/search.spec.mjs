@@ -45,6 +45,63 @@ test("load more appends rows", async ({ page }) => {
   await expect.poll(() => rows.count()).toBeGreaterThan(before);
 });
 
+// #276: the next page joins the first page's list, with no rows outside
+// it, keyboard focus moves to the first row it added, and a screen
+// reader hears a short status line instead of every new row.
+test("load more rows stay inside the one result list", async ({ page }) => {
+  await search(page, "");
+  const rows = page.locator("#results .result-row");
+  await expect(rows.first()).toBeVisible();
+  const before = await rows.count();
+  const button = page.locator("#load-more").getByRole("button", { name: "Load more" });
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => rows.count()).toBeGreaterThan(before);
+  const after = await rows.count();
+
+  await expect(page.locator("#results ul.result-rows")).toHaveCount(1);
+  await expect(page.locator("#results ul.result-rows > li.result-row")).toHaveCount(after);
+  await expect(page.locator("#load-more .result-row")).toHaveCount(0);
+  expect(await rows.evaluateAll((els) => els.every((el) => getComputedStyle(el).listStyleType === "none"))).toBe(true);
+
+  await expect(rows.nth(before).locator(".row-toggle")).toBeFocused();
+  // 24h of seed history is more than two pages, so the control stays.
+  await expect(button).toBeVisible();
+  await expect(page.locator("#results")).toHaveAttribute("aria-live", "off");
+  await expect(page.locator("#results-status")).toHaveText(`${after - before} more events loaded.`);
+
+  // The next search, on the same page, makes #results live again.
+  await waitForSwap(page, "#results", () => page.getByRole("button", { name: "Search", exact: true }).click());
+  await expect(page.locator("#results")).toHaveAttribute("aria-live", "polite");
+});
+
+// #276: an error answer to Load more, 4xx included, shows in place of
+// the button with the search error display, never inside the list.
+test("a load more error replaces the button", async ({ page, consoleErrors }) => {
+  await search(page, "");
+  const rows = page.locator("#results .result-row");
+  await expect(rows.first()).toBeVisible();
+  const before = await rows.count();
+  // A cursor the server can't use, as after retention removed its hour.
+  await page.route("**/ui/load-more?**", (route) => {
+    const url = new URL(route.request().url());
+    url.searchParams.set("cursor", "bm9wZQ");
+    return route.continue({ url: url.toString() });
+  });
+  const answer = page.waitForResponse("**/ui/load-more?**");
+  await page.locator("#load-more").getByRole("button", { name: "Load more" }).click();
+  expect((await answer).status()).toBeGreaterThanOrEqual(400);
+  await expect(page.locator("#load-more .inline-error[role=alert]")).toBeVisible();
+  await expect(page.locator("#load-more").getByRole("button", { name: "Load more" })).toHaveCount(0);
+  await expect(page.locator("#results ul.result-rows .inline-error")).toHaveCount(0);
+  await expect(rows).toHaveCount(before);
+  // Chromium logs the refused request itself; nothing else may log.
+  const refused = /Failed to load resource: the server responded with a status of 4\d\d/;
+  for (let i = consoleErrors.length - 1; i >= 0; i--) {
+    if (refused.test(consoleErrors[i])) consoleErrors.splice(i, 1);
+  }
+});
+
 test("a query with no matches shows the empty state", async ({ page }) => {
   await search(page, "service:no-such-service-pw");
   await expect(page.locator("#results .empty-state")).toBeVisible();
