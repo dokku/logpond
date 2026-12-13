@@ -36,7 +36,9 @@ import (
 // after OpenWith returns. With -wal-replay-checkpoint the child then
 // lets the first background checkpoint run and reads it again. The test
 // uses only the package's public API, so it runs unchanged against an
-// older connector for a before-and-after comparison.
+// older connector for a before-and-after comparison. It is written for
+// macOS: there cp -c clones a file, while GNU cp's -c makes a full copy
+// (and means something else), and ru_maxrss is in bytes, not KiB.
 var (
 	walReplayRows       = flag.Int("wal-replay-rows", 0, "rows in the WAL replay measurement (0 skips it)")
 	walReplayDir        = flag.String("wal-replay-dir", "", "folder for the WAL replay measurement's fixture and clones")
@@ -62,7 +64,9 @@ func TestWALReplayMeasure(t *testing.T) {
 	walReplayBuild(t, fixture)
 	var opens, rss []float64
 	for i := 0; i < *walReplayRuns; i++ {
-		need := walSize(fixture)/2 + 2<<30
+		// The spill (about half the WAL) plus room to spare, and at
+		// least what the open's free-space check asks for.
+		need := max(walSize(fixture)/2+2<<30, walSize(fixture)*10/9+256<<20)
 		if *walReplayCheckpoint {
 			need += walSize(fixture)
 		}

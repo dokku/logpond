@@ -44,6 +44,8 @@ Ingest resumes on its own once free space is back above the reserve plus half of
 
 Logpond started on a full disk and could not write to its catalog, so it put those writes off: the log says `recovery: a catalog write failed on a full disk; it is retried once space frees, and ingest is paused meanwhile`. Ingest is paused until they are done. Free space as for [`429 disk_full`](#429-disk_full-from-ingestsource); Logpond finishes the writes (`recovery: finished a catalog write deferred for a full disk`) and resumes on its own. Do not restart, unless a write keeps failing because its check of a sealed Parquet runs out of memory (see [Startup fails checking a sealed Parquet](#startup-fails-checking-a-sealed-parquet)).
 
+The same happens when an open segment could not be reopened at startup because its write-ahead log needs more free space than there is: the log says `recovery: reopening a segment failed on a full disk; it is reopened once space frees, and search reports it unavailable meanwhile`, with an error `replaying the WALs of <file> needs <size> free for its spill (...), and <size> is free`. This can happen with free space well above the reserve. Ingest stays paused until that much is free, not just the reserve plus half, and then Logpond reopens the segment and resumes on its own.
+
 ### `503 shutting_down` from `/ingest/<source>`
 
 Logpond is stopping. Once a stop begins it refuses new ingest with `503 shutting_down` and `Retry-After: 5`, so nothing is accepted that the stop would not store or journal. `logpond_ingest_refused_total{reason="shutting_down"}` counts these. Vector and Fluent Bit retry them; the new process takes them once it is up.

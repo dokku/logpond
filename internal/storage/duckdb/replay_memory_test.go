@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"sync"
 	"testing"
 
@@ -309,8 +308,8 @@ func TestOpen_ReplayShortOfSpaceIsDeferred(t *testing.T) {
 	if !diskspace.IsFull(err) {
 		t.Fatalf("the open failed with %v, not as a full disk", err)
 	}
-	if !strings.Contains(err.Error(), "free") {
-		t.Errorf("the error does not say what is free: %v", err)
+	if !regexp.MustCompile(`needs .* free .* is free`).MatchString(err.Error()) {
+		t.Errorf("the error does not give the space needed and free: %v", err)
 	}
 	if got := requireWAL(t, path); got != walSize {
 		t.Fatalf("the WAL went from %d to %d bytes", walSize, got)
@@ -344,7 +343,7 @@ func TestReopen_ReplayShortOfSpaceIsDeferred(t *testing.T) {
 	}
 	defer c.Close()
 	writeWAL(t, c)
-	requireWAL(t, path)
+	walSize := requireWAL(t, path)
 	if _, err := c.Conn().ExecContext(ctx, "PRAGMA disable_checkpoint_on_shutdown"); err != nil {
 		t.Fatal(err)
 	}
@@ -359,6 +358,13 @@ func TestReopen_ReplayShortOfSpaceIsDeferred(t *testing.T) {
 	broken, rerr := c.ReopenState()
 	if !broken || !diskspace.IsFull(rerr) {
 		t.Fatalf("after the reopen: broken %v, err %v; want broken with a full disk", broken, rerr)
+	}
+	if got := requireWAL(t, path); got != walSize {
+		t.Fatalf("the WAL went from %d to %d bytes", walSize, got)
+	}
+	// The reopen emptied the spill folder and spilled nothing new.
+	if spill, _ := os.ReadDir(path + ".tmp"); len(spill) > 0 {
+		t.Errorf("the failed reopen left %d files in the spill folder", len(spill))
 	}
 	if err := duckdb.ReopenForTest(ctx, c); err != nil {
 		t.Fatal(err)
