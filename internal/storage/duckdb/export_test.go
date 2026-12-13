@@ -2,7 +2,10 @@ package duckdb
 
 import (
 	"context"
+	"database/sql/driver"
 	"time"
+
+	"github.com/dokku/logpond/internal/diskspace"
 )
 
 // SetInTxHook sets the function InsertBatch runs inside its transaction,
@@ -119,4 +122,21 @@ func ConnectorRuns(c *Connection) int64 { return c.set.connectorRuns.Load() }
 func SetSealStepHook(fn func(step string) error) func() {
 	sealStepHook = fn
 	return func() { sealStepHook = nil }
+}
+
+// SetReplayTestHooks sets statements the connector runs just before it
+// attaches a file-backed connection's files, and a function it runs
+// right after each ATTACH with the connector's own connection, and
+// returns a function that removes both.
+func SetReplayTestHooks(before []string, after func(q driver.QueryerContext)) func() {
+	replayTestHooks.before, replayTestHooks.after = before, after
+	return func() { replayTestHooks.before, replayTestHooks.after = nil, nil }
+}
+
+// SetFreeSpaceForTest replaces how an open measures free space before it
+// replays the WALs, and returns a function that restores it.
+func SetFreeSpaceForTest(fn func(path string) (diskspace.Usage, error)) func() {
+	old := freeSpace
+	freeSpace = fn
+	return func() { freeSpace = old }
 }
