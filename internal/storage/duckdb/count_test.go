@@ -157,7 +157,7 @@ func TestCountUnordered_FailedResetDiscardsTheConnection(t *testing.T) {
 	poolOrdered(t, c)
 }
 
-// A count whose context ends during the read still resets its
+// A count whose context ends once insertion order is off still resets its
 // connection, which goes back to the pool rather than being closed.
 func TestCountUnordered_CancelledCountResets(t *testing.T) {
 	c, _, _ := openTwoFile(t, nil, nil)

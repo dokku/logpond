@@ -165,11 +165,19 @@ func (c *Connection) countPinned(ctx context.Context, db *sql.DB, gen uint64, qu
 	if countReadHook != nil {
 		countReadHook()
 	}
+	// The driver only notices a context that ends while DuckDB is
+	// executing, so a statement is not started on one that already has.
 	var n int64
-	qerr := conn.QueryRowContext(ctx, query, args...).Scan(&n)
+	qerr := ctx.Err()
+	if qerr == nil {
+		qerr = conn.QueryRowContext(ctx, query, args...).Scan(&n)
+	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resetUnorderedTimeout)
 	defer cancel()
-	_, rerr := conn.ExecContext(rctx, resetUnorderedSQL)
+	rerr := rctx.Err()
+	if rerr == nil {
+		_, rerr = conn.ExecContext(rctx, resetUnorderedSQL)
+	}
 	if rerr != nil {
 		bad = true
 	}
