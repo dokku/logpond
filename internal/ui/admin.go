@@ -819,7 +819,6 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
-	persistent := r.URL.Query().Get("persistent") == "true"
 	// #287: over the cap, refused before anything is read or admitted.
 	if r.ContentLength > uploadbody.MaxImportBody {
 		view.Error = uploadbody.TooLargeText
@@ -853,6 +852,9 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
+	// #287: the form's Persistent checkbox is a form field; FormValue
+	// sees it as well as a persistent query parameter.
+	persistent := r.FormValue("persistent") == "true"
 	rehydratedDir := filepath.Join(s.dataDir, "rehydrated")
 	if err := os.MkdirAll(rehydratedDir, 0o755); err != nil {
 		view.Error = err.Error()
