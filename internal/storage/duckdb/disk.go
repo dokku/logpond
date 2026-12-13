@@ -167,7 +167,8 @@ func (c *Connection) SetMaxTempDirectorySize(ctx context.Context, size string) e
 
 // IsTempSpaceExhausted reports whether err is DuckDB refusing to spill
 // past max_temp_directory_size. DuckDB reports it as an out-of-memory
-// error whose message names the setting.
+// error from a statement, but as a TransactionContext error from a WAL
+// replay (#236); either message names the setting.
 func IsTempSpaceExhausted(err error) bool {
 	if err == nil {
 		return false

@@ -288,6 +288,11 @@ var keyedEventsViewSQL = fmt.Sprintf(`CREATE OR REPLACE VIEW memory.main.%s AS S
 const maxConns = 5
 
 func openDB(ctx context.Context, path string, set *settings, rowGroupSize int) (handles, error) {
+	if path != "" {
+		if err := checkReplaySpace(path, set.Limit()); err != nil {
+			return handles{}, err
+		}
+	}
 	// The connector runs this for every new connection; the database,
 	// and so the attached file, is shared by all of them. Connections are
 	// also opened long after Open returns, so they do not use its ctx.
@@ -295,15 +300,33 @@ func openDB(ctx context.Context, path string, set *settings, rowGroupSize int) (
 	var attachErr error
 	connector, err := duckdbdriver.NewConnector("", func(execer driver.ExecerContext) error {
 		ctx := context.Background()
+		exec := func(ctx context.Context, stmt string) error {
+			_, err := execer.ExecContext(ctx, stmt, nil)
+			return err
+		}
 		if _, err := execer.ExecContext(ctx, "SET TimeZone='UTC'", nil); err != nil {
 			return err
 		}
+		attached := false
 		if path != "" {
 			attachOnce.Do(func() {
+				attached = true
+				// The memory limit and threads must be in effect before
+				// the ATTACH, which replays the files' WALs: a replay
+				// under DuckDB's default limit (80% of RAM) took
+				// gigabytes for a full hour left in the WAL (#236).
+				// Under the limit it spills to temp_directory instead.
+				// set.mu is not held across the ATTACH.
+				if attachErr = set.applyNew(ctx, exec); attachErr != nil {
+					return
+				}
 				if _, attachErr = execer.ExecContext(ctx, "SET temp_directory="+quoteString(path+".tmp"), nil); attachErr != nil {
 					return
 				}
 				if _, attachErr = execer.ExecContext(ctx, "SET checkpoint_threshold="+quoteString(disabledCheckpointThreshold), nil); attachErr != nil {
+					return
+				}
+				if attachErr = beforeReplayTest(exec); attachErr != nil {
 					return
 				}
 				for f, cat := range catalogs {
@@ -311,6 +334,7 @@ func openDB(ctx context.Context, path string, set *settings, rowGroupSize int) (
 						quoteString(dbFile(path, f)), quoteIdent(cat), rowGroupSize), nil); attachErr != nil {
 						return
 					}
+					afterReplayTest(execer)
 				}
 			})
 			if attachErr != nil {
@@ -327,10 +351,13 @@ func openDB(ctx context.Context, path string, set *settings, rowGroupSize int) (
 		set.mu.Lock()
 		defer set.mu.Unlock()
 		set.connectorRuns.Add(1)
-		return set.applyNewLocked(ctx, func(ctx context.Context, stmt string) error {
-			_, err := execer.ExecContext(ctx, stmt, nil)
-			return err
-		})
+		if attached {
+			// The instance is no longer at DuckDB's defaults, so set or
+			// reset both values: one stored while the ATTACH ran may be
+			// a default again.
+			return set.applyLocked(ctx, exec)
+		}
+		return set.applyNewLocked(ctx, exec)
 	})
 	if err != nil {
 		return handles{}, fmt.Errorf("opening duckdb %s: %w", path, err)
@@ -1321,6 +1348,33 @@ func (c *Connection) Thaw() {
 	}
 	c.maybeStartLocked()
 	c.pokeLocked()
+}
+
+// replayTestHooks are set by tests of the WAL replay on open (#236).
+// before runs its statements on the connector's first connection just
+// before the ATTACHes; after runs right after each ATTACH, before
+// anything else touches the instance.
+var replayTestHooks struct {
+	before []string
+	after  func(q driver.QueryerContext)
+}
+
+func beforeReplayTest(exec execer) error {
+	for _, stmt := range replayTestHooks.before {
+		if err := exec(context.Background(), stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func afterReplayTest(execer driver.ExecerContext) {
+	if replayTestHooks.after == nil {
+		return
+	}
+	if q, ok := execer.(driver.QueryerContext); ok {
+		replayTestHooks.after(q)
+	}
 }
 
 // sealStepHook, when set by a test, runs as ExportParquet starts its

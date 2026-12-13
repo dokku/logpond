@@ -109,6 +109,14 @@ func (s *settings) applyNewLocked(ctx context.Context, exec execer) error {
 	return nil
 }
 
+// applyNew is applyNewLocked taking s.mu, for the connector's apply
+// before its ATTACH: the lock is released again before the ATTACH runs.
+func (s *settings) applyNew(ctx context.Context, exec execer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.applyNewLocked(ctx, exec)
+}
+
 // applyThreadsLocked runs the SET for the thread count. With s.mu held.
 func (s *settings) applyThreadsLocked(ctx context.Context, exec execer) error {
 	t := s.effectiveThreadsLocked()
