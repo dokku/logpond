@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"strings"
 	"syscall"
+
+	"github.com/dokku/logpond/internal/limits"
 )
 
 // Usage is one filesystem's space, in bytes. Free is what the process
@@ -72,16 +74,91 @@ func (l Level) String() string {
 	}
 }
 
+// RefusalKind is why a request was refused at the disk check.
+type RefusalKind int
+
+const (
+	// RefusedFlood: the level is flood.
+	RefusedFlood RefusalKind = iota
+	// RefusedFit: the job does not fit beside the reserve and the next
+	// seal's need (#284).
+	RefusedFit
+	// RefusedTempDir: an import's upload does not fit in the system
+	// temp folder, on its own filesystem.
+	RefusedTempDir
+)
+
 // RefusedError is a refusal at the disk check. It matches ErrDiskFull.
 type RefusedError struct {
-	// Free is the free space and Reserved the reserve, F.
-	Free, Reserved int64
+	Kind RefusalKind
 	// What was refused: "ingest", "import", "rehydrate".
 	What string
+	// Free is the free space of the filesystem checked, Held the bytes
+	// held for running jobs and seals, and Reserve the reserve, F.
+	Free, Held, Reserve int64
+	// Need is the job's bytes; Upload, when set, is an import's upload
+	// size, counted twice in Need since it is buffered on the data disk.
+	Need, Upload int64
+	// SealNeed is the seal need the job was checked against, beyond F,
+	// and Seal what it is for (see Snapshot.Seal).
+	SealNeed int64
+	Seal     string
+	// Release is flood's release threshold and Deferred the deferred
+	// recovery actions, for a refusal at flood.
+	Release  int64
+	Deferred int
 }
 
 func (e *RefusedError) Error() string {
-	return fmt.Sprintf("disk is nearly full (%d bytes free, %d reserved); %s refused", e.Free, e.Reserved, e.What)
+	switch e.Kind {
+	case RefusedTempDir:
+		return fmt.Sprintf("not enough free disk in the system temp folder for this %s: it needs %s but %s is free there, short by %s; %s refused",
+			e.What, FormatBytes(e.Need), FormatBytes(e.Free), FormatBytes(e.Need-e.Free), e.What)
+	case RefusedFit:
+		var b strings.Builder
+		fmt.Fprintf(&b, "not enough free disk for this %s: it needs %s", e.What, FormatBytes(e.Need))
+		if e.Upload > 0 {
+			fmt.Fprintf(&b, " (twice the %s upload, which is buffered on the data disk before it is copied)", FormatBytes(e.Upload))
+		}
+		fmt.Fprintf(&b, ", and %s must stay free for the reserve", FormatBytes(e.Reserve))
+		if e.SealNeed > 0 {
+			fmt.Fprintf(&b, " plus %s for %s", FormatBytes(e.SealNeed), e.Seal)
+		}
+		fmt.Fprintf(&b, ", but %s is free", FormatBytes(e.Free))
+		if e.Held > 0 {
+			fmt.Fprintf(&b, " and %s of it is held by running jobs", FormatBytes(e.Held))
+		}
+		short := e.Need + e.Reserve + e.SealNeed - (e.Free - e.Held)
+		fmt.Fprintf(&b, ", short by %s; %s refused", FormatBytes(max(short, 1)), e.What)
+		return b.String()
+	}
+	switch {
+	case e.Deferred > 0:
+		return fmt.Sprintf("disk is nearly full: recovery has writes waiting for free space; %s refused", e.What)
+	case e.Free < e.Reserve:
+		return fmt.Sprintf("disk is nearly full: %s free, below the %s reserve; %s refused", FormatBytes(e.Free), FormatBytes(e.Reserve), e.What)
+	case e.Free >= e.Release:
+		// FloodText for a job stopped at flood, read once flood ended.
+		return fmt.Sprintf("disk is nearly full: free space reached the %s reserve during this %s (%s free now); %s refused",
+			FormatBytes(e.Reserve), e.What, FormatBytes(e.Free), e.What)
+	default:
+		return fmt.Sprintf("disk is nearly full: %s free, not yet back above the %s it must reach after falling below the %s reserve; %s refused",
+			FormatBytes(e.Free), FormatBytes(e.Release), FormatBytes(e.Reserve), e.What)
+	}
+}
+
+// FormatBytes formats a size for the refusal messages: GiB or MiB to a
+// tenth, KiB or bytes below a MiB.
+func FormatBytes(n int64) string {
+	const kib, mib = int64(1) << 10, int64(1) << 20
+	switch {
+	case n >= mib:
+		return limits.FormatBytes(n)
+	case n >= kib:
+		return fmt.Sprintf("%dKiB", (n+kib-1)/kib)
+	default:
+		return fmt.Sprintf("%dB", n)
+	}
 }
 
 // Is makes errors.Is(err, ErrDiskFull) hold.

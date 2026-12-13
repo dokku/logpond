@@ -663,3 +663,40 @@ func TestQueue_BehindClosedHourAndClose(t *testing.T) {
 		t.Fatal("the job wrote a catalog row after Close")
 	}
 }
+
+// #284: a late seal of a reserved file is still admitted against the
+// reserve: on an idle instance with nothing projected for the open
+// window, it waits while its need does not fit beside the reserve and
+// runs once space frees.
+func TestRecover_LateSealWaitsForSpaceWhenIdle(t *testing.T) {
+	e := newDiskEnv(t, 10*gib)
+	ctx := context.Background()
+	e.flush13(t, "a", 7)
+	e.restart(t)
+	if _, err := e.cat.DB().ExecContext(ctx, "UPDATE segments SET state = ?, row_count = 3, archive_ref = 'ref' WHERE id = ?", catalog.StateArchived, w13); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Set(time.Date(2026, 5, 12, 14, 30, 0, 0, time.UTC))
+	e.free.Store(gib + 1024)
+	rec, err := segments.RecoverAll(ctx, e.mgr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.LateSealed) != 0 || e.obs.delayed.Load() == 0 {
+		t.Fatalf("late sealed %v, delayed %d with 1KiB above the reserve", rec.LateSealed, e.obs.delayed.Load())
+	}
+	if s := e.mon.Sample(); s.Level != diskspace.LevelOK || s.LowWatermark != s.Reserve {
+		t.Fatalf("level %s, low watermark %d, reserve %d; want ok with nothing projected", s.Level, s.LowWatermark, s.Reserve)
+	}
+	e.free.Store(10 * gib)
+	e.clock.Set(time.Date(2026, 5, 12, 14, 40, 0, 0, time.UTC)) // past the delay's backoff
+	var out segments.RecoverAllResult
+	segments.DrainQueue(ctx, e.mgr, &out)
+	var total int64
+	for _, lid := range out.LateSealed {
+		total += parquetCount(t, latePath(e.dir, lid))
+	}
+	if total != 7 {
+		t.Fatalf("late seals %v hold %d rows once space freed, want 7", out.LateSealed, total)
+	}
+}

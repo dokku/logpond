@@ -5,6 +5,7 @@ package disktest
 import (
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/dokku/logpond/internal/diskspace"
 )
@@ -17,17 +18,49 @@ const GiB = int64(1) << 30
 type FS struct {
 	mu   sync.Mutex
 	free int64
+	now  time.Time
 	mon  *diskspace.Monitor
 }
 
+func (f *FS) clock() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.now
+}
+
+// Idle advances a NewWith clock by d, sampling every 5 seconds with no
+// ingest.
+func (f *FS) Idle(d time.Duration) {
+	for end := f.clock().Add(d); f.clock().Before(end); {
+		f.mu.Lock()
+		f.now = f.now.Add(5 * time.Second)
+		f.mu.Unlock()
+		f.mon.Sample()
+	}
+}
+
 // New returns a monitor whose reserve is a fixed 1GiB, over a 100GiB
-// filesystem with free bytes free.
+// filesystem with free bytes free. Its terms have no window, so nothing
+// is projected for an open window.
 func New(t testing.TB, free int64) (*diskspace.Monitor, *FS) {
 	t.Helper()
-	f := &FS{free: free}
+	return NewWith(t, free, diskspace.Terms{Explicit: GiB}, time.Time{})
+}
+
+// NewWith returns a monitor with terms over a 100GiB filesystem with
+// free bytes free, on a fake clock starting at start (the real clock
+// when start is zero), and no segments: an idle instance (#284).
+func NewWith(t testing.TB, free int64, terms diskspace.Terms, start time.Time) (*diskspace.Monitor, *FS) {
+	t.Helper()
+	f := &FS{free: free, now: start}
+	var now func() time.Time
+	if !start.IsZero() {
+		now = f.clock
+	}
 	m, err := diskspace.New(diskspace.Options{
 		Dirs:  []diskspace.Dir{{Name: "data", Path: "/data"}, {Name: "upload_tmp", Path: "/tmp"}},
-		Terms: diskspace.Terms{Explicit: GiB},
+		Terms: terms,
+		Now:   now,
 		Measure: func(string) (diskspace.Usage, error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()

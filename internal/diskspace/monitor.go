@@ -62,8 +62,14 @@ type Snapshot struct {
 	// SealWatermark and LowWatermark are the pending seal's and the open
 	// window's needs plus the reserve.
 	SealWatermark, LowWatermark int64
-	Level                       Level
-	Deferred                    int
+	// Projection is what the open window's need was projected from:
+	// ProjectWindow, ProjectObserved or ProjectExpected (#284). Current
+	// is the open window's size and Left the time left in it.
+	Projection string
+	Current    int64
+	Left       time.Duration
+	Level      Level
+	Deferred   int
 }
 
 // DirUsage is one filesystem's measurement.
@@ -127,7 +133,13 @@ type Monitor struct {
 	peaks     []point
 	observed  bool // the observed rate sets the reserve
 	lowWarned string
-	wake      chan struct{}
+	okLogged  string // the window a low → ok line was logged in
+	// started is the first sample and floodEnded when flood last ended;
+	// ingest's observed rate projects the open window once TrustAge has
+	// passed since both (#284).
+	started    time.Time
+	floodEnded time.Time
+	wake       chan struct{}
 }
 
 type point struct {
@@ -182,6 +194,7 @@ func New(opts Options) (*Monitor, error) {
 		jobs:     map[*Ticket]struct{}{},
 		wake:     make(chan struct{}, 1),
 		sealSecs: opts.Terms.SealSeconds,
+		started:  opts.Now(),
 	}
 	byDev := map[uint64]int{}
 	for _, d := range opts.Dirs {
@@ -282,7 +295,7 @@ func (m *Monitor) Refusal(what string) error {
 		return nil
 	}
 	s := m.Last()
-	return &RefusedError{Free: s.Free, Reserved: s.Reserve, What: what}
+	return floodRefusal(s, what)
 }
 
 // Run samples until ctx ends.
@@ -365,7 +378,10 @@ func (m *Monitor) Sample() Snapshot {
 	if st.Pending > 0 {
 		s.SealWatermark = SealNeed(st.Pending, growth, m.sealSecs) + s.Reserve
 	}
-	s.LowWatermark = m.projectedNeedLocked(st, growth) + s.Reserve
+	var lowNeed int64
+	lowNeed, s.Projection, s.Left = m.projectedNeedLocked(now, st, rate, growth, old == LevelFlood)
+	s.Current = st.Current
+	s.LowWatermark = lowNeed + s.Reserve
 	avail := s.Free - s.Reserved
 	var lvl Level
 	switch {
@@ -385,6 +401,9 @@ func (m *Monitor) Sample() Snapshot {
 		m.floodF = max(m.floodF, s.Reserve)
 	} else {
 		m.floodF = 0
+		if old == LevelFlood {
+			m.floodEnded = now
+		}
 	}
 	crossedRelease := m.last.Free < ReleaseThreshold(m.last.Reserve) && s.Free >= ReleaseThreshold(s.Reserve)
 	m.level.Store(int32(lvl))
@@ -399,17 +418,27 @@ func (m *Monitor) Sample() Snapshot {
 	if lvl < old || crossedRelease {
 		notify = append(notify, m.notify...)
 	}
-	window := m.opts.Terms.Window
-	lowWarn := ""
-	if lvl == LevelLow && m.lowWarned != windowKey(now, window) {
-		m.lowWarned = windowKey(now, window)
-		lowWarn = m.lowWarned
+	// The low warning is logged once per window, and so is its return
+	// to ok, so a projection moving across the watermark does not flap
+	// the log (#284); every other change is logged.
+	key := windowKey(now, m.opts.Terms.Window)
+	logIt := false
+	switch {
+	case lvl == LevelLow && (old == LevelLow || old == LevelOK):
+		logIt = m.lowWarned != key
+		m.lowWarned = key
+	case lvl == LevelOK && old == LevelLow:
+		logIt = m.okLogged != key
+		m.okLogged = key
+	case lvl != old:
+		logIt = true
+		if lvl == LevelLow {
+			m.lowWarned = key
+		}
 	}
 	m.mu.Unlock()
 
-	if lvl != old {
-		m.logLevel(old, s)
-	} else if lowWarn != "" {
+	if logIt {
 		m.logLevel(old, s)
 	}
 	for _, t := range cancel {
@@ -434,7 +463,8 @@ func windowKey(t time.Time, w time.Duration) string {
 func (m *Monitor) logLevel(old Level, s Snapshot) {
 	args := []any{"level", s.Level.String(), "previous", old.String(), "free_bytes", s.Free, "total_bytes", s.Total,
 		"reserved_bytes", s.Reserved, "reserve_bytes", s.Reserve, "reserve_source", s.ReserveSource,
-		"seal_watermark_bytes", s.SealWatermark, "low_watermark_bytes", s.LowWatermark, "deferred_recovery_actions", s.Deferred}
+		"seal_watermark_bytes", s.SealWatermark, "low_watermark_bytes", s.LowWatermark, "projection", s.Projection,
+		"open_window_bytes", s.Current, "open_window_left", s.Left.Round(time.Second).String(), "deferred_recovery_actions", s.Deferred}
 	switch s.Level {
 	case LevelOK:
 		m.logger.Info("free disk space is back above every watermark", args...)
@@ -507,21 +537,52 @@ func (m *Monitor) growthLocked(rate float64) float64 {
 	return g
 }
 
+// What the open window's need was projected from (#284).
+const (
+	// ProjectWindow: its size so far, scaled to the full window.
+	ProjectWindow = "window"
+	// ProjectObserved: its size so far plus ingest's observed rate for
+	// the time left.
+	ProjectObserved = "observed"
+	// ProjectExpected: its size so far plus the expected load for the
+	// time left.
+	ProjectExpected = "expected_load"
+)
+
+// TrustAge is how long ingest's observed rate must have been watched,
+// since the monitor started and since flood last ended, before it
+// projects the open window: a sixth of the window, at least 2 minutes,
+// so the rate holds a full one-minute sample (#284).
+func TrustAge(w time.Duration) time.Duration { return max(w/6, 2*time.Minute) }
+
 // projectedNeedLocked is need_end: the seal need of the open window at
-// its end, from its size so far once a sixth of the window has passed,
-// from the expected growth before.
-func (m *Monitor) projectedNeedLocked(st SegmentState, growth float64) int64 {
+// its end, what it was projected from, and the time left in the window
+// (#284). A_end = max(Current × w / elapsed, Current + r × left): the
+// first term only once the window is TrustAge old and has bytes, and r
+// is ingest's observed peak rate once it has been watched TrustAge
+// since the monitor started and since flood last ended (at flood ingest
+// is refused, so the rate says nothing about the backlog after it), the
+// expected load's rate before. With no open segment the window and the
+// time left come from the clock (UTC).
+func (m *Monitor) projectedNeedLocked(now time.Time, st SegmentState, rate, growth float64, flood bool) (int64, string, time.Duration) {
 	w := m.opts.Terms.Window
 	if w <= 0 {
-		return 0
+		return 0, "", 0
 	}
-	var aEnd int64
-	if st.Elapsed >= w/6 && st.Current > 0 {
-		aEnd = int64(float64(st.Current) * float64(w) / float64(st.Elapsed))
-	} else {
-		aEnd = int64(m.opts.Terms.ExpectedGrowth * w.Seconds())
+	age := TrustAge(w)
+	left := now.UTC().Truncate(w).Add(w).Sub(now)
+	trusted := !flood && now.Sub(m.started) >= age && (m.floodEnded.IsZero() || now.Sub(m.floodEnded) >= age)
+	r, basis := m.opts.Terms.ExpectedGrowth, ProjectExpected
+	if trusted {
+		r, basis = rate, ProjectObserved
 	}
-	return SealNeed(aEnd, growth, m.sealSecs)
+	aEnd := st.Current + int64(r*left.Seconds())
+	if st.Elapsed >= age && st.Current > 0 {
+		if scaled := int64(float64(st.Current) * float64(w) / float64(st.Elapsed)); scaled >= aEnd {
+			aEnd, basis = scaled, ProjectWindow
+		}
+	}
+	return SealNeed(aEnd, growth, m.sealSecs), basis, left
 }
 
 func (m *Monitor) reservedLocked() int64 {
@@ -539,6 +600,59 @@ type Decision struct {
 	Free     int64
 	Reserved int64
 	Reserve  int64
+	// SealNeed is the seal need a job was checked against beyond the
+	// reserve, and Seal what it is for (JobFits only).
+	SealNeed int64
+	Seal     string
+	// Snapshot is the sample the check used (JobFits only).
+	Snapshot Snapshot
+}
+
+// refused is the refusal for a job that d did not admit.
+func (d Decision) refused(what string) *RefusedError {
+	s := d.Snapshot
+	if s.Level == LevelFlood {
+		return floodRefusal(s, what)
+	}
+	return &RefusedError{Kind: RefusedFit, What: what, Free: d.Free, Held: d.Reserved, Reserve: d.Reserve,
+		Need: d.Need, SealNeed: d.SealNeed, Seal: d.Seal}
+}
+
+func floodRefusal(s Snapshot, what string) *RefusedError {
+	return &RefusedError{Kind: RefusedFlood, What: what, Free: s.Free, Held: s.Reserved, Reserve: s.Reserve,
+		Release: ReleaseThreshold(s.Reserve), Deferred: s.Deferred}
+}
+
+// FloodText is the refusal text at flood from the last sample, for a job
+// stopped because the level reached it.
+func (m *Monitor) FloodText(what string) string {
+	return floodRefusal(m.Last(), what).Error()
+}
+
+// sealFor is the seal need beyond the reserve a job is checked against
+// in s, and what it is for.
+func (s Snapshot) sealFor() (int64, string) {
+	pending := max(0, s.SealWatermark-s.Reserve)
+	open := max(0, s.LowWatermark-s.Reserve)
+	if pending > 0 && pending >= open {
+		return pending, "the closed window waiting to seal"
+	}
+	if open == 0 {
+		return 0, ""
+	}
+	mins := int64((s.Left + time.Minute - 1) / time.Minute)
+	left := fmt.Sprintf("the %d minutes left", mins)
+	if mins == 1 {
+		left = "the minute left"
+	}
+	switch s.Projection {
+	case ProjectWindow:
+		return open, fmt.Sprintf("the open window's seal (projected from its %s so far)", FormatBytes(s.Current))
+	case ProjectObserved:
+		return open, "the open window's seal (projected from ingest's observed rate for " + left + ")"
+	default:
+		return open, "the open window's seal (projected from expected_load for " + left + ")"
+	}
 }
 
 // SealFits samples now and reports whether a seal of a segment of a
@@ -589,7 +703,8 @@ func (m *Monitor) JobFits(n int64) Decision {
 	s := m.Sample()
 	wm := max(s.SealWatermark, s.LowWatermark, s.Reserve)
 	ok := s.Level != LevelFlood && s.Free-s.Reserved-n >= wm
-	return Decision{OK: ok, Need: n, Free: s.Free, Reserved: s.Reserved, Reserve: s.Reserve}
+	seal, what := s.sealFor()
+	return Decision{OK: ok, Need: n, Free: s.Free, Reserved: s.Reserved, Reserve: s.Reserve, SealNeed: seal, Seal: what, Snapshot: s}
 }
 
 // Hold reserves fn's bytes, recomputed on every sample, until release
