@@ -118,6 +118,9 @@ func TestDrain_StopsAtDeadline(t *testing.T) {
 	done := make(chan time.Duration, 1)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /", func(w http.ResponseWriter, r *http.Request) {
+		// A copy, as chi and the auth middleware hand handlers (see
+		// Track); http.ServeMux passes the server's own request.
+		r = r.WithContext(r.Context())
 		tr := Track(r)
 		start := time.Now()
 		w.WriteHeader(http.StatusTooManyRequests)
