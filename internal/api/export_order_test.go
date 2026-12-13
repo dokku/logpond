@@ -33,6 +33,15 @@ func (s *sealingManager) QueryActive(ctx context.Context, id, sqlText string, ar
 	return s.Manager.QueryActive(ctx, id, sqlText, args...)
 }
 
+// CountActive answers as QueryActive does; without it the embedded
+// manager's would count a segment this fake says is sealing (#241).
+func (s *sealingManager) CountActive(ctx context.Context, id, sqlText string, args ...any) (int64, bool, error) {
+	if s.sealing.Load() {
+		return 0, false, nil
+	}
+	return s.Manager.CountActive(ctx, id, sqlText, args...)
+}
+
 // #230: an open segment that is sealing when the export starts, or that
 // starts sealing before the response begins (the keys step, the CSV's
 // attribute pass), answers 503 segment_sealing with Retry-After.
@@ -90,6 +99,15 @@ func (g *goneManager) QueryActive(ctx context.Context, id, sqlText string, args 
 		return nil, false, nil
 	}
 	return g.Manager.QueryActive(ctx, id, sqlText, args...)
+}
+
+// CountActive answers as QueryActive does; without it the embedded
+// manager's would count a segment this fake says is gone (#241).
+func (g *goneManager) CountActive(ctx context.Context, id, sqlText string, args ...any) (int64, bool, error) {
+	if g.gone.Load() {
+		return 0, false, nil
+	}
+	return g.Manager.CountActive(ctx, id, sqlText, args...)
 }
 
 func (g *goneManager) ActiveBounds(id string) (time.Time, time.Time, bool) {

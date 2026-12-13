@@ -140,3 +140,38 @@ func SetFreeSpaceForTest(fn func(path string) (diskspace.Usage, error)) func() {
 	freeSpace = fn
 	return func() { freeSpace = old }
 }
+
+// SetCountReadHook makes CountUnordered run fn on its pinned
+// connection's goroutine once insertion order is off, before it reads
+// the count, and returns a function that removes it.
+func SetCountReadHook(fn func()) func() {
+	old := countReadHook
+	countReadHook = fn
+	return func() { countReadHook = old }
+}
+
+// SetResetHook makes CountUnordered pass fn the error of each reset
+// of insertion order, and returns a function that removes it.
+func SetResetHook(fn func(error)) func() {
+	old := countResetHook
+	countResetHook = fn
+	return func() { countResetHook = old }
+}
+
+// SetUnorderedSQL replaces the statements CountUnordered turns
+// insertion order off and back on with ("" keeps one), and returns a
+// function that restores them.
+func SetUnorderedSQL(off, reset string) func() {
+	oldOff, oldReset := unorderedSQL, resetUnorderedSQL
+	if off != "" {
+		unorderedSQL = off
+	}
+	if reset != "" {
+		resetUnorderedSQL = reset
+	}
+	return func() { unorderedSQL, resetUnorderedSQL = oldOff, oldReset }
+}
+
+// HeldReads describes the reads and counts still holding any
+// generation's instance.
+func HeldReads(c *Connection) []string { return c.held.describe(^uint64(0)) }

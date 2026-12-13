@@ -22,6 +22,17 @@ type countResult struct {
 	err error
 }
 
+// countViaCountActive counts segment id's rows through CountActive on
+// its own goroutine.
+func countViaCountActive(mgr *segments.Manager, id string) chan countResult {
+	res := make(chan countResult, 1)
+	go func() {
+		n, _, err := mgr.CountActive(context.Background(), id, "SELECT count(*) FROM (SELECT 1 FROM events LIMIT 10001)")
+		res <- countResult{n, err}
+	}()
+	return res
+}
+
 // countActiveAsync counts segment id's rows through QueryActive on its
 // own goroutine.
 func countActiveAsync(mgr *segments.Manager, id string) chan countResult {
@@ -106,18 +117,22 @@ func TestQueryActive_ReopenInProgressIsNotUnavailable(t *testing.T) {
 		t.Errorf("UnavailableIDs() = %v during a reopen on a disk with space, want none", ids)
 	}
 	res := countActiveAsync(mgr, id)
+	counted := countViaCountActive(mgr, id)
 	assertWaiting(t, res)
+	assertWaiting(t, counted)
 	_ = held.Close()
 	if err := <-reopened; err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	select {
-	case r := <-res:
-		if r.err != nil || r.n != 10 {
-			t.Fatalf("a search during a reopen = %d, %v; want 10", r.n, r.err)
+	for _, ch := range []chan countResult{res, counted} {
+		select {
+		case r := <-ch:
+			if r.err != nil || r.n != 10 {
+				t.Fatalf("a search or count during a reopen = %d, %v; want 10", r.n, r.err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the search or count did not return after the reopen")
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the search did not return after the reopen")
 	}
 }
 
@@ -151,16 +166,27 @@ func TestQueryActive_WaitingReadAfterAFailedReopen(t *testing.T) {
 			failAttach.Store(true)
 			held, reopened := startHeldReopen(t, mgr, id)
 			res := countActiveAsync(mgr, id)
+			counted := countViaCountActive(mgr, id)
 			assertWaiting(t, res)
+			assertWaiting(t, counted)
 			_ = held.Close()
 			if err := <-reopened; !errors.Is(err, tc.cause) {
 				t.Fatalf("reopen = %v, want the attach's error", err)
 			}
-			var r countResult
+			var r, rc countResult
 			select {
 			case r = <-res:
 			case <-time.After(10 * time.Second):
 				t.Fatal("the search did not return after the failed reopen")
+			}
+			select {
+			case rc = <-counted:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the count did not return after the failed reopen")
+			}
+			if errors.Is(rc.err, segments.ErrSegmentUnavailable) != errors.Is(r.err, segments.ErrSegmentUnavailable) ||
+				errors.Is(rc.err, duckdb.ErrBroken) != errors.Is(r.err, duckdb.ErrBroken) || (rc.err == nil) != (r.err == nil) {
+				t.Errorf("CountActive after the failed reopen = %d, %v; QueryActive = %v", rc.n, rc.err, r.err)
 			}
 			unavailable := mgr.UnavailableIDs()
 			if tc.disk {
@@ -185,6 +211,9 @@ func TestQueryActive_WaitingReadAfterAFailedReopen(t *testing.T) {
 			flushN(t, mgr, clock, 10)
 			if r := <-countActiveAsync(mgr, id); r.err != nil || r.n != 20 {
 				t.Errorf("after the next write reopened it: %d, %v; want 20", r.n, r.err)
+			}
+			if r := <-countViaCountActive(mgr, id); r.err != nil || r.n != 20 {
+				t.Errorf("CountActive after the next write reopened it: %d, %v; want 20", r.n, r.err)
 			}
 		})
 	}
@@ -213,6 +242,10 @@ func TestSeal_FailedReopenForMemoryIsNotUnavailable(t *testing.T) {
 	_, _, err := e.mgr.QueryActive(context.Background(), w13, "SELECT 1")
 	if errors.Is(err, segments.ErrSegmentUnavailable) || !errors.Is(err, duckdb.ErrBroken) {
 		t.Fatalf("query a segment whose seal reopen failed for memory: %v; want ErrBroken, not unavailable", err)
+	}
+	_, _, err = e.mgr.CountActive(context.Background(), w13, "SELECT 1")
+	if errors.Is(err, segments.ErrSegmentUnavailable) || !errors.Is(err, duckdb.ErrBroken) {
+		t.Fatalf("count a segment whose seal reopen failed for memory: %v; want ErrBroken, not unavailable", err)
 	}
 	if ids := e.mgr.UnavailableIDs(); len(ids) != 0 {
 		t.Errorf("UnavailableIDs() = %v, want none", ids)

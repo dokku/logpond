@@ -183,6 +183,15 @@ type ActiveSegmentSource interface {
 	QueryActive(ctx context.Context, id, sqlText string, args ...any) (*sql.Rows, bool, error)
 }
 
+// activeCounter is implemented by an ActiveSegmentSource that can run a
+// count with insertion order off (segments.Manager), so the LIMIT of
+// Count's statement runs on every thread the segment has and stops at
+// its limit (#241). It answers as QueryActive does. Without it, Count
+// reads the limited rows through QueryActive and counts them in Go.
+type activeCounter interface {
+	CountActive(ctx context.Context, id, sqlText string, args ...any) (int64, bool, error)
+}
+
 // activeBounds is implemented by an ActiveSegmentSource that tracks the
 // event times of the segments it holds (segments.Manager). Without it,
 // active segments are selected by their catalog window.
@@ -565,8 +574,10 @@ func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, w *segme
 		}
 		return " WHERE " + where.SQL
 	}
-	// SELECT 1 ... LIMIT N + COUNT in Go gives the executor cheap early
-	// termination without DuckDB-specific tricks.
+	// SELECT 1 ... LIMIT N gives the count cheap early termination. On an
+	// open segment it runs with insertion order off where the source can
+	// (activeCounter): with it on, DuckDB runs the LIMIT on one thread
+	// above 10,000 rows, and at 10,000 or less reads every row (#241).
 	if s.State == catalog.StateActive {
 		release := e.acquireSegment(s.ID)
 		defer release()
@@ -578,6 +589,19 @@ func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, w *segme
 			return 0, err
 		}
 		sqlText := fmt.Sprintf(`SELECT 1 FROM events%s LIMIT %d`, whereSQL(where), limit)
+		if counter, ok := e.active.(activeCounter); ok {
+			n, open, err := counter.CountActive(ctx, s.ID, `SELECT count(*) FROM (`+sqlText+`)`, where.Args...)
+			if err != nil {
+				if skipUnavailable(ctx, s.ID, err) {
+					return 0, nil
+				}
+				return 0, err
+			}
+			if !open {
+				return 0, nil
+			}
+			return n, nil
+		}
 		rows, open, err := e.active.QueryActive(ctx, s.ID, sqlText, where.Args...)
 		if err != nil {
 			if skipUnavailable(ctx, s.ID, err) {
