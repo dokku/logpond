@@ -74,6 +74,27 @@ services:
       retries: 60
       start_period: 60s
 
+  # Free disk below the reserve, so every import is refused with
+  # disk_full, for the import refusal spec (#287). See
+  # tests/ui/diskfull287/entrypoint.sh.
+  logpond-diskfull:
+    build:
+      context: ../..
+      dockerfile: tests/ui/Dockerfile.logpond
+      additional_contexts:
+        gomodcache: ../../.go-mod-cache
+    entrypoint: ["/opt/diskfull287/entrypoint.sh"]
+    volumes:
+      - ./diskfull287:/opt/diskfull287:ro
+    environment:
+      LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER: "true"
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+      start_period: 60s
+
   # Sign-in on (#157), for tests/ui/e2e/auth.spec.mjs and the sign-in
   # captures. The playwright container is on the pinned subnet below,
   # which is trusted for the proxy user header, so the spec can sign in
@@ -121,12 +142,14 @@ services:
       NO_RETRIEVE_URL: http://logpond-archive:8081
       AUTH_URL: http://logpond-auth:8080
       FACETS185_URL: http://logpond-facets185:8080
+      DISKFULL_URL: http://logpond-diskfull:8080
       PROJECT: ${PROJECT:-e2e}
       CI: ${CI:-}
       OUT_DIR: /out
       SHOTS: ${SHOTS:-}
       THEMES: ${THEMES:-}
       GREP: ${GREP:-}
+      REPEAT_EACH: ${REPEAT_EACH:-}
     volumes:
       - ../../docs/images:/out
       - ./test-results:/work/tests/ui/test-results
@@ -138,6 +161,8 @@ services:
       logpond-auth:
         condition: service_healthy
       logpond-facets185:
+        condition: service_healthy
+      logpond-diskfull:
         condition: service_healthy
 
 # A fixed subnet so logpond-auth can trust the playwright container's

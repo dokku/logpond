@@ -17,12 +17,13 @@ import (
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/rehydration"
 	"github.com/dokku/logpond/internal/segments"
+	"github.com/dokku/logpond/internal/uploadbody"
 )
 
 // importMaxBody caps a single sideload request body at 5GB per PRD
 // §13.12. Streaming through multipart keeps memory bounded; the cap is
 // an outer guard against pathological clients.
-const importMaxBody = 5 << 30
+const importMaxBody = uploadbody.MaxImportBody
 
 type importResponse struct {
 	SegmentID  string      `json:"segment_id"`
@@ -47,6 +48,18 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	audit.Annotate(r.Context(), "import.start", audit.Target{Type: "segment"}, nil)
 
 	persistent := r.URL.Query().Get("persistent") == "true"
+
+	// #287: over the cap, refused before anything is read or admitted.
+	if r.ContentLength > importMaxBody {
+		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", uploadbody.TooLargeText, nil)
+		return
+	}
+	// #287: whatever the answer, the rest of the upload is read and
+	// discarded before it is sent, so a client that sends the whole
+	// body first (a browser) sees it instead of a reset. Deferred after
+	// r.Body.Close above, so it runs first.
+	body := uploadbody.Track(r)
+	defer body.Drain(w, uploadbody.Options{Max: importMaxBody})
 
 	// #144: refused at the reserve, or when the upload would take free
 	// space below it plus the next seal's need, before any body is

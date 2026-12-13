@@ -17,6 +17,7 @@ export default defineConfig({
   workers: 2,
   forbidOnly: CI,
   grep: process.env.GREP ? new RegExp(process.env.GREP) : undefined,
+  repeatEach: process.env.REPEAT_EACH ? Number(process.env.REPEAT_EACH) : undefined,
   reporter: [["list"], ["html", { outputFolder: "test-results/report", open: "never" }]],
   timeout: 60_000,
   expect: { timeout: 15_000 },

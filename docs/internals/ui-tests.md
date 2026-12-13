@@ -25,6 +25,7 @@ Useful overrides, passed as environment variables to `make`:
 | Variable | Applies to | Default | Effect |
 | --- | --- | --- | --- |
 | `GREP` | both | none | Only run tests whose title matches this regular expression, e.g. `GREP=tail make ui-test`. |
+| `REPEAT_EACH` | both | none | Run each test this many times, e.g. `GREP=import REPEAT_EACH=5 make ui-test` to check that a new test fails reliably before its fix. |
 | `SHOTS` | `screenshots` | all | Comma-separated subset to capture, e.g. `SHOTS=admin,search`. |
 | `THEMES` | `screenshots` | `light,dark` | Comma-separated subset of themes. |
 | `SEED` | both | `42` | RNG seed for the seeded history. |
@@ -84,6 +85,8 @@ Everything lives in `tests/ui/` and `cmd/demodata`.
    A second container, **`logpond-archive`**, runs the same image with the files in `tests/ui/archive/` for the rehydrate spec (`e2e/rehydrate.spec.mjs`, the banner and the Segments tab's rehydrate and Extend dialog, run in order because they share the archived segments) and the `rehydrate-*` captures: two Logponds with a test-only script archive backend, one that can retrieve (port 8080) and one that can't (port 8081), each with seeded history whose older part has been archived and deleted locally. The spec reaches them through `ARCHIVE_URL` and `NO_RETRIEVE_URL`. Their configs set `expected_load.events_per_second` close to the seed's rate (1/s, the minimum): they take no ingest after the seed, so the disk check (#144) projects the open window from the expected load, and the default would refuse rehydrates with `429 disk_full` on a Docker disk with less than ~19GB free (#266).
 
    A third, **`logpond-auth`**, runs the same image with sign-in on (#157), a bootstrap admin, and the proxy user header trusted from the compose network's pinned subnet (`10.213.57.0/24`), so specs can sign in with a password or with `X-Forwarded-User`. Specs reach it through `AUTH_URL`. `global-setup.mjs` does the bootstrap admin's forced password change once before any worker starts; `tests/ui/e2e/auth157-setup.mjs` has the sign-in helpers. The other two services set `LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER` to keep the banner out of their specs and captures.
+
+   A fourth, **`logpond-diskfull`**, runs the same image with the files in `tests/ui/diskfull287/` for the import refusal spec (`e2e/import-refusal.spec.mjs`, #287): no seeded history, and `storage.disk_reserve: 1000TB`, so free space is always below the reserve and every import is refused with `disk_full`. Its entrypoint only marks itself ready once `/healthz` answers `503` for the full disk, and exits otherwise. Specs reach it through `DISKFULL_URL`.
 2. **`playwright` container** (`Dockerfile.playwright`, target `playwright`) runs `npx playwright test --project "$PROJECT"` with Chromium at 1440x900, in UTC and `en-US`, against `http://logpond:8080`. It runs as the invoking user, so the screenshots in `docs/images/` and the reports in `tests/ui/test-results/` are not owned by root.
 3. **`unit` image** (`Dockerfile.playwright`, target `unit`) has Node and the npm packages but no browser. `make ui-unit` builds and runs it directly, without the stack.
 

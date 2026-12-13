@@ -179,9 +179,13 @@ Response (`201 Created`):
 
 If the segment ID overlaps an existing segment's time window, the response includes the overlapping segment IDs in `overlaps`. Logpond accepts the overlap - rejecting would block legitimate "merge logs from two environments" use cases - and the UI flags it with a yellow indicator so you know.
 
-Body size cap on `/api/import` is 5 GB.
+Body size cap on `/api/import` is 5 GB. An upload whose `Content-Length` is larger is refused with `413 payload_too_large` before anything is read.
 
-An import is checked against free disk space the same way as a rehydrate, from the upload's `Content-Length`, before anything is read: it is refused with `429 disk_full` when it would not fit. An upload over 32MB is buffered in the system temp folder before it is copied into `rehydrated/`, so when that folder is on the data disk the upload counts twice, and the message says so (`it needs 8GiB (twice the 4GiB upload, which is buffered on the data disk before it is copied)`). When the temp folder is on another filesystem, the upload must also fit there (`not enough free disk in the system temp folder for this import`). An import that is being read when free space reaches the reserve stops with `429 disk_full` and leaves nothing behind. On the Admin view, the import form shows the same messages as its error: `not enough free disk for this import: …` when the upload does not fit, `disk is nearly full: …` at the reserve or when the disk reached it while the upload was read.
+An import is checked against free disk space the same way as a rehydrate, from the upload's `Content-Length`, before anything is written: it is refused with `429 disk_full` when it would not fit. An upload over 32MB is buffered in the system temp folder before it is copied into `rehydrated/`, so when that folder is on the data disk the upload counts twice, and the message says so (`it needs 8GiB (twice the 4GiB upload, which is buffered on the data disk before it is copied)`). When the temp folder is on another filesystem, the upload must also fit there (`not enough free disk in the system temp folder for this import`). An import that is being read when free space reaches the reserve stops writing, leaves nothing behind and answers `429 disk_full`.
+
+A refused upload is still read to its end and discarded, without writing any of it, so that a client that sends its whole body before it reads the answer, as browsers do, gets the refusal rather than a dropped connection. The rest of the upload must arrive within 5 minutes plus 4 seconds per remaining MiB, or the connection is closed. A client that sends `Expect: 100-continue`, as curl does for large files, gets the refusal before it sends the body.
+
+On the Admin view, the import form shows the same messages as its error: `not enough free disk for this import: …` when the upload does not fit, `disk is nearly full: …` at the reserve or when the disk reached it while the upload was read.
 
 ### Via the watched directory
 
