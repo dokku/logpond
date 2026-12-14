@@ -126,6 +126,13 @@ func TestHandleHistogram_Pin(t *testing.T) {
 	if got := attr(post("/ui/query/histogram", custom), "data-from"); got != customFrom.UnixMilli() {
 		t.Errorf("custom range histogram from %d, want the form's %d", got, customFrom.UnixMilli())
 	}
+	// A pin over max_time_range (24h here) is refused like any range:
+	// the strip stays empty.
+	wide := url.Values{"time_preset": {"1h"}, "q": {"level:error"},
+		"pinned_from": {now.Add(-48 * time.Hour).Format(time.RFC3339Nano)}, "pinned_to": {pinTo.Format(time.RFC3339Nano)}}
+	if body := post("/ui/query/histogram", wide); strings.Contains(body, "eventHistogram") {
+		t.Errorf("a pin over max_time_range drew a histogram:\n%s", body)
+	}
 	// The search resolves its preset, whatever pin it is sent.
 	search := post("/ui/query", pinned)
 	_, rest, ok := strings.Cut(search, `pinned_from&#34;:&#34;`)

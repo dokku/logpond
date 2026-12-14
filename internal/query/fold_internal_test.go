@@ -48,11 +48,14 @@ func TestFold_Explain(t *testing.T) {
 	for _, c := range []struct {
 		name, src string
 		keys      *foldKeys
+		match     int64
 	}{
-		{"sealed", parquetSource(path), sealedFoldKeys(sortKeys, orderBySQL(sortKeys)+", "+parquetRowOrder(true), cur.clause("x", rowParquet), 101)},
-		{"open", "evk", openFoldKeys(sortKeys, Compiled{}, 101)},
+		{"sealed", parquetSource(path), sealedFoldKeys(sortKeys, orderBySQL(sortKeys)+", "+parquetRowOrder(true), cur.clause("x", rowParquet), 101), 0},
+		// #269: the matching rows for the cache, m still scanned once.
+		{"sealed with matches", parquetSource(path), sealedFoldKeys(sortKeys, orderBySQL(sortKeys)+", "+parquetRowOrder(true), cur.clause("x", rowParquet), 101), matchRowsCap},
+		{"open", "evk", openFoldKeys(sortKeys, Compiled{}, 101), 0},
 	} {
-		sqlText, args, err := buildFacetScan(c.src, nil, exact, approx, promote.Snapshot{}, w, 1001, c.keys, 0)
+		sqlText, args, err := buildFacetScan(c.src, nil, exact, approx, promote.Snapshot{}, w, 1001, c.keys, c.match)
 		if err != nil {
 			t.Fatal(err)
 		}

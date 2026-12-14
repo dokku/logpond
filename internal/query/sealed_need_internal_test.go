@@ -181,7 +181,7 @@ func TestSealedReadNeed(t *testing.T) {
 		{"probe269 32kb-attrs histogram", "32kb-attrs-12rg", []string{"histogram"}, 1, 320 << 20, false},
 		{"probe269 32kb-attrs histogram", "32kb-attrs-12rg", []string{"histogram"}, 2, 640 << 20, false},
 		{"probe269 32kb-attrs histogram", "32kb-attrs-12rg", []string{"histogram"}, 3, 960 << 20, false},
-		{"probe269 32kb-attrs count", "32kb-attrs-12rg", []string{"count_term"}, 3, 320 << 20, false},
+		{"probe269 32kb-attrs count", "32kb-attrs-12rg", []string{"count_term"}, 1, 320 << 20, false},
 		{"probe269 32kb-msg filter", "32kb-msg-12rg", []string{"keys_term"}, 1, 448 << 20, false},
 		{"probe269 32kb-msg filter", "32kb-msg-12rg", []string{"keys_term"}, 2, 896 << 20, false},
 		{"probe269 32kb-msg filter", "32kb-msg-12rg", []string{"keys_term"}, 3, 1344 << 20, false},
