@@ -1203,7 +1203,7 @@ So the 1-CPU, 2GB host carries 500B and 1KB events at up to 2,000/s and 2KB even
 | Standing budget | Model at 500B / 1KB, 1,000/s | Over by | Open ticket |
 | --- | --- | --- | --- |
 | Seal under 30s p95 for an hour | 2-3 / 5-8 min (1KB measured 2.5-5.5 min since #162) | 5-16 times | #131 and #132 would shorten it |
-| Resident memory peak about 256MiB, 280.1MiB during a full-hour 1KB seal (#162) | 288 / 313MiB (1KB seals measured 260-280MiB median since #162) | within the seal ceiling at 1KB | #186 |
+| Resident memory peak about 256MiB, 280.1MiB during a full-hour 1KB seal (#162) | 288 / 313MiB (1KB seals measured 260-280MiB median since #162) | model 12-22% over 256MiB, 500B included; measured 1KB seals within the 280.1MiB ceiling | #186 |
 | CPU under 10% of a core steady | 0.14 / 0.24 cores | 1.4-2.4 times | predicted; measured first by #193's first 1KB soak |
 | CPU under 50% of a core during a seal | the whole core (1.0) | 2 times | predicted; measured first by #193's first 1KB soak |
 | Disk writes under 5MB/s | 4 / 8MB/s | 1KB by 1.7 times | predicted; measured first by #193's first 1KB soak (#134 covers the checkpoint part) |

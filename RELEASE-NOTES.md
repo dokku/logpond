@@ -64,7 +64,7 @@ First release candidate. The 16-phase implementation plan has landed in tree; th
 - An `alerts.base_url` (or `LOGPOND_ALERTS_BASE_URL`) with a user name or password, a query string, a fragment (`#`), or an `@` in its path now stops startup, and a reload with one fails. Remove them (#262).
 - The data directory lock only protects a deploy when the running Logpond already takes it. On Dokku, keep `dokku checks:disable logpond` for the deploy that upgrades to this release and for a downgrade to one before it; it stays the recommended setting, since a zero-downtime deploy is now safe but no faster (#234).
 - Building the image from source now needs BuildKit, the default builder since Docker 23: the `Dockerfile` uses `RUN --mount` to read an optional Go module cache. `DOCKER_BUILDKIT=0` builds fail. Pulling `dokku/logpond` is not affected (#273).
-- Segments sealed by this release are zstd level 1, older ones level 3; both read the same. A seal's temporary Parquet files count against the same spill cap as its sorting and take up to about twice the sealed file's size in the segment's spill folder while it runs (5.1GB for an hour of loadgen's random 1KB filler) (#162).
+- Segments sealed by this release are zstd level 1, older ones level 3; both read the same. A seal's temporary Parquet files count against the same spill cap as its sorting and take room in the segment's spill folder while it runs: on the soak's full hours of 1KB events, 517-535MiB with repetitive events (about 5.6 times the sealed file) and 4.7-4.9GiB with loadgen's random filler (about twice the sealed file) (#162).
 
 ### Operator tooling new in Phase 16
 

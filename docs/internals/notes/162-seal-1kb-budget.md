@@ -14,7 +14,7 @@ On the soak droplets the run path peaked 27-42MiB higher than sorting every slic
 
 ## Ordered Parquet parts
 
-Appending the sorted slices to a temporary table and exporting that, as before #162, held the seal over budget, and the table's spill was most of its time. The user chose intermediate files: each sorted slice is written with `COPY ... TO <temp_directory>/logpond-seal-parts/<n>.parquet` (snappy, insertion order kept), and the sealed file is one `COPY` of `read_parquet([parts in order])`. The parts are removed when the seal ends, whether it succeeded or not, and the startup sweep removes a leftover `<id>.duckdb.tmp/logpond-seal-parts`. The parts count against the seal's spill cap; a seal whose parts pass it fails as a full disk, without the open-limit retry.
+Appending the sorted slices to a temporary table and exporting that, as before #162, held the seal over budget, and the table's spill was most of its time. The user chose intermediate files: each sorted slice is written with `COPY ... TO <spill folder>/logpond-seal-parts/<n>.parquet` (snappy, insertion order kept), and the sealed file is one `COPY` of `read_parquet([parts in order])`. The parts are removed when the seal ends, whether it succeeded or not, and the startup sweep removes a leftover `<id>.duckdb.tmp/logpond-seal-parts`. The parts count against the seal's spill cap; a seal whose parts pass it fails as a full disk, without the open-limit retry.
 
 The final copy keeps insertion order. A copy without it (`LOGPOND_SOAK_SEAL_COPY=bytes`) relies on one thread reading the parts in order, which a footer check (`checkRowGroupOrder`, each row group's timestamp minimum at or after the previous group's maximum) confirms. Measured on the copy step, two runs and more a side, the two were within noise (sort-only at 48MB, in-order hours: 55.1s against 58.1s fixed, 154.2s against 151.1s random), so the tie-break keeps insertion order. Both write the same row groups, so the largest chunk and row group count are the same.
 
@@ -67,7 +67,7 @@ The hours were prebuilt on the `s-2vcpu-4gb` soak droplets with main (b4bc84f): 
 | sort only at 48MB | 360.9s | 267.1MiB | 204.1MiB | 2,575MB |
 | sort only at 32MB | failed: the copy ran out of memory and retried | | | |
 
-The parts took 515MiB of disk at their largest on the fixed hour and 4.86GB on the random one. Sealed files are 16.5% larger with random filler at zstd 1 and 7% smaller with fixed filler. No variant was under 256MiB on both fillers, so round B ran main and the two lowest peaks within 10% of the runs-and-sorts seal time: sort only, at 64MB and at 48MB.
+The parts took 515MiB of disk at their largest on the fixed hour and 4,858MiB (4.74GiB) on the random one. Sealed files are 16.5% larger with random filler at zstd 1 and 7% smaller with fixed filler. No variant was under 256MiB on both fillers, so round B ran main and the two lowest peaks within 10% of the runs-and-sorts seal time: sort only, at 64MB and at 48MB.
 
 ## Soak: round B
 
@@ -88,3 +88,11 @@ Three runs of each build on the hour written in order (`c1`, round A's run count
 | sort only at 48MB | 345.8s | 265.2MiB (+9.2) | 340.4s | 258.3MiB (+2.3) |
 
 Peaks spread over the three runs by up to 21MiB for main, 28MiB for runs and sorts, 14MiB for sort only and 9MiB at 48MB. Against main, sort only is no worse (fixed c8 is 3.4MiB over main's median, inside the 8MiB margin, the others 6-19MiB lower) and seals 18-21% faster. The user kept the 64MB seal limit ("Keep 64MB"): 48MB peaked 15-20MiB lower and sealed 4-9% slower.
+
+## Parts on disk in round B
+
+The shipped build's parts peaked at 517MiB (in order) and 535MiB (8 clients) on the fixed hours, 5.6 times the 96-100MB sealed files, and at 4,859MiB and 5,005MiB on the random hours, about twice the 2,576-2,654MB sealed files. Snappy parts lose most to zstd on repetitive events.
+
+## Review follow-ups
+
+With a relative `data_dir` a segment's `temp_directory` is relative, and the first version then wrote the parts to the system temp folder, off the data volume and out of the startup sweep's reach. The parts now go to the connection's own spill folder whatever its form: `SpillDir` of a segment's path, or a private instance's `PrivateOptions.TempDir`; only a bare in-memory instance uses a new system temp folder. The parts cap is checked after each part, so while a part sorts or the final copy runs, the parts and DuckDB's spill can pass the cap by up to the parts' size; the doc comment says so rather than lowering DuckDB's cap before the copy, since the slices sort in memory and the copy streams.
