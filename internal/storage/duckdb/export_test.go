@@ -236,3 +236,45 @@ func SealRowGroupRowsForTest(rowBytes int64) int64 { return sealRowGroupRows(row
 
 // SealCopyRowGroupRowsForTest is sealCopyRowGroupRows.
 func SealCopyRowGroupRowsForTest(rowBytes int64) int64 { return sealCopyRowGroupRows(rowBytes) }
+
+// SetEvictHook makes ReleaseMemory run fn while the instance is at the
+// 1MB eviction limit, and returns a function that removes it.
+func SetEvictHook(fn func()) func() {
+	old := evictHook
+	evictHook = fn
+	return func() { evictHook = old }
+}
+
+// SetQueryAttemptHook makes Query run fn inside the read gate, before
+// its statement starts, and returns a function that removes it.
+func SetQueryAttemptHook(fn func()) func() {
+	old := queryAttemptHook
+	queryAttemptHook = fn
+	return func() { queryAttemptHook = old }
+}
+
+// SetReleaseReadWait sets how long a release waits for running reads,
+// and returns a function that restores it.
+func SetReleaseReadWait(d time.Duration) func() {
+	old := releaseReadWait
+	releaseReadWait = d
+	return func() { releaseReadWait = old }
+}
+
+// SetCapSetHook makes a release's cap without eviction fail with fn's
+// error before its SET, and returns a function that removes it.
+func SetCapSetHook(fn func() error) func() {
+	old := capSetHook
+	capSetHook = fn
+	return func() { capSetHook = old }
+}
+
+// ErrClosedForTest is what a closed connection returns.
+var ErrClosedForTest = errClosed
+
+// GateHeld reports whether a memory release holds c's read gate.
+func GateHeld(c *Connection) bool {
+	c.reads.mu.Lock()
+	defer c.reads.mu.Unlock()
+	return c.reads.held != nil
+}

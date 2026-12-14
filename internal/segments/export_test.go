@@ -282,3 +282,9 @@ func RetryDeferred(ctx context.Context, m *Manager) int {
 	defer m.mu.Unlock()
 	return len(m.deferred)
 }
+
+// SetReleaseHook makes shrinkClosed run fn for each segment it releases,
+// handing it the real release (#297).
+func SetReleaseHook(m *Manager, fn func(id string, rel func() error) error) {
+	m.releaseHook.Store(&fn)
+}

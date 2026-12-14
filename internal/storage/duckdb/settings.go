@@ -137,9 +137,49 @@ func (s *settings) applyThreadsLocked(ctx context.Context, exec execer) error {
 func (s *settings) setLimit(ctx context.Context, limit string, exec execer) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.setLimitLocked(ctx, limit, exec)
+}
+
+// setLimitLocked is setLimit with s.mu held: it stores the values
+// first, so a connector never applies older ones, then runs the SETs.
+func (s *settings) setLimitLocked(ctx context.Context, limit string, exec execer) error {
 	s.limit, s.threads = limit, s.threadsFor(limit)
 	return s.applyLocked(ctx, exec)
 }
+
+// capLimitLocked sets limit and its thread count on the instance and
+// stores each value only once its own SET has succeeded, so the stored
+// values never claim a limit the instance refused. Lowering the limit
+// fails when running statements pin more than it (#297), and DuckDB
+// then keeps the old one. With s.mu held, which the connector waits
+// for, so no new connection reads the values midway.
+func (s *settings) capLimitLocked(ctx context.Context, limit string, exec execer) error {
+	if capSetHook != nil {
+		if err := capSetHook(); err != nil {
+			return fmt.Errorf("setting memory_limit %s: %w", limit, err)
+		}
+	}
+	if limit == "" {
+		if err := exec(ctx, "RESET memory_limit"); err != nil {
+			return fmt.Errorf("resetting memory_limit: %w", err)
+		}
+	} else if err := exec(ctx, "SET memory_limit="+quoteString(limit)); err != nil {
+		return fmt.Errorf("setting memory_limit %s: %w", limit, err)
+	}
+	s.limit = limit
+	threads := s.threadsFor(limit)
+	old := s.threads
+	s.threads = threads
+	if err := s.applyThreadsLocked(ctx, exec); err != nil {
+		s.threads = old
+		return err
+	}
+	return nil
+}
+
+// capSetHook, when set, fails capLimitLocked before its SET. Tests use
+// it to make a release's fallback fail.
+var capSetHook func() error
 
 // Limit returns the memory_limit in effect.
 func (s *settings) Limit() string {

@@ -783,15 +783,29 @@ func (c *Connection) runRelease(r *pendingReq) reqResult {
 		c.mu.Unlock()
 		c.observeCheckpoint(file, wal, d, nil)
 	}
+	// The eviction's 1MB limit applies to the whole instance, so no read
+	// may run beside it (#297): wait for the running ones, keeping new
+	// ones out, before taking mu. Every way out of the wait, a Close
+	// included, goes on to the check under mu, which ends the operation
+	// that Close, Freeze and reopens wait for.
+	werr := c.reads.hold(context.Background(), releaseReadWait, c.ck.quit)
+	defer c.reads.release()
 	// Freeze, a reopen or Close may have come in while the checkpoints
-	// ran; the eviction runs only on a connection that takes writes.
+	// ran or reads finished; the eviction runs only on a connection that
+	// takes writes.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if stop, err := c.requestStateLocked(r); stop {
 		c.finishOpLocked()
 		return reqResult{ran: true, err: err}
 	}
-	err := c.evictLocked(context.Background(), r.limit)
+	if werr != nil && !errors.Is(werr, errReadsRunning) {
+		// Only quit ends the wait otherwise, and Close then sets
+		// stopping under mu before it closes quit.
+		c.finishOpLocked()
+		return reqResult{ran: true, err: werr}
+	}
+	err := c.evictOrCapLocked(context.Background(), r.limit, werr)
 	c.finishOpLocked()
 	c.maybeStartLocked()
 	return reqResult{ran: true, err: err}
