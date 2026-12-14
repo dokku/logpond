@@ -38,10 +38,11 @@ var facetExactMaxDistinct int64 = 10_000
 // cut kept (tests).
 var facetCutHook func(union, kept []string)
 
+// facetTopK is the top list's length, raised to cap+1 for a facet whose
+// cap is over it. A variable for tests.
+var facetTopK = 200
+
 const (
-	// facetTopK is the top list's length, raised to cap+1 for a facet
-	// whose cap is over it.
-	facetTopK = 200
 	// facetMaxK bounds K (MaxFacetCap + 1).
 	facetMaxK = 1001
 	// facetMaxCandidates bounds the candidates counted exactly.
@@ -84,6 +85,16 @@ type facetJob struct {
 	counts     map[string]int64
 	hit        int
 	oom        bool // unavailable: out of memory
+	// Where each segment's first pass came from, and what facet_scan
+	// counted (#240): the values of the full segments, each stored once
+	// with its summed count, the ids each full segment held, and each
+	// top segment's counts of its own top list.
+	state   []scanState
+	intern  map[string]int32
+	names   []string
+	sums    []int64
+	fullIDs [][]int32
+	tops    []map[string]int64
 }
 
 // phaseA is one segment's first pass.
@@ -137,7 +148,8 @@ func (e *Executor) computeFacets(ctx context.Context, sample []catalog.Segment, 
 			}
 			continue
 		}
-		j := &facetJob{spec: spec, capN: capN, k: facetK(capN), counts: map[string]int64{}, passes: make([]phaseA, len(sample))}
+		j := &facetJob{spec: spec, capN: capN, k: facetK(capN), counts: map[string]int64{}, passes: make([]phaseA, len(sample)),
+			state: make([]scanState, len(sample)), fullIDs: make([][]int32, len(sample)), tops: make([]map[string]int64, len(sample))}
 		if exactFacetFields[spec.Field] {
 			j.exact = true
 			exact = append(exact, j)
@@ -147,14 +159,11 @@ func (e *Executor) computeFacets(ctx context.Context, sample []catalog.Segment, 
 	}
 	// First pass.
 	for i, s := range sample {
-		var qs []*facetQuery
-		if live := liveJobs(exact); len(live) > 0 {
-			qs = append(qs, e.exactSetQuery(live, promoted, base))
+		ex, ap := liveJobs(exact), liveJobs(approx)
+		if len(ex)+len(ap) == 0 {
+			break
 		}
-		for _, j := range liveJobs(approx) {
-			qs = append(qs, e.phaseAQuery(j, i, promoted, base))
-		}
-		if err := e.runFacetQueries(ctx, s, base, qs); err != nil {
+		if err := e.firstPass(ctx, i, s, base, promoted, ex, ap); err != nil {
 			return nil, err
 		}
 	}
@@ -172,20 +181,17 @@ func (e *Executor) computeFacets(ctx context.Context, sample []catalog.Segment, 
 			}
 			j.cands = facetCandidates(j.passes, j.k)
 		}
+		j.resolveScanned()
 	}
-	// Second pass.
-	for _, s := range sample {
+	// Second pass: only the segments whose first pass did not already
+	// count what the facet needs. A segment skipped in the first pass
+	// is not read.
+	for i, s := range sample {
 		var qs []*facetQuery
 		for _, j := range liveJobs(approx) {
-			switch {
-			case j.exactByEst:
-				qs = append(qs, e.exactSetQuery([]*facetJob{j}, promoted, base))
-			case len(j.cands) > 0:
-				qs = append(qs, e.candidateQuery(j, promoted, base))
+			if q := e.secondPassQuery(j, i, promoted, base); q != nil {
+				qs = append(qs, q)
 			}
-		}
-		if len(qs) == 0 {
-			break
 		}
 		if err := e.runFacetQueries(ctx, s, base, qs); err != nil {
 			return nil, err
@@ -370,6 +376,7 @@ func (e *Executor) phaseAQuery(j *facetJob, i int, promoted promote.Snapshot, ba
 			if p != nil {
 				j.passes[i] = p.(phaseA)
 			}
+			j.state[i] = statePlain
 			return nil
 		},
 	}
@@ -499,32 +506,13 @@ func (e *Executor) runFacetQueries(ctx context.Context, s catalog.Segment, base 
 	if !s.LocalPath.Valid {
 		return nil
 	}
-	var shared struct {
-		grant   int64
-		threads int
-	}
+	var shared sharedTry
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: formFacets, agg: true,
-		reads: func(l Layout) readSet {
-			var r readSet
-			for _, q := range qs {
-				r = r.union(q.reads(l))
-			}
-			return r
-		},
-		tried: func(grant int64, threads int) { shared.grant, shared.threads = grant, threads },
+		reads: queriesReads(qs),
+		tried: shared.record,
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
-			for _, q := range qs {
-				q.failed = false
-				if err := e.execFacetQuery(ctx, conn, seg, f, q); err != nil {
-					if isOOM(err) {
-						q.failed = true
-						continue
-					}
-					return false, err
-				}
-			}
-			return false, nil
+			return false, e.runSharedQueries(ctx, conn, seg, f, qs)
 		},
 	})
 	if err != nil {
@@ -539,6 +527,49 @@ func (e *Executor) runFacetQueries(ctx context.Context, s catalog.Segment, base 
 		}
 		return err
 	}
+	return e.retryFailed(ctx, s, qs, shared)
+}
+
+// sharedTry is the grant and threads of a shared facets try.
+type sharedTry struct {
+	grant   int64
+	threads int
+}
+
+func (t *sharedTry) record(grant int64, threads int) { t.grant, t.threads = grant, threads }
+
+// queriesReads is the union of qs' reads.
+func queriesReads(qs []*facetQuery) func(Layout) readSet {
+	return func(l Layout) readSet {
+		var r readSet
+		for _, q := range qs {
+			r = r.union(q.reads(l))
+		}
+		return r
+	}
+}
+
+// runSharedQueries runs qs under one shared grant on conn, marking each
+// that runs out of memory as failed.
+func (e *Executor) runSharedQueries(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer, qs []*facetQuery) error {
+	for _, q := range qs {
+		q.failed = false
+		if err := e.execFacetQuery(ctx, conn, seg, f, q); err != nil {
+			if isOOM(err) {
+				q.failed = true
+				continue
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// retryFailed retries each of qs that ran out of memory under the
+// shared try: alone on one thread with the whole pool, when that is a
+// larger grant, and otherwise, or when the retry runs out too, its
+// facets are marked out of memory.
+func (e *Executor) retryFailed(ctx context.Context, s catalog.Segment, qs []*facetQuery, shared sharedTry) error {
 	sr := e.sealed
 	for _, q := range qs {
 		if !q.failed {
@@ -616,6 +647,9 @@ func (e *Executor) execFacetQuery(ctx context.Context, conn *sql.Conn, seg catal
 			return err
 		}
 	}
+	if facetConnHook != nil {
+		facetConnHook(conn)
+	}
 	rows, err := conn.QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		return err
@@ -633,6 +667,10 @@ func markOOM(q *facetQuery) {
 
 // facetStmtHook, when set, runs before every facet statement (tests).
 var facetStmtHook func(segment, form string) error
+
+// facetConnHook, when set, sees a sealed facet statement's connection
+// before the statement runs; tests read its settings.
+var facetConnHook func(conn *sql.Conn)
 
 func scanFacetRows(rows *sql.Rows) (any, error) {
 	out := []facetRow{}

@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/dokku/logpond/internal/catalog"
 )
@@ -65,6 +66,14 @@ func SetFacetStmtHookForTest(fn func(segment, form string) error) func() {
 	return func() { facetStmtHook = nil }
 }
 
+// SetFacetConnHookForTest sets the function that sees a sealed facet
+// statement's connection before the statement runs (today's statements,
+// not facet_scan).
+func SetFacetConnHookForTest(fn func(conn *sql.Conn)) func() {
+	facetConnHook = fn
+	return func() { facetConnHook = nil }
+}
+
 // ForcedOOM is a DuckDB out-of-memory error, for test hooks.
 var ForcedOOM = errForcedOOM
 
@@ -119,4 +128,72 @@ func (e *Executor) SegmentNeedsForTest(ctx context.Context, s catalog.Segment) (
 	}
 	filter := readSet{colAttributes: readJSON}
 	return f.need(fetchReads()), f.need(fetchReads().union(filter)), f.need(filter), nil
+}
+
+// SetFacetTopKForTest sets the top list's least length K, and returns a
+// function that restores it.
+func SetFacetTopKForTest(k int) func() {
+	old := facetTopK
+	facetTopK = k
+	return func() { facetTopK = old }
+}
+
+// SetFacetScanOffForTest makes every segment run today's separate facet
+// statements instead of facet_scan (#240), and returns a function that
+// restores it.
+func SetFacetScanOffForTest(off bool) func() {
+	old := facetScanOff
+	facetScanOff = off
+	return func() { facetScanOff = old }
+}
+
+// SetFacetScanRowsForTest sets the function that replaces facet_scan's
+// row bound B, and returns a function that removes it.
+func SetFacetScanRowsForTest(fn func(b int64) int64) func() {
+	old := facetScanRowsHook
+	facetScanRowsHook = fn
+	return func() { facetScanRowsHook = old }
+}
+
+// SetFacetScanShareForTest sets the share of the memory limit facet_scan
+// sizes its row bound for (B = L / share / w), and returns a function
+// that restores it.
+func SetFacetScanShareForTest(share int64) func() {
+	old := facetScanShare
+	facetScanShare = share
+	return func() { facetScanShare = old }
+}
+
+// FacetScanShare is the share of the memory limit facet_scan sizes its
+// row bound for.
+func FacetScanShare() int64 { return facetScanShare }
+
+// SetFacetUnorderedSQLForTest replaces the statements facet_scan turns
+// insertion order off and back on with on a sealed instance ("" keeps
+// one), and returns a function that restores them.
+func SetFacetUnorderedSQLForTest(off, reset string) func() {
+	oldOff, oldReset := facetUnorderedSQL, facetResetUnorderedSQL
+	if off != "" {
+		facetUnorderedSQL = off
+	}
+	if reset != "" {
+		facetResetUnorderedSQL = reset
+	}
+	return func() { facetUnorderedSQL, facetResetUnorderedSQL = oldOff, oldReset }
+}
+
+// FacetScanSQLForTest is facet_scan over src WHERE where for exact and
+// approximate value expressions (rendered as they are), m holding at
+// most limit rows; its arguments after the clause's are the threshold
+// twice for each approximate value.
+func FacetScanSQLForTest(src, where string, exact, approx []string, k int, limit int64) string {
+	id := func(v string) string { return v }
+	var ex, ap []scanCol
+	for _, v := range exact {
+		ex = append(ex, scanCol{value: v, render: id})
+	}
+	for _, v := range approx {
+		ap = append(ap, scanCol{value: v, render: id, k: k})
+	}
+	return facetScanSQL(src, where, ex, ap, limit)
 }

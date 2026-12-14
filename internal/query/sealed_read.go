@@ -248,6 +248,12 @@ func sessionFrom(ctx context.Context) *session {
 func (s *session) close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.closeLocked()
+}
+
+// closeLocked closes the session's instance and removes its spill
+// folder, with mu held; the next statement opens a new one.
+func (s *session) closeLocked() {
 	if s.conn != nil {
 		_ = s.conn.Close()
 		s.conn = nil
@@ -353,6 +359,9 @@ type sealedStmt struct {
 	wholePool bool
 	// tried, when set, is told each try's grant and threads.
 	tried func(grant int64, threads int)
+	// limits, when set, is told each bounded try's memory_limit and
+	// spill cap, in bytes, before run (a try without a pool is not).
+	limits func(limit, spill int64)
 	// granted, when set, runs after the grant and before the statement
 	// with the segment as it is now, and may return a newer one or
 	// errSegmentGone (an export's first hold).
@@ -658,6 +667,9 @@ func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt
 		if _, err := conn.ExecContext(ctx, q); err != nil {
 			return false, fmt.Errorf("setting sealed read limits: %w", err)
 		}
+	}
+	if st.limits != nil {
+		st.limits(limit, spill)
 	}
 	if sealedStmtHook != nil {
 		if err := sealedStmtHook(StmtRecord{Segment: seg.ID, Form: string(st.form), MemoryLimit: grant, Limit: limit, Threads: threads, Need: n, Attempt: attempt, Spill: spill}); err != nil {

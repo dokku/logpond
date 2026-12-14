@@ -97,7 +97,8 @@ const resetUnorderedTimeout = 5 * time.Second
 var countReadHook func()
 
 // countResetHook, when set, receives the reset's error after each
-// count; tests use it to tell a reset connection from a discarded one.
+// CountUnordered and each QueryUnordered, which share it; tests use it
+// to tell a reset connection from a discarded one.
 var countResetHook func(error)
 
 // CountUnordered runs query, which returns one integer (a count), with
