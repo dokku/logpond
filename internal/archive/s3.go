@@ -229,7 +229,7 @@ func (b *S3Backend) Archive(ctx context.Context, ref SegmentRef) (ArchiveResult,
 	// Build the manifest. The caller may have left ParquetPath as a
 	// full path; only the basename appears in the manifest's
 	// parquet_filename.
-	manifest, err := manifestFor(ref, st.Size(), sha)
+	manifest, err := manifestFor(ctx, ref, st.Size(), sha)
 	if err != nil {
 		return ArchiveResult{}, err
 	}

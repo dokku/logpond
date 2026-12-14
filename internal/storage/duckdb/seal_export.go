@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,14 +49,83 @@ func IsOutOfMemory(err error) bool {
 
 // sealSliceBytes is about how much event text sealing sorts at once.
 // Small enough that a slice sorts in memory with room to spare inside
-// the 128MB limit, large enough that an hour at 1,000 events a second
-// is a few hundred slices rather than thousands.
-const sealSliceBytes = 16 << 20
+// the 64MB seal limit next to the part writer's row group, large enough
+// that an hour at 1,000 events a second is several hundred slices
+// rather than thousands. Slice bounds are approximate quantiles, and a
+// slice twice this size must still fit: at 16MB, which suited sorting
+// into a table before #162, a sort into a part ran out of memory at
+// 64MB. A variable so tests can make small slices.
+var sealSliceBytes int64 = 8 << 20
+
+// sliceBytes is sealSliceBytes, or an eighth of the seal limit a soak
+// build was given (LOGPOND_SOAK_SEAL_LIMIT, #162), the ratio of 8MB to
+// the 64MB limit, so a lower limit is not measured with slices sized for
+// 64MB.
+func sliceBytes() int64 {
+	if n := soakSealLimitBytes(); n > 0 {
+		return n / 8
+	}
+	return sealSliceBytes
+}
+
+// sealBoundsHook, when set by a test, replaces the slice boundaries
+// sealBounds finds; ExportParquet still sorts and deduplicates them. It
+// is an unsynchronized package variable: tests that set it must not run
+// in parallel.
+var sealBoundsHook func() []time.Time
+
+// SealZstdLevel is the zstd level sealed Parquet files are written at.
+// Level 1 encodes about a third faster than level 3, the level before
+// #162, for files about 17% larger with varied messages. The export
+// records it in the file's key-value metadata under ZstdLevelKey, since
+// Parquet does not record the level itself.
+const SealZstdLevel = 1
+
+// ZstdLevelKey is the Parquet key-value metadata key holding the zstd
+// level a sealed file was written at. Files sealed before #162 have no
+// such key and were written at level 3.
+const ZstdLevelKey = "logpond_zstd_level"
+
+// sealSampleRanges and sealSampleRows set the sample sealRowBytes reads:
+// up to sealSampleRanges stretches of sealSampleRows rows, spread evenly
+// over each file.
+const (
+	sealSampleRanges = 32
+	sealSampleRows   = 64
+)
+
+// sealPartHook, when set by a test, receives each part's path as it is
+// written. It is an unsynchronized package variable: tests that set it
+// must not run in parallel.
+var sealPartHook func(path string)
+
+// sealStatsHook, when set by a test, receives the plan of every export
+// as it starts copying rows. It is an unsynchronized package variable:
+// tests that set it must not run in parallel.
+var sealStatsHook func(SealStats)
+
+// SealStats describes how ExportParquet sorted a segment's rows: how
+// many there were and how many slices it cut them into.
+type SealStats struct {
+	Rows   int64
+	Slices int
+	// RowBytes is the estimated event text of a row, which sizes the
+	// slices and the parts' row groups.
+	RowBytes int64
+}
+
+// sealCopyKeepsOrderDefault is whether the final copy of the parts keeps
+// insertion order (#162). With it, the order rests on DuckDB's
+// documented order preservation; without it, the copy relies on one
+// thread reading the parts in order, which checkRowGroupOrder confirms
+// from the footer. Either way the row groups are sized in rows
+// (sealCopyRowGroupRows).
+const sealCopyKeepsOrderDefault = true
 
 // ExportParquet writes the events table to outPath as Parquet with
-// zstd-3 compression, rows in timestamp order. The file is written via
-// DuckDB's COPY statement, which guarantees a file readable by the
-// DuckDB CLI and pyarrow.
+// zstd compression at SealZstdLevel, rows in timestamp order. The file
+// is written via DuckDB's COPY statement, which guarantees a file
+// readable by the DuckDB CLI and pyarrow.
 //
 // Each promoted field becomes one more column after raw, named after
 // the field ("attributes.http.status_code") and holding
@@ -62,25 +134,33 @@ const sealSliceBytes = 16 << 20
 // stays inside attributes.
 //
 // Sealing a full window has to fit the segment's memory limit (#93), so
-// the export runs on one thread in two steps:
+// the export runs on one thread in three steps:
 //
-//  1. Sort the rows into a temporary table one time slice at a time
-//     (see sealSlices). Slices are appended in time order, so the table
-//     ends up sorted, and each sort only holds one slice. The table
-//     spills to the database's temp directory when it outgrows memory.
-//  2. Copy the sorted table to Parquet. This step streams: the casts and
-//     promoted columns are computed one chunk at a time, and the writer
-//     buffers one row group of at most SealRowGroupBytes.
+//  1. Plan (planSeal): estimate a row's event text from a sample and cut
+//     the rows into time slices of about sealSliceBytes of it.
+//  2. Sort each slice into its own small Parquet file, a part, so each
+//     sort only holds one slice. The parts go to the database's spill
+//     folder (sealPartsDir) and count against its spill cap.
+//  3. Copy the parts, read in order by one read_parquet scan, to
+//     outPath. This step streams: the casts and promoted columns are
+//     computed one chunk at a time, and the writer buffers one row group.
 //
-// A single COPY that sorted the whole window ran out of memory: the sort
-// took most of the limit, leaving too little for wide rows, the
-// projection and the writer's row group (DuckDB's default row group is
-// over 100MB of log events). With several threads each one also held its
-// own sort run and row group. threads and preserve_insertion_order are
-// database-wide settings, which is fine because a sealing segment's
-// database takes no other work; the connection should be closed
-// afterwards. ExportParquet freezes the connection first (Freeze), so
-// the table it exports takes no more writes.
+// Before #162 step 2 appended the sorted slices to a temporary table,
+// and writing and reading back that table (several GB of spill for an
+// hour of 1KB events) was most of a seal's time; the parts are a
+// fraction of its size. A single COPY that sorted the whole window ran
+// out of memory. #162 also tried copying slices whose rows were already
+// in timestamp order run by run, without a sort; on the soak droplets
+// that peaked higher than sorting every slice and was no faster. The
+// order of the parts' rows is kept by preserve_insertion_order; see
+// sealCopyKeepsOrder for the final copy's.
+//
+// Steps 1 and 2 rely on the freeze: they run on the frozen connection
+// within one call, so the rows they read do not change between them,
+// and a retry, on this instance or after a reopen, starts again from
+// step 1. threads and preserve_insertion_order are database-wide
+// settings, which is fine because a sealing segment's database takes no
+// other work; the connection should be closed afterwards.
 func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted ...promote.Field) error {
 	if err := c.Freeze(ctx); err != nil {
 		return fmt.Errorf("copying to parquet %s: %w", outPath, err)
@@ -91,9 +171,16 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 	// nothing otherwise.
 	tr := newSealTrace(ctx, conn, c.path)
 	defer tr.done()
-	exec := func(stmt string, args ...any) error {
-		_, err := conn.ExecContext(ctx, stmt, args...)
+	execN := func(stmt string, args ...any) (int64, error) {
+		res, err := conn.ExecContext(ctx, stmt, args...)
 		tr.statement()
+		if err != nil {
+			return 0, err
+		}
+		return res.RowsAffected()
+	}
+	exec := func(stmt string, args ...any) error {
+		_, err := execN(stmt, args...)
 		return err
 	}
 	// The seal owns the instance's threads until Thaw or Close: a limit
@@ -105,104 +192,357 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 	if err != nil {
 		return fail(err)
 	}
-	// The sort below needs insertion order kept. A retry on this instance
-	// finds it off if an earlier attempt got past the COPY step, so it is
-	// set here, never left to the default.
+	// The parts need insertion order kept (#217). A retry on this
+	// instance finds it off if an earlier attempt got past the parts, so
+	// it is set here, never left to the default.
 	if err := exec("SET preserve_insertion_order=true"); err != nil {
 		return fail(err)
 	}
-	tr.step("slices")
-	bounds, rows, err := c.sealSlices(ctx)
+	plan, err := c.planSeal(ctx, conn, tr)
 	if err != nil {
 		return fail(err)
 	}
-	tr.step("sort")
+	stats := plan.stats()
+	tr.plan(stats)
+	if sealStatsHook != nil {
+		sealStatsHook(stats)
+	}
+	tr.step("parts")
 	if err := sealStep("sort"); err != nil {
 		return fail(err)
 	}
-	if err := exec("CREATE OR REPLACE TEMP TABLE sealing AS FROM events LIMIT 0"); err != nil {
+	dir, cleanup, err := sealPartsDir(ctx, conn)
+	if err != nil {
 		return fail(err)
 	}
-	// preserve_insertion_order is still on, so each INSERT appends its
-	// slice in ORDER BY order.
-	for i := 0; i <= len(bounds); i++ {
-		where, args := sliceFilter(bounds, i)
-		if err := exec(`INSERT INTO sealing SELECT * FROM events`+where+` ORDER BY "timestamp"`, args...); err != nil {
+	defer cleanup()
+	c.mu.Lock()
+	limit := c.spillCap
+	c.mu.Unlock()
+	partRows := sealRowGroupRows(plan.rowBytes)
+	var parts []string
+	var written int64
+	writePart := func(query string, args ...any) error {
+		f := filepath.Join(dir, fmt.Sprintf("%06d.parquet", len(parts)))
+		n, err := execN(fmt.Sprintf(`COPY (%s) TO %s (FORMAT PARQUET, COMPRESSION 'snappy', ROW_GROUP_SIZE %d)`, query, quoteString(f), partRows), args...)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			// A slice can be empty (#162): its part holds no rows.
+			return os.Remove(f)
+		}
+		parts = append(parts, f)
+		written += n
+		if sealPartHook != nil {
+			sealPartHook(f)
+		}
+		if err := sealStep("part"); err != nil {
+			return err
+		}
+		return checkPartsCap(ctx, conn, dir, limit)
+	}
+	for i := 0; i < plan.slices; i++ {
+		where, args := sliceFilter(plan.bounds, i)
+		if err := writePart(`SELECT * FROM events`+where+` ORDER BY "timestamp"`, args...); err != nil {
 			return fail(err)
 		}
 	}
-	tr.step("check")
-	var sorted int64
-	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM sealing").Scan(&sorted); err != nil {
-		return fail(err)
-	}
-	if sorted != rows {
-		return fail(fmt.Errorf("sorted %d of %d rows", sorted, rows))
+	tr.parts(len(parts), dirPeak(dir))
+	if written != plan.rows {
+		return fail(fmt.Errorf("wrote %d of %d rows to the parts", written, plan.rows))
 	}
 
 	cols := exportColumns
 	for _, f := range promoted {
 		cols += ", " + promote.ValueSQL(f) + " AS " + quoteIdent(f.Name)
 	}
-	// The writer only honors ROW_GROUP_SIZE_BYTES without insertion
-	// order; with one thread the scan still reads the table in order.
-	if err := exec("SET preserve_insertion_order=false"); err != nil {
-		return fail(err)
+	src := "events WHERE false"
+	if len(parts) > 0 {
+		quoted := make([]string, len(parts))
+		for i, p := range parts {
+			quoted[i] = quoteString(p)
+		}
+		src = "read_parquet([" + strings.Join(quoted, ", ") + "])"
+	}
+	keep := sealCopyKeepsOrder()
+	rowGroup := fmt.Sprintf("ROW_GROUP_SIZE %d", sealCopyRowGroupRows(plan.rowBytes))
+	if !keep {
+		if err := exec("SET preserve_insertion_order=false"); err != nil {
+			return fail(err)
+		}
 	}
 	tr.step("copy")
-	if err := exec(fmt.Sprintf(
-		`COPY (SELECT %s FROM sealing) TO %s (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL 3, ROW_GROUP_SIZE_BYTES '%s')`,
-		cols, quoteString(outPath), SealRowGroupBytes,
-	)); err != nil {
+	tr.copyOrder(keep)
+	n, err := execN(fmt.Sprintf(
+		`COPY (SELECT %s FROM %s) TO %s (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL %d, %s, KV_METADATA {%s: '%d'})`,
+		cols, src, quoteString(outPath), SealZstdLevel, rowGroup, ZstdLevelKey, SealZstdLevel,
+	))
+	if err != nil {
 		return fail(err)
+	}
+	if n != plan.rows {
+		return fail(fmt.Errorf("copied %d of %d rows", n, plan.rows))
+	}
+	if !keep {
+		if err := checkRowGroupOrder(ctx, conn, outPath); err != nil {
+			return fail(err)
+		}
 	}
 	if err := sealStep("copied"); err != nil {
 		return fail(err)
 	}
 	tr.step("drop")
-	if err := exec("DROP TABLE sealing"); err != nil {
-		return fail(err)
+	cleanup()
+	return nil
+}
+
+// SealPartsDir is the folder, inside a database's spill folder, that
+// ExportParquet writes its parts to (#162). Nothing else uses it, so
+// recovery removes it at startup.
+const SealPartsDir = "logpond-seal-parts"
+
+// ErrSealPartsOverCap is the error ExportParquet fails with when its
+// parts and DuckDB's own spill together exceed the spill cap
+// (SetMaxTempDirectorySize, PrivateOptions): DuckDB's
+// max_temp_directory_size does not count files written by COPY.
+// IsTempSpaceExhausted reports it.
+var ErrSealPartsOverCap = errors.New("seal parts and spill exceed max_temp_directory_size")
+
+// sealPartsDir makes an empty folder for the parts and returns it with
+// a function that removes it. The folder is SealPartsDir inside the
+// instance's temp_directory when that is an absolute path, as for every
+// segment and private instance Logpond opens; otherwise (an in-memory
+// instance's default is ".tmp" in the working directory) it is a new
+// folder in the system's temp directory.
+func sealPartsDir(ctx context.Context, conn *sql.Conn) (string, func(), error) {
+	var temp string
+	if err := conn.QueryRowContext(ctx, "SELECT current_setting('temp_directory')").Scan(&temp); err != nil {
+		return "", nil, fmt.Errorf("reading temp_directory: %w", err)
+	}
+	var dir string
+	if filepath.IsAbs(temp) {
+		dir = filepath.Join(temp, SealPartsDir)
+		if err := os.RemoveAll(dir); err != nil {
+			return "", nil, err
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", nil, err
+		}
+	} else {
+		var err error
+		if dir, err = os.MkdirTemp("", SealPartsDir+"-"); err != nil {
+			return "", nil, err
+		}
+	}
+	return dir, func() { _ = os.RemoveAll(dir) }, nil
+}
+
+// checkPartsCap fails with ErrSealPartsOverCap when the parts in dir and
+// DuckDB's temp files together exceed limit bytes; 0 is no cap.
+func checkPartsCap(ctx context.Context, conn *sql.Conn, dir string, limit int64) error {
+	if limit <= 0 {
+		return nil
+	}
+	var temp int64
+	if err := conn.QueryRowContext(ctx, "SELECT coalesce(sum(size), 0) FROM duckdb_temporary_files()").Scan(&temp); err != nil {
+		return err
+	}
+	if used := DirBytes(dir) + temp; used > limit {
+		return fmt.Errorf("%w: %d bytes of parts and %d of spill, cap %d", ErrSealPartsOverCap, used-temp, temp, limit)
 	}
 	return nil
 }
 
-// sealSlices splits the events table into time slices of about
-// sealSliceBytes of event text each and returns the boundaries between
-// them, ascending and distinct, with the table's row count. The
-// boundaries are approximate quantiles of the timestamps, so a burst
-// gets narrower slices; slice sizes only need to be roughly right. No
-// boundaries means one slice.
-func (c *Connection) sealSlices(ctx context.Context) ([]time.Time, int64, error) {
-	var rows int64
-	var size sql.NullInt64
-	err := c.Conn().QueryRowContext(ctx,
-		`SELECT count(*), sum(coalesce(strlen(raw), 0) + coalesce(strlen(attributes), 0) + coalesce(strlen(message), 0)) FROM events`,
-	).Scan(&rows, &size)
-	if err != nil {
-		return nil, 0, fmt.Errorf("sizing slices: %w", err)
+// dirPeak is the size of the parts folder when the last part is written,
+// which is its largest, for the soak trace.
+func dirPeak(dir string) int64 { return DirBytes(dir) }
+
+// sealRowGroupRows is the parts' row group size, in rows: the whole
+// 2,048-row chunks in about SealRowGroupBytes, between 2,048 and 16,384.
+// With insertion order kept the writer cuts only between chunks, and
+// DuckDB 1.4.1 also cuts a part's row group at about 8MB on its own, so
+// wide events get fewer rows than the setting (250 at 32KB, #162).
+func sealRowGroupRows(rowBytes int64) int64 {
+	n := sealRowGroupBytes / max(rowBytes, 1) / 2048 * 2048
+	return min(max(n, 2048), 16384)
+}
+
+// sealCopyRowGroupRows is the sealed file's row group size, in rows.
+// Read from a table before #162, DuckDB cut row groups at the first
+// whole 2,048-row chunk past SealRowGroupBytes: 4,096 rows of 1KB events,
+// 2,048 of rows wider than SealRowGroupBytes/2048. Read from the parts,
+// chunks end where the parts' row groups do, short at each part's end,
+// and the writer closes a row group at the first chunk that reaches the
+// row count. Narrow rows get the old cut as the count, so the sealed
+// file has about as many row groups as before, which sealed reads cost
+// time by; a row group holds up to one chunk more, so its largest chunk
+// can be up to twice the old one, and a sealed read's grant (nextpow2 of
+// the largest chunk) with it. Left to the writer's byte estimate, 1KB row
+// groups grew 40% past the old cut. Wide rows get 2,048, so a row group
+// holds 2,048 rows to 2,048 plus one part row group: never fewer than
+// before, as a smaller largest chunk can drop the footer's need below
+// what the read takes (a 32KB row group of 31.8MB rounds to a 32MiB grant
+// and ran out of memory where 33.6MB rounded to 64MiB).
+func sealCopyRowGroupRows(rowBytes int64) int64 {
+	q := sealRowGroupBytes / max(rowBytes, 1)
+	if q < 2048 {
+		return 2048
 	}
-	n := int(size.Int64/sealSliceBytes) + 1
+	return q / 2048 * 2048
+}
+
+// sealRowGroupBytes is SealRowGroupBytes in bytes.
+const sealRowGroupBytes = 8_000_000
+
+// checkRowGroupOrder checks, from the footer of the Parquet at path,
+// that each row group's timestamps start at or after the previous row
+// group's end. When the final copy does not keep insertion order, it
+// catches parts read out of order at a row group boundary; tests check
+// the order of every row.
+func checkRowGroupOrder(ctx context.Context, conn *sql.Conn, path string) error {
+	var bad int64
+	err := conn.QueryRowContext(ctx, `SELECT count(*) FROM (
+  SELECT lo, lag(hi) OVER (ORDER BY row_group_id) AS prev FROM (
+    SELECT row_group_id, CAST(stats_min_value AS TIMESTAMPTZ) AS lo, CAST(stats_max_value AS TIMESTAMPTZ) AS hi
+    FROM parquet_metadata(`+quoteString(path)+`) WHERE path_in_schema = 'timestamp'
+  )
+) WHERE lo < prev`).Scan(&bad)
+	if err != nil {
+		return fmt.Errorf("checking the row group order of %s: %w", path, err)
+	}
+	if bad > 0 {
+		return fmt.Errorf("%s has %d row groups that start before the previous one ends", path, bad)
+	}
+	return nil
+}
+
+// sealTable is the table holding file f's rows: catalog a's or b's
+// events table on a file-backed connection, the one events table in
+// memory.
+func (c *Connection) sealTable(f int) string {
+	if c.path == "" {
+		return "events"
+	}
+	return quoteIdent(catalogs[f]) + ".main.events"
+}
+
+// sealPlan is how ExportParquet cuts the rows into slices: the bounds
+// sliceFilter cuts them at, and the slices that makes.
+type sealPlan struct {
+	rows   int64
+	bounds []time.Time
+	slices int
+	// rowBytes is the estimated event text of a row (sealRowBytes).
+	rowBytes int64
+}
+
+func (p *sealPlan) stats() SealStats {
+	return SealStats{Rows: p.rows, Slices: p.slices, RowBytes: p.rowBytes}
+}
+
+// planSeal counts the rows, estimates a row's event text and cuts the
+// rows into slices of about sliceBytes of it, at approximate quantiles of
+// their timestamps. A slice can be empty; its part holds no rows and is
+// dropped.
+func (c *Connection) planSeal(ctx context.Context, conn *sql.Conn, tr *sealTrace) (*sealPlan, error) {
+	tr.step("size")
+	p := &sealPlan{slices: 1}
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM events").Scan(&p.rows); err != nil {
+		return nil, fmt.Errorf("counting rows: %w", err)
+	}
+	if p.rows == 0 {
+		return p, nil
+	}
+	var err error
+	if p.rowBytes, err = c.sealRowBytes(ctx, conn); err != nil {
+		return nil, err
+	}
+	tr.statement()
+	tr.step("slices")
+	if sealBoundsHook != nil {
+		p.bounds = distinctBounds(sealBoundsHook())
+	} else if p.bounds, err = sealBounds(ctx, conn, `"timestamp" FROM events`, p.rows*p.rowBytes); err != nil {
+		return nil, err
+	}
+	p.slices = len(p.bounds) + 1
+	return p, nil
+}
+
+// sealRowBytes estimates a row's event text (raw, attributes and
+// message) from a sample spread over each file: up to sealSampleRanges
+// stretches of sealSampleRows rows, read through rowid ranges. It
+// returns the larger of the sample's mean and its 90th percentile, so a
+// burst of wider events between the stretches makes the slices smaller
+// rather than larger. The estimate sizes the slices and the parts' row
+// groups.
+func (c *Connection) sealRowBytes(ctx context.Context, conn *sql.Conn) (int64, error) {
+	files := 1
+	if c.path != "" {
+		files = len(catalogs)
+	}
+	var parts []string
+	for f := 0; f < files; f++ {
+		var n int64
+		if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM "+c.sealTable(f)).Scan(&n); err != nil {
+			return 0, fmt.Errorf("sizing the sample: %w", err)
+		}
+		if n == 0 {
+			continue
+		}
+		k := min(int64(sealSampleRanges), max(1, n/sealSampleRows))
+		step := n / k
+		for j := int64(0); j < k; j++ {
+			lo := j * step
+			parts = append(parts, fmt.Sprintf(`SELECT coalesce(strlen(raw), 0) + coalesce(strlen(attributes), 0) + coalesce(strlen(message), 0) AS b FROM %s WHERE rowid BETWEEN %d AND %d`,
+				c.sealTable(f), lo, lo+sealSampleRows-1))
+		}
+	}
+	if len(parts) == 0 {
+		return 1, nil
+	}
+	var mean, p90 sql.NullFloat64
+	if err := conn.QueryRowContext(ctx, `SELECT avg(b), quantile_cont(b, 0.9) FROM (`+strings.Join(parts, " UNION ALL ")+`)`).Scan(&mean, &p90); err != nil {
+		return 0, fmt.Errorf("sampling row sizes: %w", err)
+	}
+	return int64(max(mean.Float64, p90.Float64, 1)), nil
+}
+
+// sealBounds splits the rows into slices of about sealSliceBytes of
+// event text, given size, the estimated text of all rows, and returns
+// the boundaries between them, ascending and distinct. The boundaries
+// are approximate quantiles of the timestamps, so a burst gets narrower
+// slices; slice sizes only need to be roughly right. No boundaries means
+// one slice.
+func sealBounds(ctx context.Context, conn *sql.Conn, src string, size int64) ([]time.Time, error) {
+	n := int(size/sliceBytes()) + 1
 	if n < 2 {
-		return nil, rows, nil
+		return nil, nil
 	}
 	qs := make([]string, n-1)
 	for i := range qs {
 		qs[i] = fmt.Sprintf("%g", float64(i+1)/float64(n))
 	}
 	var list duckdbdriver.Composite[[]time.Time]
-	err = c.Conn().QueryRowContext(ctx,
-		`SELECT approx_quantile("timestamp", [`+strings.Join(qs, ", ")+`]) FROM events`,
+	err := conn.QueryRowContext(ctx,
+		`SELECT approx_quantile(`+strings.Replace(src, " FROM ", ", ["+strings.Join(qs, ", ")+"]) FROM ", 1),
 	).Scan(&list)
 	if err != nil {
-		return nil, 0, fmt.Errorf("finding slice boundaries: %w", err)
+		return nil, fmt.Errorf("finding slice boundaries: %w", err)
 	}
+	return distinctBounds(list.Get()), nil
+}
+
+// distinctBounds sorts bounds and drops repeats, as sliceFilter needs.
+func distinctBounds(list []time.Time) []time.Time {
+	list = slices.SortedFunc(slices.Values(list), func(a, b time.Time) int { return a.Compare(b) })
 	var bounds []time.Time
-	for _, t := range list.Get() {
+	for _, t := range list {
 		if len(bounds) == 0 || t.After(bounds[len(bounds)-1]) {
 			bounds = append(bounds, t)
 		}
 	}
-	return bounds, rows, nil
+	return bounds
 }
 
 // sliceFilter is the WHERE clause for slice i of the slices bounds

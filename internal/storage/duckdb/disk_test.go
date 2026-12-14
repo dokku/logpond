@@ -31,7 +31,7 @@ func TestConnection_ReopenResetsSettingsAndRemovesSpill(t *testing.T) {
 		t.Fatal(err)
 	}
 	def := setting(t, c, "max_temp_directory_size")
-	if err := c.SetMaxTempDirectorySize(ctx, "70MB"); err != nil {
+	if err := c.SetMaxTempDirectorySize(ctx, 70_000_000); err != nil {
 		t.Fatal(err)
 	}
 	if got := setting(t, c, "max_temp_directory_size"); got == def {
@@ -166,7 +166,7 @@ func TestCountFiles_ReadOnlyLeavesWAL(t *testing.T) {
 	}
 	spill := filepath.Join(dir, "count.spill")
 	got, err := duckdb.CountFiles(ctx, []string{cp, duckdb.FilePaths(cp)[2], filepath.Join(dir, "missing.duckdb")},
-		duckdb.PrivateOptions{TempDir: spill, MaxTempDirectorySize: "64MB", MemoryLimit: "64MB"})
+		duckdb.PrivateOptions{TempDir: spill, MaxTempDirectoryBytes: 64_000_000, MemoryLimit: "64MB"})
 	if err != nil {
 		t.Fatal(err)
 	}

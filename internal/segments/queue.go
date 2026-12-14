@@ -11,7 +11,6 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/diskspace"
-	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
@@ -304,7 +303,7 @@ func (m *Manager) privateOptions(name string, own int64) duckdb.PrivateOptions {
 	o := duckdb.PrivateOptions{TempDir: filepath.Join(m.tmpDir, name+".spill"), MemoryLimit: m.sealLimitFor()}
 	if m.disk != nil {
 		s := m.disk.Sample()
-		o.MaxTempDirectorySize = limits.FormatDuckDB(max(64<<20, s.Free-(s.Reserved-own)-s.Reserve))
+		o.MaxTempDirectoryBytes = max(64<<20, s.Free-(s.Reserved-own)-s.Reserve)
 	}
 	return o
 }

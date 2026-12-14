@@ -118,7 +118,10 @@ type Manager struct {
 	sealGrace   time.Duration
 	memoryLimit string
 	// sealLimit is Options.SealMemoryLimit; see sealLimitFor.
-	sealLimit       string
+	sealLimit string
+	// soakSealLimit, set only by soak builds (LOGPOND_SOAK_SEAL_LIMIT),
+	// replaces the limit a segment seals under, but not capLimit (#162).
+	soakSealLimit   string
 	rowGroupSize    int
 	checkpointBytes int64
 	eventSize       int64

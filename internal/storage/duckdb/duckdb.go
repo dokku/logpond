@@ -99,6 +99,13 @@ type Connection struct {
 	held heldReads
 
 	ck checkpointState // guarded by mu; see checkpointer.go
+
+	// spillCap is the max_temp_directory_size set on the instance, in
+	// bytes, 0 for none; guarded by mu. ExportParquet holds its parts to
+	// it (#162), since DuckDB does not count files written by COPY. A
+	// reopen starts the new instance without the cap, so detachLocked
+	// clears it.
+	spillCap int64
 }
 
 // OpenOptions configures OpenWith. Zero values mean the package
@@ -982,6 +989,7 @@ func (c *Connection) detachLocked() (*sql.DB, uint64) {
 	c.ck.gen++
 	c.rt.setGen(c.ck.gen)
 	c.broken = true
+	c.spillCap = 0
 	return c.db, gen
 }
 

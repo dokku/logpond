@@ -291,8 +291,11 @@ func TestSealedReads_OneThreadFallback(t *testing.T) {
 	if testing.Short() {
 		t.Skip("32KB fixture")
 	}
+	// 2,600 rows: since #162 a row group of 32KB events holds 2,048 rows
+	// up to one part row group (about 250 rows) more, and the fixture
+	// needs two.
 	e := newSealedEnv(t)
-	e.hour(10, 2100, 0, sizedEvent(32<<10))
+	e.hour(10, 2600, 0, sizedEvent(32<<10))
 	from, to := hm(10, 0), hm(11, 0)
 	e.pool(4_000_000_000, 4)
 	rec := recordStmts(t)

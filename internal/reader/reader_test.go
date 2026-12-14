@@ -394,7 +394,7 @@ func writeManifests(t *testing.T, f *fixture) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		m, err := segments.BuildManifest(id, seg.TimeStart, seg.TimeEnd, seg.RowCount, seg.SizeBytes, 0, []string{"default"}, f.paths[w.hour], "", false)
+		m, err := segments.BuildManifest(id, seg.TimeStart, seg.TimeEnd, seg.RowCount, seg.SizeBytes, 0, []string{"default"}, f.paths[w.hour], "", false, 3)
 		if err != nil {
 			t.Fatal(err)
 		}

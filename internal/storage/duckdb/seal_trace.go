@@ -10,18 +10,21 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
 // sealTrace times the steps of ExportParquet (#129) and logs them as one
-// "soak seal export" line when the export ends: setup, slices (sizing
-// the slices), sort (sorting each slice into the temporary table),
-// check, copy (writing Parquet) and drop. With LOGPOND_SOAK_SEAL_PROFILE
+// "soak seal export" line when the export ends: setup, size (counting
+// the rows and estimating a row's size), slices (cutting the rows into
+// time slices), parts (sorting each slice into a part), copy (writing
+// the sealed Parquet from the parts) and drop, with the plan's counts, the parts written, the parts folder's
+// size and the largest temp-file total seen between steps. With LOGPOND_SOAK_SEAL_PROFILE
 // set, it also turns on DuckDB's JSON profiling for the sealing
 // connection and adds up each operator's time per step (for example
-// TABLE_SCAN, ORDER_BY and INSERT in sort, and TABLE_SCAN, PROJECTION
-// and COPY_TO_FILE in copy). Profiling slows the export a little, so
+// ORDER_BY and COPY_TO_FILE in parts, and TABLE_SCAN and COPY_TO_FILE
+// in copy). Profiling slows the export a little, so
 // compare step times from runs with it off. Built only with the
 // soaksample tag; see docs/soak-test.md.
 type sealTrace struct {
@@ -39,6 +42,16 @@ type sealTrace struct {
 	profErr   error
 	profCount int
 	peakTemp  int64
+	// stats is the export's plan (#162), and tempPeak the largest
+	// temp-file total seen at the end of a step.
+	stats    *SealStats
+	tempPeak int64
+	// partCount and partBytes are the parts written and the parts
+	// folder's size after the last one, and keepOrder the final copy's
+	// insertion order setting (#162).
+	partCount int
+	partBytes int64
+	keepOrder *bool
 }
 
 func newSealTrace(ctx context.Context, conn *sql.Conn, path string) *sealTrace {
@@ -70,8 +83,15 @@ func newSealTrace(ctx context.Context, conn *sql.Conn, path string) *sealTrace {
 	return t
 }
 
+// plan records how the export copies its rows (#162).
+func (t *sealTrace) plan(s SealStats) { t.stats = &s }
+
 // step ends the current step and starts the named one.
 func (t *sealTrace) step(name string) {
+	var temp int64
+	if err := t.conn.QueryRowContext(t.ctx, "SELECT coalesce(sum(size), 0) FROM duckdb_temporary_files()").Scan(&temp); err == nil && temp > t.tempPeak {
+		t.tempPeak = temp
+	}
 	now := time.Now()
 	t.steps[t.cur] += now.Sub(t.curStart)
 	if _, seen := t.steps[name]; !seen {
@@ -170,7 +190,14 @@ func (t *sealTrace) done() {
 		}
 		ops = append(ops, name+":"+strings.Join(parts, ","))
 	}
-	attrs := []any{"path", t.path, "total", fmt.Sprintf("%.2fs", time.Since(t.start).Seconds()), "steps", strings.Join(steps, " ")}
+	attrs := []any{"path", t.path, "total", fmt.Sprintf("%.2fs", time.Since(t.start).Seconds()), "steps", strings.Join(steps, " "), "temp_peak_bytes", t.tempPeak}
+	if s := t.stats; s != nil {
+		attrs = append(attrs, "rows", s.Rows, "slices", s.Slices, "row_bytes", s.RowBytes)
+	}
+	attrs = append(attrs, "parts", t.partCount, "parts_bytes", t.partBytes)
+	if t.keepOrder != nil {
+		attrs = append(attrs, "copy_keeps_order", *t.keepOrder)
+	}
 	if len(ops) > 0 {
 		attrs = append(attrs, "operators", strings.Join(ops, " "), "profiled_statements", t.profCount, "peak_temp_dir_bytes", t.peakTemp)
 	}
@@ -181,4 +208,45 @@ func (t *sealTrace) done() {
 		_ = os.Remove(t.profile)
 	}
 	slog.Default().Info("soak seal export", attrs...)
+}
+
+// soakSealLimitBytes is LOGPOND_SOAK_SEAL_LIMIT in bytes ("48MB" or
+// "48MiB"), the seal limit a soak build was given, or 0.
+func soakSealLimitBytes() int64 {
+	v := strings.TrimSpace(os.Getenv("LOGPOND_SOAK_SEAL_LIMIT"))
+	unit := int64(1)
+	for _, u := range []struct {
+		suffix string
+		n      int64
+	}{{"MiB", 1 << 20}, {"MB", 1000 * 1000}, {"KiB", 1 << 10}, {"KB", 1000}} {
+		if strings.HasSuffix(v, u.suffix) {
+			v, unit = strings.TrimSuffix(v, u.suffix), u.n
+			break
+		}
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n * unit
+}
+
+// parts records how many parts the export wrote and how large the
+// parts folder got.
+func (t *sealTrace) parts(n int, bytes int64) { t.partCount, t.partBytes = n, bytes }
+
+// copyOrder records whether the final copy kept insertion order.
+func (t *sealTrace) copyOrder(keep bool) { t.keepOrder = &keep }
+
+// sealCopyKeepsOrder reports whether the final copy keeps insertion
+// order: sealCopyKeepsOrderDefault, or LOGPOND_SOAK_SEAL_COPY=order or
+// =bytes in a soak build, to measure the two (#162).
+func sealCopyKeepsOrder() bool {
+	switch os.Getenv("LOGPOND_SOAK_SEAL_COPY") {
+	case "order":
+		return true
+	case "bytes":
+		return false
+	}
+	return sealCopyKeepsOrderDefault
 }

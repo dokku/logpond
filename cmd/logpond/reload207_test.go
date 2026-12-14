@@ -21,6 +21,7 @@ import (
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/retention"
 	"github.com/dokku/logpond/internal/segments"
+	"github.com/dokku/logpond/internal/storage/duckdb"
 	"github.com/dokku/logpond/internal/ui"
 )
 
@@ -239,8 +240,16 @@ func scriptSetup(t *testing.T) (*reload207, scriptCfg) {
 // cancelled, like a job's, and returns its error channel.
 func startArchive(t *testing.T, h *reload207, be archive.Backend, id string) <-chan error {
 	t.Helper()
+	// The manifest reads the file's zstd level from its footer (#162),
+	// so the payload is a Parquet.
 	p := filepath.Join(h.dir, segments.ParquetFilename(id))
-	if err := os.WriteFile(p, []byte("payload-"+id), 0o644); err != nil {
+	conn, err := duckdb.Open(context.Background(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.DB().ExecContext(context.Background(), "COPY (SELECT 'payload-"+id+"' AS p) TO '"+p+"' (FORMAT PARQUET)")
+	_ = conn.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 	sha, _, err := segments.ParquetSHA256(p)

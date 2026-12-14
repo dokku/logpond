@@ -3,6 +3,7 @@ package duckdb_test
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -195,6 +196,23 @@ func TestConnection_ExportParquetTypes(t *testing.T) {
 	}
 	if lt := logical["attributes"]; !strings.HasPrefix(lt, "JsonType") {
 		t.Errorf("attributes logical type = %q, want JsonType", lt)
+	}
+
+	// The zstd level is recorded in the footer (#162), and the columns
+	// are written with it.
+	var level string
+	if err := verify.DB().QueryRowContext(ctx, "SELECT decode(value) FROM parquet_kv_metadata("+src+") WHERE decode(key) = ?", duckdb.ZstdLevelKey).Scan(&level); err != nil {
+		t.Fatalf("reading the level key: %v", err)
+	}
+	if level != fmt.Sprint(duckdb.SealZstdLevel) {
+		t.Errorf("footer level = %q, want %d", level, duckdb.SealZstdLevel)
+	}
+	var codecs string
+	if err := verify.DB().QueryRowContext(ctx, "SELECT string_agg(DISTINCT compression, ',') FROM parquet_metadata("+src+")").Scan(&codecs); err != nil {
+		t.Fatal(err)
+	}
+	if codecs != "ZSTD" {
+		t.Errorf("column codecs = %q, want ZSTD", codecs)
 	}
 
 	var gotTS time.Time

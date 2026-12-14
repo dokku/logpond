@@ -88,12 +88,22 @@ func (r SegmentRef) windowStart() time.Time {
 	return r.TimeStart
 }
 
-// manifestFor builds the manifest of ref's Parquet with its window.
-func manifestFor(ref SegmentRef, compressed int64, sha string) (segments.Manifest, error) {
+// zstdLevelOf reads the zstd level a Parquet was sealed at; tests whose
+// fixtures are not Parquet swap it.
+var zstdLevelOf = segments.ParquetZstdLevel
+
+// manifestFor builds the manifest of ref's Parquet with its window. The
+// compression level comes from the file (#162); a file whose footer
+// cannot be read fails the archive.
+func manifestFor(ctx context.Context, ref SegmentRef, compressed int64, sha string) (segments.Manifest, error) {
+	level, err := zstdLevelOf(ctx, ref.ParquetPath)
+	if err != nil {
+		return segments.Manifest{}, err
+	}
 	m, err := segments.BuildManifest(
 		ref.ID, ref.TimeStart, ref.TimeEnd,
 		ref.RowCount, ref.SizeBytes, compressed,
-		ref.SourceNames, ref.ParquetPath, sha, ref.Persistent,
+		ref.SourceNames, ref.ParquetPath, sha, ref.Persistent, level,
 	)
 	if err != nil {
 		return segments.Manifest{}, err
