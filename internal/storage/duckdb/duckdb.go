@@ -97,6 +97,9 @@ type Connection struct {
 	// held is the reads Query returned that may still hold a connection,
 	// so a reopen that waits long for them can name them.
 	held heldReads
+	// reads keeps statements off the instance while a memory release
+	// evicts its cache under a 1MB limit (#297).
+	reads readGate
 
 	ck checkpointState // guarded by mu; see checkpointer.go
 
@@ -453,14 +456,14 @@ func (c *Connection) Path() string { return c.path }
 // the write or read would wait for the reopen, forever.
 func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	if c.path == "" {
-		return c.DB().QueryContext(ctx, query, args...)
+		return c.queryGated(ctx, c.DB(), query, args...)
 	}
 	var rows *sql.Rows
 	var gen uint64
 	var started time.Time
 	err := c.readRetrying(ctx, func(db *sql.DB, g uint64) (func(), error) {
 		gen, started = g, time.Now()
-		r, err := db.QueryContext(ctx, query, args...)
+		r, err := c.queryGated(ctx, db, query, args...)
 		rows = r
 		return func() {
 			if r != nil {
@@ -474,6 +477,41 @@ func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql
 	}
 	return rows, err
 }
+
+// queryGated runs query on a connection of db inside the read gate
+// (#297). The connection is taken first and the gate entered only then,
+// so a counted read never waits for a connection; the gate is left as
+// soon as the statement returns. The rows keep the connection: it goes
+// back to the pool once they close, through a Close that waits for
+// them. go-duckdb never reports driver.ErrBadConn and has no session
+// check, so returning it that way loses nothing; a connection to an
+// invalidated instance fails its next statement, which reads again
+// after the reopen.
+func (c *Connection) queryGated(ctx context.Context, db *sql.DB, query string, args ...any) (*sql.Rows, error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.reads.enter(ctx); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if queryAttemptHook != nil {
+		queryAttemptHook()
+	}
+	rows, err := conn.QueryContext(ctx, query, args...)
+	c.reads.leave()
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	go func() { _ = conn.Close() }()
+	return rows, nil
+}
+
+// queryAttemptHook, when set, runs inside Query's attempt once it is in
+// the read gate, before its statement starts.
+var queryAttemptHook func()
 
 // maxReadAttempts bounds how often Query reads again for reasons other
 // than a reopen: beside a checkpoint that failed without invalidating
@@ -1139,6 +1177,12 @@ func (c *Connection) MemoryLimit() string {
 // (#204): it checkpoints each file in turn while writes go to the other,
 // and evicts under mu only once no checkpoint runs, so late events never
 // wait for its checkpoints and no checkpoint runs under the 1MB limit.
+//
+// memory_limit applies to the whole instance, so the eviction also keeps
+// reads off it (#297): it waits for the reads running to finish while
+// new ones wait for it, for at most releaseReadWait. If reads still run
+// then, it only caps the limit, which frees the cache above the cap, and
+// returns an error wrapping ErrEvictionSkipped.
 func (c *Connection) ReleaseMemory(ctx context.Context, limit string) error {
 	if c.frozen.Load() {
 		return ErrFrozen
@@ -1146,6 +1190,11 @@ func (c *Connection) ReleaseMemory(ctx context.Context, limit string) error {
 	if c.path != "" {
 		_, err := c.request(ctx, opRequest{kind: reqRelease, limit: limit})
 		return err
+	}
+	werr := c.reads.hold(ctx, releaseReadWait, nil)
+	defer c.reads.release()
+	if werr != nil && !errors.Is(werr, errReadsRunning) {
+		return werr
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1155,23 +1204,47 @@ func (c *Connection) ReleaseMemory(ctx context.Context, limit string) error {
 	if err := c.ensureOpenLocked(ctx); err != nil {
 		return err
 	}
-	return c.evictLocked(ctx, limit)
+	return c.evictOrCapLocked(ctx, limit, werr)
+}
+
+// evictOrCapLocked evicts the cached blocks and sets the limit, or,
+// when reads kept running past the bound (errReadsRunning), only caps
+// the limit. Called with mu and the read gate held.
+func (c *Connection) evictOrCapLocked(ctx context.Context, limit string, holdErr error) error {
+	if holdErr == nil {
+		return c.evictLocked(ctx, limit)
+	}
+	c.set.mu.Lock()
+	defer c.set.mu.Unlock()
+	if err := c.set.capLimitLocked(ctx, limit, connExec(c.conn)); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w (past %s)", ErrEvictionSkipped, releaseReadWait)
 }
 
 // evictLocked drops the blocks the buffer manager caches and sets the
-// memory limit to limit.
+// memory limit to limit. Called with mu and the read gate held, so no
+// other statement runs on the instance under the 1MB limit (#297).
 func (c *Connection) evictLocked(ctx context.Context, limit string) error {
 	c.set.mu.Lock()
 	defer c.set.mu.Unlock()
-	c.set.limit, c.set.threads = limit, c.set.threadsFor(limit)
-	// If the SET after this one fails, the instance stays at 1MB while
-	// the struct holds limit; such a failure usually invalidates the
-	// database, and the reopen's attach applies the stored value.
+	// The values are stored only once the 1MB SET has worked: if it
+	// fails, the instance keeps its old limit. If the SET after it
+	// fails, the instance stays at 1MB while the struct holds limit;
+	// such a failure usually invalidates the database, and the reopen's
+	// attach applies the stored value.
 	if _, err := c.conn.ExecContext(ctx, "SET memory_limit='1MB'"); err != nil {
 		return fmt.Errorf("evicting cached blocks: %w", err)
 	}
-	return c.set.applyLocked(ctx, connExec(c.conn))
+	if evictHook != nil {
+		evictHook()
+	}
+	return c.set.setLimitLocked(ctx, limit, connExec(c.conn))
 }
+
+// evictHook, when set, runs inside evictLocked while the instance is at
+// the 1MB eviction limit. Tests use it to start reads beside it (#297).
+var evictHook func()
 
 // SetCheckpointThreshold sets the WAL size at which CheckpointIfDue
 // checkpoints, as a size such as "256MB"; "" restores the threshold the

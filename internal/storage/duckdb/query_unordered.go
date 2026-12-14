@@ -51,6 +51,13 @@ func (c *Connection) queryPinned(ctx context.Context, db *sql.DB, gen uint64, sc
 	if err != nil {
 		return err
 	}
+	// Inside the read gate from its first statement to its reset, scan
+	// included (#297), entered only once the connection is held.
+	if err := c.reads.enter(ctx); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	defer c.reads.leave()
 	done := &atomic.Bool{}
 	defer done.Store(true)
 	if c.path != "" {

@@ -148,6 +148,11 @@ type Manager struct {
 	holdMemory    string
 
 	hooks testHooks
+	// releaseHook, when set by a test, runs shrinkClosed's release of a
+	// segment in place of ReleaseMemory, which it is handed (#297). It
+	// is kept out of hooks, which tests replace while a shrink pass may
+	// run.
+	releaseHook atomic.Pointer[func(id string, rel func() error) error]
 
 	// openMu serializes opening a segment file, so no file is ever open
 	// twice (#208). It is taken only when the id is not open yet, before
@@ -563,14 +568,28 @@ func (m *Manager) shrinkClosed(ctx context.Context, now time.Time) {
 	m.mu.Unlock()
 	for _, s := range segs {
 		start := time.Now()
-		if err := s.conn.ReleaseMemory(ctx, limit); err != nil {
-			if errors.Is(err, duckdb.ErrFrozen) {
-				continue // its seal started; the seal sets its limit
-			}
+		rel := func() error { return s.conn.ReleaseMemory(ctx, limit) }
+		var err error
+		if hook := m.releaseHook.Load(); hook != nil {
+			err = (*hook)(s.id, rel)
+		} else {
+			err = rel()
+		}
+		switch {
+		case errors.Is(err, duckdb.ErrFrozen):
+			continue // its seal started; the seal sets its limit
+		case errors.Is(err, duckdb.ErrEvictionSkipped):
+			// Reads kept running, so the limit is capped but the cache
+			// under the cap stays until the segment seals or, for one
+			// ahead of the clock, until its window starts (#297).
+			m.logger.Warn("capped a closed segment's memory without emptying its cache: reads kept running; the cache above the cap is freed, the rest when it seals or its window starts",
+				"id", s.id, "memory_limit", limit, "duration", time.Since(start), "err", err)
+		case err != nil:
 			m.logger.Warn("releasing a closed segment's memory", "id", s.id, "err", err)
 			continue
+		default:
+			m.logger.Info("released a closed segment's memory", "id", s.id, "memory_limit", limit, "duration", time.Since(start))
 		}
-		m.logger.Info("released a closed segment's memory", "id", s.id, "memory_limit", limit, "duration", time.Since(start))
 		// The clock may have reached an ahead segment's window while it
 		// was shrunk, and restoreAhead put its limit back before the
 		// release applied the cap: put it back again (#229).
