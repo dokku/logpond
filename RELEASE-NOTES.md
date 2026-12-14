@@ -6,7 +6,7 @@ First release candidate. The 16-phase implementation plan has landed in tree; th
 
 ### What's in
 
-- Single Go binary that ingests NDJSON over HTTP, segments to DuckDB, seals to Parquet + zstd-3, and queries across active and sealed segments with a Datadog-style search bar.
+- Single Go binary that ingests NDJSON over HTTP, segments to DuckDB, seals to Parquet + zstd-1, and queries across active and sealed segments with a Datadog-style search bar.
 - Server-rendered HTMX + Alpine + Open Props UI under ~60KB gzipped; light/dark theme with OS-preference autodetect.
 - Pluggable archive backend (S3 / R2 / MinIO / operator script) with retention → archive → rehydrate end-to-end.
 - WebSocket live tail with slow-client + connection-cap handling.
@@ -49,6 +49,7 @@ First release candidate. The 16-phase implementation plan has landed in tree; th
 - Opening an open segment whose rows were still in its write-ahead log, at startup or when it was reopened, read the whole log into memory under DuckDB's default limit of 80% of RAM: 4.4GiB for a full hour of 1KB events, enough to get Logpond killed on a small host. It now runs under the segment's memory limit and writes what does not fit to the segment's spill folder (182MiB for the same hour). An open now needs about the size of the segment's write-ahead log in free disk space; with less it is deferred until there is room, like any reopen on a full disk, and at startup ingest is refused with `429 disk_full` meanwhile (#236).
 - The count of the open hour (the Search view's count, `POST /api/query/count` and alerts) ran on one DuckDB thread whatever the segment had, because DuckDB keeps the count's row limit in insertion order: 0.97s for a search over 200,000 events of 2KB at three threads. It now runs on every thread the open segment has and still stops at its limit: 0.35s for the same search. Counts are unchanged (#241).
 - A search with facets read each segment once per facet form, three times for the four built-in facets, and each read ran the search's filter again, so with a term the facets took about three times as long as the search. The facets of a search that filters on more than time now read each segment once when its matching rows fit a share of the read's memory limit, and otherwise as before. On 600,000 events of 2KB, the four built-in facets of a term search take 1.0s instead of 2.7s on the open hour, and 2.3s instead of 6.2s sealed. Facet results are unchanged (#240).
+- Sealing a full hour of 1KB events beside 1,000 events/s took 3-7 minutes and peaked over the 256MiB memory budget, at 257-294MiB on the soak droplets, because the sorted window went through a temporary DuckDB table that spilled several gigabytes. A seal now sorts each slice of the window into a temporary Parquet file in the segment's spill folder and copies those into the sealed Parquet: the same hours seal 18-21% faster (149-151s with fixed filler, 313-331s with random filler) and peak at 260-280MiB. The 256MiB budget stays the steady budget for 1KB events, and a full-hour seal of 1KB events now has its own ceiling of 280.1MiB. Sealed Parquet files are now written at zstd level 1 instead of 3, which makes files of loadgen's random filler about 16% larger and of repetitive events about 7% smaller; the level is recorded in the file's footer as `logpond_zstd_level`, and an archive manifest's `compression_level` is read from it. Searches of a sealed 1KB hour are mostly 9-12% faster; on some hours a search's page fetch now runs on one thread at the default `memory_limits.sealed_reads`, which made one attribute search 20% slower, and reads take up to 19MiB more memory (#162).
 
 ### Upgrading
 
@@ -63,6 +64,7 @@ First release candidate. The 16-phase implementation plan has landed in tree; th
 - An `alerts.base_url` (or `LOGPOND_ALERTS_BASE_URL`) with a user name or password, a query string, a fragment (`#`), or an `@` in its path now stops startup, and a reload with one fails. Remove them (#262).
 - The data directory lock only protects a deploy when the running Logpond already takes it. On Dokku, keep `dokku checks:disable logpond` for the deploy that upgrades to this release and for a downgrade to one before it; it stays the recommended setting, since a zero-downtime deploy is now safe but no faster (#234).
 - Building the image from source now needs BuildKit, the default builder since Docker 23: the `Dockerfile` uses `RUN --mount` to read an optional Go module cache. `DOCKER_BUILDKIT=0` builds fail. Pulling `dokku/logpond` is not affected (#273).
+- Segments sealed by this release are zstd level 1, older ones level 3; both read the same. A seal's temporary Parquet files count against the same spill cap as its sorting and take up to about twice the sealed file's size in the segment's spill folder while it runs (5.1GB for an hour of loadgen's random 1KB filler) (#162).
 
 ### Operator tooling new in Phase 16
 

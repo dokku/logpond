@@ -191,7 +191,9 @@ Once the first segment is open, the same build logs a `soak settings` line with 
 
 While a segment seals, the open segments checkpoint once their WAL passes `storage.seal_checkpoint_threshold` (32MB at the default expected load) instead of `storage.checkpoint_threshold` (16MB) and run under the lower of the seal memory limit and their own (64MB at the default expected load) (see [Seals and the memory budget](#seals-and-the-memory-budget)). To compare other settings, set `LOGPOND_SOAK_HOLD_THRESHOLD` to the WAL size they checkpoint at during a seal (`256MB` is the hold before #161, `16MB` no hold) and `LOGPOND_SOAK_HOLD_MEMORY` to the memory limit they run under (a size, or `off` to leave their limit alone). The build logs the values in use in a `soak checkpoint hold` line at startup.
 
-The same build times every seal. A `soak seal steps` line gives the time of each step of the seal (reading the row count, time range and sources, the export, hashing and syncing the Parquet file, the catalog update), and a `soak seal export` line splits the export into sizing the sort slices (`slices`), sorting them into a temporary table (`sort`), counting the sorted rows (`check`) and writing Parquet (`copy`). Set `LOGPOND_SOAK_SEAL_PROFILE=1` to also turn on DuckDB's profiler for the seal: the export line then adds each DuckDB operator's time per step, such as `TABLE_SCAN`, `ORDER_BY` and `INSERT` in `sort` and `TABLE_SCAN`, `PROJECTION` and `COPY_TO_FILE` in `copy`. Profiling slows the seal slightly, so take step times from runs without it.
+The same build times every seal. A `soak seal steps` line gives the time of each step of the seal (reading the row count, time range and sources, the export, hashing and syncing the Parquet file, the catalog update), and a `soak seal export` line splits the export into counting the rows and estimating a row's size (`size`), cutting the rows into time slices (`slices`), sorting each slice into a temporary Parquet part (`parts`), copying the parts into the sealed Parquet (`copy`) and removing the parts (`drop`). It also gives the row and slice counts, the estimated row size, the parts' count and largest total size (`parts`, `parts_bytes`) and whether the copy kept insertion order (`copy_keeps_order`). Set `LOGPOND_SOAK_SEAL_PROFILE=1` to also turn on DuckDB's profiler for the seal: the export line then adds each DuckDB operator's time per step, such as `ORDER_BY` and `COPY_TO_FILE` in `parts` and `TABLE_SCAN` and `COPY_TO_FILE` in `copy`. Profiling slows the seal slightly, so take step times from runs without it.
+
+To compare seal variants, the same build reads two more variables. `LOGPOND_SOAK_SEAL_LIMIT` sets the seal's memory limit (for example `48MB`), and the time slices shrink with it. `LOGPOND_SOAK_SEAL_COPY=bytes` copies the parts without keeping insertion order and checks the sealed file's order from its footer (`order`, the default, keeps it).
 
 Summarise a run from its log:
 
@@ -203,15 +205,17 @@ It prints resident memory (median, p95, max, samples over 256 MiB, trend per hou
 
 ### Seals and the memory budget
 
-A seal is where resident memory peaks: the sealing segment runs under a 64MB DuckDB limit next to the open segment that keeps taking events. While a segment seals, the open segments checkpoint once their WAL passes 32MB rather than 16MB and run under the same 64MB limit, then go back to their own when the seal ends. On the `s-2vcpu-4gb` soak droplets, sealing a prebuilt full hour beside 1,000 events/s measured:
+A seal is where resident memory peaks: the sealing segment runs under a 64MB DuckDB limit next to the open segment that keeps taking events. While a segment seals, the open segments checkpoint once their WAL passes 32MB rather than 16MB and run under the same 64MB limit, then go back to their own when the seal ends. On the `s-2vcpu-4gb` soak droplets, sealing a prebuilt full hour beside 1,000 events/s measured (for 1KB, medians of three runs on an hour written in order and one written by 8 concurrent clients, since #162):
 
 | Events | Seal time | Peak during the seal |
 | ------ | --------- | -------------------- |
 | About 480 bytes (`-message-bytes 300 -fixed-filler`) | 77-82s | 211-223MiB |
-| About 1KB (`-message-bytes 830 -fixed-filler`) | 178-197s | 246-273MiB |
-| 1KB with random filler (`-event-bytes 1024`) | 405-425s | 286-303MiB |
+| About 1KB (`-message-bytes 830 -fixed-filler`) | 149-151s | 260-261MiB |
+| 1KB with random filler (`-event-bytes 1024`) | 313-331s | 275-280MiB |
 
-So a 1KB soak still goes over 256MiB during full-hour seals; most of the excess is the sealing database using about twice its 64MB limit. Before #161 the open segments held their checkpoints for the whole seal, and the same seals peaked at 240-242MiB, 302-340MiB and 368MiB.
+So a 1KB soak still goes over 256MiB during full-hour seals. The budget allows that: 256MiB is the steady budget for 1KB events, and a full-hour seal of 1KB events has a ceiling of 280.1MiB, the worst median measured. Before #162 the same 1KB seals took 182-192s and 397-412s and peaked at 257-268MiB and 291-294MiB; before #161 the open segments also held their checkpoints for the whole seal, and the seals peaked at 240-242MiB (480 bytes), 302-340MiB and 368MiB.
+
+To seal a prebuilt hour yourself, fill an open segment with loadgen at 6,000/s for 10 minutes (at `-concurrency 1` for an hour written in order), stop Logpond, keep the segment's files in `segments/active` (`<id>.duckdb`, `<id>.duckdb.b` and their `.wal` files), then copy them into a fresh data directory under the ID of a window that has already closed and start Logpond beside loadgen at 1,000/s: it seals that window at its first pass.
 
 ## The burst test
 
