@@ -137,15 +137,15 @@ func largeEventsWithinMemory(t *testing.T, waiting int) {
 		withFacets := search
 		withFacets.Facets = facets
 		// The term's rows are far under facet_scan's row bound: the
-		// facets are one statement, with nothing to fall back from
-		// (#240).
+		// search and the facets are one statement, with nothing to fall
+		// back from (#240, #269).
 		if resp, err := exec.Run(ctx, withFacets); err != nil {
 			t.Errorf("search with facets: %v", err)
 		} else {
 			allAvailable(t, "search with facets", resp.Facets)
 		}
-		if got := forms.take(); got != "facet_scan" {
-			t.Errorf("search with facets ran %s, want facet_scan alone", got)
+		if got := forms.take(); got != "fold" {
+			t.Errorf("search with facets ran %s, want fold alone", got)
 		}
 		if n, _, _, _, err := exec.Count(ctx, search, 0); err != nil || n != int64(matching) {
 			t.Errorf("count = %d, %v; want %d", n, err, matching)

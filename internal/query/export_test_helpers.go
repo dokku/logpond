@@ -195,5 +195,14 @@ func FacetScanSQLForTest(src, where string, exact, approx []string, k int, limit
 	for _, v := range approx {
 		ap = append(ap, scanCol{value: v, render: id, k: k})
 	}
-	return facetScanSQL(src, where, ex, ap, limit)
+	return facetScanSQL(src, where, ex, ap, limit, nil)
+}
+
+// SetFoldOffForTest makes a search with facets read each segment for
+// the search and the facets apart, as before the fold (#269), and
+// returns a function that restores it.
+func SetFoldOffForTest(off bool) func() {
+	old := foldOff
+	foldOff = off
+	return func() { foldOff = old }
 }

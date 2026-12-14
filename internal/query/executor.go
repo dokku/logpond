@@ -426,6 +426,16 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 
 	segs = orderSegments(segs, sortKeys)
 
+	// The facets' jobs before the search, so the search's statement on
+	// a sample segment can make their first pass there too (#269).
+	var fr *facetRun
+	if len(req.Facets) > 0 {
+		fr, err = e.prepareFacets(selectFacetSample(segs, req.FacetSampleSize), promoted, req.Facets)
+		if err != nil {
+			return Response{}, fmt.Errorf("computing facets: %w", err)
+		}
+	}
+
 	needed := limit + 1
 	resp := Response{}
 	resp.Events = make([]ResultEvent, 0, needed)
@@ -444,9 +454,20 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 	var rowsScanned int64
 	var segsTouched int
 	for i, s := range segs {
-		evs, scanned, err := e.querySegment(ctx, s, baseWhere, cursor, bound, sortKeys, orderBy, needed)
-		if err != nil {
-			return Response{}, fmt.Errorf("segment %s: %w", s.ID, err)
+		var evs []ResultEvent
+		var scanned int64
+		folded := false
+		if fr != nil {
+			evs, scanned, folded, err = e.foldSegment(ctx, fr, s, baseWhere, promoted, cursor, bound, sortKeys, orderBy, needed)
+			if err != nil {
+				return Response{}, fmt.Errorf("segment %s: %w", s.ID, err)
+			}
+		}
+		if !folded {
+			evs, scanned, err = e.querySegment(ctx, s, baseWhere, cursor, bound, sortKeys, orderBy, needed)
+			if err != nil {
+				return Response{}, fmt.Errorf("segment %s: %w", s.ID, err)
+			}
 		}
 		rowsScanned += scanned
 		if len(evs) > 0 {
@@ -482,10 +503,9 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 	}
 
 	var facetDurationMs int64
-	if len(req.Facets) > 0 {
-		sample := selectFacetSample(segs, req.FacetSampleSize)
+	if fr != nil {
 		facetStart := time.Now()
-		facets, err := e.computeFacets(ctx, sample, baseWhere, promoted, req.Facets, req.FacetSampleSize)
+		facets, err := e.finishFacets(ctx, fr, baseWhere, promoted)
 		facetDurationMs = time.Since(facetStart).Milliseconds()
 		if err != nil {
 			return Response{}, fmt.Errorf("computing facets: %w", err)

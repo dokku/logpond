@@ -121,47 +121,29 @@ type facetQuery struct {
 	split func() []*facetQuery
 }
 
-// computeFacets computes every facet over the sample. A request's facet
-// statements on a segment run under one grant (the user's decision after
-// the droplet runs), in two passes over the sample: the first counts the
-// exact fields in one GROUPING SETS statement and runs each approximate
-// facet's first pass; the second counts the approximate facets' values.
-// A statement that runs out of memory under the shared grant is retried
-// on its own on one thread with the whole pool, when that is a larger
-// grant; one that still does makes its facets unavailable, alone.
-func (e *Executor) computeFacets(ctx context.Context, sample []catalog.Segment, base *segmentWhere, promoted promote.Snapshot, specs []FacetSpec, _ int) (map[string]FacetResult, error) {
-	out := make(map[string]FacetResult, len(specs))
+// finishFacets computes every facet of fr over its sample. A request's
+// facet statements on a segment run under one grant (the user's decision
+// after the droplet runs), in two passes over the sample: the first
+// counts the exact fields in one GROUPING SETS statement and runs each
+// approximate facet's first pass; the second counts the approximate
+// facets' values. A sample segment the search's fold read already has
+// its first pass (#269). A statement that runs out of memory under the
+// shared grant is retried on its own on one thread with the whole pool,
+// when that is a larger grant; one that still does makes its facets
+// unavailable, alone.
+func (e *Executor) finishFacets(ctx context.Context, fr *facetRun, base *segmentWhere, promoted promote.Snapshot) (map[string]FacetResult, error) {
+	sample, out, exact, approx := fr.sample, fr.out, fr.exact, fr.approx
 	obs := e.observer()
-	var exact, approx []*facetJob
-	for _, spec := range specs {
-		if _, _, err := facetExpr(spec.Field, promoted, nil); err != nil {
-			return nil, err
-		}
-		capN := spec.CardinalityCap
-		if capN <= 0 {
-			capN = 50
-		}
-		if notFacetedFields[spec.Field] {
-			out[spec.Name] = FacetResult{CardinalityCap: capN, Unavailable: FacetNotSupported, Values: []FacetValue{}}
-			if obs != nil {
-				obs.FacetUnavailable(FacetNotSupported)
-			}
-			continue
-		}
-		j := &facetJob{spec: spec, capN: capN, k: facetK(capN), counts: map[string]int64{}, passes: make([]phaseA, len(sample)),
-			state: make([]scanState, len(sample)), fullIDs: make([][]int32, len(sample)), tops: make([]map[string]int64, len(sample))}
-		if exactFacetFields[spec.Field] {
-			j.exact = true
-			exact = append(exact, j)
-		} else {
-			approx = append(approx, j)
-		}
-	}
 	// First pass.
 	for i, s := range sample {
 		ex, ap := liveJobs(exact), liveJobs(approx)
 		if len(ex)+len(ap) == 0 {
 			break
+		}
+		if b := fr.folded[i]; b != nil {
+			// The fold read it with the search, every job then live.
+			b.merge(i, exact, approx)
+			continue
 		}
 		if err := e.firstPass(ctx, i, s, base, promoted, ex, ap); err != nil {
 			return nil, err
