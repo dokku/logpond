@@ -176,17 +176,14 @@ func (sr savedRequest) toRequest() query.Request {
 		Sort:   sr.Sort,
 		Limit:  sr.Limit,
 	}
+	// The query is the search's own text: its parse gives both the
+	// filter and the term, so Search (saved from the same parse) is
+	// replaced, not added to (#298).
 	if sr.Q != "" {
 		pres, err := parser.Parse(sr.Q)
 		if err == nil {
 			out.Filter = pres.Filter
-			if pres.Search != "" {
-				if out.Search != "" {
-					out.Search = out.Search + " " + pres.Search
-				} else {
-					out.Search = pres.Search
-				}
-			}
+			out.Search = pres.Search
 		}
 	}
 	return out
