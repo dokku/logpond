@@ -36,6 +36,7 @@ Rows labelled "PR #268 (#173)" were measured on that PR's branch before it merge
 
 - #173 droplet runs, on logpond-1kb-a (s-2vcpu-4gb) and logpond-32kb-a (s-4vcpu-8gb), with `internal/query/measure173_test.go` (`M173` lines), on 2026-12-12: a first run of main 90ff37f against the PR branch at 0d667c6 (08:16-09:21 UTC at 1KB, 08:34-08:57 UTC at 8KB and 32KB), and a second run of main a191c08 against the PR branch at b87f5f6 plus the retry `memory_limit` fix (1KB, 15:58-17:02 UTC), at b87f5f6 (32KB, 15:53-16:04 UTC) and at 2eaccbe (32KB, 16:13-16:25 UTC). The 1KB container had 2 CPUs and 3g and the 32KB container had 4 CPUs and 7g. A first pass of the 32KB runs (08:09-08:27 UTC) is not included; its rerun is. Each case ran once.
 - #173 step 0, on the same two droplets, on 2026-12-12: parts a (32KB droplet, container 4 CPUs and 6g), b, c, e and f (1KB droplet, container 1 CPU and 2g). The harness ran main's SQL (main 9db60dc plus the step 0 harness on a local ref) with a `memory_limit` and thread count set per statement, so these rows show what a statement needs, not the timing of a merged change. For each case the row is the smallest `memory_limit` that passed, or the largest one tried when none did. Source: the result files copied from the droplets and the #173 plan, from the orchestration session log.
+- #269 droplet runs, on logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs and 7g, on 2026-12-14: the quick tier of `measure173.sh` with main a3f8676 and the branch at 5f5849c back to back (08:42-08:54 UTC), and the page rows from #269's scan-count probe (`page_term`, a test kept out of the repo that reuses the #173 harness's fixtures) (main 08:21-08:24 UTC, branch 08:26-08:28 UTC). Each case ran once. The same runs on logpond-32kb-b are in `docs/internals/notes/269-facets-large-scans.md`.
 - Notes files: `docs/internals/notes/217-filtered-query-memory.md`, `230-export-merge-order.md`, `93-sealing-memory.md`, `116-seal-peaks.md` and `77-attribute-promotion.md`. Only numbers for the same read actions are taken.
 
 Part c's page is a search with a term and the four built-in facets, a histogram, a count and two `host` suggests, started together. The #173 plan describes it as run over a 24-segment sample; the harness output labels the shape `1h-full`.
@@ -64,6 +65,8 @@ In the PR that changes the speed of a read action, run the measurement harness (
 | 8KB in message, 12 row groups | 2026-12-12 15:57-16:04 | b87f5f6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB | 3.32 | 162 | ok |
 | 8KB in message, 12 row groups | 2026-12-12 16:13-16:19 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 1.06 | 452 | ok |
 | 8KB in message, 12 row groups | 2026-12-12 16:19-16:25 | 2eaccbe | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB | 1.96 | 262 | ok |
+| 8KB in message, 12 row groups | 2026-12-14 08:42-08:48 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB, quick tier, main and the branch back to back on one droplet | 1.84 | 257 | ok |
+| 8KB in message, 12 row groups | 2026-12-14 08:48-08:54 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB, quick tier, main and the branch back to back on one droplet | 1.77 | 270 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 00:28-00:33 | 7aff5f9a1d66 | #173 step 0 part a, full-row form (main 9db60dc plus harness) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 6g, memory_limit 512MB (smallest passing), 1 thread | 11.89 | 488 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 00:28-00:33 | 7aff5f9a1d66 | #173 step 0 part a, full-row form (main 9db60dc plus harness) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 6g, memory_limit 2GB (smallest passing), 4 threads | 4.88 | 1717 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 00:28-00:33 | 7aff5f9a1d66 | #173 step 0 part a, keys-first form (main 9db60dc plus harness) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 6g, memory_limit 512MB (smallest passing), 1 thread | 17.52 | 487 | ok |
@@ -74,6 +77,8 @@ In the PR that changes the speed of a read action, run the measurement harness (
 | 32KB in message, 12 row groups | 2026-12-12 15:57-16:04 | b87f5f6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 11.55 | 496 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 16:13-16:19 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 3.51 | 1656 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 16:19-16:25 | 2eaccbe | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 6.80 | 898 | ok |
+| 32KB in message, 12 row groups | 2026-12-14 08:42-08:48 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 7.21 | 918 | ok |
+| 32KB in message, 12 row groups | 2026-12-14 08:48-08:54 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 6.23 | 920 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 00:28-00:33 | 7aff5f9a1d66 | #173 step 0 part a, full-row form (main 9db60dc plus harness) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 6g, memory_limit 512MB (smallest passing), 1 thread | 10.09 | 347 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 00:28-00:33 | 7aff5f9a1d66 | #173 step 0 part a, full-row form (main 9db60dc plus harness) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 6g, memory_limit 2GB (smallest passing), 4 threads | 3.10 | 1209 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 00:28-00:33 | 7aff5f9a1d66 | #173 step 0 part a, keys-first form (main 9db60dc plus harness) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 6g, memory_limit 512MB (smallest passing), 1 thread | 6.56 | 282 | ok |
@@ -84,6 +89,8 @@ In the PR that changes the speed of a read action, run the measurement harness (
 | 32KB in attributes, 12 row groups | 2026-12-12 15:57-16:04 | b87f5f6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 10.13 | 355 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 16:13-16:19 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 2.87 | 1238 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 16:19-16:25 | 2eaccbe | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 9.18 | 355 | ok |
+| 32KB in attributes, 12 row groups | 2026-12-14 08:42-08:48 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 10.02 | 359 | ok |
+| 32KB in attributes, 12 row groups | 2026-12-14 08:48-08:54 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 8.54 | 358 | ok |
 | 600,000 events of 2KB, search alone, filter not stated | not recorded (note committed 2026-12-10) | not recorded | #217 (follow-up measurement) | host not stated | 0.84 | not recorded | ok |
 | 600,000 events of 500B, 3 facets, derived 7 threads | not recorded (note committed 2026-12-10) | not recorded | #217 | host not stated; the note names a Linux container (golang:1.27-bookworm, --cpus 2, jemalloc) for its pass-or-fail runs | 1.06 | not recorded | ok |
 
@@ -192,18 +199,24 @@ In the PR that changes the speed of a read action, run the measurement harness (
 | 8KB in message, 12 row groups | 2026-12-12 15:57-16:04 | b87f5f6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB | 7.52 | 270 | ok |
 | 8KB in message, 12 row groups | 2026-12-12 16:13-16:19 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 4.84 | 471 | ok |
 | 8KB in message, 12 row groups | 2026-12-12 16:19-16:25 | 2eaccbe | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB | 6.53 | 264 | ok |
+| 8KB in message, 12 row groups | 2026-12-14 08:42-08:48 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB, quick tier, main and the branch back to back on one droplet | 3.42 | 271 | ok |
+| 8KB in message, 12 row groups | 2026-12-14 08:48-08:54 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB, quick tier, main and the branch back to back on one droplet | 2.02 | 248 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 08:34-08:40 | 90ff37f | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 23.72 | 1769 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 08:40-08:57 | 0d667c6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 88.59 | 1154 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 15:53-15:57 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 15.09 | 1772 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 15:57-16:04 | b87f5f6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 29.79 | 919 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 16:13-16:19 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 17.27 | 1745 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 16:19-16:25 | 2eaccbe | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 25.32 | 926 | ok |
+| 32KB in message, 12 row groups | 2026-12-14 08:42-08:48 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 12.89 | 923 | ok |
+| 32KB in message, 12 row groups | 2026-12-14 08:48-08:54 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 7.65 | 910 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 08:34-08:40 | 90ff37f | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 10.96 | 1233 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 08:40-08:57 | 0d667c6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 44.27 | 577 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 15:53-15:57 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 10.04 | 1111 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 15:57-16:04 | b87f5f6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 35.83 | 530 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 16:13-16:19 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 10.28 | 1164 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 16:19-16:25 | 2eaccbe | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 29.16 | 535 | ok |
+| 32KB in attributes, 12 row groups | 2026-12-14 08:42-08:48 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 32.54 | 550 | ok |
+| 32KB in attributes, 12 row groups | 2026-12-14 08:48-08:54 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 2.21 | 768 | ok |
 | 600,000 events of 2KB, search with four facets | not recorded (note committed 2026-12-10) | not recorded | #217 (follow-up measurement) | host not stated | 4.8 | not recorded | ok |
 
 ### High-cardinality facet (request_id)
@@ -259,18 +272,24 @@ In the PR that changes the speed of a read action, run the measurement harness (
 | 8KB in message, 12 row groups | 2026-12-12 15:57-16:04 | b87f5f6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB | 1.68 | 264 | ok |
 | 8KB in message, 12 row groups | 2026-12-12 16:13-16:19 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 1.01 | 468 | ok |
 | 8KB in message, 12 row groups | 2026-12-12 16:19-16:25 | 2eaccbe | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB | 1.87 | 264 | ok |
+| 8KB in message, 12 row groups | 2026-12-14 08:42-08:48 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB, quick tier, main and the branch back to back on one droplet | 1.74 | 269 | ok |
+| 8KB in message, 12 row groups | 2026-12-14 08:48-08:54 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB, quick tier, main and the branch back to back on one droplet | 1.78 | 254 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 08:34-08:40 | 90ff37f | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 4.64 | 1624 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 08:40-08:57 | 0d667c6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 15.13 | 1129 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 15:53-15:57 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 3.16 | 1712 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 15:57-16:04 | b87f5f6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 6.30 | 895 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 16:13-16:19 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 3.55 | 1748 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 16:19-16:25 | 2eaccbe | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 6.00 | 911 | ok |
+| 32KB in message, 12 row groups | 2026-12-14 08:42-08:48 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 6.27 | 926 | ok |
+| 32KB in message, 12 row groups | 2026-12-14 08:48-08:54 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 5.50 | 918 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 08:34-08:40 | 90ff37f | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 2.06 | 969 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 08:40-08:57 | 0d667c6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 6.90 | 560 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 15:53-15:57 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 1.59 | 947 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 15:57-16:04 | b87f5f6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 7.14 | 541 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 16:13-16:19 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 1.95 | 929 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 16:19-16:25 | 2eaccbe | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 6.27 | 522 | ok |
+| 32KB in attributes, 12 row groups | 2026-12-14 08:42-08:48 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 7.44 | 521 | ok |
+| 32KB in attributes, 12 row groups | 2026-12-14 08:48-08:54 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 1.95 | 746 | ok |
 
 ### Count
 
@@ -286,18 +305,24 @@ In the PR that changes the speed of a read action, run the measurement harness (
 | 8KB in message, 12 row groups | 2026-12-12 15:57-16:04 | b87f5f6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB | 2.89 | 158 | ok |
 | 8KB in message, 12 row groups | 2026-12-12 16:13-16:19 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 3.32 | 155 | ok |
 | 8KB in message, 12 row groups | 2026-12-12 16:19-16:25 | 2eaccbe | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB | 3.42 | 157 | ok |
+| 8KB in message, 12 row groups | 2026-12-14 08:42-08:48 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB, quick tier, main and the branch back to back on one droplet | 3.50 | 161 | ok |
+| 8KB in message, 12 row groups | 2026-12-14 08:48-08:54 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB, quick tier, main and the branch back to back on one droplet | 2.70 | 160 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 08:34-08:40 | 90ff37f | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 14.37 | 479 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 08:40-08:57 | 0d667c6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 14.32 | 482 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 15:53-15:57 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 12.16 | 479 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 15:57-16:04 | b87f5f6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 10.60 | 481 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 16:13-16:19 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 14.09 | 479 | ok |
 | 32KB in message, 12 row groups | 2026-12-12 16:19-16:25 | 2eaccbe | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 12.59 | 481 | ok |
+| 32KB in message, 12 row groups | 2026-12-14 08:42-08:48 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 11.77 | 485 | ok |
+| 32KB in message, 12 row groups | 2026-12-14 08:48-08:54 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 10.33 | 484 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 08:34-08:40 | 90ff37f | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 7.51 | 288 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 08:40-08:57 | 0d667c6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 6.54 | 291 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 15:53-15:57 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 5.82 | 288 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 15:57-16:04 | b87f5f6 | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 7.18 | 293 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 16:13-16:19 | a191c08 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, no sealed-read pool | 6.27 | 288 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-12 16:19-16:25 | 2eaccbe | PR #268 (#173) | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB | 6.07 | 293 | ok |
+| 32KB in attributes, 12 row groups | 2026-12-14 08:42-08:48 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 6.20 | 296 | ok |
+| 32KB in attributes, 12 row groups | 2026-12-14 08:48-08:54 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 5.89 | 294 | ok |
 | 200,000 events of 2KB | not recorded (note committed 2026-12-10) | not recorded | #217 (follow-up measurement), Count with SELECT 1 ... LIMIT n | host not stated, any thread count | 1.3 | not recorded | ok |
 
 ### NDJSON export
@@ -418,6 +443,12 @@ In the PR that changes the speed of a read action, run the measurement harness (
 | Full 1KB hour page | 2026-12-12 15:58-16:37 | a191c08 | main baseline | logpond-1kb-a (s-2vcpu-4gb), container 2 CPUs, 3g, no sealed-read pool, 2 pages at once | 783.74 | 748 | ok |
 | Full 1KB hour page | 2026-12-12 16:37-17:02 | b87f5f6 plus the retry memory_limit fix | PR #268 (#173) | logpond-1kb-a (s-2vcpu-4gb), container 2 CPUs, 3g, sealed-read pool 109MB, 1 page at once | 311.31 | 202 | ok |
 | Full 1KB hour page | 2026-12-12 16:37-17:02 | b87f5f6 plus the retry memory_limit fix | PR #268 (#173) | logpond-1kb-a (s-2vcpu-4gb), container 2 CPUs, 3g, sealed-read pool 109MB, 2 pages at once | 444.05 | 257 | FAIL: sealed_reads_busy |
+| 8KB in message, 12 row groups | 2026-12-14 08:21-08:24 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB, measure269 probe page (count, search with the four built-in facets, histogram, one Load more, one after another), one run | 8.65 | 277 | ok |
+| 8KB in message, 12 row groups | 2026-12-14 08:26-08:28 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 293MB, measure269 probe page as above, one run | 4.64 | 268 | ok |
+| 32KB in message, 12 row groups | 2026-12-14 08:21-08:24 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, measure269 probe page as above, one run | 33.24 | 922 | ok |
+| 32KB in message, 12 row groups | 2026-12-14 08:26-08:28 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, measure269 probe page as above, one run | 18.79 | 887 | ok |
+| 32KB in attributes, 12 row groups | 2026-12-14 08:21-08:24 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, measure269 probe page as above (the term matches no row), one run | 41.23 | 631 | ok |
+| 32KB in attributes, 12 row groups | 2026-12-14 08:26-08:28 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, measure269 probe page as above (the term matches no row), one run | 7.93 | 761 | ok |
 
 ### Page load, unfiltered search
 

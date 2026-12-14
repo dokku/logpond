@@ -1,11 +1,13 @@
 package ui
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/segments"
@@ -91,11 +93,15 @@ func (s *Server) handleHistogram(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	req, err := s.buildQueryRequest(readQueryForm(r), 1)
+	in := readQueryForm(r)
+	req, err := s.buildQueryRequest(in, 1)
 	if err != nil || s.executor == nil {
 		// The search itself reports a bad form; the strip just stays empty.
 		w.WriteHeader(http.StatusOK)
 		return
+	}
+	if from, to, ok := pinnedRange(r, in.TimePreset); ok {
+		req.From, req.To = from, to
 	}
 	res, err := s.executor.Histogram(r.Context(), req)
 	if errors.Is(err, segments.ErrSegmentReopening) {
@@ -116,4 +122,44 @@ func (s *Server) handleHistogram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.renderHTML(w, "fragments/histogram.html", newHistogramView(res), http.StatusOK)
+}
+
+// The results pin their range for the histogram (#269). A preset range
+// resolves against the clock, and the histogram is sent after the
+// results are on the page, so it used to cover a slightly later range
+// than the list; with the search's exact bounds it covers the same one,
+// and can reuse what the search read of a sealed segment. The search
+// form never carries a pin, so a new search, a facet click or a refresh
+// resolves the preset again.
+
+// histogramPin is the hx-vals of the results' histogram loader: the
+// range the results were read over, with nanoseconds, or "" when the
+// results have none.
+func histogramPin(e exportSearch) string {
+	if !e.Ready() {
+		return ""
+	}
+	b, _ := json.Marshal(map[string]string{
+		"pinned_from": e.From.UTC().Format(time.RFC3339Nano),
+		"pinned_to":   e.To.UTC().Format(time.RFC3339Nano),
+	})
+	return string(b)
+}
+
+// HistogramPin is histogramPin of the results shown.
+func (v resultsView) HistogramPin() string { return histogramPin(v.Export) }
+
+// pinnedRange is the pinned range a histogram request carries, used in
+// place of a preset's: both bounds must parse and to must be after
+// from. A custom range already sends its bounds and ignores a pin.
+func pinnedRange(r *http.Request, preset string) (from, to time.Time, ok bool) {
+	if preset == "custom" {
+		return from, to, false
+	}
+	from, ferr := time.Parse(time.RFC3339Nano, r.PostFormValue("pinned_from"))
+	to, terr := time.Parse(time.RFC3339Nano, r.PostFormValue("pinned_to"))
+	if ferr != nil || terr != nil || !to.After(from) {
+		return time.Time{}, time.Time{}, false
+	}
+	return from.UTC(), to.UTC(), true
 }

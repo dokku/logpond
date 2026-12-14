@@ -27,7 +27,11 @@ shift
 cmd="\$*"
 cmd=\${cmd//\/rmt/$WORK/\$host/rmt}
 export HOST_CPU="\$(cat $WORK/\$host/cpu)" HOST_NAME=\$host
-exec bash -c "\$cmd"
+# Through a pipe, as ssh's channel: like ssh, it returns only once every
+# process holding its output has closed it, so a background job left
+# attached to it holds the driver as on a droplet (#269).
+bash -c "\$cmd" | cat
+exit "\${PIPESTATUS[0]}"
 EOF
 # scp [-o opt]... [-q] [-r] <src>... <dst>, any may be <host>:<path>.
 cat > "$WORK/scp" <<EOF

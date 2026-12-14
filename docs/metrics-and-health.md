@@ -68,7 +68,7 @@ The metrics divide cleanly into a few groups:
 | `logpond_search_bar_parse_duration_seconds`  | Histogram. The Datadog-style parser. p99 budget is 5 ms.                   |
 | `logpond_sealed_read_waits_total`            | Counter. Statements on sealed segments that waited for memory from `memory_limits.sealed_reads`. |
 | `logpond_sealed_read_wait_seconds`           | Histogram. How long those statements waited. A request whose first statement waits 30 seconds gets `503 sealed_reads_busy` when more than four other requests are queued ahead of it. |
-| `logpond_sealed_read_granted_bytes`          | Gauge, bytes. How much of `memory_limits.sealed_reads` running statements hold now. |
+| `logpond_sealed_read_granted_bytes`          | Gauge, bytes. How much of `memory_limits.sealed_reads` running statements hold now, with what the last minute's searches keep of it to answer their histograms, counts and Load more (at most an eighth of the pool, given back to any statement that needs it). |
 | `logpond_sealed_read_skipped_total{reason}`  | Counter. Sealed segments a read skipped; `reason` is `too_large` (reading it needs more than `memory_limits.sealed_reads`). |
 | `logpond_sealed_read_out_of_memory_total{retried}` | Counter. Statements on sealed segments that ran out of memory within their grant: `retried="true"` when it was run again on one thread with the whole pool, `"false"` when it failed. A request's combined facet statement that runs out of memory and is replaced by the separate facet statements is logged, not counted. |
 | `logpond_facet_unavailable_total{reason}`    | Counter. Facets a search could not compute: `out_of_memory` or `not_supported` (`message` and `raw`). |

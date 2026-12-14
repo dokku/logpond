@@ -22,7 +22,9 @@ import (
 )
 
 // #240: a search's first facet pass is one statement per segment,
-// facet_scan, which evaluates the filter once.
+// facet_scan, which evaluates the filter once. These tests keep the
+// search apart from the facets (no fold, #269), so every sample segment
+// takes facet_scan's path; fold_test.go covers the fold.
 
 // facetForms records the facet statements a request runs.
 type facetForms struct {
@@ -147,6 +149,7 @@ func openNeedles(n, kinds int) []ingest.Event {
 // every value counted (exact by estimate) and over the threshold (each
 // segment's own top list holds every candidate).
 func TestFacetScan_SameAsSeparateStatements(t *testing.T) {
+	t.Cleanup(query.SetFoldOffForTest(true))
 	e := newSealedEnv(t)
 	e.hour(10, 300, 256, nil)
 	e.hour(11, 300, 256, nil)
@@ -202,6 +205,7 @@ func (e *sealedEnv) countsHour(h, off, n int) {
 // count has a gap, K is 5 and the pool one thread, so approx_top_k's
 // lists do not vary between runs.
 func TestFacetScan_CandidateStatements(t *testing.T) {
+	t.Cleanup(query.SetFoldOffForTest(true))
 	t.Cleanup(query.SetFacetTopKForTest(5))
 	t.Cleanup(query.SetFacetExactMaxForTest(5))
 	e := newSealedEnv(t)
@@ -250,6 +254,7 @@ func TestFacetScan_CandidateStatements(t *testing.T) {
 // facet_scan, whose rows are thrown away, then today's statements, on a
 // sealed and an open segment, with today's results.
 func TestFacetScan_RowBound(t *testing.T) {
+	t.Cleanup(query.SetFoldOffForTest(true))
 	e := newSealedEnv(t)
 	e.hour(10, 300, 256, nil)
 	e.flushOpen(openNeedles(60, 3))
@@ -276,6 +281,7 @@ func TestFacetScan_RowBound(t *testing.T) {
 // A sealed try that may not spill runs today's statements in the same
 // grant, never facet_scan, with the same results as one that may.
 func TestFacetScan_NoSpill(t *testing.T) {
+	t.Cleanup(query.SetFoldOffForTest(true))
 	e := newSealedEnv(t)
 	e.hour(10, 300, 256, nil)
 	spill := atomic.Bool{}
@@ -336,6 +342,7 @@ func oomCounter(t *testing.T, m *metrics.Metrics, retried string) float64 {
 // whose own statement runs out is unavailable. The fallback is not
 // counted as a sealed read out of memory.
 func TestFacetScan_OutOfMemoryFallsBack(t *testing.T) {
+	t.Cleanup(query.SetFoldOffForTest(true))
 	e := newSealedEnv(t)
 	e.hour(10, 300, 256, nil)
 	forms := recordFacetForms(t)
@@ -415,6 +422,7 @@ func TestFacetScan_OutOfMemoryFallsBack(t *testing.T) {
 // After a facet_scan that runs out of memory, today's exact set still
 // splits field by field when it runs out with the whole pool too.
 func TestFacetScan_ExactSetSplits(t *testing.T) {
+	t.Cleanup(query.SetFoldOffForTest(true))
 	e := newSealedEnv(t)
 	e.hour(10, 300, 256, nil)
 	e.pool(256_000_000, 2)
@@ -446,6 +454,7 @@ func TestFacetScan_ExactSetSplits(t *testing.T) {
 // Without a pool, a facet_scan that runs out of memory runs today's
 // statements, which behave as today without one.
 func TestFacetScan_OutOfMemoryWithoutPool(t *testing.T) {
+	t.Cleanup(query.SetFoldOffForTest(true))
 	e := newSealedEnv(t)
 	e.hour(10, 300, 256, nil)
 	forms := recordFacetForms(t)
@@ -481,6 +490,7 @@ func TestFacetScan_OutOfMemoryWithoutPool(t *testing.T) {
 // statements get theirs, and every facet is unavailable, as today. Both
 // grants count.
 func TestFacetScan_GrantOutOfMemory(t *testing.T) {
+	t.Cleanup(query.SetFoldOffForTest(true))
 	e := newSealedEnv(t)
 	e.hour(10, 300, 256, nil)
 	m := metrics.New(metrics.Options{})
@@ -531,6 +541,7 @@ func readDirs(dir string) []string {
 // old one removed, and the facets are counted once. A failed SET does
 // the same.
 func TestFacetScan_ResetFailure(t *testing.T) {
+	t.Cleanup(query.SetFoldOffForTest(true))
 	e := newSealedEnv(t)
 	e.hour(10, 300, 256, nil)
 	e.pool(256_000_000, 2)
@@ -618,6 +629,7 @@ func (s *twiceSource) QueryActiveUnordered(ctx context.Context, id string, scan 
 // An open-segment facet_scan whose scan runs again keeps the second
 // run's rows alone: the counts are not doubled.
 func TestFacetScan_RetriedScanReplaces(t *testing.T) {
+	t.Cleanup(query.SetFoldOffForTest(true))
 	e := newSealedEnv(t)
 	e.flushOpen(openNeedles(200, 7))
 	src := &twiceSource{Manager: e.mgr}
@@ -651,6 +663,7 @@ var shares = []int64{4, 6, 8}
 
 // 6,000 distinct 1KB values at a 64MB pool, exact and approximate.
 func TestFacetScan_LongValuesTwin(t *testing.T) {
+	t.Cleanup(query.SetFoldOffForTest(true))
 	if testing.Short() {
 		t.Skip("6,000 1KB values")
 	}
@@ -698,6 +711,7 @@ func TestFacetScan_LongValuesTwin(t *testing.T) {
 // A unique host and request id at 64MB: the planted values' exact
 // counts from the segment's own top list.
 func TestFacetScan_HighCardinalityTwin(t *testing.T) {
+	t.Cleanup(query.SetFoldOffForTest(true))
 	if testing.Short() {
 		t.Skip("14,000-row fixture")
 	}
@@ -752,6 +766,7 @@ func TestFacetScan_HighCardinalityTwin(t *testing.T) {
 // sealed after it and the open segment: one facet_scan a segment, the
 // counts summed, exact and approximate.
 func TestFacetScan_PromotedMixedLayoutsTwin(t *testing.T) {
+	t.Cleanup(query.SetFoldOffForTest(true))
 	fx := newPromotedFixture(t)
 	if err := fx.exec.SetSealedReads(query.SealedReadOptions{Limit: 256_000_000, MaxThreads: 2, Floor: 64_000_000}); err != nil {
 		t.Fatal(err)
@@ -788,6 +803,7 @@ func TestFacetScan_PromotedMixedLayoutsTwin(t *testing.T) {
 
 // A cancelled request's facet_scan returns the context's error.
 func TestFacetScan_Cancelled(t *testing.T) {
+	t.Cleanup(query.SetFoldOffForTest(true))
 	e := newSealedEnv(t)
 	e.hour(10, 300, 256, nil)
 	e.pool(256_000_000, 1)

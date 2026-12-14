@@ -307,10 +307,14 @@ func (e *Executor) HoldForRemoval(id string) (release func(), ok bool) {
 		return nil, false
 	}
 	e.removing[id] = true
+	// The file is going: its matches go now, and again on release, so a
+	// statement that began before stores nothing (#269).
+	e.forgetMatches(id)
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			e.forgetFooters(id)
+			e.forgetMatches(id)
 			e.busyMu.Lock()
 			delete(e.removing, id)
 			e.busyCond.Broadcast()
@@ -426,6 +430,16 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 
 	segs = orderSegments(segs, sortKeys)
 
+	// The facets' jobs before the search, so the search's statement on
+	// a sample segment can make their first pass there too (#269).
+	var fr *facetRun
+	if len(req.Facets) > 0 {
+		fr, err = e.prepareFacets(selectFacetSample(segs, req.FacetSampleSize), promoted, req.Facets)
+		if err != nil {
+			return Response{}, fmt.Errorf("computing facets: %w", err)
+		}
+	}
+
 	needed := limit + 1
 	resp := Response{}
 	resp.Events = make([]ResultEvent, 0, needed)
@@ -444,9 +458,20 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 	var rowsScanned int64
 	var segsTouched int
 	for i, s := range segs {
-		evs, scanned, err := e.querySegment(ctx, s, baseWhere, cursor, bound, sortKeys, orderBy, needed)
-		if err != nil {
-			return Response{}, fmt.Errorf("segment %s: %w", s.ID, err)
+		var evs []ResultEvent
+		var scanned int64
+		folded := false
+		if fr != nil {
+			evs, scanned, folded, err = e.foldSegment(ctx, fr, s, baseWhere, promoted, cursor, bound, sortKeys, orderBy, needed)
+			if err != nil {
+				return Response{}, fmt.Errorf("segment %s: %w", s.ID, err)
+			}
+		}
+		if !folded {
+			evs, scanned, err = e.querySegment(ctx, s, baseWhere, cursor, bound, sortKeys, orderBy, needed)
+			if err != nil {
+				return Response{}, fmt.Errorf("segment %s: %w", s.ID, err)
+			}
 		}
 		rowsScanned += scanned
 		if len(evs) > 0 {
@@ -482,10 +507,9 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 	}
 
 	var facetDurationMs int64
-	if len(req.Facets) > 0 {
-		sample := selectFacetSample(segs, req.FacetSampleSize)
+	if fr != nil {
 		facetStart := time.Now()
-		facets, err := e.computeFacets(ctx, sample, baseWhere, promoted, req.Facets, req.FacetSampleSize)
+		facets, err := e.finishFacets(ctx, fr, baseWhere, promoted)
 		facetDurationMs = time.Since(facetStart).Milliseconds()
 		if err != nil {
 			return Response{}, fmt.Errorf("computing facets: %w", err)
@@ -617,6 +641,9 @@ func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, w *segme
 	}
 	if !s.LocalPath.Valid {
 		return 0, nil
+	}
+	if n, used, err := e.matchCount(ctx, s, w, limit); used || err != nil {
+		return n, err
 	}
 	var n int64
 	err := e.runSealed(ctx, sealedStmt{
@@ -752,6 +779,15 @@ func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segme
 	}
 	if !s.LocalPath.Valid {
 		return nil, 0, nil
+	}
+	if len(sortKeys) == 1 && sortKeys[0].Field == "timestamp" && bound == nil {
+		evs, n, used, err := e.matchSearch(ctx, s, w, cursor, desc, places(rowParquet), orderBy+", "+parquetRowOrder(desc), limit)
+		if err != nil && skipSealed(ctx, err) {
+			return nil, 0, nil
+		}
+		if used || err != nil {
+			return evs, n, err
+		}
 	}
 	evs, n, err := e.querySealed(ctx, s, w, places(rowParquet), orderBy+", "+parquetRowOrder(desc), limit)
 	if err != nil && skipSealed(ctx, err) {

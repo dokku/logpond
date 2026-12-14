@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
@@ -167,6 +168,8 @@ func formatEventBytes(n int64) string {
 type sealedReads struct {
 	opts SealedReadOptions
 	pool *grantPool
+	// matches is the match cache (#269).
+	matches *matchCache
 }
 
 // SetSealedReads gives the executor its sealed-read pool. Without it
@@ -195,7 +198,7 @@ func (e *Executor) SetSealedReads(o SealedReadOptions) error {
 	}
 	p := newGrantPool(o.Limit)
 	p.obs = o.Observer
-	e.sealed = &sealedReads{opts: o, pool: p}
+	e.sealed = &sealedReads{opts: o, pool: p, matches: newMatchCache(p, o.Limit)}
 	return nil
 }
 
@@ -224,7 +227,10 @@ type session struct {
 	tmpDir string
 	// granted is set once a statement of the request has had a grant:
 	// later statements wait on the request's context alone.
-	granted bool
+	granted atomic.Bool
+	// buildWaited is how long the request has waited on match-cache
+	// builds of other requests, in nanoseconds (#269).
+	buildWaited atomic.Int64
 }
 
 type sessionKey struct{}
@@ -366,6 +372,11 @@ type sealedStmt struct {
 	// with the segment as it is now, and may return a newer one or
 	// errSegmentGone (an export's first hold).
 	granted func(catalog.Segment) (catalog.Segment, error)
+	// keep, when set, is offered a try's grant once its statement has
+	// succeeded, with the segment still held, and reports whether it took
+	// the grant over (the match cache keeping part of it, #269);
+	// otherwise the grant is released.
+	keep func(grant int64) bool
 	// run runs the statement on conn and reports whether it handed
 	// anything on; a failure after that is not retried.
 	run func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (emitted bool, err error)
@@ -477,7 +488,7 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 			one, first, step, threads = L, L, 0, 1
 		}
 		maxWait := time.Duration(0)
-		if !sess.granted {
+		if !sess.granted.Load() {
 			maxWait = sr.opts.FirstWait
 		}
 		t, err := sr.pool.acquireShape(ctx, sess.queue, one, first, step, threads, maxWait)
@@ -487,7 +498,7 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 			}
 			return err
 		}
-		sess.granted = true
+		sess.granted.Store(true)
 		grant := grantBytes(one, first, step, t)
 		res := e.attemptSealed(ctx, sess, st, seg, f, grant, t, n, attempt)
 		switch {
@@ -545,8 +556,12 @@ func (e *Executor) attemptSealed(ctx context.Context, sess *session, st sealedSt
 	sr := e.sealed
 	release := func() {}
 	defer func() {
+		// The match cache keeps its bytes while the segment is still
+		// held, so a removal waits for the entry and then drops it.
+		if st.keep == nil || res.err != nil || res.rewait || !st.keep(grant) {
+			sr.pool.release(grant)
+		}
 		release()
-		sr.pool.release(grant)
 	}()
 	res.seg = seg
 	cur := seg

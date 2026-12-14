@@ -170,11 +170,16 @@ if [ -n "$mismatch" ]; then
   echo "the droplets differ:$mismatch; going on (-k)" >&2
 fi
 
-# start <host> <dir> <side> <env> <measure173.sh arguments>
+# start <host> <dir> <side> <env> <measure173.sh arguments>: only the
+# nohup goes to the background, inside the braces. "cd / && nohup ... &"
+# would put the whole list in a background subshell still holding ssh's
+# output, so ssh would wait for the run to end: b then started after a
+# had finished, and waited for a live file the driver could not copy
+# while it was blocked in b's start (#269).
 start() {
   local host=$1 dir=$2 side=$3 env=$4
   shift 4
-  remote "$host" "cd / && DATA=$REMOTE_DATA PREFIX=$PREFIX-$RUN $env $REMOTE_ENV nohup bash $REMOTE/run.sh $dir $side $* > /dev/null 2> /dev/null < /dev/null &"
+  remote "$host" "cd / && { DATA=$REMOTE_DATA PREFIX=$PREFIX-$RUN $env $REMOTE_ENV nohup bash $REMOTE/run.sh $dir $side $* > /dev/null 2> /dev/null < /dev/null & }"
 }
 
 # pair_run <tag> <a options> <b-label> <b-src> [b options]: main on a,

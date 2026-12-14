@@ -130,7 +130,7 @@ To zoom in, drag across the strip. While you drag, the selection is highlighted 
 
 From the keyboard, Tab to the strip, use the Left and Right arrow keys (or Home and End) to move between bars, and press Enter to zoom to the selected bar. Escape hides the tooltip. Screen readers announce the selected bar's range and count, and the strip has a text summary of the busiest bucket and the total.
 
-The strip loads in its own request after the results appear, so it never delays them. It is hidden when the search has no matches. The counts come from the [histogram API](api-reference.md#post-apiqueryhistogram).
+The strip loads in its own request after the results appear, so it never delays them. It covers the same time range as the results above it, even for a relative range such as the last 15 minutes that has moved on since the search ran. It is hidden when the search has no matches. The counts come from the [histogram API](api-reference.md#post-apiqueryhistogram).
 
 <!-- #39 archived time ranges -->
 

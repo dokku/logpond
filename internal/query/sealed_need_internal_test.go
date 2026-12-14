@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
@@ -49,6 +50,14 @@ var needFooters = map[string]needFooter{
 	// rows of random hex, the measurement fixture's 32KB hour (MiB
 	// converted to decimal MB).
 	"32kb-hour": {colMessage: {65.5, 34.5}, colRaw: {65.6, 34.5}, colAttributes: {0.1, 0.02}, "groups": {12, 2048}},
+	// #269's need probe on logpond-32kb-a: the measurement fixtures (12
+	// row groups of 2,048 rows of random hex), main a3f8676's sealed
+	// layout. The footer printed MiB; raw's largest chunk is a little over
+	// a power of two, as the formula's 272MiB, 463MiB and 127MiB a thread
+	// before #269 show (MiB converted to decimal MB).
+	"32kb-attrs-12rg": {colMessage: {0.02, 0.01}, colRaw: {67.3, 50.3}, colAttributes: {66.1, 49.3}, "groups": {12, 2048}},
+	"32kb-msg-12rg":   {colMessage: {66.1, 49.3}, colRaw: {67.3, 50.3}, colAttributes: {0.1, 0.02}, "groups": {12, 2048}},
+	"8kb-msg-12rg":    {colMessage: {15.7, 11.5}, colRaw: {17.1, 12.6}, colAttributes: {0.1, 0.02}, "groups": {12, 2048}},
 }
 
 type needShape struct {
@@ -81,10 +90,14 @@ const testFloor = 64_000_000
 // grantFor is runSealed's grant for shape on f at t threads, without a
 // pool to clamp it.
 func grantFor(f *footer, s needShape, t int) int64 {
-	n := f.need(s.reads)
+	return grantForWith((*footer).need, f, s, t)
+}
+
+func grantForWith(need func(*footer, readSet) int64, f *footer, s needShape, t int) int64 {
+	n := need(f, s.reads)
 	first, step := n, n
 	if s.step != nil {
-		step = min(n, f.need(s.step))
+		step = min(n, need(f, s.step))
 		first = (n + step) / 2
 	}
 	if s.agg || (s.json && s.reads.readsJSON()) {
@@ -159,6 +172,22 @@ func TestSealedReadNeed(t *testing.T) {
 		{"probe32 facet", "32kb-hour", []string{"facet_term"}, 2, 640 << 20, false},
 		{"probe32 term", "32kb-hour", []string{"search_term"}, 1, 320 << 20, false},
 		{"probe32 term", "32kb-hour", []string{"search_term"}, 2, 640 << 20, false},
+		// #269's need probe: the filter alone (the term's keys query), the
+		// histogram and the count, at 8MiB steps for the filter and 32MiB
+		// steps for the others; the largest limit that failed.
+		{"probe269 32kb-attrs filter", "32kb-attrs-12rg", []string{"keys_term"}, 1, 320 << 20, false},
+		{"probe269 32kb-attrs filter", "32kb-attrs-12rg", []string{"keys_term"}, 2, 640 << 20, false},
+		{"probe269 32kb-attrs filter", "32kb-attrs-12rg", []string{"keys_term"}, 3, 960 << 20, false},
+		{"probe269 32kb-attrs histogram", "32kb-attrs-12rg", []string{"histogram"}, 1, 320 << 20, false},
+		{"probe269 32kb-attrs histogram", "32kb-attrs-12rg", []string{"histogram"}, 2, 640 << 20, false},
+		{"probe269 32kb-attrs histogram", "32kb-attrs-12rg", []string{"histogram"}, 3, 960 << 20, false},
+		{"probe269 32kb-attrs count", "32kb-attrs-12rg", []string{"count_term"}, 1, 320 << 20, false},
+		{"probe269 32kb-msg filter", "32kb-msg-12rg", []string{"keys_term"}, 1, 448 << 20, false},
+		{"probe269 32kb-msg filter", "32kb-msg-12rg", []string{"keys_term"}, 2, 896 << 20, false},
+		{"probe269 32kb-msg filter", "32kb-msg-12rg", []string{"keys_term"}, 3, 1344 << 20, false},
+		{"probe269 32kb-msg histogram", "32kb-msg-12rg", []string{"histogram"}, 1, 448 << 20, false},
+		{"probe269 32kb-msg histogram", "32kb-msg-12rg", []string{"histogram"}, 2, 896 << 20, false},
+		{"probe269 8kb-msg filter", "8kb-msg-12rg", []string{"keys_term"}, 2, 224 << 20, false},
 	}
 	for _, r := range rows {
 		f := needFooters[r.shape].footer()
@@ -270,5 +299,84 @@ func TestFacetCandidates_HashJoin(t *testing.T) {
 	// list's.
 	if strings.Contains(p, "FILTER") {
 		t.Errorf("a FILTER carries the candidate list:\n%s", p)
+	}
+}
+
+// needBefore269 is the need before #269: one vector of each column read
+// only as a filter, in place of two of the widest.
+func needBefore269(f *footer, r readSet) int64 {
+	n := needBase
+	for c, k := range r {
+		ch := f.chunks[c]
+		n += int64(k) * (pow2(ch[0]) + pow2(ch[1]))
+		if k == readFilter {
+			n += f.vectorBytes(ch[0])
+		}
+	}
+	return n
+}
+
+// threadsIn is the thread count runSealed takes for shape s on f with an
+// empty pool of limit L and maxThreads threads, 0 when n is over L.
+func threadsIn(need func(*footer, readSet) int64, f *footer, s needShape, L int64, maxThreads int) int {
+	n := need(f, s.reads)
+	if n > L {
+		return 0
+	}
+	first, step := n, n
+	if s.step != nil {
+		step = min(n, need(f, s.step))
+		first = (n + step) / 2
+	}
+	if s.agg || (s.json && s.reads.readsJSON()) {
+		first = min(L, max(testFloor, n))
+	}
+	t := maxThreads
+	if s.threadCap > 0 {
+		t = min(t, s.threadCap)
+	}
+	if f.rowGroups > 0 {
+		t = min(t, f.rowGroups)
+	}
+	if step > 0 {
+		t = min(t, 1+int((L-first)/step))
+	}
+	return max(t, 1)
+}
+
+// filterFails is the largest memory_limit a filter-only statement failed
+// at on one thread, by footer, where a probe measured it.
+var filterFails = map[string]int64{
+	"32kb-hour":       320 << 20,
+	"32kb-attrs-12rg": 320 << 20,
+	"32kb-msg-12rg":   448 << 20,
+}
+
+// #269's need takes no thread from any statement form, on any measured
+// footer, in the derived 1KB, 8KB and 32KB pools, on up to 4 threads.
+// The one exception is a segment whose filter could not run in the
+// whole pool: it used to fail at its grant and again at the whole pool,
+// and is now skipped as too large before it reads (32KB attributes in
+// the 8KB pool of 280MiB, where the filter ran out at 320MiB).
+func TestSealedReadNeed_NoFewerThreads(t *testing.T) {
+	for _, size := range []int64{1024, 8192, 32768} {
+		L := limits.DeriveSealedReads(size)
+		for name, nf := range needFooters {
+			f := nf.footer()
+			for form, s := range needShapes {
+				for maxT := 1; maxT <= 4; maxT++ {
+					before := threadsIn(needBefore269, f, s, L, maxT)
+					after := threadsIn((*footer).need, f, s, L, maxT)
+					if after == 0 && filterFails[name] >= L {
+						continue
+					}
+					if after < before {
+						t.Errorf("%dB pool %dMiB, %s %s, up to %d threads: %d threads, %d before #269", size, L>>20, name, form, maxT, after, before)
+					} else if after > before && maxT == 4 {
+						t.Logf("%dB pool %dMiB, %s %s: %d threads, %d before #269", size, L>>20, name, form, after, before)
+					}
+				}
+			}
+		}
 	}
 }

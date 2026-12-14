@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -101,18 +102,29 @@ type scanCol struct {
 
 // facetScanSQL is the statement over src WHERE where (" WHERE ..." or
 // ""), m holding at most limit rows. Its arguments are the clause's,
-// then the threshold twice for each approximate facet. Every row is
-// (t, f, r, c, e, top): t 0 is m's row count (c); t 1 an exact facet
-// f's value r and count c; t 2 approximate facet f's non-NULL count c,
-// estimate e and top list; t 3 its full counts; t 4 its top list's
-// counts.
-func facetScanSQL(src, where string, exact, approx []scanCol, limit int64) string {
+// then the threshold twice for each approximate facet, then, with keys,
+// their cursor and bound clause's. Every row is (t, f, r, c, e, top):
+// t 0 is m's row count (c); t 1 an exact facet f's value r and count c;
+// t 2 approximate facet f's non-NULL count c, estimate e and top list;
+// t 3 its full counts; t 4 its top list's counts; t 5, with keys (the
+// fold, #269), the search's k-th row (f) of the segment, at position c
+// in file e (the open segment's; NULL on a sealed one); t 6, when match
+// is positive and m holds at most match rows, each of m's rows' time
+// in epoch milliseconds (c) and position (e), for the match cache
+// (#269). With match, src reads file_row_number.
+func facetScanSQL(src, where string, exact, approx []scanCol, limit int64, keys *foldKeys, match int64) string {
 	var cols []string
 	for i, c := range exact {
 		cols = append(cols, fmt.Sprintf("%s AS v%d", c.value, i))
 	}
 	for i, c := range approx {
 		cols = append(cols, fmt.Sprintf("%s AS p%d", c.value, i))
+	}
+	if keys != nil {
+		cols = append(cols, keys.cols...)
+	}
+	if match > 0 {
+		cols = append(cols, `file_row_number AS lp_pos`, `epoch_ms("timestamp") AS lp_ms`)
 	}
 	var b strings.Builder
 	// Concatenated rather than formatted: the WHERE clause can hold a
@@ -137,6 +149,20 @@ func facetScanSQL(src, where string, exact, approx []scanCol, limit int64) strin
 		fmt.Fprintf(&b, ", g%d AS (SELECT r, COUNT(*) AS c FROM (%s AND (SELECT e FROM a%d) <= ?) GROUP BY r)", i, vals, i)
 		fmt.Fprintf(&b, ", k%d AS (SELECT r, COUNT(*) AS c FROM (%s AND (SELECT e FROM a%d) > ?) WHERE r IN (SELECT unnest(top) FROM a%d) GROUP BY r)", i, vals, i, i)
 	}
+	if keys != nil {
+		// The page's rows: TOP_N over m, then the rank over at most
+		// needed rows. The window has the same order, since insertion
+		// order is off and only an ORDER BY orders the rank.
+		b.WriteString(", s AS (SELECT row_number() OVER (ORDER BY " + keys.order + ") AS k, " + keys.pos)
+		if keys.file != "" {
+			b.WriteString(", " + keys.file)
+		}
+		b.WriteString(" FROM (SELECT " + strings.Join(keys.names, ", ") + " FROM m")
+		if keys.places.SQL != "" {
+			b.WriteString(" WHERE " + keys.places.SQL)
+		}
+		b.WriteString(" ORDER BY " + keys.order + " LIMIT " + strconv.Itoa(keys.needed) + "))")
+	}
 	b.WriteString(" SELECT 0 AS t, 0 AS f, NULL::VARCHAR AS r, COUNT(*) AS c, NULL::BIGINT AS e, NULL::VARCHAR[] AS top FROM m")
 	if len(exact) > 0 {
 		b.WriteString(" UNION ALL SELECT 1, f, r, c, NULL, NULL FROM x")
@@ -145,6 +171,16 @@ func facetScanSQL(src, where string, exact, approx []scanCol, limit int64) strin
 		fmt.Fprintf(&b, " UNION ALL SELECT 2, %d, NULL, n, e, top FROM a%d", i, i)
 		fmt.Fprintf(&b, " UNION ALL SELECT 3, %d, r, c, NULL, NULL FROM g%d", i, i)
 		fmt.Fprintf(&b, " UNION ALL SELECT 4, %d, r, c, NULL, NULL FROM k%d", i, i)
+	}
+	if keys != nil {
+		file := "NULL"
+		if keys.file != "" {
+			file = keys.file
+		}
+		b.WriteString(" UNION ALL SELECT 5, k, NULL, " + keys.pos + ", " + file + ", NULL FROM s")
+	}
+	if match > 0 {
+		b.WriteString(" UNION ALL SELECT 6, 0, NULL, lp_ms, lp_pos, NULL FROM m WHERE (SELECT COUNT(*) FROM m) <= " + strconv.FormatInt(match, 10))
 	}
 	return b.String()
 }
@@ -158,6 +194,12 @@ type facetScanBuf struct {
 	pass  []phaseA
 	full  []map[string]int64
 	top   []map[string]int64
+	// keys is the fold's page, in the search's order (#269).
+	keys []foldRow
+	// pos and ms are m's rows' positions and times, for the match cache
+	// (#269); matched is set when the statement returned them.
+	pos, ms []int64
+	matched bool
 }
 
 func newFacetScanBuf(nExact, nApprox int) *facetScanBuf {
@@ -209,11 +251,17 @@ func scanFacetScan(rows *sql.Rows, nExact, nApprox int) (*facetScanBuf, error) {
 			if r.Valid {
 				b.top[f][r.String] += c.Int64
 			}
+		case t == 5:
+			b.keys = append(b.keys, foldRow{k: f, pos: c.Int64, file: e.Int64})
+		case t == 6:
+			b.ms = append(b.ms, c.Int64)
+			b.pos = append(b.pos, e.Int64)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	sort.Slice(b.keys, func(i, j int) bool { return b.keys[i].k < b.keys[j].k })
 	return b, nil
 }
 
@@ -476,8 +524,9 @@ func scanCols(jobs []*facetJob, promoted promote.Snapshot, layout Layout) ([]sca
 }
 
 // buildFacetScan is facet_scan over src for layout, m holding at most
-// limit rows, and its arguments.
-func buildFacetScan(src string, layout Layout, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, limit int64) (string, []any, error) {
+// limit rows, with the search's keys when keys is set (the fold), and
+// its arguments.
+func buildFacetScan(src string, layout Layout, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, limit int64, keys *foldKeys, match int64) (string, []any, error) {
 	ex, err := scanCols(exact, promoted, layout)
 	if err != nil {
 		return "", nil, err
@@ -493,7 +542,10 @@ func buildFacetScan(src string, layout Layout, exact, approx []*facetJob, promot
 	for range approx {
 		args = append(args, facetExactMaxDistinct, facetExactMaxDistinct)
 	}
-	return facetScanSQL(src, where, ex, ap, limit), args, nil
+	if keys != nil {
+		args = append(args, keys.places.Args...)
+	}
+	return facetScanSQL(src, where, ex, ap, limit, keys, match), args, nil
 }
 
 // firstQueries is today's first pass on the sample's i-th segment.
@@ -562,7 +614,7 @@ func (e *Executor) openFacetScan(ctx context.Context, i int, s catalog.Segment, 
 	if b < 1 {
 		return true, nil
 	}
-	sqlText, args, err := buildFacetScan("events", nil, exact, approx, promoted, base, b+1)
+	sqlText, args, err := buildFacetScan("events", nil, exact, approx, promoted, base, b+1, nil, 0)
 	if err != nil {
 		return false, err
 	}
@@ -660,15 +712,19 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 		bounded      bool
 		limit, spill int64
 	)
+	mb := e.beginMatch(ctx, s, base)
+	defer mb.end()
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: formFacets, agg: true,
 		reads:  queriesReads(qs),
 		tried:  shared.record,
 		limits: func(l, sp int64) { limit, spill, bounded = l, sp, true },
+		keep:   mb.keep,
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			tryBounded, tryLimit := bounded, limit
 			bounded = false
 			route, buf = routeScan, nil
+			mb.reset()
 			runPlain := func() (bool, error) {
 				route = routePlain
 				return false, e.runSharedQueries(ctx, conn, seg, f, qs)
@@ -688,11 +744,15 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 			for _, j := range append(append([]*facetJob{}, exact...), approx...) {
 				w += sealedFacetWidth(j.spec.Field, promoted, f)
 			}
+			match := mb.cap(f)
+			if match > 0 {
+				w += matchRowBytes
+			}
 			b := facetScanRows(tryLimit, w)
 			if b < 1 {
 				return runPlain()
 			}
-			got, err := e.execFacetScan(ctx, conn, seg, f, exact, approx, promoted, base, b)
+			got, err := e.execFacetScan(ctx, conn, seg, f, exact, approx, promoted, base, b, nil, match)
 			switch {
 			case errors.Is(err, errFacetScanReset):
 				return false, err
@@ -705,12 +765,15 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 			}
 			if got.rows > b {
 				e.logger.Debug("facet statement over its row bound; running the facet statements one by one", "segment", seg.ID, "bound", b)
+				mb.over()
 				return runPlain()
 			}
 			buf = got
+			mb.found(got)
 			return false, nil
 		},
 	})
+	mb.done(err)
 	if err != nil {
 		if skipSealed(ctx, err) {
 			return nil
@@ -740,17 +803,24 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 
 // execFacetScan runs facet_scan, m holding at most b + 1 rows, on a
 // sealed request's statement connection with insertion order off for
-// it alone. A SET or reset that fails closes the session's instance
-// (its lock is held) and gives errFacetScanReset; the rows are thrown
-// away.
-func (e *Executor) execFacetScan(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, b int64) (*facetScanBuf, error) {
+// it alone; with keys, the fold. A SET or reset that fails closes the
+// session's instance (its lock is held) and gives errFacetScanReset;
+// the rows are thrown away.
+func (e *Executor) execFacetScan(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, b int64, keys *foldKeys, match int64) (*facetScanBuf, error) {
 	src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(seg.LocalPath.String))
-	sqlText, args, err := buildFacetScan(src, f.layout, exact, approx, promoted, base, b+1)
+	form := formFacetScan
+	if keys != nil || match > 0 {
+		src = parquetSource(seg.LocalPath.String)
+	}
+	if keys != nil {
+		form = formFold
+	}
+	sqlText, args, err := buildFacetScan(src, f.layout, exact, approx, promoted, base, b+1, keys, match)
 	if err != nil {
 		return nil, err
 	}
 	if facetStmtHook != nil {
-		if err := facetStmtHook(seg.ID, string(formFacetScan)); err != nil {
+		if err := facetStmtHook(seg.ID, string(form)); err != nil {
 			return nil, err
 		}
 	}
@@ -777,6 +847,9 @@ func (e *Executor) execFacetScan(ctx context.Context, conn *sql.Conn, seg catalo
 			buf, qerr = scanFacetScan(rows, len(exact), len(approx))
 			if cerr := rows.Close(); qerr == nil {
 				qerr = cerr
+			}
+			if qerr == nil && match > 0 {
+				buf.matched = buf.rows <= match
 			}
 		}
 	}

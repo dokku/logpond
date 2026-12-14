@@ -1,9 +1,11 @@
 package query
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -27,6 +29,22 @@ type grantPool struct {
 	ring  []*poolQueue // requests with a waiting statement, in arrival order
 	next  int          // the ring entry offered first
 	obs   SealedReadObserver
+	// holds is the match cache's bytes (#269), most recently used first,
+	// counted as granted; held is their sum. A statement that needs them
+	// takes them back, least recently used first.
+	holds  *list.List
+	held   int64
+	tokens uint64
+}
+
+// poolHold is bytes a statement kept from its grant for the match cache.
+// revoked is set when the pool takes them back: the entry is then a
+// miss.
+type poolHold struct {
+	token   uint64
+	bytes   int64
+	revoked atomic.Bool
+	elem    *list.Element // in holds; nil once dropped or revoked
 }
 
 // poolQueue is one request's waiting statements.
@@ -183,8 +201,66 @@ func (p *grantPool) releaseLocked(bytes int64) {
 	p.dispatchLocked()
 }
 
+// releaseKeeping releases a grant of grant bytes but keep of them, which
+// stay granted as a hold for the match cache, and returns the hold.
+func (p *grantPool) releaseKeeping(grant, keep int64) *poolHold {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	keep = max(min(keep, grant), 0)
+	p.tokens++
+	h := &poolHold{token: p.tokens, bytes: keep}
+	if p.holds == nil {
+		p.holds = list.New()
+	}
+	h.elem = p.holds.PushFront(h)
+	p.held += keep
+	p.releaseLocked(grant - keep)
+	return h
+}
+
+// touch makes h the most recently used hold.
+func (p *grantPool) touch(h *poolHold) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if h != nil && h.elem != nil {
+		p.holds.MoveToFront(h.elem)
+	}
+}
+
+// drop releases h. A hold already dropped or revoked is left alone.
+func (p *grantPool) drop(h *poolHold) {
+	if h == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if h.elem == nil {
+		return
+	}
+	p.holds.Remove(h.elem)
+	h.elem = nil
+	p.held -= h.bytes
+	p.releaseLocked(h.bytes)
+}
+
+// revokeLocked takes holds back, least recently used first, until free
+// is at least need or none is left.
+func (p *grantPool) revokeLocked(need int64) {
+	for p.free < need && p.holds != nil && p.holds.Len() > 0 {
+		back := p.holds.Back()
+		h := back.Value.(*poolHold)
+		p.holds.Remove(back)
+		h.elem = nil
+		h.revoked.Store(true)
+		p.held -= h.bytes
+		p.free += h.bytes
+	}
+}
+
 // dispatchLocked grants waiters in ring order until the next head does
-// not fit.
+// not fit. Held bytes count as free: a head that needs them revokes
+// holds, so the cache never makes a statement wait or take fewer
+// threads.
 func (p *grantPool) dispatchLocked() {
 	for len(p.ring) > 0 {
 		if p.next >= len(p.ring) {
@@ -196,25 +272,27 @@ func (p *grantPool) dispatchLocked() {
 			continue
 		}
 		w := q.waiters[0]
+		avail := p.free + p.held
 		t := 0
 		switch {
 		case w.step == 0:
-			if w.bytes(w.threads) <= p.free {
+			if w.bytes(w.threads) <= avail {
 				t = w.threads
 			}
-		case w.threads > 1 && w.bytes(2) <= p.free:
-			t = min(1+int((p.free-w.first)/w.step), w.threads)
-			for t > 2 && w.bytes(t) > p.free {
+		case w.threads > 1 && w.bytes(2) <= avail:
+			t = min(1+int((avail-w.first)/w.step), w.threads)
+			for t > 2 && w.bytes(t) > avail {
 				t--
 			}
 		}
 		if t == 0 {
-			if w.one > p.free {
+			if w.one > avail {
 				return
 			}
 			t = 1
 		}
 		w.granted = t
+		p.revokeLocked(w.bytes(t))
 		p.free -= w.bytes(w.granted)
 		if p.obs != nil {
 			p.obs.SealedReadGranted(p.limit - p.free)
@@ -275,7 +353,14 @@ func (p *grantPool) aheadLocked(q *poolQueue) int {
 	return n
 }
 
-// inUse is the bytes granted now.
+// heldBytes is the match cache's holds now.
+func (p *grantPool) heldBytes() int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.held
+}
+
+// inUse is the bytes granted now, the match cache's holds included.
 func (p *grantPool) inUse() int64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
