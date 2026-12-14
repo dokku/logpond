@@ -14,7 +14,7 @@
 
 ## What changed
 
-Five commits, in the plan's order.
+Five commits in the plan's order, then the docs, then the review's tests and fixes.
 
 **1. The need counts the lowered copy.** A term compiles to `LOWER(col) LIKE ...`, and `LOWER` makes a second vector of the column's strings, which #173's need left out. A statement whose every column is read only by a filter (k = 1: the count, the histogram, a term's facets and the fold) now adds two vectors of its widest such column instead of one vector of each; every other statement keeps #173's term. The full-row search keeps #173's, because two threads at 8KB and 32KB in `message` sat at the pool's edge (1,023 of 1,023MiB) and the new term would have dropped them to one. The need probe (the smallest `memory_limit` in 8MiB steps that reads the fixture, a fresh instance each try) on main a3f8676:
 
@@ -45,9 +45,11 @@ The fold falls back to today's two statements where `facet_scan` would (a filter
 
 The entries' bytes (16 a row plus 512) stay granted in the sealed-read pool: the statement that built them releases its grant less those bytes (`releaseKeeping`), at most L_read / 8 for the whole cache. Dispatch counts held bytes as free: a statement that needs them is granted the threads it would get with no cache and revokes holds, least recently used first, until it fits; a revoked entry is a miss. An entry goes when its segment is held for removal (and the segment's generation moves on release, so a build that started before stores nothing), when unused for 60s, and on `Executor.Close`. The histogram and the count check, with the segment held, that its row still names the entry's file; the search's statements check it through `sameFile`.
 
-Waiting: the histogram and the search wait for a build in flight for the same key, up to what is left of the request's 30s first wait, and a build that failed busy answers busy only once the waiter has waited its cap; the count, which a page sends first, does not wait, and a second builder runs its own statement without storing.
+Waiting: the histogram and the search wait for a build in flight for the same key, up to what is left of the request's 30s first wait (its waits on builds summed over its segments), and a build that failed busy answers busy only to a waiter that has waited its cap and has had no grant yet (one that has had a grant waits on its context alone, as in the pool). A build ends when its statement does, so its waiters do not wait through the fold's fetch; the count, which a page sends first, does not wait, and a second builder runs its own statement without storing.
 
 ## Measurements
+
+The branch was measured at 5f5849c and commit 1 at ec88ddd, before the rebase onto #297 (80b95ef), so neither hash is on the branch. Since 5f5849c `internal/query` differs only by a guard in `attemptSealed` (a statement that must wait again keeps no matches) and the review's fixes (the waiters of a build stop waiting before the fold's fetch, a granted request is not answered busy by a build), none of which changes a statement; the rest is #297's storage changes.
 
 **M2, the probe.** The scan-count probe, a test kept out of the repo (build tags `measure173,measure269`) that reuses the #173 harness, on both trees, the kept #173 fixtures, container 4 CPUs and 7g, one repetition per tree on each droplet, with every read's results written out and compared. The results were byte-equal between main and the branch, with the cache and with it off, for every read (G6). On logpond-32kb-a (main 08:21-08:24 UTC, branch 08:26-08:28 UTC, 2026-12-14):
 
@@ -87,8 +89,11 @@ Every other case (search_all, search_attr, facet_request_id, both exports, the s
 
 ## Divergences from the plan
 
-- The cache serves the histogram, the count and a search sorted on `timestamp` alone. The plan also had a later request's facets read their columns at the cached positions; that is not done, so a second search with facets within the minute (a refresh, or the same query sent again) reads the bodies again in its own fold, and the PRD says so. Serving it would take a statement that reads the facet columns at the cached positions; that is a possible follow-up. A search with a non-timestamp first key, or a timestamp sort with more keys, runs today's statement.
-- The count does not wait for a build in flight, as review r1's S2 asked: a page sends the count first, on the typing range, which is another key.
+- The cache serves the histogram, the count and a search sorted on `timestamp` alone. The plan also had a later request's facets read their columns at the cached positions; that is not done, so a second search with facets within the minute (a refresh, or the same query sent again) reads the bodies again in its own fold, and the PRD says so. Serving it would take a statement that reads the facet columns at the cached positions; that is a possible follow-up.
+- The search's reuse is narrower than the plan's semi-join of all the entry's positions: it covers a sort on `timestamp` alone with no bound (a search with a non-timestamp first key, or a timestamp sort with more keys, runs today's statement), picks its candidates by millisecond (every row in the cursor's millisecond, then the first `limit` rows past it and their ties), and takes at most 4,096 candidates. A page whose candidates are more, such as a deep page of a broad term with many rows in one millisecond, runs today's statement over the bodies.
+- A second builder (another search with facets on the same key while a build is in flight) neither waits nor takes the build over, as the plan's Q5 had it: it runs its own statement, which it needs for its own facet rows, and stores nothing.
+- When the fold's fetch skips the segment (another file under its ID), the fold's matches have already been stored when its statement ended, where the plan's Q8 said they would not be. This is harmless: the entry is keyed to the file the statement read, the removal or replacement that changed the file forgets the segment's entries (`HoldForRemoval`), and a consumer checks the row's file before using one.
+- The need's new term applies only when every body column is read as a filter. The plan's Q6 listed the full-row search's `stepReads` too; it keeps #173's term (see 1.). So does any statement that reads JSON over `attributes`, for example the fold with the unpromoted `attributes.k` facet.
 - The cache helps one page at a time (N2): under concurrent load, statements that can use more threads revoke its entries, and the page then reads the bodies as on main.
 - There is no gate script (N4): the gates above are compared by hand from the probe's output and the pair reports.
 - A revoked entry that a histogram or count is reading stays readable (its slices are Go memory) for that one use, so for that moment the pool counts its bytes as free.
