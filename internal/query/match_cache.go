@@ -105,7 +105,6 @@ type matchCache struct {
 	gens    map[string]uint64
 	refs    map[string]int
 	counter uint64
-	closed  bool
 	waiting atomic.Int64 // requests waiting on a build (tests)
 }
 
@@ -242,7 +241,7 @@ func (c *matchCache) unrefLocked(seg string) {
 func (c *matchCache) storeOver(key matchKey, gen uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || c.gens[key.seg] != gen {
+	if c.gens[key.seg] != gen {
 		return
 	}
 	if old := c.entries[key]; old != nil {
@@ -264,7 +263,7 @@ func (c *matchCache) store(key matchKey, gen uint64, pos, ms []int64, grant int6
 	// The pool's lock, then the cache's: never the other way round.
 	h := c.pool.releaseKeeping(grant, bytes)
 	c.mu.Lock()
-	if c.closed || c.gens[key.seg] != gen {
+	if c.gens[key.seg] != gen {
 		c.mu.Unlock()
 		c.pool.drop(h)
 		return true
@@ -353,12 +352,10 @@ func (c *matchCache) forget(id string) {
 	}
 }
 
-// flush removes every entry; close also stores nothing from then on.
-func (c *matchCache) flush(closing bool) {
+// flush removes every entry. The executor stays usable, so a build in
+// flight may still store its entry afterwards.
+func (c *matchCache) flush() {
 	c.mu.Lock()
-	if closing {
-		c.closed = true
-	}
 	var holds []*poolHold
 	for _, m := range c.entries {
 		holds = append(holds, m.hold)
@@ -389,8 +386,10 @@ const (
 // awaitMatch is key's entry, waiting for a build in flight when wait is
 // set, on ctx, for at most what is left of the request's first-wait cap.
 // nil: none (a miss, a failed build, or the wait ran out). A build that
-// failed because the pool was busy, for a request that has already
-// waited its cap, answers ErrSealedReadsBusy.
+// failed because the pool was busy, for a request that has had no grant
+// yet and has already waited its cap (its waits on builds summed over
+// its segments), answers ErrSealedReadsBusy; a request that has had a
+// grant waits on its context alone, as in the pool.
 func (e *Executor) awaitMatch(ctx context.Context, key matchKey, wait matchWait) (*matchEntry, error) {
 	c := e.matchCache()
 	sess := sessionFrom(ctx)
@@ -426,7 +425,7 @@ func (e *Executor) awaitMatch(ctx context.Context, key matchKey, wait matchWait)
 			return nil, nil
 		}
 		if b.err != nil {
-			if errors.Is(b.err, ErrSealedReadsBusy) && time.Duration(sess.buildWaited.Load()) >= capWait {
+			if errors.Is(b.err, ErrSealedReadsBusy) && !sess.granted.Load() && time.Duration(sess.buildWaited.Load()) >= capWait {
 				return nil, ErrSealedReadsBusy
 			}
 			m, _ := c.lookup(key)
@@ -465,6 +464,7 @@ type matchBuilder struct {
 	gen   uint64
 	build *matchBuild
 	err   error
+	ended bool
 	// A try's state: asked is set when it asked for the rows, rows or
 	// tooMany once it got them or found them too many.
 	asked   bool
@@ -549,9 +549,10 @@ func (mb *matchBuilder) done(err error) {
 	}
 }
 
-// end ends the build.
+// end ends the build; it does nothing after the first call.
 func (mb *matchBuilder) end() {
-	if mb != nil {
+	if mb != nil && !mb.ended {
+		mb.ended = true
 		mb.c.finish(mb.key, mb.build, mb.err)
 	}
 }

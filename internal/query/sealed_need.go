@@ -432,6 +432,6 @@ func (c *footerCache) close() {
 func (e *Executor) Close() {
 	e.footers.close()
 	if c := e.matchCache(); c != nil {
-		c.flush(false)
+		c.flush()
 	}
 }

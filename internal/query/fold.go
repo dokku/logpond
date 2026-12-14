@@ -269,6 +269,9 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 		},
 	})
 	mb.done(err)
+	// The entry is stored once the statement ends: requests waiting on
+	// the build need not wait through the fetch too.
+	mb.end()
 	if err != nil {
 		if skipSealed(ctx, err) {
 			return nil, 0, true, nil

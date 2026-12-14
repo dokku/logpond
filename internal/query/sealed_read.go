@@ -227,7 +227,7 @@ type session struct {
 	tmpDir string
 	// granted is set once a statement of the request has had a grant:
 	// later statements wait on the request's context alone.
-	granted bool
+	granted atomic.Bool
 	// buildWaited is how long the request has waited on match-cache
 	// builds of other requests, in nanoseconds (#269).
 	buildWaited atomic.Int64
@@ -488,7 +488,7 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 			one, first, step, threads = L, L, 0, 1
 		}
 		maxWait := time.Duration(0)
-		if !sess.granted {
+		if !sess.granted.Load() {
 			maxWait = sr.opts.FirstWait
 		}
 		t, err := sr.pool.acquireShape(ctx, sess.queue, one, first, step, threads, maxWait)
@@ -498,7 +498,7 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 			}
 			return err
 		}
-		sess.granted = true
+		sess.granted.Store(true)
 		grant := grantBytes(one, first, step, t)
 		res := e.attemptSealed(ctx, sess, st, seg, f, grant, t, n, attempt)
 		switch {
