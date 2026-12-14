@@ -104,6 +104,18 @@ var sealPartHook func(path string)
 // tests that set it must not run in parallel.
 var sealStatsHook func(SealStats)
 
+// sealRowsHook, when set by a test, receives the rows written to the
+// parts (step "parts") and by the final copy ("copy"), and returns the
+// count the export checks against its plan.
+var sealRowsHook func(step string, n int64) int64
+
+func sealRows(step string, n int64) int64 {
+	if sealRowsHook == nil {
+		return n
+	}
+	return sealRowsHook(step, n)
+}
+
 // SealStats describes how ExportParquet sorted a segment's rows: how
 // many there were and how many slices it cut them into.
 type SealStats struct {
@@ -193,8 +205,9 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 		return fail(err)
 	}
 	// The parts need insertion order kept (#217). A retry on this
-	// instance finds it off if an earlier attempt got past the parts, so
-	// it is set here, never left to the default.
+	// instance finds it off if an earlier attempt got past the parts in a
+	// soak build whose final copy drops it, so it is set here, never left
+	// to the default.
 	if err := exec("SET preserve_insertion_order=true"); err != nil {
 		return fail(err)
 	}
@@ -211,14 +224,17 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 	if err := sealStep("sort"); err != nil {
 		return fail(err)
 	}
-	dir, cleanup, err := sealPartsDir(ctx, conn)
+	c.mu.Lock()
+	limit, spill := c.spillCap, c.privateTemp
+	c.mu.Unlock()
+	if c.path != "" {
+		spill = SpillDir(c.path)
+	}
+	dir, cleanup, err := sealPartsDir(spill)
 	if err != nil {
 		return fail(err)
 	}
 	defer cleanup()
-	c.mu.Lock()
-	limit := c.spillCap
-	c.mu.Unlock()
 	partRows := sealRowGroupRows(plan.rowBytes)
 	var parts []string
 	var written int64
@@ -248,8 +264,9 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 			return fail(err)
 		}
 	}
-	tr.parts(len(parts), dirPeak(dir))
-	if written != plan.rows {
+	// The folder is at its largest after the last part, for the trace.
+	tr.parts(len(parts), DirBytes(dir))
+	if written = sealRows("parts", written); written != plan.rows {
 		return fail(fmt.Errorf("wrote %d of %d rows to the parts", written, plan.rows))
 	}
 
@@ -281,7 +298,7 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 	if err != nil {
 		return fail(err)
 	}
-	if n != plan.rows {
+	if n = sealRows("copy", n); n != plan.rows {
 		return fail(fmt.Errorf("copied %d of %d rows", n, plan.rows))
 	}
 	if !keep {
@@ -310,19 +327,18 @@ const SealPartsDir = "logpond-seal-parts"
 var ErrSealPartsOverCap = errors.New("seal parts and spill exceed max_temp_directory_size")
 
 // sealPartsDir makes an empty folder for the parts and returns it with
-// a function that removes it. The folder is SealPartsDir inside the
-// instance's temp_directory when that is an absolute path, as for every
-// segment and private instance Logpond opens; otherwise (an in-memory
-// instance's default is ".tmp" in the working directory) it is a new
-// folder in the system's temp directory.
-func sealPartsDir(ctx context.Context, conn *sql.Conn) (string, func(), error) {
-	var temp string
-	if err := conn.QueryRowContext(ctx, "SELECT current_setting('temp_directory')").Scan(&temp); err != nil {
-		return "", nil, fmt.Errorf("reading temp_directory: %w", err)
-	}
+// a function that removes it. The folder is SealPartsDir inside spill,
+// the instance's spill folder: SpillDir of a segment's path, where the
+// seal's disk reserve counts it and the startup sweep finds it, or a
+// private instance's PrivateOptions.TempDir. Either may be relative,
+// with a relative data_dir, and is then relative to the working
+// directory as DuckDB's own spill is. With no spill folder (a bare
+// in-memory instance, whose DuckDB default is ".tmp" in the working
+// directory) it is a new folder in the system's temp directory.
+func sealPartsDir(spill string) (string, func(), error) {
 	var dir string
-	if filepath.IsAbs(temp) {
-		dir = filepath.Join(temp, SealPartsDir)
+	if spill != "" {
+		dir = filepath.Join(spill, SealPartsDir)
 		if err := os.RemoveAll(dir); err != nil {
 			return "", nil, err
 		}
@@ -339,7 +355,13 @@ func sealPartsDir(ctx context.Context, conn *sql.Conn) (string, func(), error) {
 }
 
 // checkPartsCap fails with ErrSealPartsOverCap when the parts in dir and
-// DuckDB's temp files together exceed limit bytes; 0 is no cap.
+// DuckDB's temp files together exceed limit bytes; 0 is no cap. It runs
+// after each part, and DuckDB's own max_temp_directory_size does not
+// count the parts, so while a part is sorted or the final copy runs the
+// parts and DuckDB's spill together can pass the cap by up to the
+// parts' size. The slices sort in memory and the copy streams, so in
+// practice DuckDB spills little then, and for a segment the seal's disk
+// reserve counts the parts with the rest of its spill folder.
 func checkPartsCap(ctx context.Context, conn *sql.Conn, dir string, limit int64) error {
 	if limit <= 0 {
 		return nil
@@ -353,10 +375,6 @@ func checkPartsCap(ctx context.Context, conn *sql.Conn, dir string, limit int64)
 	}
 	return nil
 }
-
-// dirPeak is the size of the parts folder when the last part is written,
-// which is its largest, for the soak trace.
-func dirPeak(dir string) int64 { return DirBytes(dir) }
 
 // sealRowGroupRows is the parts' row group size, in rows: the whole
 // 2,048-row chunks in about SealRowGroupBytes, between 2,048 and 16,384.

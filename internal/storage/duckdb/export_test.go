@@ -211,6 +211,14 @@ func SetWriteFileForTest(c *Connection, file string) {
 	}
 }
 
+// SetSealRowsHook sets the function ExportParquet passes the rows it
+// wrote to the parts ("parts") and copied ("copy") through before it
+// checks them, and returns a function that removes it.
+func SetSealRowsHook(fn func(step string, n int64) int64) func() {
+	sealRowsHook = fn
+	return func() { sealRowsHook = nil }
+}
+
 // SetSealPartHook sets the function ExportParquet hands each part's path
 // to, and returns a function that removes it.
 func SetSealPartHook(fn func(path string)) func() {

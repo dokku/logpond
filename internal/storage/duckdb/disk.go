@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/dokku/logpond/internal/limits"
 )
 
 // What #144 (guard disk space) needs from an open segment's database:
@@ -159,21 +161,12 @@ func (c *Connection) SetMaxTempDirectorySize(ctx context.Context, bytes int64) e
 	if err := c.ensureOpenLocked(ctx); err != nil {
 		return err
 	}
-	size := tempSize(bytes)
+	size := limits.FormatDuckDB(bytes)
 	if _, err := c.conn.ExecContext(ctx, "SET max_temp_directory_size="+quoteString(size)); err != nil {
 		return fmt.Errorf("setting max_temp_directory_size %s: %w", size, err)
 	}
 	c.spillCap = bytes
 	return nil
-}
-
-// tempSize formats bytes for max_temp_directory_size, in whole MB when
-// it is a multiple of one and in KB rounded up otherwise.
-func tempSize(bytes int64) string {
-	if bytes%1_000_000 == 0 {
-		return fmt.Sprintf("%dMB", bytes/1_000_000)
-	}
-	return fmt.Sprintf("%dKB", (bytes+999)/1000)
 }
 
 // IsTempSpaceExhausted reports whether err is DuckDB refusing to spill
@@ -210,7 +203,7 @@ func (o PrivateOptions) statements() []string {
 		out = append(out, "SET temp_directory="+quoteString(o.TempDir))
 	}
 	if o.MaxTempDirectoryBytes > 0 {
-		out = append(out, "SET max_temp_directory_size="+quoteString(tempSize(o.MaxTempDirectoryBytes)))
+		out = append(out, "SET max_temp_directory_size="+quoteString(limits.FormatDuckDB(o.MaxTempDirectoryBytes)))
 	}
 	return out
 }
@@ -229,6 +222,7 @@ func openPrivate(ctx context.Context, o PrivateOptions) (*Connection, error) {
 	}
 	c.mu.Lock()
 	c.spillCap = o.MaxTempDirectoryBytes
+	c.privateTemp = o.TempDir
 	c.mu.Unlock()
 	return c, nil
 }

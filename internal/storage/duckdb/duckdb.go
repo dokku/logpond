@@ -106,6 +106,9 @@ type Connection struct {
 	// reopen starts the new instance without the cap, so detachLocked
 	// clears it.
 	spillCap int64
+	// privateTemp is PrivateOptions.TempDir for a private instance, ""
+	// otherwise; guarded by mu. ExportParquet puts its parts there.
+	privateTemp string
 }
 
 // OpenOptions configures OpenWith. Zero values mean the package
@@ -1325,8 +1328,8 @@ func afterReplayTest(execer driver.ExecerContext) {
 }
 
 // sealStepHook, when set by a test, runs as ExportParquet starts its
-// sort step ("sort") and after its COPY step ("copied"), and fails the
-// export with the error it returns. It is an unsynchronized package
+// sort step ("sort"), after each part it writes ("part") and after its
+// final COPY ("copied"), and fails the export with the error it returns. It is an unsynchronized package
 // variable: tests that set it must not run in parallel.
 var sealStepHook func(step string) error
 

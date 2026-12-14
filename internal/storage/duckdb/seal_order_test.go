@@ -189,12 +189,13 @@ func TestExportParquet_OrderAtSliceBounds(t *testing.T) {
 	writeTo(t, c, duckdb.CatalogB, &seq, 3000, 3000)
 	writeTo(t, c, duckdb.CatalogB, &seq, span(3001, 9000)...)
 	at := func(ms float64) time.Time { return orderBase.Add(time.Duration(ms * float64(time.Millisecond))) }
-	restore := duckdb.SetSealBoundsForTest([]time.Time{at(1000), at(3000), at(5000), at(7000), at(7000.2), at(7000.4), at(1000)})
+	// The last bound is the last row, so the last slice holds only it.
+	restore := duckdb.SetSealBoundsForTest([]time.Time{at(1000), at(3000), at(5000), at(7000), at(7000.2), at(7000.4), at(8999), at(1000)})
 	defer restore()
 	parts := 0
 	defer duckdb.SetSealPartHook(func(string) { parts++ })()
-	if s := exportOrdered(t, c); s.Slices != 7 || parts != 6 {
-		t.Errorf("stats = %+v and %d parts, want 7 slices and 6 parts (one empty)", s, parts)
+	if s := exportOrdered(t, c); s.Slices != 8 || parts != 7 {
+		t.Errorf("stats = %+v and %d parts, want 8 slices and 7 parts (one empty)", s, parts)
 	}
 }
 

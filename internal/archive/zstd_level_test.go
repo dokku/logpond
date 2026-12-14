@@ -15,6 +15,8 @@ import (
 // Most of this package's fixtures are a few bytes standing in for a
 // Parquet, which has no footer to read a level from, so the tests read
 // level 3 for every file; TestManifestFor_ZstdLevel uses the real reader.
+// zstdLevelOf is an unsynchronized package variable, so no test in this
+// package may run in parallel while one swaps it.
 func init() {
 	zstdLevelOf = func(context.Context, string) (int, error) { return 3, nil }
 }

@@ -187,6 +187,108 @@ func TestExportParquet_PartsInMemory(t *testing.T) {
 	}
 }
 
+// A segment opened at a relative path, as with a relative data_dir,
+// writes its parts to SealPartsDir in its own spill folder, relative to
+// the working directory like DuckDB's spill, where the startup sweep
+// looks for them; never to the system's temp directory.
+func TestExportParquet_PartsRelativePath(t *testing.T) {
+	ctx := context.Background()
+	wd := t.TempDir()
+	t.Chdir(wd)
+	rel := filepath.Join("data", "segments", "active", "202605121400.duckdb")
+	if err := os.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c, err := duckdb.OpenWith(ctx, rel, duckdb.OpenOptions{MemoryLimit: "128MB", CheckpointBytes: 1 << 40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	seq := 0
+	writeTo(t, c, duckdb.CatalogA, &seq, span(0, 3000)...)
+	var seen []string
+	defer duckdb.SetSealPartHook(func(p string) { seen = append(seen, p) })()
+	exportOrdered(t, c)
+	// The folder the sweep (segments.Manager.sweep) removes after a crash.
+	want := filepath.Join(duckdb.SpillDir(rel), duckdb.SealPartsDir)
+	if len(seen) == 0 {
+		t.Fatal("no parts written")
+	}
+	for _, p := range seen {
+		if filepath.Dir(p) != want {
+			t.Errorf("part %s, want it in %s", p, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(wd, want)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("parts folder %s left behind (err %v)", want, err)
+	}
+}
+
+// A late seal's private instance writes its parts to SealPartsDir in its
+// PrivateOptions.TempDir, which is relative with a relative data_dir.
+func TestExportLateParquet_PartsRelativeTempDir(t *testing.T) {
+	ctx := context.Background()
+	wd := t.TempDir()
+	t.Chdir(wd)
+	path := filepath.Join(t.TempDir(), "late.duckdb")
+	c, err := duckdb.OpenWith(ctx, path, duckdb.OpenOptions{MemoryLimit: "128MB", CheckpointBytes: 1 << 40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := 0
+	writeTo(t, c, duckdb.CatalogB, &seq, span(0, 3000)...)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := duckdb.FoldWAL(ctx, path+".b"); err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join("data", "tmp", "late")
+	var seen []string
+	defer duckdb.SetSealPartHook(func(p string) { seen = append(seen, p) })()
+	out := filepath.Join(t.TempDir(), "late.parquet")
+	if _, err := duckdb.ExportLateParquet(ctx, path+".b", out, "202605121400", duckdb.PrivateOptions{TempDir: tmp}); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(tmp, duckdb.SealPartsDir)
+	if len(seen) == 0 {
+		t.Fatal("no parts written")
+	}
+	for _, p := range seen {
+		if filepath.Dir(p) != want {
+			t.Errorf("part %s, want it in %s", p, want)
+		}
+	}
+}
+
+// An export whose rows written to the parts, or copied, differ from its
+// plan fails and leaves no parts, and a retry seals every row.
+func TestExportParquet_RowCountMismatch(t *testing.T) {
+	for _, tc := range []struct{ step, want string }{
+		{"parts", "wrote 2999 of 3000 rows to the parts"},
+		{"copy", "copied 2999 of 3000 rows"},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			c := orderedSegment(t)
+			restore := duckdb.SetSealRowsHook(func(step string, n int64) int64 {
+				if step == tc.step {
+					return n - 1
+				}
+				return n
+			})
+			err := c.ExportParquet(context.Background(), filepath.Join(t.TempDir(), "first.parquet"))
+			restore()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			assertNoParts(t, c)
+			if s := exportOrdered(t, c); s.Rows != 3000 {
+				t.Errorf("stats = %+v, want 3000 rows", s)
+			}
+		})
+	}
+}
+
 // Empty slices write no part, and every other slice its own.
 func TestExportParquet_PartsSkipEmptySlices(t *testing.T) {
 	c := orderedSegment(t)
