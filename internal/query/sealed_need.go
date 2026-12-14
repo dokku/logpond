@@ -143,16 +143,34 @@ type footer struct {
 // at 320MiB on one thread and 640MiB on two, where the chunk terms give
 // 272MiB a thread. Selects (k = 2) and JSON (k = 4) already count each
 // chunk more than once, and every measured row of them fit.
+//
+// A statement that reads every column only as a filter (a keys query,
+// the facets, the histogram, the count) counts two vectors of its
+// widest column instead (#269): the filter tests LOWER of the vector, a
+// copy as large as the vector, so two vectors of the column being
+// tested are live at once. One vector of each column covered that
+// when message and raw are both wide, and fell about 56MiB a thread
+// short at 32KB when only raw is, on events whose bulk is attributes:
+// the probe's filter ran out at 320MiB on one thread, 640MiB on two and
+// 960MiB on three, where the need was 272MiB.
 func (f *footer) need(r readSet) int64 {
 	n := needBase
+	var vectors, widest int64
+	filterOnly := true
 	for c, k := range r {
 		ch := f.chunks[c]
 		n += int64(k) * (pow2(ch[0]) + pow2(ch[1]))
 		if k == readFilter {
-			n += f.vectorBytes(ch[0])
+			vectors += f.vectorBytes(ch[0])
+			widest = max(widest, ch[0])
+		} else {
+			filterOnly = false
 		}
 	}
-	return n
+	if filterOnly {
+		return n + 2*f.vectorBytes(widest)
+	}
+	return n + vectors
 }
 
 // vectors is about what one thread's string vectors hold for reads r,
