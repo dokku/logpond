@@ -46,6 +46,18 @@ func (u *unavailableSource) CountActive(ctx context.Context, id, sqlText string,
 	return u.next.CountActive(ctx, id, sqlText, args...)
 }
 
+// QueryActiveUnordered injects the same faults, so facets take the path
+// they take in production (#240).
+func (u *unavailableSource) QueryActiveUnordered(ctx context.Context, id string, scan func(*sql.Rows) error, sqlText string, args ...any) (bool, error) {
+	switch id {
+	case u.unavailable:
+		return true, fmt.Errorf("querying active segment %s: %w", id, diskspace.ErrSegmentUnavailable)
+	case u.fail:
+		return true, errors.New("boom")
+	}
+	return u.next.QueryActiveUnordered(ctx, id, scan, sqlText, args...)
+}
+
 func (u *unavailableSource) UnavailableIDs() []string { return []string{u.unavailable} }
 
 // #144: search, histogram and count skip an open segment that cannot be

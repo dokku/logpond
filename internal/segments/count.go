@@ -2,6 +2,7 @@ package segments
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 
 	"github.com/dokku/logpond/internal/diskspace"
@@ -25,6 +26,26 @@ func (m *Manager) CountActive(ctx context.Context, id, sqlText string, args ...a
 		return 0, true, readError(seg, id, err)
 	}
 	return n, true, nil
+}
+
+// QueryActiveUnordered runs sqlText against the active segment with id
+// with insertion order off for that statement (duckdb's
+// QueryUnordered), so a LIMIT in it runs on every thread the segment
+// has, and hands its rows to scan (#240). scan may run more than once
+// and must replace what an earlier run produced; its output stands only
+// on a nil error. It answers as CountActive does: (false, nil) for a
+// segment not open as active, an error wrapping ErrSegmentUnavailable,
+// ErrSegmentReopening or duckdb.ErrBroken for one that cannot be read
+// now.
+func (m *Manager) QueryActiveUnordered(ctx context.Context, id string, scan func(*sql.Rows) error, sqlText string, args ...any) (bool, error) {
+	seg, open, err := m.activeForRead(id)
+	if seg == nil {
+		return open, err
+	}
+	if err := seg.conn.QueryUnordered(ctx, scan, sqlText, args...); err != nil {
+		return true, readError(seg, id, err)
+	}
+	return true, nil
 }
 
 // activeForRead is the active segment a read of id runs on. With a nil

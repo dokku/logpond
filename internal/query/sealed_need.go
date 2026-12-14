@@ -125,9 +125,12 @@ func facetReads(field string, promoted promote.Snapshot, layout Layout) readSet 
 // per body column, the largest chunk, uncompressed and compressed.
 type footer struct {
 	// key is the cache key of the file the footer was read from.
-	key       string
-	layout    Layout
-	chunks    map[string][2]int64
+	key    string
+	layout Layout
+	chunks map[string][2]int64
+	// perRow is each column's bytes a row: its largest uncompressed
+	// chunk over the chunk's rows, the largest of the row groups (#240).
+	perRow    map[string]int64
 	rowGroups int
 	rows      int64
 }
@@ -221,7 +224,7 @@ func SealedNeed(ctx context.Context, db *sql.DB, path string) (need int64, rowGr
 
 // readFooter reads a Parquet's schema and per-column chunk maxima.
 func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
-	f := &footer{layout: Layout{}, chunks: map[string][2]int64{}}
+	f := &footer{layout: Layout{}, chunks: map[string][2]int64{}, perRow: map[string]int64{}}
 	src := escapeSingleQuotes(path)
 	rows, err := db.QueryContext(ctx, "DESCRIBE SELECT * FROM read_parquet('"+src+"')")
 	if err != nil {
@@ -252,7 +255,8 @@ func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	q := `SELECT path_in_schema, max(total_uncompressed_size), max(total_compressed_size), count(DISTINCT row_group_id), max(row_group_num_rows)
+	q := `SELECT path_in_schema, max(total_uncompressed_size), max(total_compressed_size), count(DISTINCT row_group_id), max(row_group_num_rows),
+		max(ceil(total_uncompressed_size / greatest(row_group_num_rows, 1)))::BIGINT
 		FROM parquet_metadata('` + src + `') GROUP BY path_in_schema`
 	mrows, err := db.QueryContext(ctx, q)
 	if err != nil {
@@ -261,14 +265,15 @@ func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
 	defer mrows.Close()
 	for mrows.Next() {
 		var name string
-		var u, z, groups, perGroup int64
-		if err := mrows.Scan(&name, &u, &z, &groups, &perGroup); err != nil {
+		var u, z, groups, perGroup, perRow int64
+		if err := mrows.Scan(&name, &u, &z, &groups, &perGroup, &perRow); err != nil {
 			return nil, fmt.Errorf("scanning segment footer: %w", err)
 		}
 		switch name {
 		case colMessage, colRaw, colAttributes:
 			f.chunks[name] = [2]int64{u, z}
 		}
+		f.perRow[name] = perRow
 		if int(groups) > f.rowGroups {
 			f.rowGroups = int(groups)
 		}

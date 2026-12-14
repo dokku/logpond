@@ -42,6 +42,15 @@ func (s *sealingManager) CountActive(ctx context.Context, id, sqlText string, ar
 	return s.Manager.CountActive(ctx, id, sqlText, args...)
 }
 
+// QueryActiveUnordered answers as QueryActive does, for the same reason
+// (#240).
+func (s *sealingManager) QueryActiveUnordered(ctx context.Context, id string, scan func(*sql.Rows) error, sqlText string, args ...any) (bool, error) {
+	if s.sealing.Load() {
+		return false, nil
+	}
+	return s.Manager.QueryActiveUnordered(ctx, id, scan, sqlText, args...)
+}
+
 // #230: an open segment that is sealing when the export starts, or that
 // starts sealing before the response begins (the keys step, the CSV's
 // attribute pass), answers 503 segment_sealing with Retry-After.
@@ -108,6 +117,15 @@ func (g *goneManager) CountActive(ctx context.Context, id, sqlText string, args 
 		return 0, false, nil
 	}
 	return g.Manager.CountActive(ctx, id, sqlText, args...)
+}
+
+// QueryActiveUnordered answers as QueryActive does, for the same reason
+// (#240).
+func (g *goneManager) QueryActiveUnordered(ctx context.Context, id string, scan func(*sql.Rows) error, sqlText string, args ...any) (bool, error) {
+	if g.gone.Load() {
+		return false, nil
+	}
+	return g.Manager.QueryActiveUnordered(ctx, id, scan, sqlText, args...)
 }
 
 func (g *goneManager) ActiveBounds(id string) (time.Time, time.Time, bool) {

@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,10 +133,19 @@ func largeEventsWithinMemory(t *testing.T, waiting int) {
 		if len(resp.Events) != 100 {
 			t.Errorf("search returned %d rows, want 100", len(resp.Events))
 		}
+		forms := recordFacetForms(t)
 		withFacets := search
 		withFacets.Facets = facets
-		if _, err := exec.Run(ctx, withFacets); err != nil {
+		// The term's rows are far under facet_scan's row bound: the
+		// facets are one statement, with nothing to fall back from
+		// (#240).
+		if resp, err := exec.Run(ctx, withFacets); err != nil {
 			t.Errorf("search with facets: %v", err)
+		} else {
+			allAvailable(t, "search with facets", resp.Facets)
+		}
+		if got := forms.take(); got != "facet_scan" {
+			t.Errorf("search with facets ran %s, want facet_scan alone", got)
 		}
 		if n, _, _, _, err := exec.Count(ctx, search, 0); err != nil || n != int64(matching) {
 			t.Errorf("count = %d, %v; want %d", n, err, matching)
@@ -145,8 +155,14 @@ func largeEventsWithinMemory(t *testing.T, waiting int) {
 		}
 		all := base
 		all.Facets = facets
-		if _, err := exec.Run(ctx, all); err != nil {
+		// A filter on time alone runs the separate statements.
+		if resp, err := exec.Run(ctx, all); err != nil {
 			t.Errorf("unfiltered search with facets: %v", err)
+		} else {
+			allAvailable(t, "unfiltered search with facets", resp.Facets)
+		}
+		if got := forms.take(); strings.Contains(got, "facet_scan") || got == "" {
+			t.Errorf("unfiltered search with facets ran %q, want the separate statements", got)
 		}
 	})
 }
