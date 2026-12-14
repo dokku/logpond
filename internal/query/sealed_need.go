@@ -431,4 +431,7 @@ func (c *footerCache) close() {
 // footer instance. It is called at shutdown; the executor stays usable.
 func (e *Executor) Close() {
 	e.footers.close()
+	if c := e.matchCache(); c != nil {
+		c.flush(false)
+	}
 }

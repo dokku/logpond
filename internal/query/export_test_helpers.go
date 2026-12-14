@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"database/sql"
+	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
 )
@@ -84,6 +85,40 @@ func (e *Executor) SealedPoolInUseForTest() int64 {
 		return 0
 	}
 	return e.sealed.pool.inUse()
+}
+
+// SealedPoolHeldForTest is the bytes the match cache holds in the pool
+// now (#269); 0 without a pool.
+func (e *Executor) SealedPoolHeldForTest() int64 {
+	if e.sealed == nil {
+		return 0
+	}
+	return e.sealed.pool.heldBytes()
+}
+
+// SetMatchTTLForTest sets how long an unused match-cache entry is kept,
+// returning the function that restores it.
+func SetMatchTTLForTest(d time.Duration) func() {
+	old := matchTTL
+	matchTTL = d
+	return func() { matchTTL = old }
+}
+
+// SetMatchRowsCapForTest sets the most rows a statement returns for the
+// match cache, returning the function that restores it.
+func SetMatchRowsCapForTest(n int64) func() {
+	old := matchRowsCap
+	matchRowsCap = n
+	return func() { matchRowsCap = old }
+}
+
+// MatchWaitingForTest is the requests waiting on another's match-cache
+// build now.
+func (e *Executor) MatchWaitingForTest() int64 {
+	if c := e.matchCache(); c != nil {
+		return c.waiting.Load()
+	}
+	return 0
 }
 
 // SealedPoolWaitersForTest is the number of statements waiting for a
@@ -195,7 +230,7 @@ func FacetScanSQLForTest(src, where string, exact, approx []string, k int, limit
 	for _, v := range approx {
 		ap = append(ap, scanCol{value: v, render: id, k: k})
 	}
-	return facetScanSQL(src, where, ex, ap, limit, nil)
+	return facetScanSQL(src, where, ex, ap, limit, nil, 0)
 }
 
 // SetFoldOffForTest makes a search with facets read each segment for

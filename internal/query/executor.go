@@ -307,10 +307,14 @@ func (e *Executor) HoldForRemoval(id string) (release func(), ok bool) {
 		return nil, false
 	}
 	e.removing[id] = true
+	// The file is going: its matches go now, and again on release, so a
+	// statement that began before stores nothing (#269).
+	e.forgetMatches(id)
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			e.forgetFooters(id)
+			e.forgetMatches(id)
 			e.busyMu.Lock()
 			delete(e.removing, id)
 			e.busyCond.Broadcast()
@@ -638,6 +642,9 @@ func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, w *segme
 	if !s.LocalPath.Valid {
 		return 0, nil
 	}
+	if n, used, err := e.matchCount(ctx, s, w, limit); used || err != nil {
+		return n, err
+	}
 	var n int64
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: formCount, agg: true, threadCap: 1,
@@ -772,6 +779,15 @@ func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segme
 	}
 	if !s.LocalPath.Valid {
 		return nil, 0, nil
+	}
+	if len(sortKeys) == 1 && sortKeys[0].Field == "timestamp" && bound == nil {
+		evs, n, used, err := e.matchSearch(ctx, s, w, cursor, desc, places(rowParquet), orderBy+", "+parquetRowOrder(desc), limit)
+		if err != nil && skipSealed(ctx, err) {
+			return nil, 0, nil
+		}
+		if used || err != nil {
+			return evs, n, err
+		}
 	}
 	evs, n, err := e.querySealed(ctx, s, w, places(rowParquet), orderBy+", "+parquetRowOrder(desc), limit)
 	if err != nil && skipSealed(ctx, err) {

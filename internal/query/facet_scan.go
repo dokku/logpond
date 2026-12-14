@@ -108,8 +108,11 @@ type scanCol struct {
 // t 2 approximate facet f's non-NULL count c, estimate e and top list;
 // t 3 its full counts; t 4 its top list's counts; t 5, with keys (the
 // fold, #269), the search's k-th row (f) of the segment, at position c
-// in file e (the open segment's; NULL on a sealed one).
-func facetScanSQL(src, where string, exact, approx []scanCol, limit int64, keys *foldKeys) string {
+// in file e (the open segment's; NULL on a sealed one); t 6, when match
+// is positive and m holds at most match rows, each of m's rows' time
+// in epoch milliseconds (c) and position (e), for the match cache
+// (#269). With match, src reads file_row_number.
+func facetScanSQL(src, where string, exact, approx []scanCol, limit int64, keys *foldKeys, match int64) string {
 	var cols []string
 	for i, c := range exact {
 		cols = append(cols, fmt.Sprintf("%s AS v%d", c.value, i))
@@ -119,6 +122,9 @@ func facetScanSQL(src, where string, exact, approx []scanCol, limit int64, keys 
 	}
 	if keys != nil {
 		cols = append(cols, keys.cols...)
+	}
+	if match > 0 {
+		cols = append(cols, `file_row_number AS lp_pos`, `epoch_ms("timestamp") AS lp_ms`)
 	}
 	var b strings.Builder
 	// Concatenated rather than formatted: the WHERE clause can hold a
@@ -173,6 +179,9 @@ func facetScanSQL(src, where string, exact, approx []scanCol, limit int64, keys 
 		}
 		b.WriteString(" UNION ALL SELECT 5, k, NULL, " + keys.pos + ", " + file + ", NULL FROM s")
 	}
+	if match > 0 {
+		b.WriteString(" UNION ALL SELECT 6, 0, NULL, lp_ms, lp_pos, NULL FROM m WHERE (SELECT COUNT(*) FROM m) <= " + strconv.FormatInt(match, 10))
+	}
 	return b.String()
 }
 
@@ -187,6 +196,10 @@ type facetScanBuf struct {
 	top   []map[string]int64
 	// keys is the fold's page, in the search's order (#269).
 	keys []foldRow
+	// pos and ms are m's rows' positions and times, for the match cache
+	// (#269); matched is set when the statement returned them.
+	pos, ms []int64
+	matched bool
 }
 
 func newFacetScanBuf(nExact, nApprox int) *facetScanBuf {
@@ -240,6 +253,9 @@ func scanFacetScan(rows *sql.Rows, nExact, nApprox int) (*facetScanBuf, error) {
 			}
 		case t == 5:
 			b.keys = append(b.keys, foldRow{k: f, pos: c.Int64, file: e.Int64})
+		case t == 6:
+			b.ms = append(b.ms, c.Int64)
+			b.pos = append(b.pos, e.Int64)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -510,7 +526,7 @@ func scanCols(jobs []*facetJob, promoted promote.Snapshot, layout Layout) ([]sca
 // buildFacetScan is facet_scan over src for layout, m holding at most
 // limit rows, with the search's keys when keys is set (the fold), and
 // its arguments.
-func buildFacetScan(src string, layout Layout, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, limit int64, keys *foldKeys) (string, []any, error) {
+func buildFacetScan(src string, layout Layout, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, limit int64, keys *foldKeys, match int64) (string, []any, error) {
 	ex, err := scanCols(exact, promoted, layout)
 	if err != nil {
 		return "", nil, err
@@ -529,7 +545,7 @@ func buildFacetScan(src string, layout Layout, exact, approx []*facetJob, promot
 	if keys != nil {
 		args = append(args, keys.places.Args...)
 	}
-	return facetScanSQL(src, where, ex, ap, limit, keys), args, nil
+	return facetScanSQL(src, where, ex, ap, limit, keys, match), args, nil
 }
 
 // firstQueries is today's first pass on the sample's i-th segment.
@@ -598,7 +614,7 @@ func (e *Executor) openFacetScan(ctx context.Context, i int, s catalog.Segment, 
 	if b < 1 {
 		return true, nil
 	}
-	sqlText, args, err := buildFacetScan("events", nil, exact, approx, promoted, base, b+1, nil)
+	sqlText, args, err := buildFacetScan("events", nil, exact, approx, promoted, base, b+1, nil, 0)
 	if err != nil {
 		return false, err
 	}
@@ -696,15 +712,19 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 		bounded      bool
 		limit, spill int64
 	)
+	mb := e.beginMatch(ctx, s, base)
+	defer mb.end()
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: formFacets, agg: true,
 		reads:  queriesReads(qs),
 		tried:  shared.record,
 		limits: func(l, sp int64) { limit, spill, bounded = l, sp, true },
+		keep:   mb.keep,
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			tryBounded, tryLimit := bounded, limit
 			bounded = false
 			route, buf = routeScan, nil
+			mb.reset()
 			runPlain := func() (bool, error) {
 				route = routePlain
 				return false, e.runSharedQueries(ctx, conn, seg, f, qs)
@@ -724,11 +744,15 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 			for _, j := range append(append([]*facetJob{}, exact...), approx...) {
 				w += sealedFacetWidth(j.spec.Field, promoted, f)
 			}
+			match := mb.cap(f)
+			if match > 0 {
+				w += matchRowBytes
+			}
 			b := facetScanRows(tryLimit, w)
 			if b < 1 {
 				return runPlain()
 			}
-			got, err := e.execFacetScan(ctx, conn, seg, f, exact, approx, promoted, base, b, nil)
+			got, err := e.execFacetScan(ctx, conn, seg, f, exact, approx, promoted, base, b, nil, match)
 			switch {
 			case errors.Is(err, errFacetScanReset):
 				return false, err
@@ -741,12 +765,15 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 			}
 			if got.rows > b {
 				e.logger.Debug("facet statement over its row bound; running the facet statements one by one", "segment", seg.ID, "bound", b)
+				mb.over()
 				return runPlain()
 			}
 			buf = got
+			mb.found(got)
 			return false, nil
 		},
 	})
+	mb.done(err)
 	if err != nil {
 		if skipSealed(ctx, err) {
 			return nil
@@ -779,13 +806,16 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 // it alone; with keys, the fold. A SET or reset that fails closes the
 // session's instance (its lock is held) and gives errFacetScanReset;
 // the rows are thrown away.
-func (e *Executor) execFacetScan(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, b int64, keys *foldKeys) (*facetScanBuf, error) {
+func (e *Executor) execFacetScan(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, b int64, keys *foldKeys, match int64) (*facetScanBuf, error) {
 	src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(seg.LocalPath.String))
 	form := formFacetScan
-	if keys != nil {
-		src, form = parquetSource(seg.LocalPath.String), formFold
+	if keys != nil || match > 0 {
+		src = parquetSource(seg.LocalPath.String)
 	}
-	sqlText, args, err := buildFacetScan(src, f.layout, exact, approx, promoted, base, b+1, keys)
+	if keys != nil {
+		form = formFold
+	}
+	sqlText, args, err := buildFacetScan(src, f.layout, exact, approx, promoted, base, b+1, keys, match)
 	if err != nil {
 		return nil, err
 	}
@@ -817,6 +847,9 @@ func (e *Executor) execFacetScan(ctx context.Context, conn *sql.Conn, seg catalo
 			buf, qerr = scanFacetScan(rows, len(exact), len(approx))
 			if cerr := rows.Close(); qerr == nil {
 				qerr = cerr
+			}
+			if qerr == nil && match > 0 {
+				buf.matched = buf.rows <= match
 			}
 		}
 	}

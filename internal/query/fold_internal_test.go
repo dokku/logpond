@@ -52,7 +52,7 @@ func TestFold_Explain(t *testing.T) {
 		{"sealed", parquetSource(path), sealedFoldKeys(sortKeys, orderBySQL(sortKeys)+", "+parquetRowOrder(true), cur.clause("x", rowParquet), 101)},
 		{"open", "evk", openFoldKeys(sortKeys, Compiled{}, 101)},
 	} {
-		sqlText, args, err := buildFacetScan(c.src, nil, exact, approx, promote.Snapshot{}, w, 1001, c.keys)
+		sqlText, args, err := buildFacetScan(c.src, nil, exact, approx, promote.Snapshot{}, w, 1001, c.keys, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

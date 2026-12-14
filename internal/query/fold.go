@@ -207,14 +207,18 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 		bounded      bool
 		limit, spill int64
 	)
+	mb := e.beginMatch(ctx, s, base)
+	defer mb.end()
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: formFold, agg: true,
 		reads:  queriesReads(qs),
 		limits: func(l, sp int64) { limit, spill, bounded = l, sp, true },
+		keep:   mb.keep,
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			tryBounded, tryLimit := bounded, limit
 			bounded = false
 			buf = nil
+			mb.reset()
 			// The file the positions come from, keyed while the segment
 			// is held, as the keys-first search keys it.
 			keySeg, keyFile = seg, f.key
@@ -236,11 +240,15 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 				w += keyWidth(field, promoted, f)
 			}
 			w += stringSlot // file_row_number
+			match := mb.cap(f)
+			if match > 0 {
+				w += matchRowBytes
+			}
 			b := facetScanRows(tryLimit, w)
 			if b < 1 {
 				return false, nil
 			}
-			got, err := e.execFacetScan(ctx, conn, seg, f, fr.exact, fr.approx, promoted, base, b, keys)
+			got, err := e.execFacetScan(ctx, conn, seg, f, fr.exact, fr.approx, promoted, base, b, keys, match)
 			switch {
 			case errors.Is(err, errFacetScanReset):
 				return false, err
@@ -252,12 +260,15 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 			}
 			if got.rows > b {
 				e.logger.Debug("search and facet statement over its row bound; running them one by one", "segment", seg.ID, "bound", b)
+				mb.over()
 				return false, nil
 			}
 			buf = got
+			mb.found(got)
 			return false, nil
 		},
 	})
+	mb.done(err)
 	if err != nil {
 		if skipSealed(ctx, err) {
 			return nil, 0, true, nil
@@ -333,7 +344,7 @@ func (e *Executor) openFold(ctx context.Context, fr *facetRun, i int, s catalog.
 		return nil, 0, false, nil
 	}
 	keys := openFoldKeys(sortKeys, places, needed)
-	sqlText, args, err := buildFacetScan(duckdb.KeyedEventsView, nil, fr.exact, fr.approx, promoted, base, b+1, keys)
+	sqlText, args, err := buildFacetScan(duckdb.KeyedEventsView, nil, fr.exact, fr.approx, promoted, base, b+1, keys, 0)
 	if err != nil {
 		return nil, 0, false, err
 	}

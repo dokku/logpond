@@ -166,7 +166,7 @@ func TestFacetScan_Explain(t *testing.T) {
 	exact := []*facetJob{{spec: FacetSpec{Field: "service"}, exact: true}, {spec: FacetSpec{Field: "level"}, exact: true}}
 	approx := []*facetJob{{spec: FacetSpec{Field: "host"}, k: 200}, {spec: FacetSpec{Field: "attributes.k"}, k: 200}}
 	for _, src := range []string{"ev", "read_parquet('" + path + "')"} {
-		sqlText, args, err := buildFacetScan(src, nil, exact, approx, promote.Snapshot{}, w, 1001, nil)
+		sqlText, args, err := buildFacetScan(src, nil, exact, approx, promote.Snapshot{}, w, 1001, nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

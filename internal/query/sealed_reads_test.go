@@ -212,8 +212,9 @@ func TestSealedReads_LargeEventsWithinLimit(t *testing.T) {
 			t.Errorf("statement %+v: memory_limit is not threads × a per-thread grant", r)
 		}
 	}
-	if got := e.exec.SealedPoolInUseForTest(); got != 0 {
-		t.Errorf("pool in use after every read: %d", got)
+	// The match cache's holds stay granted (#269); nothing else does.
+	if got, held := e.exec.SealedPoolInUseForTest(), e.exec.SealedPoolHeldForTest(); got != held {
+		t.Errorf("pool in use after every read: %d, of which the match cache holds %d", got, held)
 	}
 }
 

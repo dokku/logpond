@@ -196,6 +196,9 @@ func (e *Executor) histogramSegment(ctx context.Context, s catalog.Segment, w *s
 		if !s.LocalPath.Valid {
 			return nil
 		}
+		if used, err := e.matchHistogram(ctx, s, w, ivMs, add); used || err != nil {
+			return err
+		}
 		err := e.runSealed(ctx, sealedStmt{
 			seg: s, form: formHistogram, agg: true,
 			reads: w.reads,
