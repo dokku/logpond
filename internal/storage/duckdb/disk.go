@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/dokku/logpond/internal/limits"
 )
 
 // What #144 (guard disk space) needs from an open segment's database:
@@ -151,7 +153,7 @@ func (c *Connection) Reopening() bool {
 // SetMaxTempDirectorySize caps how much the database may spill, for a
 // seal (#144). DuckDB's default is 90% of the free space. A reopen
 // starts the new instance without the cap.
-func (c *Connection) SetMaxTempDirectorySize(ctx context.Context, size string) error {
+func (c *Connection) SetMaxTempDirectorySize(ctx context.Context, bytes int64) error {
 	if err := c.lockSettled(ctx); err != nil {
 		return err
 	}
@@ -159,9 +161,11 @@ func (c *Connection) SetMaxTempDirectorySize(ctx context.Context, size string) e
 	if err := c.ensureOpenLocked(ctx); err != nil {
 		return err
 	}
+	size := limits.FormatDuckDB(bytes)
 	if _, err := c.conn.ExecContext(ctx, "SET max_temp_directory_size="+quoteString(size)); err != nil {
 		return fmt.Errorf("setting max_temp_directory_size %s: %w", size, err)
 	}
+	c.spillCap = bytes
 	return nil
 }
 
@@ -173,6 +177,9 @@ func IsTempSpaceExhausted(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, ErrSealPartsOverCap) {
+		return true
+	}
 	msg := err.Error()
 	return strings.Contains(msg, "max_temp_directory_size")
 }
@@ -183,9 +190,11 @@ func IsTempSpaceExhausted(err error) bool {
 // DuckDB's defaults, except TempDir, whose default would be a ".tmp"
 // folder in the working directory.
 type PrivateOptions struct {
-	TempDir              string
-	MaxTempDirectorySize string
-	MemoryLimit          string
+	TempDir string
+	// MaxTempDirectoryBytes caps the spill, and an export's parts with
+	// it (#162); 0 leaves DuckDB's default and no cap on the parts.
+	MaxTempDirectoryBytes int64
+	MemoryLimit           string
 }
 
 func (o PrivateOptions) statements() []string {
@@ -193,8 +202,8 @@ func (o PrivateOptions) statements() []string {
 	if o.TempDir != "" {
 		out = append(out, "SET temp_directory="+quoteString(o.TempDir))
 	}
-	if o.MaxTempDirectorySize != "" {
-		out = append(out, "SET max_temp_directory_size="+quoteString(o.MaxTempDirectorySize))
+	if o.MaxTempDirectoryBytes > 0 {
+		out = append(out, "SET max_temp_directory_size="+quoteString(limits.FormatDuckDB(o.MaxTempDirectoryBytes)))
 	}
 	return out
 }
@@ -211,6 +220,10 @@ func openPrivate(ctx context.Context, o PrivateOptions) (*Connection, error) {
 			return nil, fmt.Errorf("%s: %w", stmt, err)
 		}
 	}
+	c.mu.Lock()
+	c.spillCap = o.MaxTempDirectoryBytes
+	c.privateTemp = o.TempDir
+	c.mu.Unlock()
 	return c, nil
 }
 

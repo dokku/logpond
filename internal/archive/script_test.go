@@ -466,7 +466,7 @@ func TestScript_RetrieveValidatesSHA(t *testing.T) {
 	manifest, err := segments.BuildManifest("seg-r",
 		time.Now().UTC(), time.Now().UTC().Add(time.Hour),
 		1, int64(len("payload-seg-r")), int64(len("payload-seg-r")),
-		[]string{"default"}, parquet, sha, false)
+		[]string{"default"}, parquet, sha, false, 3)
 	if err != nil {
 		t.Fatalf("manifest: %v", err)
 	}
@@ -509,7 +509,7 @@ func TestScript_RetrieveRejectsSHAMismatch(t *testing.T) {
 	manifest, err := segments.BuildManifest("seg-r2",
 		time.Now().UTC(), time.Now().UTC().Add(time.Hour),
 		1, int64(len("payload-seg-r2")), int64(len("payload-seg-r2")),
-		[]string{"default"}, parquet, sha, false)
+		[]string{"default"}, parquet, sha, false, 3)
 	if err != nil {
 		t.Fatalf("manifest: %v", err)
 	}

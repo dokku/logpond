@@ -232,7 +232,7 @@ func TestRefFromSegment_UnfilledWindow(t *testing.T) {
 	dir := t.TempDir()
 	body := []byte("x")
 	r.ParquetPath = writeFile(t, dir, "segment-202605121400.parquet", body)
-	m, err := manifestFor(r, 1, sha256Hex(body))
+	m, err := manifestFor(context.Background(), r, 1, sha256Hex(body))
 	if err != nil {
 		t.Fatal(err)
 	}

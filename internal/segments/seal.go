@@ -12,7 +12,6 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/diskspace"
-	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
@@ -161,6 +160,9 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	defer m.holdCheckpoints(ctx)()
 	promoted := m.promoted.Snapshot().Fields()
 	limit := m.sealLimitFor()
+	if m.soakSealLimit != "" {
+		limit = m.soakSealLimit
+	}
 	if limit != "" {
 		if err := seg.conn.SetMemoryLimit(ctx, limit); err != nil {
 			return err
@@ -440,7 +442,7 @@ func (m *Manager) capSealSpill(ctx context.Context, seg *activeSegment) error {
 	if m.hooks.tempCap != nil {
 		room = m.hooks.tempCap(seg.id, room)
 	}
-	return seg.conn.SetMaxTempDirectorySize(ctx, limits.FormatDuckDB(sizes.Spill+room))
+	return seg.conn.SetMaxTempDirectorySize(ctx, sizes.Spill+room)
 }
 
 // finishSeal ends a successful seal: the connection is closed and the

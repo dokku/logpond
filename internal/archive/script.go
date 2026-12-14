@@ -304,7 +304,7 @@ func (b *ScriptBackend) Archive(ctx context.Context, ref SegmentRef) (ArchiveRes
 	if err != nil {
 		return ArchiveResult{}, err
 	}
-	manifest, err := manifestFor(ref, st.Size(), sha)
+	manifest, err := manifestFor(ctx, ref, st.Size(), sha)
 	if err != nil {
 		return ArchiveResult{}, err
 	}

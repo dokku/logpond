@@ -38,7 +38,7 @@ func TestExportParquet_SealTrace(t *testing.T) {
 
 	out := buf.String()
 	t.Log(out)
-	for _, want := range []string{"soak seal export", "slices=", "sort=", "copy=", "ORDER_BY", "COPY_TO_FILE"} {
+	for _, want := range []string{"soak seal export", "size=", "parts=", "copy=", "ORDER_BY", "COPY_TO_FILE", "slices=", "row_bytes=", "temp_peak_bytes=", "parts_bytes=", "copy_keeps_order="} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log has no %q", want)
 		}

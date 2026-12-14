@@ -1,12 +1,18 @@
 package segments
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
 // ManifestVersion is the current manifest schema version (PRD §10.3).
@@ -128,10 +134,10 @@ func ReadManifestFile(path string) (Manifest, error) {
 
 // BuildManifest assembles a Manifest from the segment row plus the local
 // parquet path. parquetSHA, when empty, is recomputed from the file.
-// The function fills sane defaults for compression/level (zstd-3, the
-// sealer's setting) when the row carries no explicit value.
+// level is the zstd level the file was written at, which the archive
+// reads from the file with ParquetZstdLevel (#162).
 func BuildManifest(segmentID string, timeStart, timeEnd time.Time, rowCount, sizeBytes, sizeCompressed int64,
-	sourceNames []string, parquetPath, parquetSHA string, persistent bool) (Manifest, error) {
+	sourceNames []string, parquetPath, parquetSHA string, persistent bool, level int) (Manifest, error) {
 
 	if parquetSHA == "" {
 		sum, sz, err := hashAndSize(parquetPath)
@@ -156,7 +162,7 @@ func BuildManifest(segmentID string, timeStart, timeEnd time.Time, rowCount, siz
 		SizeBytes:        sizeBytes,
 		SizeCompressed:   sizeCompressed,
 		Compression:      "zstd",
-		CompressionLevel: 3,
+		CompressionLevel: level,
 		SourceNames:      append([]string{}, sourceNames...),
 		ParquetFilename:  filepath.Base(parquetPath),
 		ParquetSHA256:    parquetSHA,
@@ -173,4 +179,38 @@ func BuildManifest(segmentID string, timeStart, timeEnd time.Time, rowCount, siz
 // digest and the file size in bytes.
 func ParquetSHA256(path string) (string, int64, error) {
 	return hashAndSize(path)
+}
+
+// legacyZstdLevel is the level files sealed before #162 were written at;
+// they carry no duckdb.ZstdLevelKey.
+const legacyZstdLevel = 3
+
+// ParquetZstdLevel reads the zstd level the Parquet file at path was
+// sealed at from its key-value metadata (duckdb.ZstdLevelKey), or
+// returns 3 for a file without the key, sealed before #162. It reads
+// only the footer, on one thread under the inspect reader's floor. A
+// file that cannot be read is an error.
+func ParquetZstdLevel(ctx context.Context, path string) (int, error) {
+	c, err := openInspectConn(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = c.Close() }()
+	conn := c.Conn()
+	if err := inspectSettings(ctx, conn, inspectFloor, 1); err != nil {
+		return 0, err
+	}
+	var v string
+	q := fmt.Sprintf("SELECT decode(value) FROM parquet_kv_metadata('%s') WHERE decode(key) = ?", escapeSingleQuotes(path))
+	switch err := conn.QueryRowContext(ctx, q, duckdb.ZstdLevelKey).Scan(&v); {
+	case errors.Is(err, sql.ErrNoRows):
+		return legacyZstdLevel, nil
+	case err != nil:
+		return 0, fmt.Errorf("reading the zstd level of %s: %w", path, err)
+	}
+	level, err := strconv.Atoi(v)
+	if err != nil || level < 1 || level > 22 {
+		return 0, fmt.Errorf("parquet %s records zstd level %q", path, v)
+	}
+	return level, nil
 }

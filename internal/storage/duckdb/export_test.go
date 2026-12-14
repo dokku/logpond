@@ -175,3 +175,64 @@ func SetUnorderedSQL(off, reset string) func() {
 // HeldReads describes the reads and counts still holding any
 // generation's instance.
 func HeldReads(c *Connection) []string { return c.held.describe(^uint64(0)) }
+
+// SetSealStatsHook sets the function ExportParquet hands its plan to,
+// and returns a function that removes it.
+func SetSealStatsHook(fn func(SealStats)) func() {
+	sealStatsHook = fn
+	return func() { sealStatsHook = nil }
+}
+
+// SetSealBoundsForTest makes ExportParquet slice the rows at bounds,
+// and returns a function that restores its own choice.
+func SetSealBoundsForTest(bounds []time.Time) func() {
+	sealBoundsHook = func() []time.Time { return bounds }
+	return func() { sealBoundsHook = nil }
+}
+
+// SetSealSliceBytesForTest sets the event text a seal slice holds, and
+// returns a function that restores it.
+func SetSealSliceBytesForTest(n int64) func() {
+	old := sealSliceBytes
+	sealSliceBytes = n
+	return func() { sealSliceBytes = old }
+}
+
+// SetWriteFileForTest makes writes go to file ("a" or "b"). Use it on a
+// connection whose checkpoint threshold no WAL reaches, so the
+// checkpointer never switches files on its own.
+func SetWriteFileForTest(c *Connection, file string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if file == CatalogB {
+		c.ck.cur = 1
+	} else {
+		c.ck.cur = 0
+	}
+}
+
+// SetSealRowsHook sets the function ExportParquet passes the rows it
+// wrote to the parts ("parts") and copied ("copy") through before it
+// checks them, and returns a function that removes it.
+func SetSealRowsHook(fn func(step string, n int64) int64) func() {
+	sealRowsHook = fn
+	return func() { sealRowsHook = nil }
+}
+
+// SetSealPartHook sets the function ExportParquet hands each part's path
+// to, and returns a function that removes it.
+func SetSealPartHook(fn func(path string)) func() {
+	sealPartHook = fn
+	return func() { sealPartHook = nil }
+}
+
+// CheckRowGroupOrderForTest is checkRowGroupOrder on c's connection.
+func CheckRowGroupOrderForTest(ctx context.Context, c *Connection, path string) error {
+	return checkRowGroupOrder(ctx, c.Conn(), path)
+}
+
+// SealRowGroupRowsForTest is sealRowGroupRows.
+func SealRowGroupRowsForTest(rowBytes int64) int64 { return sealRowGroupRows(rowBytes) }
+
+// SealCopyRowGroupRowsForTest is sealCopyRowGroupRows.
+func SealCopyRowGroupRowsForTest(rowBytes int64) int64 { return sealCopyRowGroupRows(rowBytes) }

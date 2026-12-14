@@ -128,7 +128,7 @@ func TestParquetReadersFixture(t *testing.T) {
 		t.Fatalf("decode source_names: %v", err)
 	}
 	m, err := segments.BuildManifest(id, seg.TimeStart, seg.TimeEnd, seg.RowCount, seg.SizeBytes,
-		seg.SizeCompressed.Int64, sources, seg.LocalPath.String, seg.ParquetSHA256.String, false)
+		seg.SizeCompressed.Int64, sources, seg.LocalPath.String, seg.ParquetSHA256.String, false, 3)
 	if err != nil {
 		t.Fatalf("build manifest: %v", err)
 	}

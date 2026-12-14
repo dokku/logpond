@@ -75,8 +75,8 @@ func TestOpen_SettingsSurviveNewConnections(t *testing.T) {
 	}
 }
 
-// failAfterCopy fails a seal after its COPY step, which leaves insertion
-// order off.
+// failAfterCopy fails a seal after its final COPY, past every part; a
+// soak build whose copy drops insertion order leaves it off there.
 func failAfterCopy(step string) error {
 	if step == "copied" {
 		return errors.New("seam")

@@ -10,6 +10,7 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/diskspace"
+	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
 // Recovery on a full disk (#144). A catalog write at startup that fails
@@ -144,8 +145,9 @@ func (m *Manager) Deferred() int {
 }
 
 // sweep moves lone WALs to orphans/ and removes scratch: the spill
-// folder of an id with no files, and every partial Parquet and private
-// spill folder in segments/tmp. A lone WAL can hold rows, so it is kept.
+// folder of an id with no files, an interrupted seal's parts in the
+// spill folder of an id with files, and every partial Parquet and
+// private spill folder in segments/tmp. A lone WAL can hold rows, so it is kept.
 func (m *Manager) sweep() {
 	entries, err := os.ReadDir(m.activeDir)
 	if err != nil {
@@ -174,6 +176,14 @@ func (m *Manager) sweep() {
 		case e.IsDir() && strings.HasSuffix(name, ".duckdb.tmp"):
 			id := strings.TrimSuffix(name, ".duckdb.tmp")
 			if hasFiles(id) {
+				// Only an interrupted seal's parts (#162): the rest may be
+				// the spill of the WAL replay that opened the segment.
+				parts := filepath.Join(path, duckdb.SealPartsDir)
+				if _, err := os.Stat(parts); err == nil {
+					if err := os.RemoveAll(parts); err == nil {
+						m.logger.Info("recovery: removed the parts of an interrupted seal", "path", parts)
+					}
+				}
 				continue
 			}
 			if err := os.RemoveAll(path); err == nil {
