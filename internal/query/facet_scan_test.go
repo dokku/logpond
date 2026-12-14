@@ -548,6 +548,16 @@ func TestFacetScan_ResetFailure(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var dirs [][]string
+	var orders []string
+	t.Cleanup(query.SetFacetConnHookForTest(func(conn *sql.Conn) {
+		var v string
+		if err := conn.QueryRowContext(e.ctx, "SELECT current_setting('preserve_insertion_order')::VARCHAR").Scan(&v); err != nil {
+			v = err.Error()
+		}
+		mu.Lock()
+		orders = append(orders, v)
+		mu.Unlock()
+	}))
 	t.Cleanup(query.SetSealedStmtHookForTest(func(r query.StmtRecord) error {
 		if r.Form == "facets" {
 			mu.Lock()
@@ -562,6 +572,7 @@ func TestFacetScan_ResetFailure(t *testing.T) {
 	} {
 		mu.Lock()
 		dirs = nil
+		orders = nil
 		mu.Unlock()
 		restore := query.SetFacetUnorderedSQLForTest(c.off, c.reset)
 		resp, err := e.exec.Run(e.ctx, req)
@@ -577,6 +588,10 @@ func TestFacetScan_ResetFailure(t *testing.T) {
 		// facet_scan's grant, today's first pass, k's second pass.
 		if len(dirs) != 3 || len(dirs[0]) != 1 || len(dirs[1]) != 1 || dirs[0][0] == dirs[1][0] || !reflect.DeepEqual(dirs[1], dirs[2]) {
 			t.Errorf("%s: spill folders at each facets grant %v, want the first one replaced by a new one", c.name, dirs)
+		}
+		// Today's statements run with insertion order on.
+		if !reflect.DeepEqual(orders, []string{"true", "true", "true"}) {
+			t.Errorf("%s: preserve_insertion_order at today's statements %v, want true each time", c.name, orders)
 		}
 		mu.Unlock()
 	}

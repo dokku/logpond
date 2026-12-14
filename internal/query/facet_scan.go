@@ -36,7 +36,8 @@ import (
 // facetScanShare is the share of the memory limit m may take: L / 8.
 // The calibration in docs/internals/notes/240-facets-one-scan.md found
 // twice that share (L / 4) still fits at 1, 3, 5 and 7 threads with no
-// spill, and L / 3 already failing at 5 and 7 threads with 4KB values.
+// spill, and 0.30 of L already failing at 5 and 7 threads with 4KB
+// values.
 var facetScanShare int64 = 8
 
 // facetScanRowsHook, when set, replaces B (tests).
@@ -409,24 +410,24 @@ func openFacetWidth(field string, promoted promote.Snapshot, eventSize int64) in
 }
 
 // sealedFacetWidth is a facet's estimated width a row on a sealed file:
-// 16 plus its column's bytes a row from the footer. A promoted number
-// or bool stored typed is 16; an attribute read from the attributes
-// text takes that column's bytes a row, which bounds any value
-// extracted from it.
+// 16 plus its column's bytes a row from the footer, at least 32, the
+// open segment's figure for a core column. The footer's figure is after
+// dictionary encoding, so a column with few long values reads far
+// smaller than the strings m holds. A promoted number or bool stored
+// typed is 16; an attribute read from the attributes text takes that
+// column's figure, which bounds any value extracted from it.
 func sealedFacetWidth(field string, promoted promote.Snapshot, f *footer) int64 {
+	col := field
 	if strings.HasPrefix(field, AttributePrefix) {
+		col = colAttributes
 		if p, ok := promoted.Lookup(field); ok && f.layout[p.Name] == p.Type.SQLType() {
 			if p.Type != promote.TypeString {
 				return stringSlot
 			}
-			return stringSlot + f.perRow[p.Name]
+			col = p.Name
 		}
-		return stringSlot + f.perRow[colAttributes]
 	}
-	if n, ok := f.perRow[field]; ok {
-		return stringSlot + n
-	}
-	return stringSlot + openCoreWidth
+	return stringSlot + max(f.perRow[col], openCoreWidth)
 }
 
 // parseDuckDBSize parses a size as current_setting('memory_limit')
@@ -597,7 +598,7 @@ func (e *Executor) openFacetScan(ctx context.Context, i int, s catalog.Segment, 
 		return false, nil
 	}
 	if buf.rows > b {
-		e.logger.Debug("facet statement over its row bound; running the facet statements one by one", "segment", s.ID, "rows", b)
+		e.logger.Debug("facet statement over its row bound; running the facet statements one by one", "segment", s.ID, "bound", b)
 		return true, nil
 	}
 	buf.merge(i, exact, approx)
@@ -703,7 +704,7 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 				return false, err
 			}
 			if got.rows > b {
-				e.logger.Debug("facet statement over its row bound; running the facet statements one by one", "segment", seg.ID, "rows", b)
+				e.logger.Debug("facet statement over its row bound; running the facet statements one by one", "segment", seg.ID, "bound", b)
 				return runPlain()
 			}
 			buf = got
@@ -715,7 +716,6 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 			return nil
 		}
 		if errors.Is(err, errFacetScanReset) {
-			e.logger.Warn("resetting insertion order failed; reopening the sealed reader", "segment", s.ID)
 			return e.runFacetQueries(ctx, s, base, e.firstQueries(i, exact, approx, promoted, base))
 		}
 		if errors.Is(err, ErrSealedReadOutOfMemory) {
@@ -765,7 +765,7 @@ func (e *Executor) execFacetScan(ctx context.Context, conn *sql.Conn, seg catalo
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, cerr
 		}
-		e.logger.Warn("turning insertion order off failed", "segment", seg.ID, "error", err)
+		e.logger.Warn("turning insertion order off failed; reopening the sealed reader", "segment", seg.ID, "error", err)
 		return nil, errFacetScanReset
 	}
 	var buf *facetScanBuf
@@ -789,7 +789,11 @@ func (e *Executor) execFacetScan(ctx context.Context, conn *sql.Conn, seg catalo
 		if qerr != nil && !isOOM(qerr) {
 			return nil, qerr
 		}
-		e.logger.Warn("turning insertion order back on failed", "segment", seg.ID, "error", err)
+		if qerr != nil {
+			e.logger.Warn("turning insertion order back on failed after the facet statement ran out of memory; reopening the sealed reader", "segment", seg.ID, "error", err, "statement_error", qerr)
+		} else {
+			e.logger.Warn("turning insertion order back on failed; reopening the sealed reader", "segment", seg.ID, "error", err)
+		}
 		return nil, errFacetScanReset
 	}
 	if qerr != nil {

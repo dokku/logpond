@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"database/sql"
 
 	"github.com/dokku/logpond/internal/catalog"
 )
@@ -63,6 +64,14 @@ func SetSealedStmtHookForTest(fn func(StmtRecord) error) func() {
 func SetFacetStmtHookForTest(fn func(segment, form string) error) func() {
 	facetStmtHook = fn
 	return func() { facetStmtHook = nil }
+}
+
+// SetFacetConnHookForTest sets the function that sees a sealed facet
+// statement's connection before the statement runs (today's statements,
+// not facet_scan).
+func SetFacetConnHookForTest(fn func(conn *sql.Conn)) func() {
+	facetConnHook = fn
+	return func() { facetConnHook = nil }
 }
 
 // ForcedOOM is a DuckDB out-of-memory error, for test hooks.

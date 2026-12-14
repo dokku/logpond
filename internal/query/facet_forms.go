@@ -647,6 +647,9 @@ func (e *Executor) execFacetQuery(ctx context.Context, conn *sql.Conn, seg catal
 			return err
 		}
 	}
+	if facetConnHook != nil {
+		facetConnHook(conn)
+	}
 	rows, err := conn.QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		return err
@@ -664,6 +667,10 @@ func markOOM(q *facetQuery) {
 
 // facetStmtHook, when set, runs before every facet statement (tests).
 var facetStmtHook func(segment, form string) error
+
+// facetConnHook, when set, sees a sealed facet statement's connection
+// before the statement runs; tests read its settings.
+var facetConnHook func(conn *sql.Conn)
 
 func scanFacetRows(rows *sql.Rows) (any, error) {
 	out := []facetRow{}

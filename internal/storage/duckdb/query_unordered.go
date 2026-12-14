@@ -98,6 +98,7 @@ func (c *Connection) queryPinned(ctx context.Context, db *sql.DB, gen uint64, sc
 	if rerr != nil {
 		bad = true
 	}
+	// The hook CountUnordered's reset reports to: SetResetHook covers both.
 	if countResetHook != nil {
 		countResetHook(rerr)
 	}

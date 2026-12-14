@@ -70,17 +70,19 @@ func TestFacetScanWidths(t *testing.T) {
 	}
 	f := &footer{
 		layout: Layout{"attributes.status": "DOUBLE", "attributes.user": "VARCHAR"},
-		perRow: map[string]int64{"host": 7, "attributes": 120, "attributes.user": 9, "attributes.status": 8},
+		perRow: map[string]int64{"host": 7, "service": 40, "attributes": 120, "attributes.user": 9, "attributes.status": 8},
 	}
 	for _, c := range []struct {
 		field string
 		want  int64
 	}{
-		{"host", 16 + 7},
+		// A dictionary-encoded figure under 32 reads as 32.
+		{"host", 16 + 32},
+		{"service", 16 + 40},
 		{"source", 16 + 32}, // not in the footer
 		{"attributes.request_id", 16 + 120},
 		{"attributes.status", 16},
-		{"attributes.user", 16 + 9},
+		{"attributes.user", 16 + 32},
 		// Promoted, but this file stores it in the attributes text.
 		{"attributes.ok", 16 + 120},
 	} {
