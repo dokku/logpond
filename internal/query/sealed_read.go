@@ -280,8 +280,20 @@ func (s *session) close() {
 	s.unlock()
 }
 
+// SealedDisabledOptimizers is the DuckDB planner passes every sealed
+// read runs without, the executor's and logpond read's (#305).
+const SealedDisabledOptimizers = "join_order,statistics_propagation"
+
+// sealedDisabledOptimizersValue is what the executor sets; a test
+// changes it to make the setting fail.
+var sealedDisabledOptimizersValue = SealedDisabledOptimizers
+
+// sealedOptimizersOff turns the passes off on sealed reads; tests turn
+// it off to compare with main's plans.
+var sealedOptimizersOff = true
+
 // reader opens the session's instance on first use, with its footer
-// cache on and the request's spill folder, made on the first open and
+// cache on, the planner passes off and the request's spill folder, made on the first open and
 // kept until the request ends. A setting that fails closes the instance
 // it opened. Called with mu held.
 func (s *session) reader(ctx context.Context) (*duckdb.Connection, error) {
@@ -304,6 +316,16 @@ func (s *session) reader(ctx context.Context) (*duckdb.Connection, error) {
 	if _, err := conn.Conn().ExecContext(ctx, "SET parquet_metadata_cache = true"); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("turning the footer cache on: %w", err)
+	}
+	// file_row_number's statistics and offsets cost a loop over every
+	// earlier row group in these two passes, so planning grew with the
+	// square of a file's groups (#305). filter_pushdown stays on: the
+	// scan's row-group pruning needs it.
+	if sealedOptimizersOff {
+		if _, err := conn.Conn().ExecContext(ctx, "SET disabled_optimizers = '"+sealedDisabledOptimizersValue+"'"); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("turning planner passes off: %w", err)
+		}
 	}
 	if sr != nil && sr.opts.TempDir != "" {
 		if s.tmpDir == "" {
@@ -408,6 +430,62 @@ type sealedStmt struct {
 	// on before the statement runs (an export's first byte), for a
 	// failure the statement hook gives in its place.
 	started func() bool
+	// where, when set, is exactly the WHERE the statement's SQL runs on
+	// a file with the given layout. A file its rule rules out is not
+	// read: skipped is called instead (#305).
+	where func(Layout) (Compiled, error)
+	// skipped, when set, leaves the state a run that found no row
+	// leaves, for the file f.
+	skipped func(f *footer)
+}
+
+// ruleSkips turns skipping ruled-out files on; tests turn it off to
+// compare with reading them.
+var ruleSkips = true
+
+// ruledOut reports whether st's WHERE rules out the file f describes.
+func (st *sealedStmt) ruledOut(f *footer) bool {
+	if !ruleSkips || st.where == nil || f.stats == nil {
+		return false
+	}
+	w, err := st.where(f.layout)
+	if err != nil {
+		return false // the statement reports it
+	}
+	return w.RuledOut(f.stats)
+}
+
+// skip ends st on a ruled-out file as a run that found no row does.
+func (st *sealedStmt) skip(f *footer) {
+	if st.skipped != nil {
+		st.skipped(f)
+	}
+}
+
+// ruledOutNow reports whether st can skip seg's file f before its
+// grant: the rule rules f out, and f is still the file under the id
+// (and the one st's positions came from), so the statement would have
+// read it. A file that changed is left to the statement, which reads
+// the new one and checks its rule after the grant. It reads the row
+// without holding the segment: nothing is read from the file, and an
+// export already holds it (a second hold could wait on a remover that
+// waits on the first).
+func (e *Executor) ruledOutNow(ctx context.Context, st *sealedStmt, seg catalog.Segment, f *footer) bool {
+	if !st.ruledOut(f) {
+		return false
+	}
+	if e.cat == nil {
+		return true
+	}
+	row, err := e.cat.GetSegment(ctx, seg.ID)
+	if err != nil || !row.LocalPath.Valid || row.LocalPath.String == "" {
+		return false
+	}
+	key, err := footerKey(row)
+	if err != nil || key != f.key {
+		return false
+	}
+	return st.sameFile == "" || st.sameFile == key
 }
 
 // StmtRecord is what the statement hook sees (tests).
@@ -480,6 +558,12 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 		f, err := e.footerOf(ctx, seg)
 		if err != nil {
 			return err
+		}
+		// A file the statement's own WHERE rules out is not read: no
+		// grant, no instance, and no too-large check (#305).
+		if e.ruledOutNow(ctx, &st, seg, f) {
+			st.skip(f)
+			return nil
 		}
 		reads := st.reads(f.layout)
 		n := f.need(reads)
@@ -616,7 +700,13 @@ type attemptResult struct {
 	// rewait: the segment's file changed under the id and needs more
 	// than the grant; seg is the new row.
 	rewait bool
+	// skipped: the file now under the id is ruled out (#305).
+	skipped bool
 }
+
+// grantedHook, when set by a test, runs in a try once its grant is
+// taken, before the segment's row is read again.
+var grantedHook func(seg catalog.Segment)
 
 // attemptSealed is one try of st with a grant already taken: it holds
 // the segment (holdStatement), re-checks its row and file, runs the
@@ -628,13 +718,16 @@ func (e *Executor) attemptSealed(ctx context.Context, sess *session, st sealedSt
 	defer func() {
 		// The match cache keeps its bytes while the segment is still
 		// held, so a removal waits for the entry and then drops it.
-		if st.keep == nil || res.err != nil || res.rewait || !st.keep(grant) {
+		if st.keep == nil || res.err != nil || res.rewait || res.skipped || !st.keep(grant) {
 			sr.pool.release(grant)
 		}
 		release()
 	}()
 	res.seg = seg
 	cur := seg
+	if grantedHook != nil {
+		grantedHook(seg)
+	}
 	if st.hold == holdStatement {
 		release = e.acquireSegment(seg.ID)
 		row, err := e.cat.GetSegment(ctx, seg.ID)
@@ -669,6 +762,11 @@ func (e *Executor) attemptSealed(ctx context.Context, sess *session, st sealedSt
 				return res
 			}
 			f, n = nf, nn
+			if st.ruledOut(f) {
+				st.skip(f)
+				res.skipped = true
+				return res
+			}
 		}
 	}
 	if st.granted != nil {
@@ -689,6 +787,11 @@ func (e *Executor) attemptSealed(ctx context.Context, sess *session, st sealedSt
 					return res
 				}
 				f, n = nf, nn
+				if st.ruledOut(f) {
+					st.skip(f)
+					res.skipped = true
+					return res
+				}
 			}
 		}
 	}
@@ -820,6 +923,11 @@ func (e *Executor) runUnbounded(ctx context.Context, sess *session, st sealedStm
 				return err
 			}
 			f, n = nf, nf.need(st.reads(nf.layout))
+			if st.ruledOut(f) {
+				release()
+				st.skip(f)
+				return nil
+			}
 		}
 	}
 	defer release()

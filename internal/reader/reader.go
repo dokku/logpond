@@ -103,6 +103,13 @@ type file struct {
 	layout      query.Layout
 	intervals   []interval
 	min, max    int64
+	// types is every column's DuckDB type. stats is the file's column
+	// statistics (#305), read only for a query whose WHERE could rule
+	// a file out, and nil when they could not be read; ruledOut is set
+	// when the WHERE rules the file out, so it is never read.
+	types    map[string]string
+	stats    *query.FileStats
+	ruledOut bool
 }
 
 // group is the files sharing one schema, read with one read_parquet
@@ -196,7 +203,7 @@ func Open(ctx context.Context, opts Options) (*Reader, error) {
 		_ = r.Close()
 		return nil, err
 	}
-	if err := r.compile(pres); err != nil {
+	if err := r.compile(ctx, pres); err != nil {
 		_ = r.Close()
 		return nil, err
 	}
@@ -283,6 +290,9 @@ func (r *Reader) openDB(ctx context.Context) error {
 		"SET GLOBAL temp_directory='" + escape(tmp) + "'",
 		"SET enable_progress_bar=false",
 		"SET GLOBAL parquet_metadata_cache=true",
+		// Planning without these passes no longer grows with the square
+		// of a file's row groups (#305).
+		"SET GLOBAL disabled_optimizers='" + query.SealedDisabledOptimizers + "'",
 	} {
 		if _, err := conn.Conn().ExecContext(ctx, stmt); err != nil {
 			_ = r.Close()
@@ -373,7 +383,7 @@ func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
 	if t := cols["timestamp"]; t != "TIMESTAMP" && t != "TIMESTAMP WITH TIME ZONE" {
 		return nil, &InputError{Path: s.Path, Msg: "not a Logpond segment (timestamp column is " + t + ")"}
 	}
-	f := &file{segmentFile: s, schemaKey: strings.Join(schema, ","), layout: query.Layout{}}
+	f := &file{segmentFile: s, schemaKey: strings.Join(schema, ","), layout: query.Layout{}, types: cols}
 	for name, typ := range cols {
 		if strings.HasPrefix(name, query.AttributePrefix) {
 			f.layout[name] = typ
@@ -466,7 +476,7 @@ func promotedFromFiles(files []*file) promote.Snapshot {
 
 // compile groups the files by schema and compiles the query's WHERE
 // clause once per group, for the promoted columns that group stores.
-func (r *Reader) compile(pres parser.Result) error {
+func (r *Reader) compile(ctx context.Context, pres parser.Result) error {
 	promoted := promotedFromFiles(r.files)
 	search := query.CompileSearch(pres.Search)
 	byKey := map[string]*group{}
@@ -484,6 +494,13 @@ func (r *Reader) compile(pres parser.Result) error {
 			g = &group{where: query.CombineAnd(filterC, search)}
 			byKey[f.schemaKey] = g
 			r.groups = append(r.groups, g)
+		}
+		if g.where.CanRuleOut() {
+			// Without statistics the file is read, as before #305.
+			if fs, err := query.ReadFileStats(ctx, r.conn.Conn(), f.Path, f.types); err == nil {
+				f.stats = fs
+			}
+			f.ruledOut = g.where.RuledOut(f.stats)
 		}
 		g.files = append(g.files, f)
 	}
@@ -665,7 +682,7 @@ func (r *Reader) window(ctx context.Context, cols Columns, a, b int64, n int) ([
 	for _, g := range r.groups {
 		var paths []string
 		for _, f := range g.files {
-			if f.min < b && f.max >= a {
+			if f.min < b && f.max >= a && !f.ruledOut {
 				paths = append(paths, "'"+escape(f.Path)+"'")
 			}
 		}

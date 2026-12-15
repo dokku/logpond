@@ -326,10 +326,7 @@ func (e *Executor) exportRequest(req Request) ([]SortKey, *segmentWhere, error) 
 			return nil, nil, fmt.Errorf("%w: order=%q", ErrInvalidSort, sk.Order)
 		}
 	}
-	timeC := Compiled{
-		SQL:  `"timestamp" >= ? AND "timestamp" <= ?`,
-		Args: []any{req.From.UTC(), req.To.UTC()},
-	}
+	timeC := timeSpan(req.From.UTC(), req.To.UTC())
 	w, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{timeC}, CompileSearch(req.Search))
 	if err != nil {
 		return nil, nil, err
@@ -437,13 +434,13 @@ var errSkipSegment = errors.New("skip segment")
 func (x *Export) segmentKeys(ctx context.Context, s *exportSegment, idx int32, n int, bound *time.Time) ([]exportKey, error) {
 	e := x.e
 	id := s.ss.seg.ID
-	op := ">="
+	op := OpGte
 	if !x.desc {
-		op = "<="
+		op = OpLte
 	}
 	var boundC Compiled
 	if bound != nil {
-		boundC = Compiled{SQL: `"timestamp" ` + op + ` ?`, Args: []any{bound.UTC()}}
+		boundC = timeCmp(op, bound.UTC())
 	}
 	if s.open {
 		where, err := x.where.forLayout(nil)
@@ -484,6 +481,16 @@ func (x *Export) segmentKeys(ctx context.Context, s *exportSegment, idx int32, n
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s.ss.seg, form: formKeys, hold: holdCaller, aggJSON: true,
 		reads: x.where.reads,
+		where: func(l Layout) (Compiled, error) {
+			where, err := x.where.forLayout(l)
+			return andCompiled(where, boundC), err
+		},
+		// A run with no rows leaves the segment's where set and no keys.
+		skipped: func(f *footer) {
+			if where, err := x.where.forLayout(f.layout); err == nil {
+				s.where = where
+			}
+		},
 		// The export holds the segment from its keys statement's grant
 		// to its end (#230). A remover may have changed or removed the
 		// segment's file before then: read from where it is now, or
@@ -1103,7 +1110,7 @@ func (e *Executor) streamSegment(ctx context.Context, ss snapSegment, w *segment
 	}
 	n := 0
 	err := e.runSealed(ctx, sealedStmt{
-		seg: s, form: formExport,
+		seg: s, form: formExport, where: w.forLayout,
 		reads: func(l Layout) readSet { return w.reads(l).union(exportReads(cols)) },
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			where, err := w.forLayout(f.layout)

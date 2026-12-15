@@ -214,6 +214,15 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 		reads:  queriesReads(qs),
 		limits: func(l, sp int64) { limit, spill, bounded = l, sp, true },
 		keep:   mb.keep,
+		// The facet counts and match rows come from m, base's rows; the
+		// cursor and bound apply only to the page's rows within them, so
+		// base alone rules a file out.
+		where: base.forLayout,
+		// The fold's rows on no matching row: no page rows, a count of 0
+		// and empty counts, folded so the facets read the file no more.
+		skipped: func(*footer) {
+			buf = newFacetScanBuf(len(fr.exact), len(fr.approx))
+		},
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			tryBounded, tryLimit := bounded, limit
 			bounded = false
