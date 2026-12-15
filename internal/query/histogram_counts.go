@@ -425,18 +425,24 @@ func (p *countsPlan) segment(ctx context.Context, s catalog.Segment, add func(b,
 	}
 	var parts []string
 	var args []any
-	if needStart {
-		parts = append(parts, `"timestamp" < ?`)
-		args = append(args, time.UnixMicro((startMin+1)*minuteUs).UTC())
-	}
-	if needEnd {
-		parts = append(parts, `"timestamp" >= ?`)
-		args = append(args, time.UnixMicro(endMin*minuteUs).UTC())
+	var rules []*rule
+	for _, c := range []struct {
+		need bool
+		c    Compiled
+	}{
+		{needStart, timeCmp(OpLt, time.UnixMicro((startMin+1)*minuteUs).UTC())},
+		{needEnd, timeCmp(OpGte, time.UnixMicro(endMin*minuteUs).UTC())},
+	} {
+		if c.need {
+			parts = append(parts, c.c.SQL)
+			args = append(args, c.c.Args...)
+			rules = append(rules, c.c.rule)
+		}
 	}
 	from, to := p.req.From.UTC(), p.req.To.UTC()
 	w, err := newSegmentWhere(p.req.Filter, p.e.promotedSnapshot(), []Compiled{
-		{SQL: `"timestamp" >= ? AND "timestamp" <= ?`, Args: []any{from, to}},
-		{SQL: "(" + strings.Join(parts, " OR ") + ")", Args: args},
+		timeSpan(from, to),
+		{SQL: "(" + strings.Join(parts, " OR ") + ")", Args: args, rule: ruleOrOf(rules...)},
 	})
 	if err != nil {
 		return true, err

@@ -96,10 +96,7 @@ func (e *Executor) histogram(ctx context.Context, req Request) (HistogramResult,
 		}
 	}
 	from, to := req.From.UTC(), req.To.UTC()
-	where, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{{
-		SQL:  `"timestamp" >= ? AND "timestamp" <= ?`,
-		Args: []any{from, to},
-	}}, CompileSearch(req.Search))
+	where, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{timeSpan(from, to)}, CompileSearch(req.Search))
 	if err != nil {
 		return HistogramResult{}, err
 	}
@@ -225,7 +222,7 @@ func (e *Executor) histogramSegmentWith(ctx context.Context, s catalog.Segment, 
 		}
 		err := e.runSealed(ctx, sealedStmt{
 			seg: s, form: formHistogram, agg: true,
-			reads: w.reads,
+			reads: w.reads, where: w.forLayout,
 			run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 				where, err := w.forLayout(f.layout)
 				if err != nil {

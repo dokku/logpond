@@ -245,6 +245,8 @@ type cond struct {
 	op       string
 	constant bool
 	value    bool
+	// rule is the expression's rule (#305); nil is unknown.
+	rule *rule
 }
 
 var (
@@ -275,10 +277,15 @@ func join(op string, a, b cond) cond {
 		}
 		return c.sql
 	}
+	r := ruleAndOf(a.rule, b.rule)
+	if op == "OR" {
+		r = ruleOrOf(a.rule, b.rule)
+	}
 	return cond{
 		sql:  wrap(a) + " " + op + " " + wrap(b),
 		args: append(append([]any(nil), a.args...), b.args...),
 		op:   op,
+		rule: r,
 	}
 }
 
@@ -311,6 +318,13 @@ func keyConds(k SortKey, v any, before bool) (strict, eq, incl cond) {
 	}
 	strict = atom(col+" "+op+" ?", v)
 	incl = atom(col+" "+op+"= ?", v)
+	if t, ok := v.(time.Time); ok && k.Field == colTimestamp {
+		strictOp, inclOp := OpLt, OpLte
+		if past {
+			strictOp, inclOp = OpGt, OpGte
+		}
+		strict.rule, incl.rule = timeBoundRule(strictOp, t), timeBoundRule(inclOp, t)
+	}
 	if nullable && !before {
 		strict, incl = or(strict, isNull), or(incl, isNull)
 	}
@@ -372,9 +386,9 @@ func (c *cursorState) build(segID string, kind byte, before bool) Compiled {
 		if rest.value {
 			return Compiled{}
 		}
-		return Compiled{SQL: "FALSE"}
+		return Compiled{SQL: "FALSE", rule: falseRule}
 	}
-	return Compiled{SQL: rest.sql, Args: rest.args}
+	return Compiled{SQL: rest.sql, Args: rest.args, rule: rest.rule}
 }
 
 // tie keeps the rows of segment segID tied with the place on every key

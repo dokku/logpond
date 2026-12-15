@@ -394,10 +394,7 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 
 	promoted := e.promotedSnapshot()
 	searchC := CompileSearch(req.Search)
-	timeC := Compiled{
-		SQL:  `"timestamp" >= ? AND "timestamp" <= ?`,
-		Args: []any{req.From.UTC(), req.To.UTC()},
-	}
+	timeC := timeSpan(req.From.UTC(), req.To.UTC())
 	baseWhere, err := newSegmentWhere(req.Filter, promoted, []Compiled{timeC}, searchC)
 	if err != nil {
 		return Response{}, err
@@ -553,10 +550,7 @@ func (e *Executor) Count(ctx context.Context, req Request, limitGuard int) (int6
 		}
 	}
 
-	timeC := Compiled{
-		SQL:  `"timestamp" >= ? AND "timestamp" <= ?`,
-		Args: []any{req.From.UTC(), req.To.UTC()},
-	}
+	timeC := timeSpan(req.From.UTC(), req.To.UTC())
 	where, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{timeC}, CompileSearch(req.Search))
 	if err != nil {
 		return 0, false, 0, 0, err
@@ -651,7 +645,7 @@ func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, w *segme
 	var n int64
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: formCount, agg: true, threadCap: 1,
-		reads: w.reads,
+		reads: w.reads, where: w.forLayout,
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			where, err := w.forLayout(f.layout)
 			if err != nil {
@@ -824,8 +818,10 @@ func andCompiled(a, b Compiled) Compiled {
 		return b
 	}
 	return Compiled{
-		SQL:  "(" + a.SQL + ") AND (" + b.SQL + ")",
-		Args: append(append([]any(nil), a.Args...), b.Args...),
+		SQL:    "(" + a.SQL + ") AND (" + b.SQL + ")",
+		Args:   append(append([]any(nil), a.Args...), b.Args...),
+		rule:   ruleAndOf(a.rule, b.rule),
+		noSkip: a.noSkip || b.noSkip,
 	}
 }
 

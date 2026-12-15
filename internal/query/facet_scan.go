@@ -720,6 +720,14 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 		tried:  shared.record,
 		limits: func(l, sp int64) { limit, spill, bounded = l, sp, true },
 		keep:   mb.keep,
+		// m is base's rows; the facet statements' WHERE is base's too.
+		where: base.forLayout,
+		// facet_scan's rows on no matching row: a count of 0 and empty
+		// counts. The match cache gets no entry: there was no grant to
+		// keep part of.
+		skipped: func(*footer) {
+			route, buf = routeScan, newFacetScanBuf(len(exact), len(approx))
+		},
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			tryBounded, tryLimit := bounded, limit
 			bounded = false
@@ -798,7 +806,7 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 	case routeOOM:
 		return e.runFacetQueries(ctx, s, base, e.firstQueries(i, exact, approx, promoted, base))
 	}
-	return e.retryFailed(ctx, s, qs, shared)
+	return e.retryFailed(ctx, s, base, qs, shared)
 }
 
 // execFacetScan runs facet_scan, m holding at most b + 1 rows, on a

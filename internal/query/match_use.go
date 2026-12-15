@@ -98,13 +98,16 @@ func (e *Executor) matchSearch(ctx context.Context, s catalog.Segment, w *segmen
 	window := w.window()
 	var positions []int64
 	var keySeg catalog.Segment
+	// The filter is not in the statement: the entry's rows matched it.
+	keysWhere := andCompiled(window, cursorC)
 	err = e.runSealed(ctx, sealedStmt{
 		seg: s, form: formMatchKeys, sameFile: m.key.file,
+		where: func(Layout) (Compiled, error) { return keysWhere, nil },
 		reads: func(Layout) readSet { return readSet{} },
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, _ *footer) (bool, error) {
 			keySeg = seg
 			positions = positions[:0]
-			where := andCompiled(window, cursorC)
+			where := keysWhere
 			args := append([]any{}, where.Args...)
 			for _, p := range cand {
 				args = append(args, p)

@@ -33,18 +33,21 @@ func (e *Executor) querySealed(ctx context.Context, s catalog.Segment, w *segmen
 func (e *Executor) querySealedFullRow(ctx context.Context, s catalog.Segment, w *segmentWhere, cursorC Compiled, orderBy string, limit int) ([]ResultEvent, int64, error) {
 	var out []ResultEvent
 	var n int64
+	whereFor := func(l Layout) (Compiled, error) {
+		where, err := w.forLayout(l)
+		return andCompiled(where, cursorC), err
+	}
 	err := e.runSealed(ctx, sealedStmt{
-		seg: s, form: formFullRow,
+		seg: s, form: formFullRow, where: whereFor,
 		reads: func(l Layout) readSet { return w.reads(l).union(fetchReads()) },
 		// Each further thread decodes what the filter reads; the select
 		// list is decoded for the top rows only.
 		stepReads: func(l Layout) readSet { return w.reads(l).union(readSet{colAttributes: readSelect}) },
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
-			where, err := w.forLayout(f.layout)
+			where, err := whereFor(f.layout)
 			if err != nil {
 				return false, err
 			}
-			where = andCompiled(where, cursorC)
 			sqlText := "SELECT " + selectColumns + ", file_row_number FROM " + parquetSource(seg.LocalPath.String)
 			if where.SQL != "" {
 				sqlText += " WHERE " + where.SQL
@@ -69,8 +72,12 @@ func (e *Executor) querySealedKeysFirst(ctx context.Context, s catalog.Segment, 
 	var positions []int64
 	var keySeg catalog.Segment
 	var keyFile string
+	whereFor := func(l Layout) (Compiled, error) {
+		where, err := w.forLayout(l)
+		return andCompiled(where, cursorC), err
+	}
 	err := e.runSealed(ctx, sealedStmt{
-		seg: s, form: formKeys,
+		seg: s, form: formKeys, where: whereFor,
 		// A keys query that runs JSON over attributes takes the
 		// aggregation floor (review r4 finding 6).
 		aggJSON: true,
@@ -79,11 +86,10 @@ func (e *Executor) querySealedKeysFirst(ctx context.Context, s catalog.Segment, 
 			// The file the positions come from, keyed while the segment
 			// is held (#173 review nit 7).
 			keySeg, keyFile = seg, f.key
-			where, err := w.forLayout(f.layout)
+			where, err := whereFor(f.layout)
 			if err != nil {
 				return false, err
 			}
-			where = andCompiled(where, cursorC)
 			q := "SELECT file_row_number FROM " + parquetSource(seg.LocalPath.String)
 			if where.SQL != "" {
 				q += " WHERE " + where.SQL

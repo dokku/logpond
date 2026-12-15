@@ -112,6 +112,9 @@ type facetQuery struct {
 	reads func(Layout) readSet
 	build func(src string, layout Layout) (string, []any, error)
 	scan  func(*sql.Rows) error
+	// empty, when set, does what scan does with the rows of a file
+	// whose every row base rules out (#305); nil is nothing.
+	empty func()
 	// failed is set when the statement ran out of memory.
 	failed bool
 	// split, set on an exact set of more than one field, gives a query
@@ -361,6 +364,12 @@ func (e *Executor) phaseAQuery(j *facetJob, i int, promoted promote.Snapshot, ba
 			j.state[i] = statePlain
 			return nil
 		},
+		// Its aggregate's one row on no rows: a count and estimate of 0
+		// and no top values.
+		empty: func() {
+			j.passes[i] = phaseA{}
+			j.state[i] = statePlain
+		},
 	}
 }
 
@@ -493,6 +502,14 @@ func (e *Executor) runFacetQueries(ctx context.Context, s catalog.Segment, base 
 		seg: s, form: formFacets, agg: true,
 		reads: queriesReads(qs),
 		tried: shared.record,
+		// Every query's WHERE is base's (facetWhere).
+		where: base.forLayout,
+		skipped: func(*footer) {
+			for _, q := range qs {
+				q.failed = false
+				q.skip()
+			}
+		},
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			return false, e.runSharedQueries(ctx, conn, seg, f, qs)
 		},
@@ -509,7 +526,7 @@ func (e *Executor) runFacetQueries(ctx context.Context, s catalog.Segment, base 
 		}
 		return err
 	}
-	return e.retryFailed(ctx, s, qs, shared)
+	return e.retryFailed(ctx, s, base, qs, shared)
 }
 
 // sharedTry is the grant and threads of a shared facets try.
@@ -551,7 +568,7 @@ func (e *Executor) runSharedQueries(ctx context.Context, conn *sql.Conn, seg cat
 // shared try: alone on one thread with the whole pool, when that is a
 // larger grant, and otherwise, or when the retry runs out too, its
 // facets are marked out of memory.
-func (e *Executor) retryFailed(ctx context.Context, s catalog.Segment, qs []*facetQuery, shared sharedTry) error {
+func (e *Executor) retryFailed(ctx context.Context, s catalog.Segment, base *segmentWhere, qs []*facetQuery, shared sharedTry) error {
 	sr := e.sealed
 	for _, q := range qs {
 		if !q.failed {
@@ -571,13 +588,13 @@ func (e *Executor) retryFailed(ctx context.Context, s catalog.Segment, qs []*fac
 				continue
 			}
 			for _, part := range q.split() {
-				if err := e.retryFacetQuery(ctx, s, part); err != nil {
+				if err := e.retryFacetQuery(ctx, s, base, part); err != nil {
 					return err
 				}
 			}
 			continue
 		}
-		if err := e.retryFacetQuery(ctx, s, q); err != nil {
+		if err := e.retryFacetQuery(ctx, s, base, q); err != nil {
 			return err
 		}
 	}
@@ -588,12 +605,13 @@ func (e *Executor) retryFailed(ctx context.Context, s catalog.Segment, qs []*fac
 // it ran out of memory under the shared grant. An exact set that runs
 // out again is retried field by field; a facet whose retry runs out is
 // unavailable.
-func (e *Executor) retryFacetQuery(ctx context.Context, s catalog.Segment, q *facetQuery) error {
+func (e *Executor) retryFacetQuery(ctx context.Context, s catalog.Segment, base *segmentWhere, q *facetQuery) error {
 	if sr := e.sealed; sr != nil && sr.opts.Observer != nil {
 		sr.opts.Observer.SealedReadOutOfMemory(true)
 	}
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: q.form, agg: true, wholePool: true, reads: q.reads,
+		where: base.forLayout, skipped: func(*footer) { q.skip() },
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			return false, e.execFacetQuery(ctx, conn, seg, f, q)
 		},
@@ -607,7 +625,7 @@ func (e *Executor) retryFacetQuery(ctx context.Context, s catalog.Segment, q *fa
 			return nil
 		}
 		for _, part := range q.split() {
-			if err := e.retryFacetQuery(ctx, s, part); err != nil {
+			if err := e.retryFacetQuery(ctx, s, base, part); err != nil {
 				return err
 			}
 		}
@@ -638,6 +656,13 @@ func (e *Executor) execFacetQuery(ctx context.Context, conn *sql.Conn, seg catal
 	}
 	defer rows.Close()
 	return q.scan(rows)
+}
+
+// skip is q on a file base rules out: what its scan does with no rows.
+func (q *facetQuery) skip() {
+	if q.empty != nil {
+		q.empty()
+	}
 }
 
 // markOOM makes q's facets unavailable.

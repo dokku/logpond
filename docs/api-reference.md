@@ -181,7 +181,7 @@ An open segment that cannot be read while the disk is full is skipped, and the r
 }
 ```
 
-A sealed segment that needs more memory to read than `memory_limits.sealed_reads` holds is skipped the same way, with a `segment_too_large` warning whose message names the memory it needs and the size of its events:
+A sealed segment that needs more memory to read than `memory_limits.sealed_reads` holds is skipped the same way, with a `segment_too_large` warning whose message names the memory it needs and the size of its events. A segment the filter rules out by its column statistics is not read at all and gets no warning:
 
 ```json
 {

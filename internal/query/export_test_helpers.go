@@ -281,3 +281,35 @@ func SetFoldOffForTest(off bool) func() {
 	foldOff = off
 	return func() { foldOff = old }
 }
+
+// SetRuleSkipsForTest turns skipping ruled-out sealed files on or off
+// (#305) and returns a function that restores it.
+func SetRuleSkipsForTest(on bool) func() {
+	old := ruleSkips
+	ruleSkips = on
+	return func() { ruleSkips = old }
+}
+
+// SetSealedOptimizersOffForTest turns the sealed reader's planner passes
+// off (the default) or leaves them on as before #305.
+func SetSealedOptimizersOffForTest(off bool) func() {
+	old := sealedOptimizersOff
+	sealedOptimizersOff = off
+	return func() { sealedOptimizersOff = old }
+}
+
+// SetSealedDisabledOptimizersForTest replaces what the sealed reader
+// sets disabled_optimizers to, to make the setting fail.
+func SetSealedDisabledOptimizersForTest(v string) func() {
+	old := sealedDisabledOptimizersValue
+	sealedDisabledOptimizersValue = v
+	return func() { sealedDisabledOptimizersValue = old }
+}
+
+// SetGrantedHookForTest runs fn in each sealed try once its grant is
+// taken, before the segment's row is read again.
+func SetGrantedHookForTest(fn func(id string)) func() {
+	old := grantedHook
+	grantedHook = func(s catalog.Segment) { fn(s.ID) }
+	return func() { grantedHook = old }
+}

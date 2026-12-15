@@ -28,6 +28,7 @@ const (
 	colMessage    = "message"
 	colRaw        = "raw"
 	colAttributes = "attributes"
+	colTimestamp  = "timestamp"
 )
 
 // Read factors.
@@ -136,6 +137,9 @@ type footer struct {
 	// footerBytes is the footer's length on disk (#304), from a checked
 	// tail: DuckDB reads it into one buffer under memory_limit.
 	footerBytes int64
+	// stats is the file's column statistics, which rule a statement's
+	// file out (#305).
+	stats *FileStats
 }
 
 // readNeed is a statement of need n's one-thread need with its file's
@@ -257,6 +261,7 @@ func SealedNeed(ctx context.Context, db *sql.DB, path string) (need int64, rowGr
 // readFooter reads a Parquet's schema and per-column chunk maxima.
 func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
 	f := &footer{layout: Layout{}, chunks: map[string][2]int64{}, perRow: map[string]int64{}}
+	types := map[string]string{}
 	src := escapeSingleQuotes(path)
 	rows, err := db.QueryContext(ctx, "DESCRIBE SELECT * FROM read_parquet('"+src+"')")
 	if err != nil {
@@ -279,6 +284,7 @@ func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
 		}
 		name, _ := vals[0].(string)
 		typ, _ := vals[1].(string)
+		types[name] = typ
 		if strings.HasPrefix(name, AttributePrefix) {
 			f.layout[name] = typ
 		}
@@ -288,19 +294,22 @@ func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
 		return nil, err
 	}
 	q := `SELECT path_in_schema, max(total_uncompressed_size), max(total_compressed_size), count(DISTINCT row_group_id), max(row_group_num_rows),
-		max(ceil(total_uncompressed_size / greatest(row_group_num_rows, 1)))::BIGINT
+		max(ceil(total_uncompressed_size / greatest(row_group_num_rows, 1)))::BIGINT, ` + fileStatsAggs + `
 		FROM parquet_metadata('` + src + `') GROUP BY path_in_schema`
 	mrows, err := db.QueryContext(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("reading segment footer: %w", err)
 	}
 	defer mrows.Close()
+	stats := newStatsBuilder(types)
 	for mrows.Next() {
 		var name string
 		var u, z, groups, perGroup, perRow int64
-		if err := mrows.Scan(&name, &u, &z, &groups, &perGroup, &perRow); err != nil {
+		var sr fileStatsRow
+		if err := mrows.Scan(append([]any{&name, &u, &z, &groups, &perGroup, &perRow}, sr.dest()...)...); err != nil {
 			return nil, fmt.Errorf("scanning segment footer: %w", err)
 		}
+		stats.add(name, sr)
 		switch name {
 		case colMessage, colRaw, colAttributes:
 			f.chunks[name] = [2]int64{u, z}
@@ -313,7 +322,17 @@ func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
 			f.rows = perGroup * groups
 		}
 	}
-	return f, mrows.Err()
+	if err := mrows.Err(); err != nil {
+		return nil, err
+	}
+	createdBy := ""
+	if hasDouble(types) {
+		if createdBy, err = readCreatedBy(ctx, db, src); err != nil {
+			return nil, err
+		}
+	}
+	f.stats = stats.done(createdBy)
+	return f, nil
 }
 
 // footerCacheMax bounds the footer cache (and so the layouts).

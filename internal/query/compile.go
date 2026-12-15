@@ -28,6 +28,12 @@ const AttributePrefix = "attributes."
 type Compiled struct {
 	SQL  string
 	Args []any
+	// rule is what this exact SQL can be decided on from a sealed file's
+	// statistics (#305); nil is unknown.
+	rule *rule
+	// noSkip: the SQL holds a predicate DuckDB may fail on, so no file
+	// is skipped by any clause it is part of (timestampDecidable).
+	noSkip bool
 }
 
 // Layout lists the promoted columns one segment stores, column name to
@@ -50,52 +56,65 @@ func Compile(root Node) (Compiled, error) {
 // the same rows.
 func CompileWith(root Node, promoted promote.Snapshot, layout Layout) (Compiled, error) {
 	c := &compiler{promoted: promoted, layout: layout}
-	sql, err := c.node(root)
+	sql, r, err := c.node(root)
 	if err != nil {
 		return Compiled{}, err
 	}
-	return Compiled{SQL: sql, Args: c.args}, nil
+	if sql == "" {
+		r = nil
+	}
+	return Compiled{SQL: sql, Args: c.args, rule: r, noSkip: c.noSkip}, nil
 }
 
 type compiler struct {
 	args     []any
 	promoted promote.Snapshot
 	layout   Layout
+	noSkip   bool
 }
 
-func (c *compiler) node(n Node) (string, error) {
+// Every method that writes a predicate returns its rule beside it
+// (#305): nil (unknown) unless the predicate can be decided from a
+// file's statistics.
+
+func (c *compiler) node(n Node) (string, *rule, error) {
 	switch x := n.(type) {
 	case Group:
 		if len(x.Children) == 0 {
-			return "", fmt.Errorf("group has no children")
+			return "", nil, fmt.Errorf("group has no children")
 		}
 		parts := make([]string, 0, len(x.Children))
+		rules := make([]*rule, 0, len(x.Children))
 		for _, ch := range x.Children {
-			s, err := c.node(ch)
+			s, r, err := c.node(ch)
 			if err != nil {
-				return "", err
+				return "", nil, err
 			}
 			if s == "" {
 				continue
 			}
 			parts = append(parts, "("+s+")")
+			rules = append(rules, r)
 		}
 		if len(parts) == 0 {
-			return "", nil
+			return "", nil, nil
 		}
 		sep := " AND "
+		r := ruleAndOf(rules...)
 		if x.Op == OpOr {
 			sep = " OR "
+			r = ruleOrOf(rules...)
 		}
 		s := strings.Join(parts, sep)
 		if x.Not {
-			s = negate(s)
+			// The complement can't be ruled out from min and max.
+			s, r = negate(s), nil
 		}
-		return s, nil
+		return s, r, nil
 	case Leaf:
 		return c.leaf(x)
 	default:
-		return "", fmt.Errorf("unsupported node type %T", n)
+		return "", nil, fmt.Errorf("unsupported node type %T", n)
 	}
 }
 
@@ -139,57 +158,151 @@ func positiveOp(o Op) (Op, bool) {
 	return o, false
 }
 
-func (c *compiler) leaf(l Leaf) (string, error) {
+func (c *compiler) leaf(l Leaf) (string, *rule, error) {
 	// neq and not_in are the complement of eq and in, the same as a
 	// negated group around them (PRD §7.3.2 folds one into the other).
 	if pos, ok := positiveOp(l.Op); ok {
 		l.Op = pos
-		s, err := c.leaf(l)
+		s, _, err := c.leaf(l)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
-		return negate(s), nil
+		return negate(s), nil, nil
 	}
 	if l.Field == "" {
-		return "", fmt.Errorf("leaf missing field")
+		return "", nil, fmt.Errorf("leaf missing field")
 	}
 	isAttr := strings.HasPrefix(l.Field, AttributePrefix)
 	if !isAttr && !CoreColumns[l.Field] {
-		return "", fmt.Errorf("unknown field %q", l.Field)
+		return "", nil, fmt.Errorf("unknown field %q", l.Field)
+	}
+	if !isAttr && l.Field == colTimestamp {
+		if !timestampDecidable(l) {
+			c.noSkip = true
+		}
 	}
 
 	// An attribute's text form (json_extract_string) is NULL for a
 	// missing key and for an explicit JSON null, so exists is false for
 	// both (PRD §7.3.4).
 	col := columnExpr(l.Field, isAttr)
+	// stored is the column col reads as is, which a rule can decide on;
+	// "" for an expression over attributes.
+	stored := ""
+	if !isAttr {
+		stored = l.Field
+	}
 	if isAttr {
 		if f, expr, ok := c.promotedExpr(l.Field); ok {
 			if f.Type != promote.TypeString {
-				return c.typedLeaf(l, f, expr, col)
+				typedStored := ""
+				if expr == quoteIdent(f.Name) {
+					typedStored = f.Name
+				}
+				return c.typedLeaf(l, f, expr, col, typedStored)
 			}
 			// A string field's typed value is its text form, the
 			// expression unpromoted filters use, so it compiles the
 			// same against the column.
 			col = expr
+			if expr == quoteIdent(f.Name) {
+				stored = f.Name
+			}
 		}
 	}
 
 	switch l.Op {
 	case OpExists:
-		return col + " IS NOT NULL", nil
+		return col + " IS NOT NULL", nullRule(stored, false), nil
 	case OpEq:
-		return c.eq(l, col)
+		return c.eq(l, col, stored)
 	case OpIn:
-		return c.in(l, col)
+		return c.in(l, col, stored)
 	case OpContains:
-		return c.contains(l, col)
+		s, err := c.contains(l, col)
+		return s, nil, err
 	case OpStartsWith:
-		return c.like(l, col, "", "%")
+		s, err := c.like(l, col, "", "%")
+		return s, nil, err
 	case OpGt, OpLt, OpGte, OpLte:
-		return c.rangeOp(l, col, isAttr)
+		return c.rangeOp(l, col, isAttr, stored)
 	default:
-		return "", fmt.Errorf("invalid op %q", l.Op)
+		return "", nil, fmt.Errorf("invalid op %q", l.Op)
 	}
+}
+
+// timestampDecidable reports whether DuckDB is sure to run timestamp
+// leaf l on any file: its values are RFC 3339 times Go parses, and it
+// isn't a text comparison (case-insensitive eq or in, contains,
+// starts_with), which doesn't bind on a time. Otherwise DuckDB may fail
+// on a file, or accept a value Go can't decide (a time without a zone,
+// "2026-05-12 13:25:00"), so a statement holding l reads every file as
+// before #305: whether it fails can't depend on a skipped file.
+func timestampDecidable(l Leaf) bool {
+	switch l.Op {
+	case OpExists:
+		return true
+	case OpContains, OpStartsWith:
+		return false
+	}
+	values := []any{l.Value}
+	if l.Op == OpIn {
+		arr, ok := l.Value.([]any)
+		if !ok {
+			return true // in reports it
+		}
+		values = arr
+	}
+	for _, v := range values {
+		s, isNil, err := scalarValue(v)
+		if err != nil || isNil {
+			continue // the op reports it, or compiles IS NULL
+		}
+		if (l.Op == OpEq || l.Op == OpIn) && !l.CaseSensitive {
+			return false
+		}
+		str, ok := s.(string)
+		if !ok {
+			return false
+		}
+		if _, ok := parseTimeValue(str); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// nullRule is the node for stored IS NULL (isNull) or IS NOT NULL.
+func nullRule(stored string, isNull bool) *rule {
+	if stored == "" {
+		return nil
+	}
+	return &rule{kind: ruleNull, col: stored, isNull: isNull}
+}
+
+// eqRule is the node for col = v (or LOWER(col) = LOWER(v) when lower)
+// with v the bound argument: a string range on a text column, a time
+// node on timestamp. A non-ASCII value compared lowered is unknown.
+func eqRule(stored string, v any, lower bool) *rule {
+	s, ok := v.(string)
+	if stored == "" || !ok {
+		return nil
+	}
+	if stored == colTimestamp {
+		if lower {
+			return nil
+		}
+		return timeStringRule(OpEq, s)
+	}
+	if !lower {
+		return &rule{kind: ruleStrEq, col: stored, s: s}
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 || ('A' <= s[i] && s[i] <= 'Z') {
+			return nil
+		}
+	}
+	return &rule{kind: ruleStrEqCI, col: stored, s: s}
 }
 
 // typedLeaf compiles a leaf on a number or bool promoted field. expr is
@@ -199,60 +312,85 @@ func (c *compiler) leaf(l Leaf) (string, error) {
 // matches no row. contains and starts_with are text operations, and
 // ranges on a bool field have no typed meaning, so those compare the
 // text form exactly as an unpromoted field does.
-func (c *compiler) typedLeaf(l Leaf, f promote.Field, expr, text string) (string, error) {
+//
+// stored is the promoted column when expr reads it, "" when expr is
+// promote.ValueSQL over the attributes JSON.
+func (c *compiler) typedLeaf(l Leaf, f promote.Field, expr, text, stored string) (string, *rule, error) {
+	// typedRule is the node for expr op tv.
+	typedRule := func(op Op, tv any) *rule {
+		if stored == "" {
+			return nil
+		}
+		switch x := tv.(type) {
+		case float64:
+			if op == OpEq {
+				return &rule{kind: ruleDoubleEq, col: stored, f: x}
+			}
+			return &rule{kind: ruleDoubleRange, col: stored, op: op, f: x}
+		case bool:
+			if op == OpEq {
+				return &rule{kind: ruleBoolEq, col: stored, b: x}
+			}
+		}
+		return nil
+	}
 	switch l.Op {
 	case OpExists:
-		return expr + " IS NOT NULL", nil
+		return expr + " IS NOT NULL", nullRule(stored, false), nil
 	case OpContains:
-		return c.contains(l, text)
+		s, err := c.contains(l, text)
+		return s, nil, err
 	case OpStartsWith:
-		return c.like(l, text, "", "%")
+		s, err := c.like(l, text, "", "%")
+		return s, nil, err
 	case OpGt, OpLt, OpGte, OpLte:
 		if f.Type != promote.TypeNumber {
-			return c.rangeOp(l, text, true)
+			// The text form over the attributes JSON.
+			return c.rangeOp(l, text, true, "")
 		}
 		v, isNil, err := scalarValue(l.Value)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if isNil {
-			return "", fmt.Errorf("op %q requires a value", l.Op)
+			return "", nil, fmt.Errorf("op %q requires a value", l.Op)
 		}
 		tv, ok := promote.CoerceValue(v, f.Type)
 		if !ok {
-			return "FALSE", nil
+			return "FALSE", falseRule, nil
 		}
 		c.args = append(c.args, tv)
-		return expr + " " + sqlRangeOp(l.Op) + " ?", nil
+		return expr + " " + sqlRangeOp(l.Op) + " ?", typedRule(l.Op, tv), nil
 	case OpEq:
 		v, isNil, err := scalarValue(l.Value)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if isNil {
-			return expr + " IS NULL", nil
+			return expr + " IS NULL", nullRule(stored, true), nil
 		}
 		tv, ok := promote.CoerceValue(v, f.Type)
 		if !ok {
 			// Nothing equals a value of the wrong type.
-			return "FALSE", nil
+			return "FALSE", falseRule, nil
 		}
 		c.args = append(c.args, tv)
-		return expr + " = ?", nil
+		return expr + " = ?", typedRule(OpEq, tv), nil
 	case OpIn:
 		arr, ok := l.Value.([]any)
 		if !ok {
-			return "", fmt.Errorf("op %q requires an array value", l.Op)
+			return "", nil, fmt.Errorf("op %q requires an array value", l.Op)
 		}
 		if len(arr) == 0 {
-			return "", fmt.Errorf("op %q requires non-empty array", l.Op)
+			return "", nil, fmt.Errorf("op %q requires non-empty array", l.Op)
 		}
 		hasNull := false
 		var values []any
+		var rules []*rule
 		for _, v := range arr {
 			s, isNil, err := scalarValue(v)
 			if err != nil {
-				return "", err
+				return "", nil, err
 			}
 			if isNil {
 				hasNull = true
@@ -260,11 +398,13 @@ func (c *compiler) typedLeaf(l Leaf, f promote.Field, expr, text string) (string
 			}
 			if tv, ok := promote.CoerceValue(s, f.Type); ok {
 				values = append(values, tv)
+				rules = append(rules, typedRule(OpEq, tv))
 			}
 		}
-		return c.inSQL(expr, expr, values, "?", hasNull), nil
+		s, r := c.inSQL(expr, expr, values, "?", hasNull, rules, stored)
+		return s, r, nil
 	default:
-		return "", fmt.Errorf("invalid op %q", l.Op)
+		return "", nil, fmt.Errorf("invalid op %q", l.Op)
 	}
 }
 
@@ -290,13 +430,13 @@ func columnExpr(field string, isAttr bool) string {
 	return fmt.Sprintf("json_extract_string(attributes, '$.%s')", escapeSingleQuotes(path))
 }
 
-func (c *compiler) eq(l Leaf, col string) (string, error) {
+func (c *compiler) eq(l Leaf, col, stored string) (string, *rule, error) {
 	val, isNil, err := scalarValue(l.Value)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if isNil {
-		return col + " IS NULL", nil
+		return col + " IS NULL", nullRule(stored, true), nil
 	}
 	// Columns compare as text (attributes via json_extract_string), so a
 	// number or bool binds as its text form, the way Match compares it.
@@ -304,22 +444,23 @@ func (c *compiler) eq(l Leaf, col string) (string, error) {
 	// and keeps LOWER() and the VARCHAR column from meeting a BIGINT.
 	val = scalarString(val)
 	left, right := col, "?"
-	if shouldLower(l) {
+	lower := shouldLower(l)
+	if lower {
 		left = "LOWER(" + col + ")"
 		right = "LOWER(?)"
 		val = lowerString(val)
 	}
 	c.args = append(c.args, val)
-	return left + " = " + right, nil
+	return left + " = " + right, eqRule(stored, val, lower), nil
 }
 
-func (c *compiler) in(l Leaf, col string) (string, error) {
+func (c *compiler) in(l Leaf, col, stored string) (string, *rule, error) {
 	arr, ok := l.Value.([]any)
 	if !ok {
-		return "", fmt.Errorf("op %q requires an array value", l.Op)
+		return "", nil, fmt.Errorf("op %q requires an array value", l.Op)
 	}
 	if len(arr) == 0 {
-		return "", fmt.Errorf("op %q requires non-empty array", l.Op)
+		return "", nil, fmt.Errorf("op %q requires non-empty array", l.Op)
 	}
 	left := col
 	placeholder := "?"
@@ -330,10 +471,11 @@ func (c *compiler) in(l Leaf, col string) (string, error) {
 	}
 	hasNull := false
 	values := make([]any, 0, len(arr))
+	rules := make([]*rule, 0, len(arr))
 	for _, v := range arr {
 		s, isNil, err := scalarValue(v)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if isNil {
 			hasNull = true
@@ -344,16 +486,20 @@ func (c *compiler) in(l Leaf, col string) (string, error) {
 			s = lowerString(s)
 		}
 		values = append(values, s)
+		rules = append(rules, eqRule(stored, s, useLower))
 	}
-	return c.inSQL(col, left, values, placeholder, hasNull), nil
+	sql, r := c.inSQL(col, left, values, placeholder, hasNull, rules, stored)
+	return sql, r, nil
 }
 
 // inSQL builds an IN predicate. col is the value tested for NULL,
 // left the (possibly lowered) value compared with the list. A null in
 // the list also matches rows without a value; with no usable values
-// and no null, IN matches nothing.
-func (c *compiler) inSQL(col, left string, values []any, placeholder string, hasNull bool) string {
+// and no null, IN matches nothing. Its rule is the OR of each value's
+// (rules) and the null test's.
+func (c *compiler) inSQL(col, left string, values []any, placeholder string, hasNull bool, rules []*rule, stored string) (string, *rule) {
 	var parts []string
+	var alts []*rule
 	if len(values) > 0 {
 		placeholders := make([]string, len(values))
 		for i := range placeholders {
@@ -361,17 +507,19 @@ func (c *compiler) inSQL(col, left string, values []any, placeholder string, has
 		}
 		parts = append(parts, left+" IN ("+strings.Join(placeholders, ", ")+")")
 		c.args = append(c.args, values...)
+		alts = append(alts, ruleOrOf(rules...))
 	}
 	if hasNull {
 		parts = append(parts, col+" IS NULL")
+		alts = append(alts, nullRule(stored, true))
 	}
 	switch len(parts) {
 	case 0:
-		return "FALSE"
+		return "FALSE", falseRule
 	case 1:
-		return parts[0]
+		return parts[0], alts[0]
 	}
-	return "(" + parts[0] + " OR " + parts[1] + ")"
+	return "(" + parts[0] + " OR " + parts[1] + ")", ruleOrOf(alts...)
 }
 
 func (c *compiler) like(l Leaf, col, leftWild, rightWild string) (string, error) {
@@ -414,27 +562,43 @@ func (c *compiler) contains(l Leaf, col string) (string, error) {
 	return "contains(" + col + ", ?)", nil
 }
 
-func (c *compiler) rangeOp(l Leaf, col string, isAttr bool) (string, error) {
+func (c *compiler) rangeOp(l Leaf, col string, isAttr bool, stored string) (string, *rule, error) {
 	val, isNil, err := scalarValue(l.Value)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if isNil {
-		return "", fmt.Errorf("op %q requires a value", l.Op)
+		return "", nil, fmt.Errorf("op %q requires a value", l.Op)
 	}
 	op := sqlRangeOp(l.Op)
 	// Numeric range on attributes: cast both sides to DOUBLE so a
 	// stored "1500" string compares as 1500 rather than lexicographically.
 	// TRY_CAST, so a stored value that is not a number fails to match
-	// instead of failing the query (PRD §7.3.4).
+	// instead of failing the query (PRD §7.3.4). Unknown to the rule.
 	if isAttr {
 		if n, ok := toFloat(val); ok {
 			c.args = append(c.args, n)
-			return "TRY_CAST(" + col + " AS DOUBLE) " + op + " ?", nil
+			return "TRY_CAST(" + col + " AS DOUBLE) " + op + " ?", nil, nil
 		}
 	}
 	c.args = append(c.args, val)
-	return col + " " + op + " ?", nil
+	// Only a string argument compares the column as it is stored. A
+	// number or bool against text (a core column, or an attribute with a
+	// bool) may not bind in DuckDB, so, as for timestamp leaves, no file
+	// is skipped: the request fails as it did, whatever the files.
+	var r *rule
+	s, isString := val.(string)
+	if !isString {
+		c.noSkip = true
+	}
+	if isString && stored != "" {
+		if stored == colTimestamp {
+			r = timeStringRule(l.Op, s)
+		} else {
+			r = &rule{kind: ruleStrRange, col: stored, op: l.Op, s: s}
+		}
+	}
+	return col + " " + op + " ?", r, nil
 }
 
 func sqlRangeOp(o Op) string {
@@ -569,9 +733,13 @@ func CombineAnd(parts ...Compiled) Compiled {
 	}
 	sqls := make([]string, 0, len(keep))
 	args := []any{}
+	rules := make([]*rule, 0, len(keep))
+	noSkip := false
 	for _, p := range keep {
 		sqls = append(sqls, "("+p.SQL+")")
 		args = append(args, p.Args...)
+		rules = append(rules, p.rule)
+		noSkip = noSkip || p.noSkip
 	}
-	return Compiled{SQL: strings.Join(sqls, " AND "), Args: args}
+	return Compiled{SQL: strings.Join(sqls, " AND "), Args: args, rule: ruleAndOf(rules...), noSkip: noSkip}
 }
