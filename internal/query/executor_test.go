@@ -40,6 +40,7 @@ func newFixture(t *testing.T) (*query.Executor, *segments.Manager, *catalog.Cata
 	t.Cleanup(func() { _ = mgr.Close() })
 
 	exec := query.NewExecutor(cat, mgr, nil)
+	t.Cleanup(exec.Close)
 	advance := func(t time.Time) { clock = t.UTC() }
 	return exec, mgr, cat, advance
 }

@@ -117,16 +117,31 @@ func (e *Executor) histogram(ctx context.Context, req Request) (HistogramResult,
 	// before so the strip never ends with a zero-width bucket.
 	last := (to.UnixMilli() - 1) / ivMs
 	counts := make([]int64, last-first+1)
+	add := func(b, n int64) {
+		i := b - first
+		if i >= int64(len(counts)) {
+			i = int64(len(counts)) - 1
+		}
+		if i >= 0 {
+			counts[i] += n
+		}
+	}
+	// #130: sealed segments answered from stored counts.
+	plan := e.newCountsPlan(ctx, req, from, to, iv, segs)
 	for _, s := range segs {
-		if err := e.histogramSegment(ctx, s, where, ivMs, func(b, n int64) {
-			i := b - first
-			if i >= int64(len(counts)) {
-				i = int64(len(counts)) - 1
+		if plan != nil {
+			done, err := plan.segment(ctx, s, add)
+			if err != nil {
+				return HistogramResult{}, fmt.Errorf("segment %s: %w", s.ID, err)
 			}
-			if i >= 0 {
-				counts[i] += n
+			if done {
+				continue
 			}
-		}); err != nil {
+		}
+		if s.State != catalog.StateActive && s.LocalPath.Valid {
+			e.hcounts.observe(HistogramPathScanned)
+		}
+		if err := e.histogramSegment(ctx, s, where, ivMs, add); err != nil {
 			return HistogramResult{}, fmt.Errorf("segment %s: %w", s.ID, err)
 		}
 	}
@@ -153,6 +168,13 @@ func (e *Executor) histogram(ctx context.Context, req Request) (HistogramResult,
 // so a failed statement adds nothing (#173). The bucket index is the
 // event's epoch milliseconds divided by the interval.
 func (e *Executor) histogramSegment(ctx context.Context, s catalog.Segment, w *segmentWhere, ivMs int64, add func(b, n int64)) error {
+	return e.histogramSegmentWith(ctx, s, w, ivMs, add, true)
+}
+
+// histogramSegmentWith is histogramSegment; useMatch false skips the
+// match cache (#269), for statements whose range no entry has: the edge
+// minutes of a histogram from stored counts (#130).
+func (e *Executor) histogramSegmentWith(ctx context.Context, s catalog.Segment, w *segmentWhere, ivMs int64, add func(b, n int64), useMatch bool) error {
 	// Concatenated rather than formatted: the WHERE clause can hold a
 	// literal %.
 	sqlFor := func(src string, where Compiled) string {
@@ -196,8 +218,10 @@ func (e *Executor) histogramSegment(ctx context.Context, s catalog.Segment, w *s
 		if !s.LocalPath.Valid {
 			return nil
 		}
-		if used, err := e.matchHistogram(ctx, s, w, ivMs, add); used || err != nil {
-			return err
+		if useMatch {
+			if used, err := e.matchHistogram(ctx, s, w, ivMs, add); used || err != nil {
+				return err
+			}
 		}
 		err := e.runSealed(ctx, sealedStmt{
 			seg: s, form: formHistogram, agg: true,

@@ -132,6 +132,8 @@ From the keyboard, Tab to the strip, use the Left and Right arrow keys (or Home 
 
 The strip loads in its own request after the results appear, so it never delays them. It covers the same time range as the results above it, even for a relative range such as the last 15 minutes that has moved on since the search ran. It is hidden when the search has no matches. The counts come from the [histogram API](api-reference.md#post-apiqueryhistogram).
 
+Each sealed hour keeps its events counted per minute and level, so a strip for a search with no terms, or one that filters only on `level`, adds up those counts instead of reading the hour, once its bars are a minute or wider. Other searches read every hour in the range, as the results do. An hour sealed by an older Logpond, imported or rehydrated is counted the first time a strip needs it, which makes that first strip slower.
+
 <!-- #39 archived time ranges -->
 
 ## Archived time ranges

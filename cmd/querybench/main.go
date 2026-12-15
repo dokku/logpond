@@ -9,7 +9,8 @@
 //   - parse-query: < 5ms p99
 //   - the 1h and 24h searches again with the event-count histogram
 //     (§7.12.5) running alongside each request: same targets
-//   - the histogram itself over 1h and 24h (best-effort)
+//   - the histogram itself over 1h and 24h (best-effort), and the 24h
+//     search and histogram with no filter (best-effort, #130)
 //   - attribute filters, an attribute count, attribute facets and an
 //     attribute value suggestion over the demodata fields (best-effort),
 //     for comparing a data dir sealed without and with those fields in
@@ -208,6 +209,14 @@ func buildCases(now time.Time) []benchCase {
 			Required: false,
 		},
 		{
+			// #130: the Search view's histogram before any filter.
+			Name:     "histogram_24h_all",
+			Path:     "/api/query/histogram",
+			Body:     core(dayAgo, now, ""),
+			Target:   2 * time.Second, // best-effort, no §8.1 target
+			Required: false,
+		},
+		{
 			Name:     "query_1h_attr_eq",
 			Path:     "/api/query",
 			Body:     core(hourAgo, now, "@http.status_code:503"),
@@ -281,6 +290,16 @@ func buildCases(now time.Time) []benchCase {
 			Required:      true,
 			Alongside:     "/api/query/histogram",
 			AlongsideBody: core(dayAgo, now, "level:(error OR warn)"),
+		},
+		{
+			// #130: the Search view's first page with no filter.
+			Name:          "query_24h_core_with_histogram_all",
+			Path:          "/api/query",
+			Body:          core(dayAgo, now, ""),
+			Target:        2 * time.Second,
+			Required:      false,
+			Alongside:     "/api/query/histogram",
+			AlongsideBody: core(dayAgo, now, ""),
 		},
 	}
 }

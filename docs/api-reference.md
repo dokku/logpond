@@ -305,6 +305,8 @@ The bucket width is picked from the range: the smallest of 1, 2, 5, 10, 15 or 30
 
 `total` is the sum of the bucket counts, which is the exact number of matching events (it has no 10,000 cap, unlike `/api/query/count`). An event exactly at `to` is counted in the last bucket.
 
+Each sealed segment keeps its events counted per minute and level. A histogram with no free-text terms, a filter that is absent or names only `level`, and buckets of a minute or more adds up those counts instead of reading the segment. A sealed segment answered from its stored counts is not read, so it gives the histogram no `segment_too_large` or `segment_unavailable` warning even when the search over the same range warns about it; only a segment the histogram reads, or the partial minute it reads at each end of the range, can warn.
+
 **Errors:** `400 bad_request`, `400 invalid_time_range`, `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large`, `400 filter_too_deep`.
 
 ## `POST /api/search-suggest`

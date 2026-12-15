@@ -322,17 +322,18 @@ const (
 type stmtForm string
 
 const (
-	formFullRow   stmtForm = "full_row"
-	formKeys      stmtForm = "keys"
-	formFetch     stmtForm = "fetch"
-	formFacet     stmtForm = "facet"
-	formFacets    stmtForm = "facets" // a request's facet statements on a segment, under one grant
-	formApprox    stmtForm = "facet_approx"
-	formCandidate stmtForm = "facet_candidates"
-	formHistogram stmtForm = "histogram"
-	formCount     stmtForm = "count"
-	formExport    stmtForm = "export"
-	formSample    stmtForm = "sample"
+	formFullRow    stmtForm = "full_row"
+	formKeys       stmtForm = "keys"
+	formFetch      stmtForm = "fetch"
+	formFacet      stmtForm = "facet"
+	formFacets     stmtForm = "facets" // a request's facet statements on a segment, under one grant
+	formApprox     stmtForm = "facet_approx"
+	formCandidate  stmtForm = "facet_candidates"
+	formHistogram  stmtForm = "histogram"
+	formCount      stmtForm = "count"
+	formExport     stmtForm = "export"
+	formSample     stmtForm = "sample"
+	formCountsFill stmtForm = "counts_fill" // #130
 )
 
 // sealedStmt is one statement on one sealed segment.
