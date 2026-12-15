@@ -98,9 +98,11 @@ type interval struct {
 type file struct {
 	segmentFile
 	schemaKey string
-	layout    query.Layout
-	intervals []interval
-	min, max  int64
+	// footerBytes is the file's footer on disk (#304); 0 if unknown.
+	footerBytes int64
+	layout      query.Layout
+	intervals   []interval
+	min, max    int64
 }
 
 // group is the files sharing one schema, read with one read_parquet
@@ -175,11 +177,17 @@ func Open(ctx context.Context, opts Options) (*Reader, error) {
 		if s.Manifest != nil && !r.overlaps(s.Manifest.TimeStart.UnixMicro(), s.Manifest.TimeEnd.UnixMicro()) {
 			continue // the manifest's bounds are the file's min and max event time
 		}
+		fb, err := r.fitFooter(ctx, s.Path, explicitLimit)
+		if err != nil {
+			_ = r.Close()
+			return nil, err
+		}
 		f, err := r.inspect(ctx, s)
 		if err != nil {
 			_ = r.Close()
 			return nil, err
 		}
+		f.footerBytes = fb
 		if len(f.intervals) > 0 && r.overlaps(f.min, f.max) {
 			r.files = append(r.files, f)
 		}
@@ -209,7 +217,10 @@ func (e *MemoryError) Error() string {
 
 // sizeMemory sizes the memory limit from the files' footers (#173): a
 // derived limit grows to Threads times the largest one-thread need, a
-// set one too small for one thread is an error.
+// set one too small for one thread is an error. The need includes the
+// file's footer, read under memory_limit (#304); a group's footers are
+// read one at a time (two 40MB footers read together at 64MB), and
+// their parsed copies live outside memory_limit.
 func (r *Reader) sizeMemory(ctx context.Context, explicit bool) error {
 	var need int64
 	var path string
@@ -218,6 +229,7 @@ func (r *Reader) sizeMemory(ctx context.Context, explicit bool) error {
 		if err != nil {
 			return &InputError{Path: f.Path, Msg: err.Error()}
 		}
+		n += f.footerBytes
 		if n > need {
 			need, path = n, f.Path
 		}
@@ -229,7 +241,8 @@ func (r *Reader) sizeMemory(ctx context.Context, explicit bool) error {
 		}
 		return nil
 	}
-	floor, _ := config.ParseDuckDBSize(DefaultMemoryLimit)
+	// The default, or what fitFooter raised it to.
+	floor, _ := config.ParseDuckDBSize(r.opts.MemoryLimit)
 	want := int64(r.opts.Threads) * need
 	if want <= floor {
 		return nil
@@ -296,6 +309,33 @@ func (r *Reader) Close() error {
 // Files reports how many files the reader will query after time
 // pruning.
 func (r *Reader) Files() int { return len(r.files) }
+
+// footerHeadroom is what a footer's read needs past the footer itself:
+// 4MiB measured, 16MiB given (#304).
+const footerHeadroom int64 = 16 << 20
+
+// fitFooter raises a derived memory limit to fit the file's footer,
+// which DuckDB reads into one buffer under memory_limit (#304): a
+// footer over the 64MB default less the headroom could not be read at
+// all. A limit the user set is left alone, and so is a file without a
+// readable footer length, which inspect then reports.
+func (r *Reader) fitFooter(ctx context.Context, path string, explicit bool) (int64, error) {
+	fb, err := duckdb.ParquetFooterBytes(path)
+	if err != nil {
+		return 0, nil
+	}
+	if explicit {
+		return fb, nil
+	}
+	cur, _ := config.ParseDuckDBSize(r.opts.MemoryLimit)
+	if want := fb + footerHeadroom; want > cur {
+		r.opts.MemoryLimit = formatKB(want)
+		if err := r.conn.SetMemoryLimit(ctx, r.opts.MemoryLimit); err != nil {
+			return 0, fmt.Errorf("setting the memory limit: %w", err)
+		}
+	}
+	return fb, nil
+}
 
 // inspect reads a file's schema and its row-group time statistics.
 func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {

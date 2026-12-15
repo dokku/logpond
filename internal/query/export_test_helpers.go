@@ -75,6 +75,46 @@ func SetFacetConnHookForTest(fn func(conn *sql.Conn)) func() {
 	return func() { facetConnHook = nil }
 }
 
+// SetFooterCloseHookForTest sets the function told of each close of a
+// request's sealed reader before the request ends, with its reason
+// (#304: "recycle", "key_change", "not_kept", "cancel", "set_failed",
+// "facet_reset", "drop", "reclaimed"), and returns a function that
+// removes it.
+func SetFooterCloseHookForTest(fn func(reason string)) func() {
+	footerCloseHook.Store(&fn)
+	return func() { footerCloseHook.Store(nil) }
+}
+
+// SetFooterBudgetForTest sets the bytes of parsed footers a request's
+// sealed reader keeps (#304), and returns a function that restores it.
+func SetFooterBudgetForTest(b int64) func() {
+	old := footerBudgetForTest.Swap(b)
+	return func() { footerBudgetForTest.Store(old) }
+}
+
+// SealedPoolForTest is the sealed-read pool's bytes now: granted (the
+// match cache's holds and the reservations included), the requests'
+// reservations, and the match cache's holds; zeros without a pool.
+func (e *Executor) SealedPoolForTest() (inUse, reserved, held int64) {
+	if e.sealed == nil {
+		return 0, 0, 0
+	}
+	p := e.sealed.pool
+	return p.inUse(), p.reservedBytes(), p.heldBytes()
+}
+
+// SetPoolTraceForTest sets the function told of the sealed-read pool's
+// give-back events (#304's measurement; see poolTrace), and returns a
+// function that removes it.
+func SetPoolTraceForTest(fn func(event string, d time.Duration)) func() {
+	poolTrace.Store(&fn)
+	return func() { poolTrace.Store(nil) }
+}
+
+// ParsedFooterBytes is the parsed size of a footer of raw bytes the
+// sealed-read pool counts (#304).
+func ParsedFooterBytes(raw int64) int64 { return parsedFooterBytes(raw) }
+
 // ForcedOOM is a DuckDB out-of-memory error, for test hooks.
 var ForcedOOM = errForcedOOM
 

@@ -133,7 +133,21 @@ type footer struct {
 	perRow    map[string]int64
 	rowGroups int
 	rows      int64
+	// footerBytes is the footer's length on disk (#304), from a checked
+	// tail: DuckDB reads it into one buffer under memory_limit.
+	footerBytes int64
 }
+
+// readNeed is a statement of need n's one-thread need with its file's
+// footer, which DuckDB reads under memory_limit (#304).
+func (f *footer) readNeed(n int64) int64 { return n + f.footerBytes }
+
+// tooLarge reports whether a statement of need n cannot be read in a
+// pool of limit: its need with the footer is over it. The footer's
+// parsed copy is not counted here (the user's decision on #304): a file
+// whose copy does not fit beside the statement is read with it outside
+// the pool, as before.
+func (f *footer) tooLarge(n, limit int64) bool { return f.readNeed(n) > limit }
 
 // need is n for a statement with reads r, in bytes, on one thread:
 // needBase and k × (pow2(u) + pow2(z)) a column, plus, for a column read
@@ -305,6 +319,15 @@ func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
 // footerCacheMax bounds the footer cache (and so the layouts).
 const footerCacheMax = 4096
 
+// footerReaderLimit is the footer instance's memory_limit, 16MB. A read
+// of a footer that needs more (the footer plus 4MiB, the least limit
+// measured) raises it to the footer plus 16MiB for that read (#304).
+const footerReaderLimit int64 = 16_000_000
+
+// footerRaisedHook, when set by a test, runs after the footer reader's
+// limit was raised for a read, before the read.
+var footerRaisedHook func()
+
 // footerCache holds footers by path|sha256 (path|size|mtime without a
 // hash), with the segment id each came from so a removal can drop it.
 type footerCache struct {
@@ -365,7 +388,7 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 	}
 	c.dbMu.Lock()
 	if c.db == nil {
-		db, err := duckdb.Open(ctx, "", "16MB")
+		db, err := duckdb.Open(ctx, "", duckdbBytes(footerReaderLimit))
 		if err != nil {
 			c.dbMu.Unlock()
 			return nil, fmt.Errorf("opening footer reader: %w", err)
@@ -377,11 +400,44 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 		}
 		c.db = db
 	}
+	// DuckDB reads the footer into one buffer under memory_limit: a
+	// file whose footer is over the reader's limit cannot be read at
+	// all (#304: 7,143 row groups, a 19.2MiB footer, against 16MB). The
+	// least limit measured is the footer plus 4MiB; a footer that needs
+	// more than 16MB is read at the footer plus 16MiB.
+	fb, err := duckdb.ParquetFooterBytes(s.LocalPath.String)
+	if err != nil {
+		c.dbMu.Unlock()
+		if os.IsNotExist(err) {
+			return nil, errSegmentGone
+		}
+		return nil, fmt.Errorf("reading segment footer: %w", err)
+	}
+	raised := fb+4<<20 > footerReaderLimit
+	if raised {
+		if _, err := c.db.DB().ExecContext(ctx, "SET memory_limit = '"+duckdbBytes(fb+16<<20)+"'"); err != nil {
+			c.closeReaderLocked()
+			c.dbMu.Unlock()
+			return nil, err
+		}
+		if footerRaisedHook != nil {
+			footerRaisedHook()
+		}
+	}
 	f, err := readFooter(ctx, c.db.DB(), s.LocalPath.String)
+	if raised {
+		// Lowered even when the request was cancelled: a reader left at
+		// a large footer's limit would keep it for every later read.
+		if _, rerr := c.db.DB().ExecContext(context.WithoutCancel(ctx), "SET memory_limit = '"+duckdbBytes(footerReaderLimit)+"'"); rerr != nil {
+			e.logger.Warn("footer reader could not lower its memory limit; closing it", "error", rerr)
+			c.closeReaderLocked()
+		}
+	}
 	c.dbMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
+	f.footerBytes = fb
 	f.key = key
 	c.mu.Lock()
 	if c.entries == nil {
@@ -420,11 +476,16 @@ func (e *Executor) forgetFooters(id string) {
 // close closes the footer instance; a later footer read opens it again.
 func (c *footerCache) close() {
 	c.dbMu.Lock()
+	c.closeReaderLocked()
+	c.dbMu.Unlock()
+}
+
+// closeReaderLocked closes the footer instance, with dbMu held.
+func (c *footerCache) closeReaderLocked() {
 	if c.db != nil {
 		_ = c.db.Close()
 		c.db = nil
 	}
-	c.dbMu.Unlock()
 }
 
 // Close releases what the executor holds open between requests: the

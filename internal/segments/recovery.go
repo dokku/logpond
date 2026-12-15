@@ -456,15 +456,20 @@ var openInspectConn = func(ctx context.Context) (*duckdb.Connection, error) {
 
 // The inspect reader's share of the sealed-read rule (#173, #255). Its
 // statements read only timestamp and source, no body column, so their
-// footer need is the need's fixed term (internal/query's needBase):
-// the file's metadata, however wide, is allocated outside memory_limit.
-// They are aggregations, so the first thread takes the floor.
+// need is the need's fixed term (internal/query's needBase) plus the
+// file's footer, which DuckDB reads into one buffer under memory_limit
+// (#304); the footer's parsed copy, about 3.4 times its size, is
+// allocated outside memory_limit. They are aggregations, so the first
+// thread takes the floor.
 const (
 	// inspectNeed is the statements' one-thread need, n: 16MiB.
 	inspectNeed = 16 << 20
 	// inspectFloor is the least an aggregation's first thread is given,
 	// DuckDB's 64MB.
 	inspectFloor = limits.SealedReadFloor
+	// inspectFooterHeadroom is what a limit sized by the footer adds:
+	// the reads measured at 4MiB past their footer terms (#304).
+	inspectFooterHeadroom = 16 << 20
 )
 
 // inspectGrant is the memory_limit and threads inspectParquet runs under
@@ -474,10 +479,17 @@ const (
 // first + (threads - 1) × step. A limit of 0 is the floor; maxThreads 0
 // is one thread (unlike an open segment, where 0 lets DuckDB pick).
 func inspectGrant(limit int64, maxThreads, rowGroups int) (memory int64, threads int) {
+	return inspectGrantFooter(limit, maxThreads, rowGroups, 0)
+}
+
+// inspectGrantFooter is inspectGrant for a file whose footer is footer
+// bytes, which the first thread adds once (#304): first = min(L_read,
+// max(64MB, n) + footer).
+func inspectGrantFooter(limit int64, maxThreads, rowGroups int, footer int64) (memory int64, threads int) {
 	if limit <= 0 {
 		limit = inspectFloor
 	}
-	first := min(limit, max(int64(inspectFloor), inspectNeed))
+	first := min(limit, max(int64(inspectFloor), inspectNeed)+footer)
 	step := int64(inspectNeed)
 	threads = max(maxThreads, 1)
 	threads = min(threads, max(rowGroups, 1))
@@ -545,7 +557,7 @@ func (e *InspectOutOfMemoryError) Error() string {
 	case InspectInQueue:
 		// The copy check runs at the floor after a restart too, so
 		// neither a restart nor the setting changes it.
-		remedy = "this check always runs at 64MB, whatever memory_limits.sealed_reads is, so " + moveAndRestart
+		remedy = "this check always runs at 64MB (more for a file with a large footer), whatever memory_limits.sealed_reads is, so " + moveAndRestart
 	default:
 		remedy = "restart Logpond, whose startup check can use all of memory_limits.sealed_reads (raise it if that runs out too), or, " + moveAndRestart
 	}
@@ -574,8 +586,8 @@ func unreadable(ctx context.Context, err error) error {
 // of memory is retried once on one thread with the whole of
 // memory_limits.sealed_reads, as a sealed statement is. At runtime (a
 // seal, a late seal, a queued check, a deferred catalog write) it runs
-// on one thread at the 64MB floor, outside the pool, with no retry.
-// Running out of memory is an *InspectOutOfMemoryError, never
+// on one thread at the 64MB floor, or the footer plus 32MiB when that
+// is more (#304), outside the pool, with no retry. Running out of memory is an *InspectOutOfMemoryError, never
 // errUnreadableParquet.
 func (m *Manager) inspectParquet(ctx context.Context, path string) (rows int64, lo, hi time.Time, sources []string, err error) {
 	// A failure to open the in-memory instance is a memory or resource
@@ -593,21 +605,33 @@ func (m *Manager) inspectParquet(ctx context.Context, path string) (rows int64, 
 		return &InspectOutOfMemoryError{Path: path, MemoryLimit: memory, SealedReads: m.sealedReadLimit, Caller: caller, Err: err}
 	}
 
-	// The footer is read on one thread at the floor, with no spill.
-	if err := inspectSettings(ctx, c, inspectFloor, 1); err != nil {
-		return 0, time.Time{}, time.Time{}, nil, err
+	// The footer's size (#304). A file whose tail cannot be read is
+	// left to the statements, which report it as before.
+	footer, ferr := duckdb.ParquetFooterBytes(path)
+	if ferr != nil {
+		footer = 0
 	}
-	memory, threads := int64(inspectFloor), 1
+	// At runtime the statements run on one thread at the floor, or at
+	// the footer plus their need and headroom when that is more; like
+	// the floor, outside the pool.
+	memory, threads := max(int64(inspectFloor), footer+inspectNeed+inspectFooterHeadroom), 1
 	if startup {
+		// The footer step reads parquet_metadata with a DISTINCT, which
+		// needs about three times the footer plus 4MiB (#304's
+		// measurement); one thread, no spill, outside the pool.
+		step := max(int64(inspectFloor), 3*footer+inspectFooterHeadroom)
+		if err := inspectSettings(ctx, c, step, 1); err != nil {
+			return 0, time.Time{}, time.Time{}, nil, err
+		}
 		var rowGroups int
 		q := fmt.Sprintf("SELECT count(DISTINCT row_group_id) FROM parquet_metadata('%s')", escapeSingleQuotes(path))
 		if err := c.QueryRowContext(ctx, q).Scan(&rowGroups); err != nil {
 			if duckdb.IsOutOfMemory(err) && ctx.Err() == nil {
-				return 0, time.Time{}, time.Time{}, nil, oom(inspectFloor, err)
+				return 0, time.Time{}, time.Time{}, nil, oom(step, err)
 			}
 			return 0, time.Time{}, time.Time{}, nil, unreadable(ctx, fmt.Errorf("reading parquet %s's footer: %w", path, err))
 		}
-		memory, threads = inspectGrant(limit, m.maxThreads, rowGroups)
+		memory, threads = inspectGrantFooter(limit, m.maxThreads, rowGroups, footer)
 	}
 	for attempt := 0; ; attempt++ {
 		rows, lo, hi, sources, err = inspectWith(ctx, c, path, memory, threads, attempt)

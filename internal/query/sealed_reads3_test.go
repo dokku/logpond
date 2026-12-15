@@ -473,8 +473,8 @@ func TestSealedReads_AggregationGrants(t *testing.T) {
 	}
 	for _, r := range rec.take() {
 		// Each segment has 1 row group, so 1 thread: the floor.
-		if r.Form != "histogram" || r.MemoryLimit != max(floor, r.Need) {
-			t.Errorf("histogram statement %+v: want max(floor, need)", r)
+		if r.Form != "histogram" || r.MemoryLimit != max(floor, r.Need)+footerAdd(r) {
+			t.Errorf("histogram statement %+v: want max(floor, need) and the footer", r)
 		}
 	}
 	for q, wantFloor := range map[string]bool{"@k:v3": true, "": false} {
@@ -485,7 +485,7 @@ func TestSealedReads_AggregationGrants(t *testing.T) {
 			if r.Form != "keys" {
 				continue
 			}
-			if wantFloor && r.MemoryLimit < floor || !wantFloor && r.MemoryLimit != r.Need {
+			if wantFloor && r.MemoryLimit < floor || !wantFloor && r.MemoryLimit != r.Need+footerAdd(r) {
 				t.Errorf("keys query for %q: %+v", q, r)
 			}
 		}

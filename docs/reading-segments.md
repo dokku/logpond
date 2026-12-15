@@ -98,7 +98,7 @@ logpond read --sort asc --limit 0 /data 'service:worker' | less -R
 
 ## Memory
 
-`read` uses the same embedded DuckDB as the service, with a memory limit of 64MB by default, or more when a file needs it: before reading, it looks at each file's footer and raises the limit to two threads' worth of what one thread needs to read the largest file's message, raw and attributes columns (for example about 1.4GB for a segment of 32KB events). Set it with `--memory-limit`, for example `--memory-limit 256MB`; a limit too small for one thread fails before reading, naming the file and the limit it needs.
+`read` uses the same embedded DuckDB as the service, with a memory limit of 64MB by default, or more when a file needs it: before reading, it looks at each file's footer and raises the limit to two threads' worth of what one thread needs to read the largest file's message, raw and attributes columns and its footer (for example about 1.4GB for a segment of 32KB events). Set it with `--memory-limit`, for example `--memory-limit 256MB`; a limit too small for one thread fails before reading, naming the file and the limit it needs.
 
 It reads the files a slice of time at a time, sized from the files' own statistics, and writes each slice before reading the next, so memory stays about the same however many events match. Reading all 4 million events of two 2-million-event segments as NDJSON peaked at about 110MB of resident memory (the DuckDB engine included), at a 32MB, 64MB or 256MB limit alike.
 

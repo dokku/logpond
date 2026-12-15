@@ -230,8 +230,8 @@ func (x *Export) precheckFetch(ctx context.Context) error {
 		// A fetch adds the export's filter when its rows are not
 		// contiguous, so it reads what the filter reads too (#173 review
 		// finding 2).
-		if n := f.need(fetchReads().union(x.where.reads(f.layout))); n > limit {
-			too = append(too, TooLargeSegment{ID: s.ss.seg.ID, Need: n, EventBytes: f.eventBytes()})
+		if n := f.need(fetchReads().union(x.where.reads(f.layout))); f.tooLarge(n, limit) {
+			too = append(too, TooLargeSegment{ID: s.ss.seg.ID, Need: f.readNeed(n), EventBytes: f.eventBytes()})
 		}
 	}
 	if len(too) > 0 {
@@ -259,8 +259,8 @@ func (x *Export) precheckLegacy(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("segment %s: %w", ss.seg.ID, err)
 		}
-		if n := f.need(x.where.reads(f.layout).union(fetchReads())); n > limit {
-			too = append(too, TooLargeSegment{ID: ss.seg.ID, Need: n, EventBytes: f.eventBytes()})
+		if n := f.need(x.where.reads(f.layout).union(fetchReads())); f.tooLarge(n, limit) {
+			too = append(too, TooLargeSegment{ID: ss.seg.ID, Need: f.readNeed(n), EventBytes: f.eventBytes()})
 		}
 	}
 	if len(too) > 0 {

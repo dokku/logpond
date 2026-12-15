@@ -319,8 +319,8 @@ func TestSealedReads_OneThreadFallback(t *testing.T) {
 		t.Fatalf("search at 1.5 × the fetch need: %d events, %v", len(resp.Events), err)
 	}
 	for _, r := range rec.take() {
-		if r.Form == "fetch" && (r.Threads != 1 || r.MemoryLimit != n || r.Need != n) {
-			t.Errorf("fetch %+v, want one thread at its need %d", r, n)
+		if r.Form == "fetch" && (r.Threads != 1 || r.MemoryLimit != n+r.Footer || r.Need != n) {
+			t.Errorf("fetch %+v, want one thread at its need %d and footer", r, n)
 		}
 	}
 }
