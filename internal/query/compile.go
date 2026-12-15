@@ -234,7 +234,9 @@ func (c *compiler) leaf(l Leaf) (string, *rule, error) {
 // timestampDecidable reports whether DuckDB is sure to run timestamp
 // leaf l on any file: its values are RFC 3339 times Go parses, and it
 // isn't a text comparison (case-insensitive eq or in, contains,
-// starts_with), which doesn't bind on a time. Otherwise DuckDB may fail
+// starts_with), which doesn't bind on a time. A comma before the
+// fraction of a second is RFC 3339 to Go but not to DuckDB. Otherwise
+// DuckDB may fail
 // on a file, or accept a value Go can't decide (a time without a zone,
 // "2026-05-12 13:25:00"), so a statement holding l reads every file as
 // before #305: whether it fails can't depend on a skipped file.
@@ -265,7 +267,7 @@ func timestampDecidable(l Leaf) bool {
 		if !ok {
 			return false
 		}
-		if _, ok := parseTimeValue(str); !ok {
+		if _, ok := ruleTimeValue(str); !ok {
 			return false
 		}
 	}

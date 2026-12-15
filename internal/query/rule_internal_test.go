@@ -258,6 +258,8 @@ func TestRule_TimestampNoSkip(t *testing.T) {
 		{"cs neq", csLeaf("timestamp", OpNeq, "2026-05-12T10:00:00Z"), true},
 		{"cs eq unparsable", csLeaf("timestamp", OpEq, "nope"), false},
 		{"range without a zone", leaf("timestamp", OpLt, "2026-05-12 13:25:00"), false},
+		{"cs eq comma fraction", csLeaf("timestamp", OpEq, "2026-05-12T11:00:00,5Z"), false},
+		{"range comma fraction", leaf("timestamp", OpGt, "2026-05-12T11:00:00,5Z"), false},
 		{"cs in unparsable after a match", csLeaf("timestamp", OpIn, []any{"2026-05-12T10:00:00Z", "x"}), false},
 		{"range number", leaf("timestamp", OpGt, 5), false},
 		{"ci eq", leaf("timestamp", OpEq, "2026-05-12T10:00:00Z"), false},
@@ -421,6 +423,58 @@ func TestFileStats_StringCap(t *testing.T) {
 	if !s["attributes.p9"].NullsKnown {
 		t.Errorf("a column past the cap lost its null count")
 	}
+}
+
+// A nanosecond timestamp before 1970 is cast to its floor in the
+// statistics but truncated toward zero in the statements, so a file
+// with one is never ruled out on time.
+func TestFileStats_TimeBefore1970(t *testing.T) {
+	ctx := context.Background()
+	db, err := duckdb.Open(ctx, "", "1GB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	path := filepath.Join(t.TempDir(), "ns.parquet")
+	q := `COPY (SELECT make_timestamp_ns(-500) AS "timestamp", 'api' AS service, 'info' AS level, 'h' AS host,
+		'default' AS source, 'm' AS message, '{}' AS attributes, 'r' AS raw) TO '` + path + `' (FORMAT parquet)`
+	if _, err := db.DB().ExecContext(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	f, err := readFooter(ctx, db.DB(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts := f.stats.Columns["timestamp"]; ts.Kind != KindTime || ts.StatsOK {
+		t.Errorf("timestamp %+v, want a time column without usable statistics", ts)
+	}
+	// The leaf casts the row to 1970-01-01 00:00:00, so it matches; the
+	// request's span compares without a cast and may not.
+	for i, c := range []Compiled{
+		mustCompile(t, leaf("timestamp", OpGte, "1970-01-01T00:00:00Z"), f.layout),
+		timeCmp(OpGte, time.Unix(0, 0).UTC()),
+		timeCmp(OpLt, time.Unix(0, 0).UTC()),
+	} {
+		var n int
+		if err := db.DB().QueryRowContext(ctx, "SELECT count(*) FROM read_parquet('"+path+"') WHERE "+c.SQL, c.Args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 && n != 1 {
+			t.Fatalf("%s matches %d rows, want the row", c.SQL, n)
+		}
+		if n > 0 && c.RuledOut(f.stats) {
+			t.Errorf("%s matches %d rows but ruled the file out", c.SQL, n)
+		}
+	}
+}
+
+func mustCompile(t *testing.T, n Node, layout Layout) Compiled {
+	t.Helper()
+	c, err := CompileWith(n, promote.Snapshot{}, layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 // tm is 2026-05-12 at h:m:s UTC.

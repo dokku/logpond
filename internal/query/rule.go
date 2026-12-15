@@ -87,12 +87,23 @@ func ruleOrOf(rs ...*rule) *rule {
 // string value: before 1970 Go's floor and DuckDB's cast need not agree.
 const minTimeRuleUs = 0
 
+// ruleTimeValue parses v as the rule does: RFC 3339 as Go reads it,
+// except that a comma before the fraction of a second, which Go accepts
+// and DuckDB 1.4.1 rejects, is not decided.
+func ruleTimeValue(v string) (time.Time, bool) {
+	if strings.Contains(v, ",") {
+		return time.Time{}, false
+	}
+	return parseTimeValue(v)
+}
+
 // timeStringRule is the node for CAST(col AS TIMESTAMPTZ) op v with v a
 // string DuckDB casts: v parsed as RFC 3339 and floored to the
 // microsecond, as DuckDB drops the digits past it. A value Go does not
-// parse, or one before 1970, is unknown.
+// parse, one DuckDB may not (see ruleTimeValue), or one before 1970, is
+// unknown.
 func timeStringRule(op Op, v string) *rule {
-	t, ok := parseTimeValue(v)
+	t, ok := ruleTimeValue(v)
 	if !ok {
 		return nil
 	}
@@ -445,6 +456,12 @@ func (b *statsBuilder) add(name string, r fileStatsRow) {
 		}
 	case KindTime:
 		if r.timeBad > 0 || (cs.HasMinMax && (!r.minUs.Valid || !r.maxUs.Valid)) {
+			ok = false
+		}
+		// Before 1970 a nanosecond statistic's cast floors while the
+		// statements' cast of the row truncates toward zero, so the
+		// bounds need not hold the rows' values: not decided.
+		if cs.HasMinMax && r.minUs.Int64 < 0 {
 			ok = false
 		}
 		cs.MinUs, cs.MaxUs = r.minUs.Int64, r.maxUs.Int64
