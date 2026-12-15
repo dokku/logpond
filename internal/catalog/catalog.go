@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
 	"time"
@@ -250,13 +251,48 @@ type SealedSegmentUpdate struct {
 	SourceNames    string // JSON-encoded array per §10.2
 	TimeStart      time.Time
 	TimeEnd        time.Time
+	// Counts, when set, are the segment's events per minute and level
+	// (#130). They are written in the same transaction as the row, and
+	// only when they add up to RowCount and ParquetSHA256 is set.
+	Counts *SegmentCounts
 }
 
+// sealCountsHook, when set by a test, runs in place of the counts
+// insert of MarkSegmentSealed and its error is the insert's.
+var sealCountsHook func() error
+
 // MarkSegmentSealed updates an active segment row to the sealed state
-// with the finalized size, checksum, and timing fields populated.
+// with the finalized size, checksum, and timing fields populated, and
+// stores u.Counts with it. When only the counts insert fails, the seal
+// is written again without them and a warning logged: counts never
+// fail a seal (#130). A failed commit is returned as it is, since it
+// may have committed.
 func (c *Catalog) MarkSegmentSealed(ctx context.Context, id string, u SealedSegmentUpdate) error {
+	if u.Counts == nil || u.ParquetSHA256 == "" || u.Counts.Total() != u.RowCount {
+		return c.markSegmentSealed(ctx, id, u, false)
+	}
+	err := c.markSegmentSealed(ctx, id, u, true)
+	var ce *countsInsertError
+	if errors.As(err, &ce) {
+		slog.Default().Warn("sealing segment: storing its per-minute counts failed; sealing it without them",
+			"id", id, "err", ce.err)
+		return c.markSegmentSealed(ctx, id, u, false)
+	}
+	return err
+}
+
+type countsInsertError struct{ err error }
+
+func (e *countsInsertError) Error() string { return "storing segment counts: " + e.err.Error() }
+
+func (c *Catalog) markSegmentSealed(ctx context.Context, id string, u SealedSegmentUpdate, withCounts bool) error {
 	now := time.Now().UTC()
-	res, err := c.db.ExecContext(ctx, `UPDATE segments SET
+	tx, err := c.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("marking segment %s sealed: %w", id, err)
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE segments SET
         state = ?,
         time_start = ?,
         time_end = ?,
@@ -284,6 +320,20 @@ func (c *Catalog) MarkSegmentSealed(ctx context.Context, id string, u SealedSegm
 	}
 	if n == 0 {
 		return fmt.Errorf("marking segment %s sealed: %w", id, ErrNotActive)
+	}
+	if withCounts {
+		var cerr error
+		if sealCountsHook != nil {
+			cerr = sealCountsHook()
+		} else {
+			cerr = insertSealCounts(ctx, tx, id, u)
+		}
+		if cerr != nil {
+			return &countsInsertError{err: cerr}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("marking segment %s sealed: %w", id, err)
 	}
 	return nil
 }

@@ -154,6 +154,8 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	if err != nil {
 		return err
 	}
+	tr.step("counts")
+	counts := m.sealCounts(ctx, seg)
 	_ = os.Remove(tmpPath)
 
 	tr.step("hold_checkpoints")
@@ -269,6 +271,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 		SourceNames:    string(sourcesJSON),
 		TimeStart:      timeStart,
 		TimeEnd:        timeEnd,
+		Counts:         counts,
 	})
 	if m.hooks.markSealed != nil {
 		err = m.hooks.markSealed(id, err)

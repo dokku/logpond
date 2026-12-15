@@ -247,6 +247,9 @@ type Executor struct {
 	sealed *sealedReads
 	// footers caches sealed files' footers: layouts and chunk sizes.
 	footers footerCache
+
+	// hcounts is the histogram's stored-counts state (#130).
+	hcounts histCounts
 }
 
 // NewExecutor constructs an Executor. The active source may be nil if

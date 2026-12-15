@@ -36,4 +36,6 @@ type testHooks struct {
 	placeParquet func(final string)
 	lateInsert   func(lid string) error // before a late seal's row insert; an error fails it
 	handOff      func(id string)        // a seal's hand-off, before it takes m.mu
+
+	minuteCounts func(id string) error // #130: after a seal counts its events per minute; an error drops the counts
 }

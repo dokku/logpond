@@ -492,6 +492,26 @@ In the PR that changes the speed of a read action, run the measurement harness (
 | Full 1KB hour page | 2026-12-12 16:37-17:02 | b87f5f6 plus the retry memory_limit fix | PR #268 (#173) | logpond-1kb-a (s-2vcpu-4gb), container 2 CPUs, 3g, sealed-read pool 109MB, 1 page at once | 16.93 | 148 | ok |
 | Full 1KB hour page | 2026-12-12 16:37-17:02 | b87f5f6 plus the retry memory_limit fix | PR #268 (#173) | logpond-1kb-a (s-2vcpu-4gb), container 2 CPUs, 3g, sealed-read pool 109MB, 2 pages at once | 32.66 | 224 | ok |
 
+## Querybench, a seeded 1KB day under ingest (#130)
+
+`querybench` on logpond-1kb-a and -b (`s-2vcpu-4gb`), Logpond in a container pinned to one CPU with 2g, default config, on 22 hours written by `soakseg -message-bytes 856` (1,024-byte lines; the oldest hour random filler, the rest repeat filler) plus about 3 hours from `loadgen -rate 1000 -event-bytes 1024` on the other CPU, which kept running. Main (dc506fe) and the branch (5b09ee2, the code of the PR's first head 2af94fe; the review fixes after it change only how a count of a file is refused and waits, not these paths) ran back to back on the same data: the branch, main, the branch after deleting every stored count, and the branch again. 20 iterations; p50 / p95 in seconds, 2026-12-14 23:51 to 2026-12-15 02:07. The 1h searches varied by up to ten times between runs of the same build, so their rows say little; the 24h searches timed out at 30s in every run.
+
+| Case | Droplet | Main | Branch | Branch, counts cleared | Branch, warm |
+| --- | --- | --- | --- | --- | --- |
+| histogram_24h | logpond-1kb-a | 14.08 / 27.31 | 0.314 / 0.678 | 0.309 / 0.520 | 0.255 / 0.482 |
+| histogram_24h | logpond-1kb-b | 16.85 / 20.73 | 0.328 / 0.615 | 0.197 / 0.288 | 0.300 / 0.564 |
+| histogram_24h_all | logpond-1kb-a | 10.83 / 13.06 | 0.268 / 0.322 | 0.278 / 0.318 | 0.241 / 0.324 |
+| histogram_24h_all | logpond-1kb-b | 12.99 / 15.81 | 0.306 / 0.394 | 0.158 / 0.242 | 0.259 / 0.343 |
+| histogram_1h | logpond-1kb-a | 0.431 / 0.845 | 0.231 / 0.417 | 0.346 / 0.459 | 0.189 / 0.240 |
+| histogram_1h | logpond-1kb-b | 0.438 / 0.909 | 0.256 / 0.309 | 0.183 / 0.295 | 0.246 / 0.312 |
+| query_1h_core | logpond-1kb-a | 5.96 / 8.57 | 17.34 / 22.97 | 1.07 / 20.29 | 8.90 / 10.75 |
+| query_1h_core | logpond-1kb-b | 8.30 / 12.28 | 21.13 / 23.47 | 5.13 / 7.14 | 14.97 / 19.27 |
+| query_1h_core_with_histogram | logpond-1kb-a | 10.42 / 17.66 | 3.43 / 24.37 | 1.33 / 1.90 | 9.78 / 13.06 |
+| query_1h_core_with_histogram | logpond-1kb-b | 14.60 / 20.88 | 3.53 / 25.26 | 5.94 / 7.77 | 19.38 / 24.21 |
+| query_24h_core_with_histogram, _all | both | 30 (timeout) | 30 (timeout) | 30 (timeout) | 30 (timeout) |
+
+The first histogram after the counts were cleared counted the 24 sealed hours from their files: 22.0s on logpond-1kb-a and 23.1s on logpond-1kb-b for `level:(error OR warn)`, then 0.42s and 0.27s unfiltered. `query_24h_core` timed out on 5 of 5 iterations on main and on the branch, back to back on each droplet, and `query_1h_attribute` took 22.80s on main and 22.06s on the branch on logpond-1kb-b (2 of 5 ok on both on logpond-1kb-a).
+
 ## Querybench cases from notes
 
 These rows come from `querybench` runs in older notes files. The cases are named as in the notes, and the action column says which read action each one measures. Time is the p95 in seconds. The notes do not give peak RSS for these cases. Rows with two times are two runs of the same case.

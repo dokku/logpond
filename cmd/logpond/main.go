@@ -193,6 +193,7 @@ func run() error {
 		}
 		return err
 	}
+	pruneSegmentCounts(ctx, cat, logger)
 	sealInterval, err := config.ParseDuration(cfg.SealingInterval)
 	if err != nil {
 		return fmt.Errorf("parsing sealing_interval: %w", err)
@@ -294,6 +295,7 @@ func run() error {
 	executor := query.NewExecutor(cat, mgr, logger)
 	defer executor.Close()
 	executor.SetPromoted(promoted)
+	executor.SetHistogramObserver(metrics.HistogramObserver{M: m})
 	// #173: every sealed-segment read takes its memory from one pool of
 	// memory_limits.sealed_reads, and spills under data_dir/query-tmp.
 	if err := executor.SetSealedReads(sealedReadOptions(cfg, lim, diskMon, m)); err != nil {
