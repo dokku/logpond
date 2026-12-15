@@ -315,8 +315,8 @@ func TestSealedReads_StatementForms(t *testing.T) {
 			t.Errorf("%q: forms %v, want %v", tc.q, f, tc.want)
 		}
 		for _, r := range recs {
-			if r.Form == "fetch" && r.MemoryLimit != int64(r.Threads)*r.Need {
-				t.Errorf("%q: fetch grant %+v is not threads × need", tc.q, r)
+			if r.Form == "fetch" && r.MemoryLimit != int64(r.Threads)*r.Need+footerAdd(r) {
+				t.Errorf("%q: fetch grant %+v is not threads × need and the footer", tc.q, r)
 			}
 		}
 	}
@@ -614,3 +614,7 @@ func TestSealedFacets_Cut(t *testing.T) {
 		}
 	}
 }
+
+// footerAdd is what a statement's grant adds for its file's footer
+// (#304): the footer on disk, which DuckDB reads under memory_limit.
+func footerAdd(r query.StmtRecord) int64 { return r.Footer }

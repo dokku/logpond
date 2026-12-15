@@ -251,6 +251,12 @@ func InspectGrant(limit int64, maxThreads, rowGroups int) (int64, int) {
 	return inspectGrant(limit, maxThreads, rowGroups)
 }
 
+// InspectParquet is inspectParquet as caller runs it, for #304's tests.
+func InspectParquet(ctx context.Context, m *Manager, path string, caller InspectCaller) (int64, error) {
+	rows, _, _, _, err := m.inspectParquet(withInspectCaller(ctx, caller), path)
+	return rows, err
+}
+
 // ErrUnreadableParquet is errUnreadableParquet, for #255's tests.
 var ErrUnreadableParquet = errUnreadableParquet
 

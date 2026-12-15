@@ -231,6 +231,21 @@ type session struct {
 	// buildWaited is how long the request has waited on match-cache
 	// builds of other requests, in nanoseconds (#269).
 	buildWaited atomic.Int64
+
+	// The instance's parsed footers (#304), under mu. parsed maps each
+	// file's path to the key it was parsed from; parsedBytes is the sum
+	// of their parsed sizes, which res holds in the pool. gen counts the
+	// instance's closes; closed is set once the request has ended.
+	parsed      map[string]parsedFile
+	parsedBytes int64
+	gen         uint64
+	closed      bool
+	res         poolReservation
+	// running is set, under mu, while a statement runs on the instance;
+	// giveBackWanted when the pool asked for res and could not take the
+	// lock (sessionGiveBack.go).
+	running        atomic.Bool
+	giveBackWanted atomic.Bool
 }
 
 type sessionKey struct{}
@@ -243,6 +258,7 @@ func (e *Executor) withSession(ctx context.Context) (context.Context, func()) {
 		return ctx, func() {}
 	}
 	s := &session{e: e, queue: &poolQueue{}}
+	s.res.owner = s
 	return context.WithValue(ctx, sessionKey{}, s), s.close
 }
 
@@ -251,48 +267,52 @@ func sessionFrom(ctx context.Context) *session {
 	return s
 }
 
+// close ends the request's reader: its instance, its reservation and
+// its spill folder.
 func (s *session) close() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closeLocked()
-}
-
-// closeLocked closes the session's instance and removes its spill
-// folder, with mu held; the next statement opens a new one.
-func (s *session) closeLocked() {
-	if s.conn != nil {
-		_ = s.conn.Close()
-		s.conn = nil
-	}
+	s.closed = true
+	s.closeInstanceLocked("")
 	if s.tmpDir != "" {
 		_ = os.RemoveAll(s.tmpDir)
 		s.tmpDir = ""
 	}
+	s.unlock()
 }
 
-// reader opens the session's instance on first use. Called with mu held.
+// reader opens the session's instance on first use, with its footer
+// cache on and the request's spill folder, made on the first open and
+// kept until the request ends. A setting that fails closes the instance
+// it opened. Called with mu held.
 func (s *session) reader(ctx context.Context) (*duckdb.Connection, error) {
 	if s.conn != nil {
 		return s.conn, nil
 	}
 	sr := s.e.sealed
+	var conn *duckdb.Connection
+	var err error
 	if sr == nil {
-		conn, err := duckdb.Open(ctx, "", "")
-		if err != nil {
-			return nil, fmt.Errorf("opening sealed reader: %w", err)
-		}
-		s.conn = conn
-		return conn, nil
+		conn, err = duckdb.Open(ctx, "", "")
+	} else {
+		conn, err = duckdb.OpenWith(ctx, "", duckdb.OpenOptions{MemoryLimit: duckdbBytes(sr.opts.Limit)})
 	}
-	conn, err := duckdb.OpenWith(ctx, "", duckdb.OpenOptions{MemoryLimit: duckdbBytes(sr.opts.Limit)})
 	if err != nil {
 		return nil, fmt.Errorf("opening sealed reader: %w", err)
 	}
-	if sr.opts.TempDir != "" {
-		dir, err := os.MkdirTemp(sr.opts.TempDir, "read-")
-		if err == nil {
-			s.tmpDir = dir
-			if _, err := conn.Conn().ExecContext(ctx, "SET temp_directory = '"+escapeSingleQuotes(filepath.Clean(dir))+"'"); err != nil {
+	// A file's footer is parsed once per instance (#304): the session
+	// keeps the file's key and closes the instance when it changes.
+	if _, err := conn.Conn().ExecContext(ctx, "SET parquet_metadata_cache = true"); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("turning the footer cache on: %w", err)
+	}
+	if sr != nil && sr.opts.TempDir != "" {
+		if s.tmpDir == "" {
+			if dir, err := os.MkdirTemp(sr.opts.TempDir, "read-"); err == nil {
+				s.tmpDir = dir
+			}
+		}
+		if s.tmpDir != "" {
+			if _, err := conn.Conn().ExecContext(ctx, "SET temp_directory = '"+escapeSingleQuotes(filepath.Clean(s.tmpDir))+"'"); err != nil {
 				_ = conn.Close()
 				return nil, fmt.Errorf("setting the spill folder: %w", err)
 			}
@@ -340,6 +360,9 @@ const (
 type sealedStmt struct {
 	seg  catalog.Segment
 	form stmtForm
+	// noKeep: the statement's session ends after it, so its instance
+	// keeps no footer it parses (#304).
+	noKeep bool
 	// agg marks an aggregation: at least the floor a thread. aggJSON
 	// gives the floor only when the statement runs JSON over attributes
 	// (a keys query with an unpromoted attribute filter, the sampler).
@@ -397,6 +420,18 @@ type StmtRecord struct {
 	Need        int64
 	Attempt     int
 	Spill       int64 // max_temp_directory_size, bytes
+	// Footer is the file's footer on disk, bytes (#304).
+	Footer int64
+	// FooterState is "first" when the statement parses its file in its
+	// instance, and empty when the file was parsed already (#304).
+	FooterState string
+	// Avail is what the pool had for the grant: free and held bytes, the
+	// bytes given back for it included; 0 without a pool.
+	Avail int64
+	// The shape the grant was asked for: the first thread's bytes, each
+	// further thread's, one thread's, and the most threads (#304).
+	First, Step, One int64
+	MaxThreads       int
 }
 
 // sealedStmtHook, when set, sees every sealed statement before it runs.
@@ -453,46 +488,33 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 			return e.runUnbounded(ctx, sess, st, seg, f, n)
 		}
 		L := sr.opts.Limit
-		if n > L {
+		if f.tooLarge(n, L) {
 			if o := sr.opts.Observer; o != nil {
 				o.SealedReadSkipped("too_large")
 			}
-			return &TooLargeError{Segments: []TooLargeSegment{{ID: seg.ID, Need: n, EventBytes: f.eventBytes()}}, Limit: L}
+			return &TooLargeError{Segments: []TooLargeSegment{{ID: seg.ID, Need: f.readNeed(n), EventBytes: f.eventBytes()}}, Limit: L}
 		}
-		first, step := n, n
-		if st.stepReads != nil {
-			// A full-row search decodes its select list only for the top
-			// rows, so on two threads or more its first thread takes
-			// halfway between the scan's need and n: the 32KB probe's
-			// term search read at 704MiB on two threads where n is 656MiB
-			// and the scan 463MiB. On one thread it takes n: step 0's 8KB
-			// term search ran out at 128MB on one thread where halfway is
-			// 127.5MiB (#173 review round 2).
-			step = min(n, f.need(st.stepReads(f.layout)))
-			first = (n + step) / 2
-		}
-		if st.agg || (st.aggJSON && reads.readsJSON()) {
-			first = min(L, max(sr.opts.Floor, n))
-		}
-		threads := sr.opts.MaxThreads
-		if st.threadCap > 0 {
-			threads = min(threads, st.threadCap)
-		}
-		threads = max(min(threads, max(f.rowGroups, 1)), 1)
-		if step > 0 {
-			threads = min(threads, 1+int((L-first)/step))
-		}
-		// One thread is granted at least n (more than first only for a
-		// full-row search).
-		one := max(first, n)
-		if retry {
-			one, first, step, threads = L, L, 0, 1
-		}
+		reserved := sess.shapeFooter(seg.LocalPath.String, f)
+		shape := e.sealedShape(st, f, reads, n, retry)
 		maxWait := time.Duration(0)
 		if !sess.granted.Load() {
 			maxWait = sr.opts.FirstWait
 		}
-		t, err := sr.pool.acquireShape(ctx, sess.queue, one, first, step, threads, maxWait)
+		opts := acquireOpts{maxWait: maxWait, self: &sess.res}
+		if reserved > 0 {
+			// A request holding parsed footers never waits with them: it
+			// is granted at once on as many threads as without them, or
+			// drops them and waits like any statement (#304).
+			opts.noWait = true
+			opts.drop = shape
+		}
+		t, avail, err := sr.pool.acquireWith(ctx, sess.queue, shape, opts)
+		if errors.Is(err, errPoolWouldWait) {
+			sess.mu.Lock()
+			sess.closeInstanceLocked(closeDrop)
+			sess.unlock()
+			continue
+		}
 		if err != nil {
 			if errors.Is(err, errPoolBusy) {
 				return ErrSealedReadsBusy
@@ -500,8 +522,8 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 			return err
 		}
 		sess.granted.Store(true)
-		grant := grantBytes(one, first, step, t)
-		res := e.attemptSealed(ctx, sess, st, seg, f, grant, t, n, attempt)
+		grant := grantBytes(shape.one, shape.first, shape.step, t)
+		res := e.attemptSealed(ctx, sess, st, seg, f, grant, t, n, attempt, grantInfo{avail: avail, shape: shape})
 		switch {
 		case res.rewait:
 			// The file changed while the statement waited and needs more
@@ -539,6 +561,53 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 	}
 }
 
+// sealedShape is st's grant shape on f for need n, with the footer in
+// its first thread (#304), or the whole pool on one thread for a retry.
+func (e *Executor) sealedShape(st sealedStmt, f *footer, reads readSet, n int64, retry bool) poolShape {
+	sr := e.sealed
+	L := sr.opts.Limit
+	if retry {
+		return poolShape{one: L, first: L, step: 0, threads: 1}
+	}
+	// DuckDB reads the footer under memory_limit; its parsed copy is
+	// outside it, and counted only once the request keeps it.
+	F := f.footerBytes
+	first, step := n+F, n
+	if st.stepReads != nil {
+		// A full-row search decodes its select list only for the top
+		// rows, so on two threads or more its first thread takes
+		// halfway between the scan's need and n: the 32KB probe's
+		// term search read at 704MiB on two threads where n is 656MiB
+		// and the scan 463MiB. On one thread it takes n: step 0's 8KB
+		// term search ran out at 128MB on one thread where halfway is
+		// 127.5MiB (#173 review round 2).
+		step = min(n, f.need(st.stepReads(f.layout)))
+		first = (n+step)/2 + F
+	}
+	if st.agg || (st.aggJSON && reads.readsJSON()) {
+		first = min(L, max(sr.opts.Floor, n)+F)
+	}
+	threads := sr.opts.MaxThreads
+	if st.threadCap > 0 {
+		threads = min(threads, st.threadCap)
+	}
+	threads = max(min(threads, max(f.rowGroups, 1)), 1)
+	if step > 0 {
+		threads = max(min(threads, 1+int((L-first)/step)), 1)
+	}
+	// One thread is granted at least n and the footer (more than first
+	// only for a full-row search).
+	one := min(L, max(first, n+F))
+	return poolShape{one: one, first: first, step: step, threads: threads}
+}
+
+// grantInfo is what the pool had for a grant and the shape it was
+// granted for, for the statement record.
+type grantInfo struct {
+	avail int64
+	shape poolShape
+}
+
 // attemptResult is one try of a sealed statement.
 type attemptResult struct {
 	seg     catalog.Segment // the segment as the statement saw it
@@ -553,7 +622,7 @@ type attemptResult struct {
 // the segment (holdStatement), re-checks its row and file, runs the
 // granted callback and the statement. The grant and the segment hold are
 // released when it returns, a panic included (#173 review finding 1).
-func (e *Executor) attemptSealed(ctx context.Context, sess *session, st sealedStmt, seg catalog.Segment, f *footer, grant int64, t int, n int64, attempt int) (res attemptResult) {
+func (e *Executor) attemptSealed(ctx context.Context, sess *session, st sealedStmt, seg catalog.Segment, f *footer, grant int64, t int, n int64, attempt int, gi grantInfo) (res attemptResult) {
 	sr := e.sealed
 	release := func() {}
 	defer func() {
@@ -594,12 +663,12 @@ func (e *Executor) attemptSealed(ctx context.Context, sess *session, st sealedSt
 			return res
 		}
 		if key != f.key {
-			nf, rewait, err := e.refooter(ctx, st, cur, grant, t)
+			nf, nn, rewait, err := e.refooter(ctx, st, cur, grant, t, attempt)
 			if err != nil || rewait {
 				res.err, res.rewait = err, rewait
 				return res
 			}
-			f = nf
+			f, n = nf, nn
 		}
 	}
 	if st.granted != nil {
@@ -614,33 +683,41 @@ func (e *Executor) attemptSealed(ctx context.Context, sess *session, st sealedSt
 			// The caller's hold came now: read the footer again if the
 			// file under the id is not the one it was read from.
 			if key, kerr := footerKey(cur); kerr == nil && key != f.key {
-				nf, rewait, err := e.refooter(ctx, st, cur, grant, t)
+				nf, nn, rewait, err := e.refooter(ctx, st, cur, grant, t, attempt)
 				if err != nil || rewait {
 					res.err, res.rewait = err, rewait
 					return res
 				}
-				f = nf
+				f, n = nf, nn
 			}
 		}
 	}
 	if st.tried != nil {
 		st.tried(grant, t)
 	}
-	res.emitted, res.err = e.execBounded(ctx, sess, st, cur, f, grant, t, n, attempt)
+	res.emitted, res.err = e.execBounded(ctx, sess, st, cur, f, grant, t, n, attempt, gi)
 	return res
 }
 
-// refooter reads the footer of the file now under cur's id. rewait is
-// set when that file needs more than grant on t threads.
-func (e *Executor) refooter(ctx context.Context, st sealedStmt, cur catalog.Segment, grant int64, t int) (*footer, bool, error) {
+// refooter reads the footer of the file now under cur's id, with its
+// need. rewait is set when that file is too large or its shape needs
+// more than grant on t threads.
+func (e *Executor) refooter(ctx context.Context, st sealedStmt, cur catalog.Segment, grant int64, t int, attempt int) (*footer, int64, bool, error) {
 	nf, err := e.footerOf(ctx, cur)
 	if err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
-	if nn := nf.need(st.reads(nf.layout)); int64(t)*nn > grant {
-		return nil, true, nil
+	L := e.sealed.opts.Limit
+	reads := st.reads(nf.layout)
+	nn := nf.need(reads)
+	if nf.tooLarge(nn, L) {
+		return nil, 0, true, nil
 	}
-	return nf, false, nil
+	retry := attempt > 0 && t == 1 && grant == L
+	if s := e.sealedShape(st, nf, reads, nn, retry); grantBytes(s.one, s.first, s.step, t) > grant {
+		return nil, 0, true, nil
+	}
+	return nf, nn, false, nil
 }
 
 // spillAllowed reports whether statements may spill now.
@@ -653,9 +730,11 @@ func (e *Executor) spillAllowed() bool {
 
 // execBounded sets the statement's limits on the session's instance and
 // runs it.
-func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt, seg catalog.Segment, f *footer, grant int64, threads int, n int64, attempt int) (bool, error) {
+func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt, seg catalog.Segment, f *footer, grant int64, threads int, n int64, attempt int, gi grantInfo) (emitted bool, err error) {
 	sess.mu.Lock()
-	defer sess.mu.Unlock()
+	defer sess.unlock()
+	path := seg.LocalPath.String
+	parsed := sess.beforeRunLocked(path, f)
 	db, err := sess.reader(ctx)
 	if err != nil {
 		return false, err
@@ -666,12 +745,12 @@ func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt
 	if !e.spillAllowed() {
 		spill = 0
 	}
+	limit := grant
 	// A retry with the whole pool leaves its string vectors, which DuckDB
 	// allocates outside memory_limit, room within the pool.
 	// Only when that still leaves more than the first try's need.
-	limit := grant
 	if attempt > 0 && threads == 1 && grant == sr.opts.Limit {
-		if l := grant - f.vectors(st.reads(f.layout)); l > n {
+		if l := limit - f.vectors(st.reads(f.layout)); l > f.readNeed(n) {
 			limit = l
 		}
 	}
@@ -681,18 +760,28 @@ func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt
 		"SET max_temp_directory_size = '" + duckdbBytes(spill) + "'",
 	} {
 		if _, err := conn.ExecContext(ctx, q); err != nil {
+			sess.closeInstanceLocked(closeSetFailed)
 			return false, fmt.Errorf("setting sealed read limits: %w", err)
 		}
 	}
 	if st.limits != nil {
 		st.limits(limit, spill)
 	}
+	gen := sess.gen
 	if sealedStmtHook != nil {
-		if err := sealedStmtHook(StmtRecord{Segment: seg.ID, Form: string(st.form), MemoryLimit: grant, Limit: limit, Threads: threads, Need: n, Attempt: attempt, Spill: spill}); err != nil {
+		rec := StmtRecord{Segment: seg.ID, Form: string(st.form), MemoryLimit: grant, Limit: limit, Threads: threads, Need: n, Attempt: attempt, Spill: spill,
+			Footer: f.footerBytes, Avail: gi.avail, First: gi.shape.first, Step: gi.shape.step, One: gi.shape.one, MaxThreads: gi.shape.threads}
+		if !parsed {
+			rec.FooterState = "first"
+		}
+		if err := sealedStmtHook(rec); err != nil {
+			sess.afterRunLocked(ctx, path, f, parsed, false, !st.noKeep, err, gen)
 			return st.started != nil && st.started(), err
 		}
 	}
-	return st.run(ctx, conn, seg, f)
+	sess.runLocked(func() { emitted, err = st.run(ctx, conn, seg, f) })
+	sess.afterRunLocked(ctx, path, f, parsed, true, !st.noKeep, err, gen)
+	return emitted, err
 }
 
 // runUnbounded runs st without a pool, as before #173: the session's
@@ -709,13 +798,29 @@ func (e *Executor) runUnbounded(ctx context.Context, sess *session, st sealedStm
 			}
 			return errSegmentGone
 		}
-		if st.sameFile != "" {
-			if key, _ := footerKey(row); key != st.sameFile {
-				release()
+		key, kerr := footerKey(row)
+		if kerr != nil {
+			release()
+			if os.IsNotExist(kerr) {
 				return errSegmentGone
 			}
+			return kerr
+		}
+		if st.sameFile != "" && key != st.sameFile {
+			release()
+			return errSegmentGone
 		}
 		seg = row
+		if key != f.key {
+			// Another file under the id since the footer was read: read
+			// its footer, so f describes the file the statement reads.
+			nf, err := e.footerOf(ctx, seg)
+			if err != nil {
+				release()
+				return err
+			}
+			f, n = nf, nf.need(st.reads(nf.layout))
+		}
 	}
 	defer release()
 	if st.granted != nil {
@@ -726,16 +831,26 @@ func (e *Executor) runUnbounded(ctx context.Context, sess *session, st sealedStm
 		seg = c
 	}
 	sess.mu.Lock()
-	defer sess.mu.Unlock()
+	defer sess.unlock()
+	path := seg.LocalPath.String
+	parsed := sess.beforeRunLocked(path, f)
+	if !parsed {
+		if p := parsedFooterBytes(f.footerBytes); sess.parsedBytes > 0 && sess.parsedBytes+p > e.footerBudget() {
+			sess.closeInstanceLocked(closeRecycle)
+		}
+	}
 	db, err := sess.reader(ctx)
 	if err != nil {
 		return err
 	}
+	gen := sess.gen
 	if sealedStmtHook != nil {
-		if err := sealedStmtHook(StmtRecord{Segment: seg.ID, Form: string(st.form), Need: n}); err != nil {
+		if err := sealedStmtHook(StmtRecord{Segment: seg.ID, Form: string(st.form), Need: n, Footer: f.footerBytes}); err != nil {
+			sess.afterRunLocked(ctx, path, f, parsed, false, !st.noKeep, err, gen)
 			return err
 		}
 	}
-	_, err = st.run(ctx, db.Conn(), seg, f)
+	sess.runLocked(func() { _, err = st.run(ctx, db.Conn(), seg, f) })
+	sess.afterRunLocked(ctx, path, f, parsed, true, !st.noKeep, err, gen)
 	return err
 }

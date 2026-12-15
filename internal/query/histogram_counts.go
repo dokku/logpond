@@ -537,7 +537,7 @@ func (e *Executor) countFile(ctx context.Context, s catalog.Segment, k fillKey, 
 	var sc catalog.SegmentCounts
 	var cur catalog.Segment
 	err := e.runSealed(ctx, sealedStmt{
-		seg: s, form: formCountsFill, agg: true,
+		seg: s, form: formCountsFill, agg: true, noKeep: true,
 		reads: func(Layout) readSet { return nil },
 		granted: func(seg catalog.Segment) (catalog.Segment, error) {
 			*granted = true

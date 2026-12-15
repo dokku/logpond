@@ -537,9 +537,9 @@ func readDirs(dir string) []string {
 
 // A failed reset of insertion order after a facet_scan that would have
 // read closes the request's sealed instance and throws the rows away:
-// today's statements run on a new instance with a new spill folder, the
-// old one removed, and the facets are counted once. A failed SET does
-// the same.
+// today's statements run on a new instance, in the request's spill
+// folder, which stays until the request ends (#304), and the facets are
+// counted once. A failed SET does the same.
 func TestFacetScan_ResetFailure(t *testing.T) {
 	t.Cleanup(query.SetFoldOffForTest(true))
 	e := newSealedEnv(t)
@@ -559,7 +559,12 @@ func TestFacetScan_ResetFailure(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var dirs [][]string
-	var orders []string
+	var orders, closes []string
+	t.Cleanup(query.SetFooterCloseHookForTest(func(reason string) {
+		mu.Lock()
+		closes = append(closes, reason)
+		mu.Unlock()
+	}))
 	t.Cleanup(query.SetFacetConnHookForTest(func(conn *sql.Conn) {
 		var v string
 		if err := conn.QueryRowContext(e.ctx, "SELECT current_setting('preserve_insertion_order')::VARCHAR").Scan(&v); err != nil {
@@ -584,6 +589,7 @@ func TestFacetScan_ResetFailure(t *testing.T) {
 		mu.Lock()
 		dirs = nil
 		orders = nil
+		closes = nil
 		mu.Unlock()
 		restore := query.SetFacetUnorderedSQLForTest(c.off, c.reset)
 		resp, err := e.exec.Run(e.ctx, req)
@@ -597,8 +603,11 @@ func TestFacetScan_ResetFailure(t *testing.T) {
 		sameFacets(t, c.name, resp.Facets, want)
 		mu.Lock()
 		// facet_scan's grant, today's first pass, k's second pass.
-		if len(dirs) != 3 || len(dirs[0]) != 1 || len(dirs[1]) != 1 || dirs[0][0] == dirs[1][0] || !reflect.DeepEqual(dirs[1], dirs[2]) {
-			t.Errorf("%s: spill folders at each facets grant %v, want the first one replaced by a new one", c.name, dirs)
+		if len(dirs) != 3 || len(dirs[0]) != 1 || !reflect.DeepEqual(dirs[0], dirs[1]) || !reflect.DeepEqual(dirs[1], dirs[2]) {
+			t.Errorf("%s: spill folders at each facets grant %v, want the request's one each time", c.name, dirs)
+		}
+		if !reflect.DeepEqual(closes, []string{"facet_reset"}) {
+			t.Errorf("%s: instance closes %v, want one facet reset", c.name, closes)
 		}
 		// Today's statements run with insertion order on.
 		if !reflect.DeepEqual(orders, []string{"true", "true", "true"}) {

@@ -143,7 +143,10 @@ func TestRecover_InspectReaderIsBounded(t *testing.T) {
 	ctx := context.Background()
 	mgr, cat, dir := newBoundManager(t, 200_000_000, 4)
 	id := "202605121300"
-	writeSealed(t, dir, id, 3*2048)
+	footer, err := duckdb.ParquetFooterBytes(writeSealed(t, dir, id, 3*2048))
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var calls []inspectCall
 	defer segments.SetInspectStmt(func(ctx context.Context, conn *sql.Conn, memory int64, threads, attempt int) error {
@@ -162,7 +165,8 @@ func TestRecover_InspectReaderIsBounded(t *testing.T) {
 	if len(rec.SealedRegistered) != 1 || rec.SealedRegistered[0] != id {
 		t.Fatalf("SealedRegistered = %v, want [%s]", rec.SealedRegistered, id)
 	}
-	wantMem := int64(64_000_000 + 2*16*mib)
+	// The first thread adds the footer, read under memory_limit (#304).
+	wantMem := int64(64_000_000+2*16*mib) + footer
 	if len(calls) != 1 {
 		t.Fatalf("inspect attempts = %+v, want one", calls)
 	}
