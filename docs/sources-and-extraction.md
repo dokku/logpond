@@ -63,7 +63,7 @@ The core fields are:
 | `service`   | What emitted the event - app name, process name, whatever you filter on most often.    |
 | `host`      | The host that emitted the event.                                                       |
 
-Anything that is not pulled into a core field stays on the row as part of the JSON-encoded `attributes` column. The original full line is preserved verbatim in the `raw` column, so no data is lost even if your extraction map drops a field.
+Anything that is not pulled into a core field stays on the row as part of the JSON-encoded `attributes` column. The original full line is preserved verbatim in the `raw` column, apart from invalid UTF-8 (see [Invalid UTF-8](#invalid-utf-8)), so no data is lost even if your extraction map drops a field.
 
 ### Paths
 
@@ -144,7 +144,7 @@ Candidates must return strings. Other types are skipped. If every candidate fail
 Two storage columns hold what does not fit into the core five:
 
 - **`attributes`** is a JSON object containing every top-level field of the event that was not picked up by `extract`. If your event had `user_id`, `request_id`, and `duration_ms`, those land here. Fields that were extracted into core columns are removed from `attributes` to avoid duplication.
-- **`raw`** is the original NDJSON line verbatim, exactly as received.
+- **`raw`** is the original NDJSON line verbatim, exactly as received, apart from invalid UTF-8 (see [Invalid UTF-8](#invalid-utf-8)).
 
 That separation has one operator-visible consequence: if you query `attributes.level` you will find nothing, because `level` was extracted into the `level` core column. Query the `level` column directly (the search bar's `level:error` does this for you). The UI's field autocomplete steers you toward the right column.
 
@@ -254,6 +254,11 @@ The ingest endpoint accepts:
 - The decompressed body is capped at 32 MB. Larger requests get `413`. Split your batch.
 - Lines are terminated with `\n` or `\r\n`. Empty lines are silently skipped.
 - Lines that are not parseable JSON objects are skipped; the rest of the batch is accepted. The response's `skipped` field tells you how many lines were dropped, and `logpond_ingest_skipped_lines_total` increments. This lenient behavior exists so one bad line in a Vector batch does not force the whole batch to retry.
+- Lines with invalid UTF-8 are accepted; see [Invalid UTF-8](#invalid-utf-8).
+
+### Invalid UTF-8
+
+Logpond stores text as UTF-8. A line holding bytes that are not valid UTF-8, such as Latin-1 text or a cut-off multi-byte character, is accepted, and each invalid byte is replaced with the replacement character U+FFFD (`�`), in the `raw` column as well as in the message, the other core columns and attribute names and values. Live tail, the ingest journal and the stored row all hold the same text, and the rest of the line is kept as received. A search for the original bytes will not match; search for the text around them. To keep such text readable, convert it to UTF-8 before it reaches Logpond, for example with your shipper's encoding option.
 
 Success returns `202 Accepted`:
 

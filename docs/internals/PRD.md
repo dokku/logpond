@@ -186,7 +186,7 @@ This is a deliberate exception to §3.2's "auth is the reverse proxy's problem" 
 | `host`      | `VARCHAR`   | Extracted; nullable.                                                 |
 | `source`    | `VARCHAR`   | The ingest endpoint name; always set.                                |
 | `attributes`| `VARCHAR`   | JSON-encoded string; Parquet logical type `JSON`.                    |
-| `raw`       | `VARCHAR`   | The original NDJSON line as received.                                |
+| `raw`       | `VARCHAR`   | The original NDJSON line as received, with each invalid UTF-8 byte replaced by U+FFFD (#323). |
 
 **Promoted attribute columns.** Operators can name attribute fields to promote (`promoted_attributes`, §7.11.1, or from the UI and API, §13.31), each with a type: `string`, `number` or `bool`. Sealing appends one column per promoted field after `raw`, named after the field (`attributes.http.status_code`) and typed `VARCHAR`, `DOUBLE` or `BOOLEAN`. The column holds the field's typed value computed from `attributes` at sealing: the text form for `string`; for `number` the value when its text is a decimal number (`200`, `"200"`, `200.0`, `" 1.5e3 "`), else NULL; for `bool` true or false when its text is `true` or `false` in any case, else NULL. A missing key or JSON null is NULL for every type. The active segment keeps the eight columns above; a config change applies to segments sealed after it, and sealed segments keep the columns they were written with. The columns are additive: the eight columns keep their names, order and types, so the segment stays `schema_version` 1 (§10.3), and readers find promoted columns by name.
 

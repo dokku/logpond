@@ -1090,8 +1090,9 @@ func readRecords(f *os.File, fn func(typ byte, payload []byte) error) (int64, er
 
 // encodeEvent is an EVENT payload: sequence number, EventSize, the
 // timestamp as Unix seconds and nanoseconds, then seven length-prefixed
-// byte fields. Strings are kept byte for byte, invalid UTF-8 included,
-// and attributes are the exact JSON the segment would store.
+// byte fields. Strings are kept byte for byte (ingest has made them
+// valid UTF-8 since #323; decodeEvent repairs older records), and
+// attributes are the exact JSON the segment would store.
 func encodeEvent(seq uint64, ev Event) []byte {
 	attrs := EncodeAttributes(ev.Attributes)
 	fields := [7]string{ev.Service, ev.Level, ev.Message, ev.Host, ev.Source, ev.Raw, attrs}
@@ -1150,14 +1151,17 @@ func decodeEvent(p []byte) (Event, error) {
 	}
 	sec := int64(binary.LittleEndian.Uint64(p[16:24]))
 	nsec := int64(binary.LittleEndian.Uint32(p[24:28]))
+	// A journal written before #323 can hold a raw line with invalid
+	// UTF-8, which would fail its replay batch at every start; the
+	// strings are made valid the way ingest makes them now.
 	ev := Event{
 		Timestamp: time.Unix(sec, nsec).UTC(),
-		Service:   string(f[0]),
-		Level:     string(f[1]),
-		Message:   string(f[2]),
-		Host:      string(f[3]),
-		Source:    string(f[4]),
-		Raw:       string(f[5]),
+		Service:   validUTF8(f[0]),
+		Level:     validUTF8(f[1]),
+		Message:   validUTF8(f[2]),
+		Host:      validUTF8(f[3]),
+		Source:    validUTF8(f[4]),
+		Raw:       validUTF8(f[5]),
 	}
 	if a := f[6]; !bytes.Equal(a, []byte("{}")) {
 		dec := json.NewDecoder(bytes.NewReader(a))
