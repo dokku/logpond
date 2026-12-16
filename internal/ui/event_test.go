@@ -2,6 +2,8 @@ package ui
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/segments"
@@ -104,7 +107,8 @@ func TestEventDetail_Notices(t *testing.T) {
 		h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, target, nil))
 		return rr.Code, rr.Body.String()
 	}
-	if code, body := get("/ui/event/nope"); code != http.StatusBadRequest {
+	// Every answer is a 200 notice, so the row swaps it in.
+	if code, body := get("/ui/event/nope"); code != http.StatusOK || !strings.Contains(body, "This event&#39;s link is not valid.") || strings.Contains(body, "Retry") {
 		t.Errorf("bad id: %d %s", code, body)
 	}
 	if code, body := get(u); code != http.StatusOK || !strings.Contains(body, `<p class="row-message">m</p>`) {
@@ -208,5 +212,47 @@ func TestViewContext_HighlightAcrossSeal(t *testing.T) {
 	_, body := getContext(t, h, "/ui/context?ts="+url.QueryEscape(events[1].Timestamp.Format(time.RFC3339Nano))+"&key=abc&service=w&host=h")
 	if _, original, _ := sections(t, body); len(original) != 0 {
 		t.Errorf("legacy key link marked %v", original)
+	}
+}
+
+// A lookup that can succeed later is a busy notice with Retry; an
+// unknown failure says only that the event could not be read, never the
+// error's text, which can name files under the data directory.
+func TestEventDetail_NoticeFor(t *testing.T) {
+	for _, c := range []struct {
+		err          error
+		notice, text string
+	}{
+		{query.ErrInvalidEventID, "invalid", "not valid"},
+		{query.ErrEventNotFound, "gone", "no longer stored"},
+		{fmt.Errorf("x: %w", query.ErrSealedReadsBusy), "busy", "Searches are busy"},
+		{fmt.Errorf("segment 202605121300 is sealing: %w", query.ErrSegmentSealing), "busy", "being sealed"},
+		{fmt.Errorf("segment 202605121300: %w", diskspace.ErrSegmentUnavailable), "busy", "disk is full"},
+		{fmt.Errorf("x: %w", segments.ErrSegmentReopening), "busy", "being reopened"},
+		{errors.New("fetching sealed rows: /data/segments/sealed/segment-202605121300.parquet: boom"), "error", "The event could not be read."},
+	} {
+		notice, msg := eventNotice(c.err)
+		if notice != c.notice || !strings.Contains(msg, c.text) || strings.Contains(msg, "parquet") {
+			t.Errorf("%v: %s %q, want %s with %q", c.err, notice, msg, c.notice, c.text)
+		}
+	}
+}
+
+// A row's detail request that fails (a non-2xx answer, or none) shows a
+// notice with Retry, and the row is not marked loaded until one works.
+func TestEventDetail_RowRetriesFailedRequest(t *testing.T) {
+	h := newContextServer(t, []ingest.Event{largeEvent(time.Minute, strings.Repeat("m", 5000))})
+	page := uiSearch142(t, h)
+	for _, want := range []string{
+		`x-on:htmx:after-request.self="loading = false; if ($event.detail.successful) { loaded = true } else {`,
+		`$el.replaceChildren($refs.failed.content.cloneNode(true))`,
+		`<template x-ref="failed">`,
+		`<span class="lp142-notice-msg" x-text="failed"></span>`,
+		`x-on:click="loading = true; htmx.trigger($refs.detail, 'lp-open')">Retry</button>`,
+		`if (open && !loaded && !loading)`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("row lacks %s", want)
+		}
 	}
 }

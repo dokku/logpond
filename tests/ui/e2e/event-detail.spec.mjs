@@ -40,3 +40,56 @@ test("a row's detail loads on its first open only", async ({ page }) => {
   expect(fetches).toHaveLength(1);
   await expect(row.getByRole("link", { name: "Open raw" })).toHaveAttribute("href", /^\/api\/events\/ev1\..+\?part=raw$/);
 });
+
+// #142: a long message clamps to 12 lines behind "Show all <size>",
+// which shows the rest.
+test("a long message clamps behind Show all", async ({ page, request }) => {
+  const tag = `lp142show${Date.now()}`;
+  const lines = Array.from({ length: 40 }, (_, i) => `line ${i} ${"x".repeat(200)}`);
+  const message = `${tag}\n${lines.join("\n")}`;
+  const res = await request.post("/ingest/default", {
+    headers: { "Content-Type": "application/x-ndjson" },
+    data: JSON.stringify({ timestamp: new Date().toISOString(), level: "info", service: "api", host: "h1", message }) + "\n",
+  });
+  expect(res.ok()).toBeTruthy();
+  await expect
+    .poll(async () => {
+      await search(page, tag, "1h");
+      return page.locator("#results .result-row").count();
+    })
+    .toBe(1);
+  const row = page.locator("#results .result-row").first();
+  await expect(row.locator(".lp142-size")).toHaveText(/KB$/);
+  await row.locator(".row-toggle").click();
+  const msg = row.locator(".row-detail .row-message");
+  await expect(msg).toHaveClass(/lp142-clamp/);
+  const clamped = (await msg.boundingBox()).height;
+  await row.getByRole("button", { name: /^Show all .*KB$/ }).click();
+  await expect(msg).not.toHaveClass(/lp142-clamp/);
+  await expect(row.getByRole("button", { name: /^Show all/ })).toBeHidden();
+  expect((await msg.boundingBox()).height).toBeGreaterThan(clamped);
+});
+
+// #142: a detail request that fails, by a server error or with no
+// answer at all, shows a notice with Retry in the row, and Retry loads
+// the event.
+for (const failure of ["status", "network"]) {
+  test(`a failed detail request (${failure}) offers Retry`, async ({ page }) => {
+    await search(page, "");
+    let fail = true;
+    await page.route("**/ui/event/**", (route) => {
+      if (!fail) return route.continue();
+      fail = false;
+      return failure === "network" ? route.abort("failed") : route.fulfill({ status: 500, body: "boom" });
+    });
+    const row = page.locator("#results .result-row").first();
+    await row.locator(".row-toggle").click();
+    const notice = row.locator(".row-detail .lp142-notice-error");
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText(failure === "network" ? "the server could not be reached" : "The event could not be read.");
+    await expect(row.locator(".row-detail .lp142-skeleton")).toHaveCount(0);
+    await notice.getByRole("button", { name: "Retry" }).click();
+    await expect(row.locator(".row-detail .attrs")).toBeVisible();
+    await expect(row.locator(".row-detail .lp142-notice-error")).toHaveCount(0);
+  });
+}

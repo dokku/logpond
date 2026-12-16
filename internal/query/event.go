@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
@@ -319,7 +320,10 @@ func (ev ResultEvent) PlaceKey() string {
 // other id, or a row that no longer fits, is found by time: the stored
 // events at its timestamp, in the segments that cover it, whose check
 // fits. When none does, an archived covering segment gives an
-// *ArchivedError, otherwise ErrEventNotFound.
+// *ArchivedError, otherwise ErrEventNotFound. An open segment that may
+// hold the event but cannot be read now gives ErrSegmentSealing while
+// its seal runs, or diskspace.ErrSegmentUnavailable while the disk is
+// full: both can be asked again.
 func (e *Executor) Event(ctx context.Context, raw string) (EventResult, error) {
 	id, err := parseEventID(raw)
 	if err != nil {
@@ -456,8 +460,34 @@ type eventFit struct {
 // timestamp: the id's own segment first, then the others that cover
 // the time, in a search's order. Each segment is read in two steps: the
 // rows at the timestamp, with only the columns the check is made of,
-// then the first that fits, whole.
+// then the first that fits, whole. When the first fit's file changes
+// between the two steps (a seal, a re-seal or a rehydrate swap), the
+// lookup starts over once.
 func (e *Executor) eventByTime(ctx context.Context, id eventID) (EventResult, error) {
+	res, err := e.eventByTimeOnce(ctx, id)
+	if errors.Is(err, errFitMoved) {
+		res, err = e.eventByTimeOnce(ctx, id)
+		if errors.Is(err, errFitMoved) {
+			err = ErrEventNotFound
+		}
+	}
+	return res, err
+}
+
+// errFitMoved is a lookup by time whose first fit was not where its
+// first step found it when the second step read it.
+var errFitMoved = errors.New("event moved between lookup steps")
+
+// openState is what reading an open segment's candidates found.
+type openState int
+
+const (
+	openRead        openState = iota // read
+	openSealing                      // its seal has started: readable again once it is sealed
+	openUnavailable                  // the disk is full
+)
+
+func (e *Executor) eventByTimeOnce(ctx context.Context, id eventID) (EventResult, error) {
 	ts := time.UnixMicro(id.ts).UTC()
 	segs, err := e.segmentsFor(ctx, ts, ts)
 	if err != nil {
@@ -473,12 +503,20 @@ func (e *Executor) eventByTime(ctx context.Context, id eventID) (EventResult, er
 	}
 	var fits []eventFit
 	var archived []catalog.Segment
+	var sealing, unavailable string
 	for _, s := range segs {
 		var got []eventFit
 		var err error
 		switch {
 		case s.State == catalog.StateActive:
-			got, err = e.openCandidates(ctx, id, s)
+			var st openState
+			got, st, err = e.openCandidates(ctx, id, s)
+			switch {
+			case st == openSealing && sealing == "":
+				sealing = s.ID
+			case st == openUnavailable && unavailable == "":
+				unavailable = s.ID
+			}
 		case isArchived(s):
 			archived = append(archived, s)
 			continue
@@ -493,6 +531,14 @@ func (e *Executor) eventByTime(ctx context.Context, id eventID) (EventResult, er
 		fits = append(fits, got...)
 	}
 	if len(fits) == 0 {
+		// An open segment that could not be read may hold the event:
+		// say it can be asked again, rather than that it is gone.
+		if sealing != "" {
+			return EventResult{}, fmt.Errorf("segment %s is sealing; retry once the seal has finished: %w", sealing, ErrSegmentSealing)
+		}
+		if unavailable != "" {
+			return EventResult{}, fmt.Errorf("segment %s: %w", unavailable, diskspace.ErrSegmentUnavailable)
+		}
 		if len(archived) > 0 {
 			ae := &ArchivedError{Uncertain: id.segment == "", From: archived[0].TimeStart.UTC(), To: archived[0].TimeEnd.UTC()}
 			for _, s := range archived {
@@ -513,16 +559,19 @@ func (e *Executor) eventByTime(ctx context.Context, id eventID) (EventResult, er
 	if first.seg.State == catalog.StateActive {
 		evs, miss, open, err := e.fetchActivePage(ctx, first.seg.ID, StreamAll, []rowKey{{first.file, first.pos}})
 		if err != nil {
+			if skipUnavailable(ctx, first.seg.ID, err) {
+				return EventResult{}, fmt.Errorf("segment %s: %w", first.seg.ID, err)
+			}
 			return EventResult{}, err
 		}
 		if !open || miss != nil || len(evs) != 1 {
-			return EventResult{}, ErrEventNotFound
+			return EventResult{}, errFitMoved
 		}
 		ev = evs[0]
 	} else {
 		evs, err := e.fetchSealedRows(ctx, first.seg, first.key, timeSpan(ts, ts), []int64{first.pos})
 		if errors.Is(err, errSegmentGone) || errors.Is(err, errRowMissing) {
-			return EventResult{}, ErrEventNotFound
+			return EventResult{}, errFitMoved
 		}
 		if err != nil {
 			return EventResult{}, err
@@ -615,9 +664,9 @@ func (e *Executor) sealedCandidates(ctx context.Context, id eventID, s catalog.S
 	return out, err
 }
 
-func (e *Executor) openCandidates(ctx context.Context, id eventID, s catalog.Segment) ([]eventFit, error) {
+func (e *Executor) openCandidates(ctx context.Context, id eventID, s catalog.Segment) ([]eventFit, openState, error) {
 	if e.active == nil {
-		return nil, nil
+		return nil, openRead, nil
 	}
 	ts := time.UnixMicro(id.ts).UTC()
 	file, row := quoteIdent(duckdb.KeyFileColumn), quoteIdent(duckdb.KeyRowColumn)
@@ -631,12 +680,12 @@ func (e *Executor) openCandidates(ctx context.Context, id eventID, s catalog.Seg
 	rows, open, err := e.active.QueryActive(ctx, s.ID, q, args...)
 	if err != nil {
 		if skipUnavailable(ctx, s.ID, err) {
-			return nil, nil
+			return nil, openUnavailable, nil
 		}
-		return nil, err
+		return nil, openRead, err
 	}
 	if !open {
-		return nil, nil
+		return nil, openSealing, nil
 	}
 	defer rows.Close()
 	var out []eventFit
@@ -644,11 +693,11 @@ func (e *Executor) openCandidates(ctx context.Context, id eventID, s catalog.Seg
 		var f, r int64
 		ok, err := candidateFits(rows, id, &f, &r)
 		if err != nil {
-			return nil, err
+			return nil, openRead, err
 		}
 		if ok {
 			out = append(out, eventFit{seg: s, file: f, pos: r})
 		}
 	}
-	return out, rows.Err()
+	return out, openRead, rows.Err()
 }

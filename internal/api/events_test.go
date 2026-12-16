@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/metrics"
 	"github.com/dokku/logpond/internal/query"
@@ -238,5 +240,25 @@ func TestEvents_Matches(t *testing.T) {
 	var got eventResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || got.Matches != 2 || rr.Header().Get(eventMatchesHeader) != "2" {
 		t.Errorf("matches: %d %s %v", rr.Code, rr.Body, rr.Header())
+	}
+}
+
+// A lookup that may find the event once a seal ends, the disk has room
+// or the segment is reopened answers 503 with Retry-After, not 404.
+func TestEvents_RetryableErrors(t *testing.T) {
+	srv, _ := newTestServer(t, 1<<20)
+	for _, c := range []struct {
+		err  error
+		code string
+	}{
+		{fmt.Errorf("segment 202605121300 is sealing: %w", query.ErrSegmentSealing), "segment_sealing"},
+		{fmt.Errorf("segment 202605121300: %w", diskspace.ErrSegmentUnavailable), "segment_unavailable"},
+		{fmt.Errorf("reading: %w", segments.ErrSegmentReopening), "segment_reopening"},
+	} {
+		rec := httptest.NewRecorder()
+		srv.writeEventError(rec, c.err)
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), `"`+c.code+`"`) {
+			t.Errorf("%v: %d, Retry-After %q, %s", c.err, rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
+		}
 	}
 }

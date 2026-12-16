@@ -165,8 +165,10 @@ A results page holds only the start of each event's message, so a page of large 
 An expanded row can show a note in the event's place:
 
 - "This event is no longer stored." Retention removed its hour after the search ran.
-- "This event's hour is archived." The hour was archived and is not on local disk. Admins get the rehydrate button below the note, the same one as the [archived time ranges](#archived-time-ranges) banner; viewers are asked to ask an admin. For an event that came from the live tail, the note says its hour may be archived.
+- "This event's hour is archived." The hour was archived and is not on local disk. Admins get the rehydrate button below the note, the same one as the [archived time ranges](#archived-time-ranges) banner; viewers are asked to ask an admin.
 - "Searches are busy, so the event could not be read." with a **Retry** button.
+- "This event's hour is being sealed; try again in a few minutes." with a **Retry** button. Sealing an hour takes minutes, longer for large events, and its events can be read again once it finishes. The note is the same kind when the hour can't be read while the disk is full, or while it is being reopened.
+- "The event could not be read." with a **Retry** button, when the request failed or the server could not be reached. Closing and opening the row again asks again too.
 - "2 events match this link; showing the first." above the event, when two events from the same source at the same microsecond have identical raw payloads and the row came from the open hour.
 
 ## An open hour that is unavailable

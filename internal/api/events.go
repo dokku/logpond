@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/query"
 )
 
@@ -82,6 +83,16 @@ func (s *Server) writeEventError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "invalid_event_id", "the event id is not valid", nil)
 	case errors.Is(err, query.ErrEventNotFound):
 		writeError(w, http.StatusNotFound, "event_not_found", "the event is no longer stored", nil)
+	case errors.Is(err, query.ErrSegmentSealing):
+		// The hour that may hold it is sealing: it can be read again
+		// once the seal finishes (#142).
+		w.Header().Set("Retry-After", segmentReopeningRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "segment_sealing",
+			"the event's hour is being sealed; try again once the seal has finished", nil)
+	case errors.Is(err, diskspace.ErrSegmentUnavailable):
+		w.Header().Set("Retry-After", segmentReopeningRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "segment_unavailable",
+			"the event's hour cannot be read while the disk is full", nil)
 	case errors.As(err, &archived):
 		msg := "the event's segment is archived; rehydrate its time range to read it"
 		if archived.Uncertain {

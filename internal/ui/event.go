@@ -8,7 +8,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/query"
+	"github.com/dokku/logpond/internal/segments"
 )
 
 // Large events (#142): a Search page's rows carry the start of message
@@ -112,12 +114,6 @@ func (s *Server) handleEventDetail(w http.ResponseWriter, r *http.Request) {
 		view.Event = toEventView(res.Event)
 		view.Found = true
 		view.Matches = res.Matches
-	case errors.Is(err, query.ErrInvalidEventID):
-		s.renderError(w, http.StatusBadRequest, "invalid_event_id", "the event id is not valid")
-		return
-	case errors.Is(err, query.ErrEventNotFound):
-		view.Notice = "gone"
-		view.Message = "This event is no longer stored."
 	case errors.As(err, &archived):
 		view.Notice = "archived"
 		view.Message = "This event's hour is archived."
@@ -125,14 +121,35 @@ func (s *Server) handleEventDetail(w http.ResponseWriter, r *http.Request) {
 			view.Message = "This event was not found. Its hour may be archived."
 		}
 		view.Rehydrate = s.rehydrateBanner(r.Context(), archived.From, archived.To)
-	case errors.Is(err, query.ErrSealedReadsBusy):
-		view.Notice = "busy"
-		view.Message = "Searches are busy, so the event could not be read."
 	default:
-		s.logger.Warn("ui event fetch failed", "err", err)
-		view.Notice = "error"
-		view.Message = "The event could not be read: " + err.Error()
+		view.Notice, view.Message = eventNotice(err)
+		if view.Notice == "error" {
+			// The detail can name files under the data directory: it
+			// goes to the log, not the page.
+			s.logger.Warn("ui event fetch failed", "err", err)
+		}
 	}
 	// The detail swaps in only on a 2xx, so every notice answers 200.
 	s.renderHTML(w, "fragments/event_detail.html", view, http.StatusOK)
+}
+
+// eventNotice is the notice for a lookup error other than archived:
+// "gone" and "invalid" are final, "busy" and "error" offer Retry.
+func eventNotice(err error) (notice, message string) {
+	switch {
+	case errors.Is(err, query.ErrInvalidEventID):
+		return "invalid", "This event's link is not valid."
+	case errors.Is(err, query.ErrEventNotFound):
+		return "gone", "This event is no longer stored."
+	case errors.Is(err, query.ErrSealedReadsBusy):
+		return "busy", "Searches are busy, so the event could not be read."
+	case errors.Is(err, query.ErrSegmentSealing):
+		return "busy", "This event's hour is being sealed; try again in a few minutes."
+	case errors.Is(err, diskspace.ErrSegmentUnavailable):
+		return "busy", "This event's hour can't be read while the disk is full."
+	case errors.Is(err, segments.ErrSegmentReopening):
+		return "busy", "This event's hour is being reopened; try again in a few seconds."
+	default:
+		return "error", "The event could not be read."
+	}
 }

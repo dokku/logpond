@@ -9,7 +9,7 @@
   <span class="lp142-notice-msg">{{.Message}}</span>
   {{- if or (eq .Notice "busy") (eq .Notice "error")}}
   <button type="button" class="btn" data-url="{{.RetryURL}}"
-    x-on:click="htmx.ajax('GET', $el.dataset.url, { target: $el.closest('.row-detail'), swap: 'innerHTML' })">Retry</button>
+    x-on:click="const d = $el.closest('.row-detail'); htmx.ajax('GET', $el.dataset.url, { source: d, target: d, swap: 'innerHTML' })">Retry</button>
   {{- end}}
 </div>
 {{- if eq .Notice "archived"}}{{template "slots/results-above-list/39-rehydrate-banner.html" .}}{{end}}

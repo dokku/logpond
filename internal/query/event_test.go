@@ -2,6 +2,7 @@ package query_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/query"
 )
@@ -296,5 +298,147 @@ func TestEvent_SealHandoff(t *testing.T) {
 	res, err := exec.Event(ctx, resp.Events[0].ID)
 	if err != nil || res.Event.Message.String != resp.Events[0].Message.String {
 		t.Fatalf("Event during the handoff: %v, %q", err, res.Event.Message.String)
+	}
+}
+
+// An open hour whose seal runs longer than the lookup's wait answers
+// ErrSegmentSealing, so the caller can ask again, rather than that the
+// event is gone; once the seal is over the same id reads its event.
+// One unreadable while the disk is full answers its own error.
+func TestEvent_SealLongerThanWait(t *testing.T) {
+	ctx := context.Background()
+	fx := newHourFixture(t, 0)
+	fx.write(t, 13, 3, "h", map[string]any{})
+	src := newSealingSource(fx.mgr)
+	exec := query.NewExecutor(fx.cat, src, nil)
+	t.Cleanup(exec.Close)
+	req := snapshotRange
+	req.Form, req.DisplayLimit, req.Limit = query.FormUI, 300, 10
+	resp, err := exec.Run(ctx, req)
+	if err != nil || len(resp.Events) != 3 {
+		t.Fatalf("page: %v, %d events", err, len(resp.Events))
+	}
+	id := resp.Events[0].ID
+
+	src.set(src.sealing, "202605121300")
+	start := time.Now()
+	if _, err := exec.Event(ctx, id); !errors.Is(err, query.ErrSegmentSealing) {
+		t.Fatalf("Event during a long seal: %v, want ErrSegmentSealing", err)
+	}
+	if waited := time.Since(start); waited < time.Second {
+		t.Errorf("answered after %s, want the 1s handoff wait first", waited)
+	}
+	src.mu.Lock()
+	delete(src.sealing, "202605121300")
+	src.mu.Unlock()
+	if res, err := exec.Event(ctx, id); err != nil || res.Event.Message.String != resp.Events[0].Message.String {
+		t.Fatalf("Event after the seal: %v, %q", err, res.Event.Message.String)
+	}
+
+	src.set(src.unavailable, "202605121300")
+	if _, err := exec.Event(ctx, id); !errors.Is(err, diskspace.ErrSegmentUnavailable) {
+		t.Fatalf("Event with the disk full: %v, want ErrSegmentUnavailable", err)
+	}
+}
+
+// scriptedSource answers "not open" on the open-segment reads its
+// script names, counted from 1, and forwards the rest.
+type scriptedSource struct {
+	*sealingSource
+	notOpenOn map[int]bool
+	calls     int
+}
+
+func (s *scriptedSource) QueryActive(ctx context.Context, id, sqlText string, args ...any) (*sql.Rows, bool, error) {
+	s.mu.Lock()
+	s.calls++
+	skip := s.notOpenOn[s.calls]
+	s.mu.Unlock()
+	if skip {
+		return nil, false, nil
+	}
+	return s.sealingSource.QueryActive(ctx, id, sqlText, args...)
+}
+
+// A lookup by time whose fit is gone when its second step reads it
+// starts over once.
+func TestEvent_TimeLookupRetriesOnce(t *testing.T) {
+	ctx := context.Background()
+	fx := newHourFixture(t, 0)
+	fx.write(t, 13, 3, "h", map[string]any{})
+	src := &scriptedSource{sealingSource: newSealingSource(fx.mgr)}
+	exec := query.NewExecutor(fx.cat, src, nil)
+	t.Cleanup(exec.Close)
+	req := snapshotRange
+	req.Form, req.DisplayLimit, req.Limit = query.FormUI, 300, 10
+	resp, err := exec.Run(ctx, req)
+	if err != nil || len(resp.Events) != 3 {
+		t.Fatalf("page: %v, %d events", err, len(resp.Events))
+	}
+	// Reads: the hint (not open), the hint after the wait (not open),
+	// the candidates, their fetch (not open), then again the
+	// candidates and their fetch.
+	src.mu.Lock()
+	src.calls, src.notOpenOn = 0, map[int]bool{1: true, 2: true, 4: true}
+	src.mu.Unlock()
+	res, err := exec.Event(ctx, resp.Events[0].ID)
+	if err != nil || res.Event.Message.String != resp.Events[0].Message.String {
+		t.Fatalf("Event: %v, %q", err, res.Event.Message.String)
+	}
+	if src.calls != 6 {
+		t.Errorf("%d open-segment reads, want 6", src.calls)
+	}
+}
+
+// Every page path reads the fetch form the request asked for: a search
+// with facets (fold), the same terms again (match cache), a body
+// filter and an attribute filter, on a sealed hour and an open one.
+// The UI form's rows carry an id and no raw or attributes, and the
+// full form's carry both, so a path that read its rows outside the
+// request's context would fail here.
+func TestEvent_FetchFormOnEveryPagePath(t *testing.T) {
+	e := newSealedEnv(t)
+	e.tiedHour(10, 40)
+	e.tiedOpen(40)
+	forms := recordForms(t)
+	cases := []struct {
+		name, q string
+		facets  bool
+		want    string // a statement form the case must run on the sealed hour
+	}{
+		{"fold", "needle", true, "fold"},
+		{"match cache", "needle", false, ""},
+		{"body filter", "message:*0001*", false, ""},
+		{"attribute filter", "attributes.k:v1", false, ""},
+	}
+	for _, from := range []int{10, 12} {
+		for _, c := range cases {
+			for _, form := range []query.Form{query.FormUI, query.FormFull} {
+				req := sealedReq(t, c.q, hm(from, 0), hm(from+1, 0))
+				req.Form, req.DisplayLimit, req.Limit = form, 300, 10
+				if c.facets {
+					req.Facets = foldFacets
+				}
+				*forms = nil
+				resp, err := e.exec.Run(e.ctx, req)
+				if err != nil {
+					t.Fatalf("%s at %d:00: %v", c.name, from, err)
+				}
+				if len(resp.Events) == 0 {
+					t.Fatalf("%s at %d:00: no rows", c.name, from)
+				}
+				seq := strings.Join(*forms, ",")
+				if from == 10 && c.want != "" && form == query.FormUI && !strings.Contains(seq, c.want) {
+					t.Errorf("%s: statements %q, want a %s", c.name, seq, c.want)
+				}
+				for _, ev := range resp.Events {
+					whole := ev.Raw != "" && ev.Attributes != ""
+					if ev.ID == "" || (form == query.FormUI && (ev.Raw != "" || ev.Attributes != "")) || (form == query.FormFull && !whole) {
+						t.Errorf("%s at %d:00, form %v (%s): id %q, raw %q, attributes %q", c.name, from, form, seq, ev.ID, ev.Raw, ev.Attributes)
+						break
+					}
+				}
+			}
+		}
 	}
 }
