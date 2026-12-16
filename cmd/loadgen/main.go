@@ -36,9 +36,10 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/signal"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,6 +65,8 @@ type flags struct {
 	ReportEvery   time.Duration
 	Seed          uint64
 	HTTPTimeout   time.Duration
+	IdleConns     int
+	TraceFile     string
 }
 
 func parseFlags() flags {
@@ -84,6 +87,8 @@ func parseFlags() flags {
 	flag.DurationVar(&f.ReportEvery, "report-every", 10*time.Second, "interval for progress lines (0 disables)")
 	flag.Uint64Var(&f.Seed, "seed", 0, "RNG seed (0 = wall-clock)")
 	flag.DurationVar(&f.HTTPTimeout, "http-timeout", 30*time.Second, "per-request HTTP timeout")
+	flag.IntVar(&f.IdleConns, "idle-conns", 0, "idle connections kept per host (0: Go's default of 2; set it to -concurrency to keep every worker's connection)")
+	flag.StringVar(&f.TraceFile, "trace-file", "", "write one CSV line per request with its connection and timing phases to this file")
 	flag.Parse()
 	return f
 }
@@ -94,8 +99,24 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	client := &http.Client{Timeout: cfg.HTTPTimeout}
+	client := newClient(cfg)
 	defer client.CloseIdleConnections()
+
+	var tr *tracer
+	if cfg.TraceFile != "" {
+		f, err := os.Create(cfg.TraceFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "trace file: %v\n", err)
+			os.Exit(1)
+		}
+		tr = newTracer(f)
+		defer func() {
+			if err := tr.Close(); err != nil {
+				fmt.Fprintf(os.Stderr, "trace file: %v\n", err)
+			}
+			_ = f.Close()
+		}()
+	}
 
 	seed := cfg.Seed
 	if seed == 0 {
@@ -107,17 +128,32 @@ func main() {
 	totals := &stats{}
 	if cfg.BurstRate > 0 {
 		fmt.Fprintf(os.Stdout, "phase=burst rate=%.0f duration=%s %s\n", cfg.BurstRate, cfg.BurstDuration, gen.sizeLabel())
-		run(ctx, client, cfg, cfg.BurstRate, cfg.BurstDuration, gen, totals, "burst")
+		run(ctx, client, cfg, cfg.BurstRate, cfg.BurstDuration, gen, totals, tr, "burst")
 	}
 	if cfg.Rate > 0 && ctx.Err() == nil {
 		fmt.Fprintf(os.Stdout, "phase=sustained rate=%.0f duration=%s %s\n", cfg.Rate, cfg.Duration, gen.sizeLabel())
-		run(ctx, client, cfg, cfg.Rate, cfg.Duration, gen, totals, "sustained")
+		run(ctx, client, cfg, cfg.Rate, cfg.Duration, gen, totals, tr, "sustained")
 	}
 
 	totals.report(os.Stdout, "total")
 }
 
-func run(ctx context.Context, client *http.Client, cfg flags, rate float64, dur time.Duration, gen *eventGenerator, totals *stats, phase string) {
+// newClient returns the HTTP client the workers share. -idle-conns
+// raises the idle connections kept per host above Go's default of 2, so
+// a worker that sends while more than 2 requests are in flight reuses a
+// connection instead of dialing a new one (#228).
+func newClient(cfg flags) *http.Client {
+	client := &http.Client{Timeout: cfg.HTTPTimeout}
+	if cfg.IdleConns > 0 {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.MaxIdleConnsPerHost = cfg.IdleConns
+		t.MaxIdleConns = max(t.MaxIdleConns, cfg.IdleConns)
+		client.Transport = t
+	}
+	return client
+}
+
+func run(ctx context.Context, client *http.Client, cfg flags, rate float64, dur time.Duration, gen *eventGenerator, totals *stats, tr *tracer, phase string) {
 	phaseCtx, cancel := context.WithTimeout(ctx, dur)
 	defer cancel()
 
@@ -129,7 +165,7 @@ func run(ctx context.Context, client *http.Client, cfg flags, rate float64, dur 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			worker(phaseCtx, client, cfg, batches, phaseStats, totals)
+			worker(phaseCtx, client, cfg, batches, phaseStats, totals, tr)
 		}()
 	}
 
@@ -168,14 +204,19 @@ loop:
 	phaseStats.report(os.Stdout, phase)
 }
 
-func worker(ctx context.Context, client *http.Client, cfg flags, batches <-chan []byte, phase, totals *stats) {
+func worker(ctx context.Context, client *http.Client, cfg flags, batches <-chan []byte, phase, totals *stats, tr *tracer) {
 	url := cfg.URL + "/ingest/" + cfg.Source
 	for body := range batches {
-		send(ctx, client, url, body, phase, totals)
+		send(ctx, client, url, body, phase, totals, tr)
 	}
 }
 
-func send(ctx context.Context, client *http.Client, url string, body []byte, phase, totals *stats) {
+func send(ctx context.Context, client *http.Client, url string, body []byte, phase, totals *stats, tr *tracer) {
+	var rt *requestTrace
+	if tr != nil {
+		rt = &requestTrace{}
+		ctx = httptrace.WithClientTrace(ctx, rt.clientTrace())
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		phase.recordError()
@@ -187,6 +228,13 @@ func send(ctx context.Context, client *http.Client, url string, body []byte, pha
 	start := time.Now()
 	resp, err := client.Do(req)
 	latency := time.Since(start)
+	if rt != nil {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		tr.write(rt.record(start, latency, status, len(body), err))
+	}
 
 	if err != nil {
 		phase.recordError()
@@ -243,7 +291,7 @@ func progress(ctx context.Context, every time.Duration, phase string, s *stats, 
 		case <-stop:
 			return
 		case <-t.C:
-			s.report(os.Stdout, phase+":progress")
+			s.reportInterval(os.Stdout, phase+":progress")
 		}
 	}
 }
@@ -259,6 +307,9 @@ type stats struct {
 
 	latencyMu sync.Mutex
 	latencies []time.Duration
+	// reported is how many latencies the last interval report covered;
+	// the next one covers those recorded since.
+	reported int
 }
 
 func (s *stats) recordAccepted(n, skipped int) {
@@ -309,7 +360,7 @@ func (s *stats) report(w io.Writer, label string) {
 	lats := append([]time.Duration(nil), s.latencies...)
 	s.latencyMu.Unlock()
 
-	sort.Slice(lats, func(i, j int) bool { return lats[i] < lats[j] })
+	slices.Sort(lats)
 
 	startNanos := s.startNanos.Load()
 	var rate float64
@@ -328,6 +379,24 @@ func (s *stats) report(w io.Writer, label string) {
 		label, accepted, skipped, backpressure, diskFull, errs, reqs, rate,
 		p50, p95, p99,
 	)
+}
+
+// reportInterval is report plus the percentiles of only the requests
+// answered since the previous reportInterval (win_*), so a progress line
+// shows the latency of its own interval as well as the run's cumulative
+// figures, which move slowly once a run is long (#228).
+func (s *stats) reportInterval(w io.Writer, label string) {
+	s.latencyMu.Lock()
+	win := append([]time.Duration(nil), s.latencies[s.reported:]...)
+	s.reported = len(s.latencies)
+	s.latencyMu.Unlock()
+	slices.Sort(win)
+
+	var line bytes.Buffer
+	s.report(&line, label)
+	out := strings.TrimSuffix(line.String(), "\n")
+	fmt.Fprintf(w, "%s win_requests=%d win_p50=%s win_p95=%s win_p99=%s win_max=%s\n",
+		out, len(win), pct(win, 0.50), pct(win, 0.95), pct(win, 0.99), pct(win, 1))
 }
 
 func pct(sorted []time.Duration, p float64) time.Duration {

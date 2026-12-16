@@ -583,6 +583,8 @@ func run() error {
 			return
 		}
 		logger.Info("http server listening", "addr", ln.Addr().String())
+		// A no-op outside soak builds (#228).
+		ln = soakTraceRequests(httpServer, ln, logger)
 		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			httpErr <- err
 		}

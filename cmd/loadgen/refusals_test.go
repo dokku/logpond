@@ -22,7 +22,7 @@ func TestSend_SplitsDiskFullFromBackpressure(t *testing.T) {
 	defer srv.Close()
 	phase, totals := &stats{}, &stats{}
 	for range codes {
-		send(context.Background(), srv.Client(), srv.URL, []byte("{}\n"), phase, totals)
+		send(context.Background(), srv.Client(), srv.URL, []byte("{}\n"), phase, totals, nil)
 	}
 	if phase.diskFull.Load() != 1 || phase.backpressure.Load() != 2 || totals.diskFull.Load() != 1 {
 		t.Fatalf("disk_full %d, backpressure %d", phase.diskFull.Load(), phase.backpressure.Load())

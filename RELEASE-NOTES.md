@@ -61,6 +61,8 @@ First release candidate. The 16-phase implementation plan has landed in tree; th
 
 ### Upgrading
 
+- Under a one-CPU quota (`docker run --cpus 1`, `dokku resource:limit --cpu 1`, or a Kubernetes CPU limit of `1`), ingest requests wait while a segment seals: the seal and the open segment's background checkpoints use up the quota early in each 100ms period, and the kernel holds every Logpond thread until the next one. With 2KB events at 1,000 a second and the data on a local disk, senders saw a p99 of 65-74ms during seals while Logpond's own handler time had a p99 of 29-36ms; `logpond_ingest_request_duration_seconds` starts timing once a request is read, so it misses the wait. Give the container a whole core (`--cpuset-cpus` with no quota, and `GOMAXPROCS=2`), two CPUs of quota or a 10ms quota period (`--cpu-period 10000 --cpu-quota 10000`); on a local disk each kept the p99 during a seal at 29-41ms. With the data on a network block volume they lowered it but not under 50ms, since the volume's own stalls remain. See [CPU limits and ingest latency](docs/configuration.md#cpu-limits-and-ingest-latency) (#228).
+- `logpond_ingest_request_duration_seconds` has finer buckets around the 50ms budget: 37.5, 75 and 150ms are new, between 25, 50, 100 and 250ms. Its p99 between 25 and 50ms used to land in one bucket. Dashboards that list bucket bounds should add them, and a `histogram_quantile` over a range that spans the upgrade mixes the two sets of bounds until the range has passed (#228).
 - The first start of this release adds two columns to the catalog's `segments` table and fills them for existing segments. Like earlier catalog changes, this needs a little free space: on a completely full disk the start fails with `opening catalog`, and succeeds once some space is freed. Segments sealed before it get their window from their ID and the current `segment_window` (see [Configuration](docs/configuration.md)).
 - An archive script's `LOGPOND_SEGMENT_TIME_START` and `LOGPOND_SEGMENT_TIME_END` are now the segment's window, as documented, rather than its earliest and latest event: `2026-05-12T14:00:00Z` where a script used to see `2026-05-12T14:03:17Z`, or an earlier day for a segment holding an old late event. This includes retrieves of segments archived before the upgrade. The example restic script finds snapshots by segment ID and is not affected (#231).
 - Segments already in S3 stay at their keys; rehydrate finds them at either layout. An archive interrupted before the upgrade after its files were uploaded but before Logpond recorded it is uploaded again at the window's key, and the first upload stays at the old key unreferenced (#231).
@@ -81,6 +83,11 @@ First release candidate. The 16-phase implementation plan has landed in tree; th
 - `cmd/querybench` — representative-query latency suite tied to PRD §8.1.
 - `scripts/verify-parquet.sh` — cross-tool Parquet read verification.
 - `docs/soak-test.md`, `docs/troubleshooting.md`, and the topic guides under `docs/` - operator-facing docs.
+
+### Soak tooling for ingest latency (#228)
+
+- loadgen's progress lines also give each interval's latency (`win_p50`, `win_p95`, `win_p99`, `win_max`), `-trace-file` writes one CSV line per request, and `-idle-conns` sets the idle connections it keeps.
+- `scripts/soak-latency.py` splits ingest latency during a soak into the wait before Logpond reads a request, the handler and the network, inside and outside seals, from loadgen's trace, a capture and the soak build's request trace (`LOGPOND_SOAK_REQTRACE`); `scripts/soak-monitor.sh` now records CPU throttling, pressure and reclaim.
 
 ### Security hardening (Phase 16 task 7)
 

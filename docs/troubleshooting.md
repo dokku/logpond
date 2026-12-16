@@ -27,6 +27,17 @@ Tunables that help:
 - Raise `memory_limits.ingest_requests` above its derived value if the 429s are `ingest_busy` and the host has spare RAM, typically with large events or large batches from many senders at once.
 - Lower `segments.flush_interval` from `1s` if the disk is fast - smaller, more frequent writes can reduce contention. On slow disks, do the opposite.
 
+### Ingest p99 is over 50ms at the client during seals but not in Logpond's histogram
+
+Senders, or a load generator, see ingest requests take 50-100ms while a segment seals, but `logpond_ingest_request_duration_seconds{code="202"}` stays under 50ms. The container is limited to one CPU by a quota, and the seal with its background checkpoints uses it up early in each 100ms period; the kernel then holds every Logpond thread until the next period, and a request that arrives meanwhile waits before Logpond reads it. The histogram starts timing once the request is read, so it does not see the wait.
+
+Check:
+
+- The container's `cpu.stat` in its cgroup: `nr_throttled` and `throttled_usec` (cgroup v2; `throttled_time` in nanoseconds on cgroup v1) climb during seals.
+- `scripts/soak-monitor.sh` reports the share of periods throttled and the time throttled every interval.
+
+Give the container a whole core, two CPUs of quota or a 10ms quota period. With the data on a network volume, the volume's stalls can keep the p99 over 50ms anyway. See [CPU limits and ingest latency](configuration.md#cpu-limits-and-ingest-latency).
+
 ### `429 disk_full` from `/ingest/<source>`
 
 Free disk space is below the [reserve](configuration.md#free-disk-space), so Logpond paused ingest before the disk filled. The log says `free disk space is at the reserve; ingest, rehydrate and import are refused`, `logpond_disk_level` is 3, and `/healthz` returns `503` with `disk full: ingest paused`. Rehydrate and import are refused the same way. Events accepted before the pause are kept in memory and stored once space frees; senders retry after `Retry-After: 30`. A restart does not lose them: at a stop they are written to the [ingest journal](#the-ingest-journal) and stored after the restart, though avoiding a restart is still quicker.

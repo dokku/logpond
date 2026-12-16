@@ -46,3 +46,6 @@ deploy/soak/*.tfvars.json
 deploy/soak/*.tfplan
 deploy/soak/crash.log
 deploy/soak/crash.*.log
+
+# Python bytecode from running the scripts.
+__pycache__/
