@@ -56,11 +56,56 @@ type Renderer interface {
 	Status(filterSummary string, subscribed, rateCapped bool, droppedTotal uint64) []byte
 }
 
+// Limits holds the live-tail connection cap, the per-client rate cap
+// and the count of connected clients. Servers built with the same
+// Limits share one client count, so the cap covers all of them
+// together (#310). Set changes both caps while clients are connected:
+// the rate cap applies to every client from its next event, and the
+// connection cap to the next connection.
+type Limits struct {
+	clients    atomic.Int64
+	maxClients atomic.Int64
+	rateCap    atomic.Int64
+}
+
+// NewLimits returns Limits with the given caps; a value of 0 or below
+// means the PRD §7.6 default.
+func NewLimits(maxClients, rateCapPerSecond int) *Limits {
+	l := &Limits{}
+	l.Set(maxClients, rateCapPerSecond)
+	return l
+}
+
+// Set changes both caps; a value of 0 or below means the default.
+func (l *Limits) Set(maxClients, rateCapPerSecond int) {
+	if maxClients <= 0 {
+		maxClients = defaultMaxClients
+	}
+	if rateCapPerSecond <= 0 {
+		rateCapPerSecond = defaultRateCapPerSecond
+	}
+	l.maxClients.Store(int64(maxClients))
+	l.rateCap.Store(int64(rateCapPerSecond))
+}
+
+// MaxClients returns the connection cap.
+func (l *Limits) MaxClients() int { return int(l.maxClients.Load()) }
+
+// RateCapPerSecond returns the per-client rate cap.
+func (l *Limits) RateCapPerSecond() int { return int(l.rateCap.Load()) }
+
+// Clients returns the number of clients connected to every server that
+// shares these Limits.
+func (l *Limits) Clients() int { return int(l.clients.Load()) }
+
 // Options bundles the wiring the server needs. Zero-valued knobs fall
 // back to PRD defaults.
 type Options struct {
-	Fanout            *ingest.Fanout
-	Logger            *slog.Logger
+	Fanout *ingest.Fanout
+	Logger *slog.Logger
+	// Limits, when set, is shared with other servers and overrides
+	// MaxClients and RateCapPerSecond.
+	Limits            *Limits
 	MaxClients        int
 	RateCapPerSecond  int
 	Heartbeat         time.Duration
@@ -83,16 +128,13 @@ type Server struct {
 	fanout *ingest.Fanout
 	logger *slog.Logger
 
-	maxClients       int
-	rateCapPerSecond int
-	heartbeat        time.Duration
-	slowClientGrace  time.Duration
-	sendQueueCap     int
-	renderer         Renderer
-	promoted         *promote.Set
-	onClose          func(websocket.StatusCode)
-
-	clients atomic.Int64
+	limits          *Limits
+	heartbeat       time.Duration
+	slowClientGrace time.Duration
+	sendQueueCap    int
+	renderer        Renderer
+	promoted        *promote.Set
+	onClose         func(websocket.StatusCode)
 
 	registryMu sync.Mutex
 	registry   []*clientHandle // ordered by connection age, oldest first
@@ -113,11 +155,9 @@ func New(opts Options) *Server {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	if opts.MaxClients <= 0 {
-		opts.MaxClients = defaultMaxClients
-	}
-	if opts.RateCapPerSecond <= 0 {
-		opts.RateCapPerSecond = defaultRateCapPerSecond
+	limits := opts.Limits
+	if limits == nil {
+		limits = NewLimits(opts.MaxClients, opts.RateCapPerSecond)
 	}
 	if opts.Heartbeat <= 0 {
 		opts.Heartbeat = defaultHeartbeat
@@ -133,17 +173,16 @@ func New(opts Options) *Server {
 		r = jsonRenderer{}
 	}
 	return &Server{
-		fanout:           opts.Fanout,
-		logger:           opts.Logger,
-		maxClients:       opts.MaxClients,
-		rateCapPerSecond: opts.RateCapPerSecond,
-		heartbeat:        opts.Heartbeat,
-		slowClientGrace:  opts.SlowClientGrace,
-		sendQueueCap:     opts.SendQueueCapacity,
-		renderer:         r,
-		onClose:          opts.OnClose,
-		promoted:         opts.Promoted,
-		accepting:        true,
+		fanout:          opts.Fanout,
+		logger:          opts.Logger,
+		limits:          limits,
+		heartbeat:       opts.Heartbeat,
+		slowClientGrace: opts.SlowClientGrace,
+		sendQueueCap:    opts.SendQueueCapacity,
+		renderer:        r,
+		onClose:         opts.OnClose,
+		promoted:        opts.Promoted,
+		accepting:       true,
 	}
 }
 
@@ -204,8 +243,9 @@ func (s *Server) acceptingNewClients() bool {
 }
 
 // ClientCount returns the number of currently connected live-tail
-// clients. Exposed for tests and admin diagnostics.
-func (s *Server) ClientCount() int { return int(s.clients.Load()) }
+// clients, across every server sharing this one's Limits. Exposed for
+// tests, metrics and admin diagnostics.
+func (s *Server) ClientCount() int { return s.limits.Clients() }
 
 // Handle upgrades the request and runs the connection loop. Mount on
 // `GET /api/query/stream` (§13.7).
@@ -220,11 +260,12 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Per §7.6 the connection cap is global: bump the counter atomically
-	// before the upgrade; over-cap connections still upgrade so the
-	// client sees the 4004 close code.
-	if int(s.clients.Add(1)) > s.maxClients {
-		s.clients.Add(-1)
+	// Per §7.6 the connection cap is global: bump the shared counter
+	// atomically before the upgrade; over-cap connections still upgrade
+	// so the client sees the 4004 close code.
+	clients := &s.limits.clients
+	if int(clients.Add(1)) > s.limits.MaxClients() {
+		clients.Add(-1)
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 			InsecureSkipVerify: true,
 			OriginPatterns:     []string{"*"},
@@ -236,7 +277,7 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(CloseTooManyClients, "connection cap reached")
 		return
 	}
-	defer s.clients.Add(-1)
+	defer clients.Add(-1)
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true,
@@ -361,7 +402,7 @@ func (s *Server) runConnection(parent context.Context, conn *websocket.Conn) {
 
 	// Watch for write timeouts. The writer goroutine signals via
 	// writeErrCh; main loop responds by closing 4003.
-	rateLimiter := newRateLimiter(s.rateCapPerSecond, time.Second)
+	rateLimiter := newRateLimiter(s.limits.RateCapPerSecond, time.Second)
 	var droppedTotal uint64
 	rateCappedNow := false
 
@@ -687,16 +728,18 @@ func eventToPayload(ev ingest.Event) eventPayload {
 }
 
 // rateLimiter is a small fixed-window counter. PRD §7.6 specifies the
-// rate cap as "per second" so a token-bucket would be overkill.
+// rate cap as "per second" so a token-bucket would be overkill. limit
+// is read on every event so a reloaded cap applies to connected
+// clients (#310).
 type rateLimiter struct {
 	mu        sync.Mutex
-	limit     int
+	limit     func() int
 	window    time.Duration
 	windowEnd time.Time
 	count     int
 }
 
-func newRateLimiter(limit int, window time.Duration) *rateLimiter {
+func newRateLimiter(limit func() int, window time.Duration) *rateLimiter {
 	return &rateLimiter{limit: limit, window: window}
 }
 
@@ -719,7 +762,7 @@ func (r *rateLimiter) allow() bool {
 		r.windowEnd = now.Add(r.window)
 		r.count = 0
 	}
-	if r.count >= r.limit {
+	if r.count >= r.limit() {
 		return false
 	}
 	r.count++

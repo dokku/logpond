@@ -93,9 +93,9 @@ To change what you are tailing without dropping the connection, send another sub
 A live stream of every event from a busy ingest path would overwhelm the browser. Two caps protect both sides:
 
 - **Per-client rate cap:** 100 events per second by default (`live_tail.rate_cap`). Excess events are dropped and `events_dropped` increments in the next status frame. Tighten the filter if you see drops; loosening the cap rarely helps because the bottleneck is usually the browser, not the server.
-- **Connection cap:** 20 concurrent clients globally (`live_tail.max_clients`). The 21st client gets a `4004 too_many_clients` close. This is conservative - each live tail holds memory and a goroutine - so raise it cautiously.
+- **Connection cap:** 20 concurrent clients globally (`live_tail.max_clients`), counting `/api/query/stream` clients and the UI's live tail together. The 21st client gets a `4004 too_many_clients` close. This is conservative - each live tail holds memory and a goroutine - so raise it cautiously.
 
-Both are hot-reloadable.
+Both are hot-reloadable. A reload changes the rate cap for connected clients from their next event. A lower connection cap keeps the clients already connected and refuses new ones until fewer are connected than the cap.
 
 ## Slow clients
 

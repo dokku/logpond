@@ -126,7 +126,7 @@ These cover the [script backend](archival.md#script-backend). The S3 backend has
 
 | Metric                       | What it tells you                                                |
 | ---------------------------- | ---------------------------------------------------------------- |
-| `logpond_live_tail_clients`  | Gauge, current subscriber count. Connection cap is 20 by default.|
+| `logpond_live_tail_clients`  | Gauge, current subscriber count, API and UI live tails together. Connection cap is 20 by default.|
 | `logpond_facets{kind,source}`| Gauge per built-in / config / UI facet.                          |
 
 ### Memory and process
@@ -151,7 +151,7 @@ The standard Go process collector ships with `process_resident_memory_bytes`, `p
 
 ## The memory watchdog
 
-When the `GOMEMLIMIT` environment variable is not set, Logpond sets it from the expected load: 240MiB at the default 1KB and 1,000 events a second, more for larger loads, and at most 90% of the host's memory (see [Sizing for your event size and rate](configuration.md#sizing-for-your-event-size-and-rate)). `logpond_limit_bytes{limit="go_memory"}` shows the value in effect. A goroutine watches `logpond_memory_inuse_bytes`. When the value stays above **95 %** of `GOMEMLIMIT` for **30 seconds**, the watchdog sheds the oldest live-tail subscriber. The shed continues every 10 seconds as long as the threshold holds.
+When the `GOMEMLIMIT` environment variable is not set, Logpond sets it from the expected load: 240MiB at the default 1KB and 1,000 events a second, more for larger loads, and at most 90% of the host's memory (see [Sizing for your event size and rate](configuration.md#sizing-for-your-event-size-and-rate)). `logpond_limit_bytes{limit="go_memory"}` shows the value in effect. A goroutine watches `logpond_memory_inuse_bytes`. When the value stays above **95 %** of `GOMEMLIMIT` for **30 seconds**, the watchdog sheds the oldest live-tail subscriber. The shed continues every 10 seconds as long as the threshold holds. Only `/api/query/stream` subscribers are shed and paused: the UI's live tail clients count toward `live_tail.max_clients` but are neither shed nor paused.
 
 This is shedding, not crashing. The dropped client gets close code `1011` (server error) and reconnects on its own. The reason for choosing live-tail subscribers first is that each one holds memory for buffered events; ingest and query share the same pools and shedding them would lose data or break in-flight queries.
 

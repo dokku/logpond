@@ -16,6 +16,11 @@ func (s *Server) handleSearchPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleTailPage(w http.ResponseWriter, r *http.Request) {
 	data := s.newPageData(r, "Live tail", "tail")
+	rateCap := 100
+	if s.liveTailRateCap != nil {
+		rateCap = s.liveTailRateCap()
+	}
+	data.Page = tailPage{RateCap: rateCap}
 	s.renderHTML(w, "tail.html", data, http.StatusOK)
 }
 

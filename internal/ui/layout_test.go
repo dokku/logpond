@@ -165,8 +165,8 @@ func TestSlots_FragmentRendersInHost(t *testing.T) {
 			t.Errorf("row-attr-actions missing %q", want)
 		}
 	}
-	for _, name := range []string{"tail.html", "admin.html"} {
-		if !strings.Contains(page(name, strings.TrimSuffix(name, ".html"), adminPage{}), `data-slot="page-overlays"`) {
+	for name, body := range map[string]any{"tail.html": tailPage{}, "admin.html": adminPage{}} {
+		if !strings.Contains(page(name, strings.TrimSuffix(name, ".html"), body), `data-slot="page-overlays"`) {
 			t.Errorf("%s does not render page-overlays", name)
 		}
 	}

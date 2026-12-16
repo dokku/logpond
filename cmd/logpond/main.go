@@ -281,7 +281,10 @@ func run() error {
 		defer func() { _ = journal.Close() }()
 		flusher.SetJournal(journal)
 	}
-	liveTail := ws.New(ws.Options{Fanout: fanout, Logger: logger, Promoted: promoted})
+	// #310: one Limits for the JSON and HTML tail servers, so
+	// live_tail.max_clients caps both together and a reload changes both.
+	liveTailLimits := newLiveTailLimits(cfg)
+	liveTail := ws.New(ws.Options{Fanout: fanout, Logger: logger, Promoted: promoted, Limits: liveTailLimits})
 	liveTailRef.set(liveTail)
 
 	maxTimeRange, err := config.ParseDuration(cfg.Query.MaxTimeRange)
@@ -452,11 +455,12 @@ func run() error {
 		Audit:            recorder,
 		AuditReader:      auditReader,
 		Disk:             diskMon,
-	}})
+	}, LiveTailLimits: liveTailLimits})
 	if err != nil {
 		return err
 	}
 	reloader.sourceSink = srv.SetSources
+	reloader.liveTail = liveTailLimits
 	wireConfig(reloader, srv)
 	watcherTTLDays := wireRehydrationTTL(reloader, srv, uiSrv)
 	wireRetention(reloader, retentionEval, uiSrv)
@@ -948,6 +952,11 @@ func (r *liveTailRef) clientCount() int {
 	return r.s.ClientCount()
 }
 
+// newLiveTailLimits builds the live-tail caps from live_tail.* (#310).
+func newLiveTailLimits(cfg *config.Config) *ws.Limits {
+	return ws.NewLimits(cfg.LiveTail.MaxClients, cfg.LiveTail.RateCap)
+}
+
 // wireRehydrationTTL connects rehydration.ttl_days reloads (#156) to the
 // API and UI servers, and returns the getter the import watcher reads
 // the current value through.
@@ -1000,6 +1009,9 @@ type reloader struct {
 	archiveObserver archive.InvocationObserver
 	scriptLock      *archive.InvocationLock
 	archiveInfoSink func(ui.ArchiveInfo)
+	// liveTail gets live_tail.max_clients and live_tail.rate_cap (#310).
+	// nil skips.
+	liveTail *ws.Limits
 	// logLevel is the level of the process's logger; a reload sets it
 	// from log_level (#257). nil skips.
 	logLevel *slog.LevelVar
@@ -1162,6 +1174,9 @@ func (r *reloader) reload(ctx context.Context, dryRun bool) ([]string, []string,
 		r.promotions.Apply(next.Promoted())
 	}
 	r.audit.SetRetention(next.Audit.RetentionDuration())
+	if r.liveTail != nil {
+		r.liveTail.Set(next.LiveTail.MaxClients, next.LiveTail.RateCap)
+	}
 	for _, set := range r.rehydrationSinks {
 		set(rehydration.DefaultDays(next.Rehydration.TTLDays))
 	}
@@ -1473,6 +1488,9 @@ func (r *reloader) ReloadFromSignal(ctx context.Context) {
 type routerDeps struct {
 	API api.Options
 	UI  ui.Options
+	// LiveTailLimits is shared by the HTML tail server and the JSON one
+	// in API.LiveTail (#310); nil gives the HTML server its own defaults.
+	LiveTailLimits *ws.Limits
 }
 
 // newRouter builds the API server, registers the UI routes on its
@@ -1481,6 +1499,9 @@ type routerDeps struct {
 // every route main serves.
 func newRouter(d routerDeps) (*api.Server, *ui.Server, error) {
 	srv := api.New(d.API)
+	if d.LiveTailLimits != nil {
+		d.UI.LiveTailRateCap = d.LiveTailLimits.RateCapPerSecond
+	}
 	uiSrv, err := ui.New(d.UI)
 	if err != nil {
 		return nil, nil, fmt.Errorf("configuring ui: %w", err)
@@ -1494,6 +1515,7 @@ func newRouter(d routerDeps) (*api.Server, *ui.Server, error) {
 		Logger:   d.API.Logger,
 		Renderer: uiSrv.NewHTMLStreamRenderer(),
 		Promoted: d.API.Promoted,
+		Limits:   d.LiveTailLimits,
 	})
 	srv.Router().Get("/ui/query/stream", htmlTail.Handle)
 	return srv, uiSrv, nil
