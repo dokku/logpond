@@ -216,14 +216,16 @@ func TestTailEventFragment_RendersOOBSwap(t *testing.T) {
 		Message:   "slow query",
 		Host:      "app-1",
 		Source:    "dokku",
-	})
+	}, "ev1.abc")
 	body, err := tmpl.render("fragments/tail_event.html", ev)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	html := string(body)
 	for _, want := range []string{
-		`hx-swap-oob="afterbegin:#tail-events"`,
+		`hx-swap-oob="afterbegin:#tail-rows"`,
+		`class="result-row tail-row tail-row-new"`,
+		`hx-get="/ui/event/ev1.abc"`,
 		`level-warn`,
 		`slow query`,
 		`15:00:00.000`,

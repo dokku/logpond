@@ -952,9 +952,23 @@ func (r *liveTailRef) clientCount() int {
 	return r.s.ClientCount()
 }
 
-// newLiveTailLimits builds the live-tail caps from live_tail.* (#310).
+// newLiveTailLimits builds the live-tail caps from live_tail.* (#310):
+// the client and rate caps, the byte cap and body limit (#142), and the
+// expected load the clients' queues are sized from.
 func newLiveTailLimits(cfg *config.Config) *ws.Limits {
-	return ws.NewLimits(cfg.LiveTail.MaxClients, cfg.LiveTail.RateCap)
+	l := ws.NewLimits(cfg.LiveTail.MaxClients, cfg.LiveTail.RateCap)
+	applyLiveTailLimits(l, cfg)
+	if size, err := config.ParseSize(cfg.ExpectedLoad.EventSize); err == nil {
+		l.SetExpectedLoad(size, cfg.ExpectedLoad.EventsPerSecond)
+	}
+	return l
+}
+
+// applyLiveTailLimits sets the live-tail limits a reload can change.
+func applyLiveTailLimits(l *ws.Limits, cfg *config.Config) {
+	l.Set(cfg.LiveTail.MaxClients, cfg.LiveTail.RateCap)
+	l.SetByteCap(cfg.LiveTail.ByteCapBytes())
+	l.SetBodyLimit(cfg.Query.ResultBodyLimitBytes())
 }
 
 // wireRehydrationTTL connects rehydration.ttl_days reloads (#156) to the
@@ -1175,7 +1189,7 @@ func (r *reloader) reload(ctx context.Context, dryRun bool) ([]string, []string,
 	}
 	r.audit.SetRetention(next.Audit.RetentionDuration())
 	if r.liveTail != nil {
-		r.liveTail.Set(next.LiveTail.MaxClients, next.LiveTail.RateCap)
+		applyLiveTailLimits(r.liveTail, next)
 	}
 	for _, set := range r.rehydrationSinks {
 		set(rehydration.DefaultDays(next.Rehydration.TTLDays))

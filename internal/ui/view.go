@@ -35,7 +35,13 @@ type pageData struct {
 type tailPage struct {
 	// RateCap is live_tail.rate_cap (#310).
 	RateCap int
+	// TailRows is how many rows the list keeps (#142).
+	TailRows int
 }
+
+// tailRows is how many rows the live tail list keeps, newest first
+// (#142); 04-tail.js trims to it.
+const tailRows = 500
 
 // searchPage is the body of the Search view.
 type searchPage struct {
@@ -330,6 +336,8 @@ type eventView struct {
 	MessageBytes int64
 	// MessageCut is set when the page read only the start of message.
 	MessageCut bool
+	// Tail marks a live tail row (#142).
+	Tail bool
 }
 
 // attributeRow is one line of an expanded event's attribute list.

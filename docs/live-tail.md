@@ -9,6 +9,14 @@ It is **not** a way to back-fill - the stream only shows events ingested after y
   <img alt="The live tail view streaming events that match service:(api OR web OR billing), newest first" src="images/live-tail-light.webp">
 </picture>
 
+## The live tail view
+
+Type a filter and click **Start tail**. New matching events appear at the top of the list, and the list keeps the newest 500. Each row shows the start of the event's message, like a row in the Search view; click it to open the whole event, with its attributes, raw JSON and actions.
+
+Next to the status, the counts say how many events match a second and how many are shown. When more match than the [caps](#rate-and-connection-limits) allow, a **Sampling about 1 in N** chip and a notice above the list say that the list is a random sample, and how many events were not shown. Tightening the filter shows every match again.
+
+**Pause** stops new events on the server, so a paused tab is sent none; the notice counts the matches while paused. **Resume** (in the notice, or the button below the list) streams again from that moment: the events matched while paused are not sent. **Stop tail** pauses the server too. **Clear** empties the list.
+
 ## Starting from a search
 
 **Tail this query** in the Search view's **More** menu opens the live tail with the current query in the filter and starts streaming (see [Search view](search-view.md#tail-this-query)). You can also link straight to a tail: `/tail?q=service%3Aapi+level%3Aerror` fills the filter from `q` and starts it. A `/tail` link without `q` opens the view with an empty filter, as before.
@@ -44,7 +52,7 @@ Once connected, send a subscription message containing a filter. Three forms are
 ] }
 ```
 
-At least one leaf predicate or a non-empty free-text `search`/`q` is required - an unfiltered stream would mean every event from every source, which is not what you want and would saturate the rate cap immediately. An empty subscription closes the connection with code `4001 filter_required`.
+A subscription frame may also carry `"type": "subscribe"`. At least one leaf predicate or a non-empty free-text `search`/`q` is required - an unfiltered stream would mean every event from every source, which is not what you want and would saturate the rate cap immediately. An empty subscription closes the connection with code `4001 filter_required`.
 
 ## Incoming messages
 
@@ -56,13 +64,29 @@ The server sends two kinds of frames:
 {
   "type": "status",
   "subscribed": true,
-  "rate_capped": false,
-  "events_dropped": 0,
+  "paused": false,
+  "paused_dropped": 0,
+  "rate_capped": true,
+  "events_dropped": 5214,
+  "sampling": {
+    "active": true,
+    "ratio": 0.123,
+    "reason": "events",
+    "matched_per_second": 812,
+    "sent_per_second": 100,
+    "bytes_per_second": 61440
+  },
+  "queue_dropped": 0,
+  "queue_dropped_matching": 0,
+  "rate_cap": 100,
+  "byte_cap": 1048576,
   "filter_summary": "service = api AND level = error"
 }
 ```
 
-Status frames arrive on subscribe and whenever the rate-cap or drop-counter state changes.
+`events_dropped` counts the matches not sent since the connection opened: those left out by sampling and those that matched while paused. `sampling` describes the last two seconds: `ratio` is the share of matches sent, and `reason` is the cap that binds, `events` (`live_tail.rate_cap`), `bytes` (`live_tail.byte_cap`) or `queue` (see [Slow clients](#slow-clients)). `rate_capped` is `true` while `sampling.active` is. `paused_dropped` counts the matches since the last pause. `queue_dropped` counts the events skipped before the filter because the client's queue was full, and `queue_dropped_matching` estimates how many of them would have matched, from the share of events that matched. `rate_cap` and `byte_cap` are the caps in force.
+
+Status frames arrive on subscribe, on each subscription, pause and resume frame, with the heartbeat, at once when sampling starts, once a second while sampling or paused, and once more when sampling stops.
 
 **Event:**
 
@@ -77,12 +101,17 @@ Status frames arrive on subscribe and whenever the rate-cap or drop-counter stat
     "host": "app-1",
     "source": "default",
     "attributes": { "user_id": 42, "request_id": "r-882" },
-    "raw": "{...}"
+    "raw": "{...}",
+    "id": "ev1.AAYHH0Zk6NAA..."
   }
 }
 ```
 
-The event payload shape matches what `POST /api/query` returns for a single result row.
+The event payload shape matches what `POST /api/query` returns for a single result row. `id` reads the whole event from [`GET /api/events/{id}`](api-reference.md#get-apieventsid) once its batch has been stored. `message`, `raw` and each attribute string value longer than `query.result_body_limit` (4KiB unless configured) are cut, and the event gets `truncated` with the full length of each cut body, as in `POST /api/query`.
+
+## Pausing
+
+Send `{"type": "pause"}` to stop event frames without dropping the connection; the stream keeps counting matches in `paused_dropped` and `events_dropped`, and sends a status frame each second. Send `{"type": "resume"}` to stream again from that moment. A pause sent before the first subscription applies to the stream it starts, so a reconnecting client that was paused can send its subscription and its pause together. A frame with any other `type` closes the connection with `4002 invalid_filter`.
 
 ## Updating the filter mid-stream
 
@@ -92,12 +121,14 @@ To change what you are tailing without dropping the connection, send another sub
 
 A live stream of every event from a busy ingest path would overwhelm the browser. Two caps protect both sides:
 
-- **Per-client rate cap:** 100 events per second by default (`live_tail.rate_cap`). Excess events are dropped and `events_dropped` increments in the next status frame. Tighten the filter if you see drops; loosening the cap rarely helps because the bottleneck is usually the browser, not the server.
+- **Per-client rate and byte caps:** 100 events a second (`live_tail.rate_cap`) and 1MiB of frames a second (`live_tail.byte_cap`) by default. The byte cap counts the frames as sent, after long bodies are cut. When more match than the caps allow, each match is sent with the same chance, so what arrives is a random sample spread over the second rather than its first events; the status frame says so in `sampling`, and `events_dropped` counts the matches not sent. Tighten the filter if you see sampling; raising the caps rarely helps because the bottleneck is usually the browser, not the server.
 - **Connection cap:** 20 concurrent clients globally (`live_tail.max_clients`), counting `/api/query/stream` clients and the UI's live tail together. The 21st client gets a `4004 too_many_clients` close. This is conservative - each live tail holds memory and a goroutine - so raise it cautiously.
 
-Both are hot-reloadable. A reload changes the rate cap for connected clients from their next event. A lower connection cap keeps the clients already connected and refuses new ones until fewer are connected than the cap.
+All three are hot-reloadable. A reload changes the rate and byte caps for connected clients from their next event. A lower connection cap keeps the clients already connected and refuses new ones until fewer are connected than the cap.
 
 ## Slow clients
+
+Each client has a queue of events waiting to be filtered, sized from `expected_load`. When a client falls behind and it fills, new events are skipped before the filter: `queue_dropped` counts them, and when the matches among them outnumber those left out by the caps, `sampling.reason` is `queue`. The live tail view shows them on their own line.
 
 If your end of the connection is slow to read (a browser tab in the background, a flaky network), the server's per-client send queue fills. After 30 seconds of stalled writes, the server closes the connection with `4003 slow_client`. The browser UI handles this transparently by reconnecting; a programmatic client should reconnect with backoff.
 
@@ -112,7 +143,7 @@ The server sends a heartbeat every 30 seconds. If the UI does not see one for 60
 | `1001` | Going away (normal browser tab close).                      |
 | `1011` | Server error.                                               |
 | `4001` | `filter_required` - subscription had no leaf predicate.     |
-| `4002` | `invalid_filter` - subscription filter failed to parse.     |
+| `4002` | `invalid_filter` - subscription filter failed to parse, or the frame's `type` is unknown. |
 | `4003` | `slow_client` - send queue stalled past the grace period.   |
 | `4004` | `too_many_clients` - connection cap hit.                    |
 

@@ -29,7 +29,7 @@
      first line, the host drops (it is still in the row's detail) and
      the message takes its own line, wrapped to at most two. */
   .results .row-toggle,
-  .tail-events .tail-row {
+  .tail-events .row-toggle {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -37,10 +37,8 @@
     row-gap: 2px;
   }
   .row-toggle .caret { flex: 0 0 16px; }
-  .row-toggle .host,
-  .tail-row .host { display: none; }
-  .row-toggle .msg,
-  .tail-row .msg {
+  .row-toggle .host { display: none; }
+  .row-toggle .msg {
     flex: 1 0 100%;
     white-space: normal;
     overflow-wrap: anywhere;

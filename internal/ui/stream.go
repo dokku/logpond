@@ -1,23 +1,25 @@
 package ui
 
 import (
+	"math"
 	"strings"
 	"time"
 
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/ws"
 )
 
 // htmlStreamRenderer implements ws.Renderer for the /ui/query/stream
 // endpoint. Each fan-out event becomes an oob-swap fragment that HTMX
-// inserts at the top of #tail-events; status frames are dropped (HTML
-// view has no place to render them, and the connection's open/close
-// already conveys liveness to the user).
+// inserts at the top of the tail's list, a row that expands like a
+// search row (#142). Each status frame becomes the counts beside the
+// controls and the sampling, paused or queue banner (PRD §11.2).
 type htmlStreamRenderer struct {
 	tmpl *templates
 }
 
-func (r htmlStreamRenderer) Event(ev ingest.Event) []byte {
-	view := tailEventFromIngest(ev)
+func (r htmlStreamRenderer) Event(f ws.EventFrame) []byte {
+	view := tailEventFromIngest(f.Event, f.ID)
 	body, err := r.tmpl.render("fragments/tail_event.html", view)
 	if err != nil {
 		return nil
@@ -25,20 +27,25 @@ func (r htmlStreamRenderer) Event(ev ingest.Event) []byte {
 	return body
 }
 
-func (r htmlStreamRenderer) Status(filterSummary string, subscribed, rateCapped bool, dropped uint64) []byte {
-	// PRD §11.2 keeps live tail status out of the HTML stream — the
-	// browser side detects liveness from WebSocket open/close.
-	return nil
+func (r htmlStreamRenderer) Status(st ws.Status) []byte {
+	body, err := r.tmpl.render("fragments/tail_status.html", tailStatusFrom(st))
+	if err != nil {
+		return nil
+	}
+	return body
 }
 
-func tailEventFromIngest(ev ingest.Event) eventView {
+// tailEventFromIngest is a tail row: the start of the message and the
+// id its detail loads by. Attributes and raw are not sent; the row's
+// first open loads them from /ui/event/{id}.
+func tailEventFromIngest(ev ingest.Event, id string) eventView {
 	v := eventView{
 		Timestamp:        ev.Timestamp,
 		TimestampDisplay: ev.Timestamp.UTC().Format("15:04:05.000"),
 		TimestampISO:     ev.Timestamp.UTC().Format(time.RFC3339Nano),
 		Source:           ev.Source,
-		Raw:              ev.Raw,
-		Attributes:       ev.Attributes,
+		ID:               id,
+		Tail:             true,
 	}
 	if ev.Service != "" {
 		v.Service = ev.Service
@@ -51,16 +58,44 @@ func tailEventFromIngest(ev ingest.Event) eventView {
 		v.LevelLabel = strings.ToUpper(ev.Level)
 	}
 	if ev.Message != "" {
-		v.Message = ev.Message
-		v.MessagePreview = shorten(ev.Message, 240)
+		v.MessagePreview = previewText(ev.Message, previewBytes)
 		v.HasMessage = true
+		v.MessageBytes = int64(len(ev.Message))
+		v.MessageCut = v.MessageBytes > rowMessageBytes
 	}
 	if ev.Host != "" {
 		v.Host = ev.Host
 		v.HasHost = true
 	}
-	if v.Attributes == nil {
-		v.Attributes = map[string]any{}
+	return v
+}
+
+// tailStatusView is a status frame as the tail view shows it.
+type tailStatusView struct {
+	ws.Status
+	// OneIn is the sample's "1 in N".
+	OneIn int64
+	// NotShown is the matches not sent, with the queue drops estimated
+	// to have matched; PausedNew the matches since the pause; Skipped
+	// the events the queue dropped before the filter.
+	NotShown, PausedNew, Skipped    int64
+	RateCapN                        int64
+	ByteCapText, BytesPerSecondText string
+}
+
+func tailStatusFrom(st ws.Status) tailStatusView {
+	v := tailStatusView{
+		Status:             st,
+		OneIn:              1,
+		NotShown:           int64(st.EventsDropped + st.QueueDroppedMatching),
+		PausedNew:          int64(st.PausedDropped),
+		Skipped:            int64(st.QueueDropped),
+		RateCapN:           int64(st.RateCap),
+		ByteCapText:        humanBytes(st.ByteCap),
+		BytesPerSecondText: humanBytes(st.Sampling.BytesPerSecond),
+	}
+	if r := st.Sampling.Ratio; r > 0 && r < 1 {
+		v.OneIn = int64(math.Round(1 / r))
 	}
 	return v
 }

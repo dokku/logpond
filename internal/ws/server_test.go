@@ -166,6 +166,8 @@ func TestWS_SubscriptionUpdateChangesFilter(t *testing.T) {
 	}
 }
 
+// Over the rate cap, matches are sampled: no more than the cap is sent
+// and a status frame says so, with the matches not sent (#142).
 func TestWS_RateCapDropsAndReports(t *testing.T) {
 	fan := ingest.NewFanout()
 	ts, _ := newTestServer(t, Options{Fanout: fan, RateCapPerSecond: 2})
@@ -179,28 +181,29 @@ func TestWS_RateCapDropsAndReports(t *testing.T) {
 	readJSON(t, conn, ctx, &ack)
 	waitFor(t, func() bool { return fan.SubscriberCount() >= 1 }, time.Second)
 
-	batch := make([]ingest.Event, 5)
+	batch := make([]ingest.Event, 50)
 	for i := range batch {
 		batch[i] = ingest.Event{Timestamp: time.Now().UTC(), Service: "api", Message: "msg"}
 	}
 	fan.Publish(batch)
 
-	// First two events come through; the third frame should be a status
-	// message announcing rate_capped=true.
-	for i := 0; i < 2; i++ {
-		var ev eventMessage
-		readJSON(t, conn, ctx, &ev)
-		if ev.Type != "event" {
-			t.Fatalf("frame %d: expected event, got %+v", i, ev)
+	events := 0
+	for {
+		var frame struct {
+			Type string `json:"type"`
+			statusMessage
+		}
+		readJSON(t, conn, ctx, &frame)
+		if frame.Type == "event" {
+			events++
+			continue
+		}
+		if frame.RateCapped && frame.Sampling.Active && frame.EventsDropped > 0 {
+			break
 		}
 	}
-	var status statusMessage
-	readJSON(t, conn, ctx, &status)
-	if !status.RateCapped {
-		t.Fatalf("expected rate_capped=true, got %+v", status)
-	}
-	if status.EventsDropped == 0 {
-		t.Fatalf("expected events_dropped > 0, got %d", status.EventsDropped)
+	if events > 2 {
+		t.Fatalf("%d events sent before the status, want at most the cap of 2", events)
 	}
 }
 

@@ -401,7 +401,7 @@ Context-aware autocomplete suggestions for a partial query.
 
 ## `GET /api/query/stream` (WebSocket)
 
-Stream matching events as they ingest. See [Live Tail](live-tail.md) for the full protocol. Connection is HTTP GET upgraded to WebSocket; subscription messages take the same `q`/`filter`/`filters` shape as `/api/query`. Close codes: `4001 filter_required`, `4002 invalid_filter`, `4003 slow_client`, `4004 too_many_clients`.
+Stream matching events as they ingest. See [Live Tail](live-tail.md) for the full protocol. Connection is HTTP GET upgraded to WebSocket; subscription messages take the same `q`/`filter`/`filters` shape as `/api/query`, and `{"type":"pause"}` and `{"type":"resume"}` pause and resume the stream. Event frames carry the event's `id` for `GET /api/events/{id}`, and cut long bodies at `query.result_body_limit` with `truncated` as in `POST /api/query`. Status frames report sampling under `live_tail.rate_cap` and `live_tail.byte_cap`. Close codes: `4001 filter_required`, `4002 invalid_filter` (also an unknown frame `type`), `4003 slow_client`, `4004 too_many_clients`.
 
 ## `GET /api/segments`
 

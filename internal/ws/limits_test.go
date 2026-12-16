@@ -101,23 +101,21 @@ func TestWS_RateCapSetAppliesToConnectedClient(t *testing.T) {
 	subscribe(t, ctx, conn)
 	waitFor(t, func() bool { return fan.SubscriberCount() >= 1 }, time.Second)
 
-	limits.Set(0, 4)
-	batch := make([]ingest.Event, 6)
+	// Raised from 2 to 1,000, the cap sends every one of 20 matches
+	// once its token bucket has filled.
+	limits.Set(0, 1000)
+	time.Sleep(100 * time.Millisecond)
+	batch := make([]ingest.Event, 20)
 	for i := range batch {
 		batch[i] = ingest.Event{Timestamp: time.Now().UTC(), Service: "api", Message: "msg"}
 	}
 	fan.Publish(batch)
 
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 20; i++ {
 		var ev eventMessage
 		readJSON(t, conn, ctx, &ev)
 		if ev.Type != "event" {
 			t.Fatalf("frame %d: expected event, got %+v", i, ev)
 		}
-	}
-	var status statusMessage
-	readJSON(t, conn, ctx, &status)
-	if !status.RateCapped || status.EventsDropped == 0 {
-		t.Fatalf("expected rate_capped status after 4 events, got %+v", status)
 	}
 }

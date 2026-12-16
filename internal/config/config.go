@@ -203,6 +203,30 @@ type CustomFacet struct {
 type LiveTail struct {
 	RateCap    int `yaml:"rate_cap" reloadable:"true"`
 	MaxClients int `yaml:"max_clients" reloadable:"true"`
+	// ByteCap is the most frame bytes a second one live tail client is
+	// sent (#142); an empty value is the default.
+	ByteCap string `yaml:"byte_cap" reloadable:"true"`
+}
+
+// DefaultLiveTailByteCap is live_tail.byte_cap's default.
+const DefaultLiveTailByteCap = "1MiB"
+
+// MinLiveTailByteCap is the smallest live_tail.byte_cap: a frame of
+// an event cut at the default query.result_body_limit fits in it.
+const MinLiveTailByteCap = 16 << 10
+
+// ByteCapBytes is live_tail.byte_cap in bytes, the default when it is
+// empty. A value Validate refuses reads as the default.
+func (l LiveTail) ByteCapBytes() int64 {
+	s := strings.TrimSpace(l.ByteCap)
+	if s == "" {
+		s = DefaultLiveTailByteCap
+	}
+	n, err := ParseSize(s)
+	if err != nil || n < MinLiveTailByteCap {
+		n, _ = ParseSize(DefaultLiveTailByteCap)
+	}
+	return n
 }
 
 type Retention struct {
@@ -285,7 +309,7 @@ func Defaults() *Config {
 			// config can be told apart from none (#155); the defaults
 			// live in internal/facets.
 		},
-		LiveTail: LiveTail{RateCap: 100, MaxClients: 20},
+		LiveTail: LiveTail{RateCap: 100, MaxClients: 20, ByteCap: DefaultLiveTailByteCap},
 		Retention: Retention{
 			ArchiveBeforeDelete: true,
 			EvaluationInterval:  "5m",
@@ -676,6 +700,11 @@ func (c *Config) Validate() error {
 	if s := strings.TrimSpace(c.Query.ResultBodyLimit); s != "" {
 		if n, err := ParseSize(s); err != nil || n < 0 || (n > 0 && n < MinResultBodyLimit) {
 			errs = append(errs, fmt.Sprintf("query.result_body_limit: %q must be 0 or a size of at least %d bytes", c.Query.ResultBodyLimit, MinResultBodyLimit))
+		}
+	}
+	if s := strings.TrimSpace(c.LiveTail.ByteCap); s != "" {
+		if n, err := ParseSize(s); err != nil || n < MinLiveTailByteCap {
+			errs = append(errs, fmt.Sprintf("live_tail.byte_cap: %q must be a size of at least 16KiB", c.LiveTail.ByteCap))
 		}
 	}
 	if _, err := ParseDuration(c.Retention.EvaluationInterval); err != nil {

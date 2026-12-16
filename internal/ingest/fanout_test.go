@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -37,7 +38,7 @@ func TestFanout_DropsWhenQueueFull(t *testing.T) {
 
 	f.Publish([]Event{{Service: "a"}, {Service: "b"}, {Service: "c"}, {Service: "d"}})
 
-	if got := sub.Dropped; got != 2 {
+	if got := sub.Dropped(); got != 2 {
 		t.Fatalf("Dropped=%d, want 2", got)
 	}
 	// Drain so the test doesn't leak.
@@ -107,5 +108,29 @@ func TestFanout_ConcurrentPublishersAndSubscribers(t *testing.T) {
 		if got := received[i].Load(); got == 0 {
 			t.Fatalf("subscriber %d received nothing", i)
 		}
+	}
+}
+
+// A byte-bounded queue drops what would take it over its bytes, keeps
+// at least one event however large, and takes released bytes back
+// (#142).
+func TestFanout_ByteBound(t *testing.T) {
+	f := NewFanout()
+	big := Event{Raw: strings.Repeat("x", 10_000)}
+	size := EventSize(big)
+	sub := f.SubscribeBounded(100, 2*size+size/2)
+	f.Publish([]Event{big, big, big, big})
+	if got := len(sub.Events); got != 2 {
+		t.Fatalf("%d events queued, want 2", got)
+	}
+	if got := sub.Dropped(); got != 2 {
+		t.Fatalf("dropped %d, want 2", got)
+	}
+	sub.Release(<-sub.Events)
+	sub.Release(<-sub.Events)
+	huge := Event{Raw: strings.Repeat("x", 100_000)}
+	f.Publish([]Event{huge})
+	if got := len(sub.Events); got != 1 {
+		t.Fatalf("an event larger than the bound was not queued into an empty queue")
 	}
 }

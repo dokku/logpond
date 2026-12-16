@@ -4,8 +4,7 @@
    yet (before the bundle runs) already looks compact. */
 :root {
   --density-row-height: 28px;     /* result rows and live tail rows */
-  --density-row-pad: 0px;         /* result rows */
-  --density-tail-pad: 2px;        /* live tail rows */
+  --density-row-pad: 0px;         /* result rows and live tail rows */
   --density-facet-height: 26px;   /* facet values in the sidebar */
   --density-cell-pad: var(--size-px-1); /* admin tables */
   --density-attr-gap: var(--size-px-1); /* attributes in an expanded row */
@@ -13,14 +12,12 @@
 :root.density-comfortable {
   --density-row-height: 36px;
   --density-row-pad: var(--size-px-1);
-  --density-tail-pad: 6px;
   --density-facet-height: 32px;
   --density-cell-pad: var(--size-px-2);
   --density-attr-gap: var(--size-px-2);
 }
 
 .row-toggle { min-height: var(--density-row-height); padding-block: var(--density-row-pad); }
-.tail-row { min-height: var(--density-row-height); padding-block: var(--density-tail-pad); }
 .facet-value { height: var(--density-facet-height); }
 .meta-table th, .meta-table td { padding-block: var(--density-cell-pad); }
 .attrs { row-gap: var(--density-attr-gap); }

@@ -615,9 +615,13 @@ The search bar offers context-aware autocomplete as the user types. Suggestions 
 
 **Latency.** Effective end-to-end ≤ 2s. "Near-real-time."
 
-**Rate cap.** 100 events/sec per client default. Excess events dropped, counter increments.
+**Rate and byte caps.** 100 events/sec (`live_tail.rate_cap`) and 1MiB of frames/sec (`live_tail.byte_cap`) per client by default; the byte cap counts the rendered frame. Over either cap the client is sent a uniform random sample of its matches: each match is sent with probability `p = min(1, rate_cap / R, byte_cap / (R × mean frame))`, where `R` is the match rate, the larger of the last two seconds' average and the current batch's matches plus the queued events times the share that matched; a token bucket with a second's burst on each cap stops a wrong estimate overshooting (#142). Matches not sent increment `events_dropped`, and status frames report the sampling once a second while it lasts and once when it ends.
 
-**Slow clients.** Drop events; close with 4003 after 30s.
+**Pause.** `{"type":"pause"}` stops event frames on the server; matches go on being counted (`paused_dropped`). `{"type":"resume"}` sends again from that moment. A pause before the first subscription applies to the stream it starts. An unknown `type` closes with 4002 (#142).
+
+**Event frames.** Carry the event's `id` (an `ev1` time id with no segment, resolvable by `GET /api/events/{id}` once the batch is stored), and cut `message`, `raw` and attribute strings at `query.result_body_limit` with `truncated`, as in `/api/query` (#142).
+
+**Slow clients.** Each client's fan-out queue holds `max(256, events_per_second)` events and `max(2 × byte_cap, event_size × events_per_second / 4)` bytes, from `expected_load`; when it is full, events are dropped before the filter and counted (`queue_dropped`, with `queue_dropped_matching` estimated from the share that matched). A stalled write closes with 4003 after 30s.
 
 **Connection cap.** 20 globally; 4004 on overflow.
 
@@ -797,6 +801,7 @@ Source, facet and promoted attribute definitions can be set as single JSON env v
 | `promoted_attributes` (YAML)         | `LOGPOND_PROMOTED_ATTRIBUTES_JSON`      | (none)                   | Yes        |
 | `live_tail.rate_cap`                 | `LOGPOND_LIVE_TAIL_RATE_CAP`            | `100`                    | Yes        |
 | `live_tail.max_clients`              | `LOGPOND_LIVE_TAIL_MAX_CLIENTS`         | `20`                     | Yes        |
+| `live_tail.byte_cap`                 | `LOGPOND_LIVE_TAIL_BYTE_CAP`            | `1MiB`                   | Yes        |
 | `retention.max_age`                  | `LOGPOND_RETENTION_MAX_AGE`             | (unset)                  | Yes        |
 | `retention.max_size`                 | `LOGPOND_RETENTION_MAX_SIZE`            | (unset)                  | Yes        |
 | `retention.archive_before_delete`    | `LOGPOND_RETENTION_ARCHIVE_BEFORE_DELETE` | `true`                 | Yes        |
@@ -1418,7 +1423,7 @@ Fragment-returning endpoints live under the `/ui/` URL prefix to make the distin
 
 The query endpoints in §13.4 of the API spec serve JSON to programmatic clients; the `/ui/` versions wrap the same logic and render the response via Go templates.
 
-**HTMX's WebSocket extension** drives the Live tail view. The element has `hx-ext="ws" ws-connect="/api/query/stream"`. Incoming messages are server-rendered HTML rows that HTMX prepends to the result list. The subscription protocol (which is JSON, per §13.7) is sent via a separate hidden form on subscribe and on filter changes. The live tail uses the public WebSocket endpoint directly because there's no useful HTML-fragment wrapper for streaming — the server still renders HTML per event, and HTMX inserts those fragments as they arrive.
+**HTMX's WebSocket extension** drives the Live tail view. The element has `hx-ext="ws" ws-connect="/ui/query/stream"`, the UI twin of `/api/query/stream` that renders HTML instead of JSON. Incoming messages are out-of-band fragments: each event is a search result row (§14.2) that HTMX prepends to the list, which keeps the newest 500, and each status frame replaces the counts and the sampling or paused notice. The subscription and pause/resume frames (JSON, per §13.7) are sent from Alpine through the extension's socket, re-sent on reconnect (#142).
 
 **Alpine.js** handles client-side state that doesn't need a server round-trip:
 
@@ -1979,21 +1984,28 @@ Values are computed as facets are (§7.4.3), approximate for fields with many va
 
 **Connection.** HTTP GET upgraded to WebSocket.
 
-**Client → server subscribe.** Accepts `q`, `filter`, or `filters`:
+**Client → server subscribe.** Accepts `q`, `filter`, or `filters`, optionally with `"type": "subscribe"`:
 
 ```json
 { "q": "service:api level:error" }
 ```
 
+**Client → server pause and resume (#142).** `{"type":"pause"}` and `{"type":"resume"}`; any other `type` closes with 4002.
+
 **Server → client messages.**
 
 ```json
-{ "type": "event", "event": { /* same shape as /api/query */ } }
+{ "type": "event", "event": { /* same shape as /api/query, with id and truncated */ } }
 ```
 
 ```json
-{ "type": "status", "subscribed": true, "rate_capped": false, "events_dropped": 0, "filter_summary": "service = api AND level = error" }
+{ "type": "status", "subscribed": true, "paused": false, "paused_dropped": 0, "rate_capped": true, "events_dropped": 5214,
+  "sampling": { "active": true, "ratio": 0.123, "reason": "events", "matched_per_second": 812, "sent_per_second": 100, "bytes_per_second": 61440 },
+  "queue_dropped": 0, "queue_dropped_matching": 0, "rate_cap": 100, "byte_cap": 1048576,
+  "filter_summary": "service = api AND level = error" }
 ```
+
+`sampling.reason` is `events`, `bytes` or `queue`, whichever cap binds; `ratio` is sent over matched, with the estimated matching queue drops counted as matched.
 
 **Close codes.** 4001 `filter_required`, 4002 `invalid_filter`, 4003 `slow_client`, 4004 `too_many_clients`, 1011, 1001.
 
@@ -2605,7 +2617,10 @@ Behaviors:
 │   │ 🔍 service:api level:error                                              ✕     │    │
 │   ╰───────────────────────────────────────────────────────────────────────────────╯    │
 │                                                                                        │
-│   [ ● Start tail ]   Rate cap: 100/s   Status: ● live   Dropped: 0                     │
+│   [ ● Start tail ]  Status: ● live  ⚠ Sampling about 1 in 8  812 matched/s  100 shown/s│
+│   ⚠ Events are matching faster than this view can show: about 812 a second against a   │
+│     cap of 100. You are seeing a random sample of about 1 in 8, spread evenly over     │
+│     each second. Narrow the filter to see every event.                                 │
 │                                                                                        │
 │   ──────────────────────────────────────────────────────────────────────────────────   │
 │                                                                                        │
@@ -2614,12 +2629,14 @@ Behaviors:
 │   ▸ 14:58:11.882  ERROR  api      app-1   timeout waiting for upstream                 │
 │   ▸ ...                                                                                │
 │                                                                                        │
-│   [ ⏸ Pause auto-scroll ]   [ Clear ]   [ ⏹ Stop tail ]                                │
+│   [ ⏸ Pause ]   [ Clear ]   [ ⏹ Stop tail ]              Keeps the newest 500 events   │
 │                                                                                        │
 └────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 Same search-bar autocomplete as Search. Filter changes mid-stream send a replacement subscription; stream uninterrupted. No facet sidebar (facets derived from sealed segments would be stale for streaming). Start tail is disabled while the search bar is empty.
+
+Rows are search result rows: the start of the message, a size tag over 4KB, and the whole event loaded from `/ui/event/{id}` on open; the list keeps the newest 500 (#142). The counts beside the status come from the server's status frames. While sampled, a chip and a warning notice say about 1 in how many are shown and how many were not; queue drops get their own line. Pause pauses the server, and the notice counts the matches while paused, with a Resume button; Stop tail pauses the server too.
 
 ### 14.4 Admin view (`GET /admin`)
 
