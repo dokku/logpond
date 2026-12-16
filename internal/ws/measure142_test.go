@@ -4,7 +4,8 @@ package ws
 
 // The live tail measurement (#142's M4): a synthetic fan-out publishes
 // a second's batch of events of one size at 1,000 a second, as the
-// flusher does, to 1 or 20 clients with a free-text or a field filter,
+// flusher does, to 1 or 20 clients with a free-text term, a field, a
+// word or a quoted non-ASCII term as the filter (#315),
 // for LP142_SECONDS (default 30) after 5 seconds of warm-up. Each case
 // runs in its own child process and reports, in an M142TAIL line:
 //
@@ -74,7 +75,7 @@ func TestMeasure142Tail(t *testing.T) {
 	}
 	for _, size := range []int{4096, 8192, 32768} {
 		for _, clients := range []int{1, 20} {
-			for _, f := range []struct{ name, q string }{{"text", "needle142"}, {"field", "service:api"}} {
+			for _, f := range []struct{ name, q string }{{"text", "needle142"}, {"field", "service:api"}, {"word", "needle"}, {"nonascii", `"café"`}} {
 				c := m142Case{Name: fmt.Sprintf("%dkb-%d-%s", size/1024, clients, f.name), Size: size, Clients: clients, Filter: f.q}
 				if only != nil && !only[c.Name] {
 					continue
