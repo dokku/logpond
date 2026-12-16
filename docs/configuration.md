@@ -196,6 +196,26 @@ Logpond also reads the memory and CPUs it has: the container's cgroup limits (v1
 
 The startup log has a `limits` line with every value in effect, `GET /api/admin/config` lists each with where it came from (see [Where to look for the current effective config](#where-to-look-for-the-current-effective-config)), and `/metrics` has them as `logpond_limit_bytes`, `logpond_active_row_group_rows`, `logpond_host_memory_bytes` and `logpond_host_cpus` (see [Metrics and health](metrics-and-health.md)).
 
+## CPU limits and ingest latency
+
+How a container is limited to one CPU matters for ingest latency during a seal. A seal and the open segment's background checkpoints together want about 1.3 CPUs for the seal's duration. Under a CPU quota of one CPU, such as Docker's `--cpus 1` or a Kubernetes CPU limit of `1`, the container uses up its quota early in most 100ms periods of the seal, and the kernel then stops every one of its threads until the next period starts. That includes the threads that would read the next ingest request, so requests wait up to about 50ms before Logpond sees them. `logpond_ingest_request_duration_seconds` starts timing once the request is read, so it does not show that wait; clients do. With 2KB events at 1,000 a second and the data on a local disk, the client's p99 during a seal was 65-74ms, while Logpond's own handler time for the same requests had a p99 of 29-36ms.
+
+With the data on a local disk, each of these kept the p99 at the client under the 50ms budget during a seal:
+
+| Setting | Docker | Client p99 during a seal, local disk |
+| --- | --- | --- |
+| A whole core instead of a quota | `--cpuset-cpus 1 -e GOMAXPROCS=2` and no `--cpus` | 29ms |
+| A second CPU of quota | `--cpus 2` | 29ms |
+| A 10ms quota period, still one CPU | `--cpu-period 10000 --cpu-quota 10000` and no `--cpus` | 41ms |
+
+With the data on a network block volume, the same settings lowered the p99 during a seal (from 106-149ms under `--cpus 1` to 74-127ms) but did not bring it under 50ms: the volume's own stalls hold up requests whatever the CPU setting. Keep the data on a local disk where the ingest p99 matters.
+
+Docker refuses `--cpus` together with `--cpu-period`, so give the quota as `--cpu-quota` with the shorter period. On a one-core cpuset Go would run with `GOMAXPROCS=1`; the measurement set it to 2, as Go does under a quota. A cpuset keeps Logpond on that core but does not keep other processes off it; pick a core the host's other containers do not use. With `--cpus 2` the container used a median of 1.3 cores during the seal, and the seal itself was about a quarter shorter (521s against 671-767s), partly because Logpond derives two CPUs from that quota; with the cpuset or the 10ms period it took about as long as under `--cpus 1`.
+
+On Kubernetes the quota period is set for the whole node by the kubelet, so the 10ms period is not available. A whole core is: a Guaranteed pod with an integer CPU request equal to its limit, on a node with the static CPU manager policy, and `GOMAXPROCS=2` in its environment. So is a CPU limit of `2`. Neither was measured on Kubernetes; they are the equivalents of the Docker settings above.
+
+Between seals, 2KB events at 1,000 a second leave the quota unused most of the time, but the open segment's background checkpoints still use it up in some periods: in a run with no seal, the client p99 was 37-51ms, again mostly time spent waiting before Logpond read the request. The settings above should help there too; that was not measured. The measurements are in [`docs/internals/notes/228-ingest-p99-after-seals.md`](internals/notes/228-ingest-p99-after-seals.md).
+
 ## Free disk space
 
 Logpond watches the free space of every filesystem it writes to: `data_dir` (the catalog, `rehydrated/`, `import/` and `orphans/`), `segments/active`, `segments/tmp`, `segments/sealed`, and the system temp folder, where an import upload over 32MB is buffered. All of `data_dir` must be on one filesystem; the temp folder may be elsewhere and is measured on its own. It samples every 5 seconds, every second near a threshold.

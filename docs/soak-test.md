@@ -134,14 +134,21 @@ What each flag does:
 - `-source` matches a configured source name. Use whatever your real Vector sink uses.
 - `-rate 1000` is the sustained events-per-second target.
 - `-duration 168h` is seven days.
-- `-report-every 5m` prints a progress line every five minutes with running totals and rolling latency percentiles.
+- `-report-every 5m` prints a progress line every five minutes with running totals and latency percentiles.
+
+The progress line's `p50`, `p95` and `p99` are cumulative: they cover every request since the run started, so once a run is long they barely move, and once seals have slowed a share of the requests they stay up between seals too. The `win_p50`, `win_p95`, `win_p99` and `win_max` fields on the same line cover only the requests answered since the previous line, so they show the latency of that interval, during a seal or between seals. The final `total` line has the cumulative figures, which are what the soak's ingest p99 is read from, against the 50ms budget. Logpond's `logpond_ingest_request_duration_seconds` times only the ingest handler, so it misses time a request waits before Logpond reads it, such as while the container's CPU quota holds the process (#228); record it, but do not judge the budget by it.
+
+Two more flags help when you need to know where latency goes:
+
+- `-trace-file loadgen.csv` writes one CSV line per request: when it started, its latency, status and body size, whether its connection was reused (and its local port), and when the connection was made, the request written and the first response byte arrived. `scripts/soak-latency.py` reads it.
+- `-idle-conns 8` keeps that many idle connections per host. By default Go keeps 2, so when more than 2 requests are in flight the extra connections are closed after use and the next requests open new ones. Set it to `-concurrency` to keep every worker's connection.
 
 Each event is an NDJSON line of 1KB (1,024 bytes without its newline), the standard soak's event size, so 1,000 events per second is about 1MB/s of ingest. loadgen pads each event's `message` field to reach that size. `-event-bytes` sets another size, for example `-event-bytes 32768` for a large-event soak, and `-message-bytes` gives the message a fixed amount of filler instead, so lines vary in length with the other fields. The filler is random words drawn per event, so sealed segments compress more like real messages than a repeated filler does. `-fixed-filler` repeats one filler in every event instead, as loadgen did before, which compresses far better; use it only to compare with earlier soaks. Soaks before the 1KB standard used `-message-bytes 300 -fixed-filler` in effect, lines of about 480 bytes.
 
 Tail `loadgen.log` from another shell to spot regressions early. Progress lines look roughly like:
 
 ```
-[run] elapsed=42m rate=1000.0/s accepted=2520000 skipped=0 p50=8.2ms p95=14.1ms p99=22.7ms 429s=0
+sustained:progress accepted=2520000 skipped=0 backpressure_429=0 disk_full_429=0 errors=0 requests=50400 rate_eps=1000.0 p50=3.4ms p95=14.1ms p99=22.7ms win_requests=6000 win_p50=3.3ms win_p95=12.9ms win_p99=20.1ms win_max=48.2ms
 ```
 
 ## What to watch
@@ -150,7 +157,7 @@ Scrape Logpond's `/metrics` endpoint on a 15-second interval and watch these aga
 
 | Metric                                                        | Target                              |
 | ------------------------------------------------------------- | ----------------------------------- |
-| `logpond_ingest_request_duration_seconds{code="202"}` p99     | < 50 ms                             |
+| `logpond_ingest_request_duration_seconds{code="202"}` p99     | recorded; the ingest p99 budget is read from loadgen (below) |
 | `logpond_ingest_events_total` rate                            | smooth around 1,000/s               |
 | `logpond_ring_buffer_fill_ratio`                              | < 0.5 in steady state               |
 | `logpond_memory_inuse_bytes`                                  | < 256 MB                            |
@@ -193,6 +200,10 @@ While a segment seals, the open segments checkpoint once their WAL passes `stora
 
 The same build times every seal. A `soak seal steps` line gives the time of each step of the seal (reading the row count, time range and sources, the export, hashing and syncing the Parquet file, the catalog update), and a `soak seal export` line splits the export into counting the rows and estimating a row's size (`size`), cutting the rows into time slices (`slices`), sorting each slice into a temporary Parquet part (`parts`), copying the parts into the sealed Parquet (`copy`) and removing the parts (`drop`). It also gives the row and slice counts, the estimated row size, the parts' count and largest total size (`parts`, `parts_bytes`) and whether the copy kept insertion order (`copy_keeps_order`). Set `LOGPOND_SOAK_SEAL_PROFILE=1` to also turn on DuckDB's profiler for the seal: the export line then adds each DuckDB operator's time per step, such as `ORDER_BY` and `COPY_TO_FILE` in `parts` and `TABLE_SCAN` and `COPY_TO_FILE` in `copy`. Profiling slows the seal slightly, so take step times from runs without it.
 
+To see where ingest latency goes (#228), the same build reads two more variables. `LOGPOND_SOAK_REQTRACE` names a file the build writes one CSV line to per HTTP request: its connection and its sequence on it, the client's port, and the times Go accepted the connection, first read the request, started and ended the handler chain and last wrote the response, in Unix nanoseconds. `logpond_ingest_request_duration_seconds` times only the ingest handler, so the trace also covers the time before the handler starts and after it ends. These are Go's own times, though: a process stopped by its container's CPU quota, or waiting for a CPU, reads the request late, and that wait shows only in a capture of the wire, such as `tcpdump` on the container's veth interface. `LOGPOND_SOAK_RUNTIME=1` adds a `soak runtime` line to every sample with Go's scheduling latency (how long runnable goroutines waited to run; p50, p99 and largest, and how many waited over 10ms), its GC pauses, GC cycles and the CPU time spent in GC and mark assists, all for the interval since the previous sample. The `soak sampler on` line gives `GOMAXPROCS` and the CPUs Go sees. The request trace is flushed once a second and not at shutdown, so its last second can be missing.
+
+`scripts/soak-latency.py` puts the pieces together. Give it loadgen's `-trace-file`, and optionally the request trace, the capture (a pcap, with `--port` set to Logpond's port in it), Logpond's log for the seal windows and `soak-monitor.sh`'s output. It splits each accepted request's latency into the server's span on the wire, the wait before Go read the request, the handler and the response write, and the network and loadgen outside them, before, inside and after each seal. It also gives the p99 inside seals with a bootstrap interval, and the p99 a whole soak would report with seals taking a given share of the requests (`--seal-share`, 0.25 by default).
+
 To compare seal variants, the same build reads two more variables. `LOGPOND_SOAK_SEAL_LIMIT` sets the seal's memory limit (for example `48MB`), and the time slices shrink with it. `LOGPOND_SOAK_SEAL_COPY=bytes` copies the parts without keeping insertion order and checks the sealed file's order from its footer (`order`, the default, keeps it).
 
 Summarise a run from its log:
@@ -234,7 +245,7 @@ Expected outcome:
 
 - The first second or two surface a small number of `429`s as the ingest buffer fills and the writer applies backpressure.
 - The load generator's `backpressure_429` counter is non-zero but bounded, and its `disk_full_429` counter is 0.
-- Once the burst stops and the buffer drains, ingest p99 returns to under 50 ms within about 30 seconds.
+- Once the burst stops and the buffer drains, loadgen's `win_p99` returns to under 50 ms within about 30 seconds.
 
 Vector retries `429`s automatically with backoff; the load generator does not retry, which is why a positive 429 count is expected and fine.
 
@@ -264,7 +275,8 @@ The script reports per-tool PASS / FAIL / SKIPPED. The release-gating criterion 
 
 After 168 hours, capture these for the release record:
 
-- The final `loadgen.log` - total accepted, total skipped, total 429s, plus p50, p95, and p99 latencies over the full run.
+- The final `loadgen.log` - total accepted, total skipped, total 429s, plus p50, p95, and p99 latencies over the full run. Its p99 is the soak's ingest p99.
+- The container's CPU and memory settings (`--memory`, and `--cpus`, `--cpuset-cpus` or `--cpu-period` and `--cpu-quota`), from `docker inspect`. How the CPU is limited changes the ingest p99 during seals (see [CPU limits and ingest latency](configuration.md#cpu-limits-and-ingest-latency)).
 - A 24-hour Grafana export of the metrics above.
 - The Prometheus `process_resident_memory_bytes` series - the 95th percentile of resident memory across the run is the headline number.
 - Output of `scripts/verify-parquet.sh` against three random sealed segments and one rehydrated segment.
@@ -283,7 +295,7 @@ loadgen counts rate refusals (`buffer_full` and `ingest_busy`) as `backpressure_
 
 ### Watching the host
 
-The soak sampler only sees the process. `scripts/soak-monitor.sh` samples the rest on the Logpond droplet every few seconds: the container's CPU and memory from its cgroup, the volume's read and write rates, the network interface's rates, free disk, the size of the active segments (both files of each and their WALs), the sealed segments and the spill files (the seal's, and an open segment's while one of its files waits for a checkpoint), and Logpond's ingest, 429 (all of them, and the `disk_full` ones apart), ring buffer, in-flight and disk level metrics. `soak-analyze.py` reports the rate `429`s and the `disk_full` ones separately. Run it next to the container and summarise it with the log:
+The soak sampler only sees the process. `scripts/soak-monitor.sh` samples the rest on the Logpond droplet every few seconds: the container's CPU and memory from its cgroup, the volume's read and write rates, the network interface's rates, free disk, the size of the active segments (both files of each and their WALs), the sealed segments and the spill files (the seal's, and an open segment's while one of its files waits for a checkpoint), and Logpond's ingest, 429 (all of them, and the `disk_full` ones apart), ring buffer, in-flight and disk level metrics. It also records what can stall the container: the share of CPU periods its quota throttled it in and the time throttled, its CPU, memory and IO pressure (PSI), its page reclaim (direct reclaim apart), and the host's steal time. With `-t threads.tsv` it also writes each of Logpond's threads' CPU time and run-queue wait every interval; the wait includes time the quota held the thread. Pass `-c` with the container's name if it is not `logpond`. `soak-analyze.py` reports the rate `429`s and the `disk_full` ones separately. Run it next to the container and summarise it with the log:
 
 ```bash
 scripts/soak-monitor.sh -u http://localhost:8080 /mnt/logpond-32kb-a-data sda eth1 >monitor.tsv &
@@ -333,7 +345,7 @@ Measured on two droplets side by side over two full-hour seals each beside 1,000
 | Seal spill, most | about 19GiB | about 20GB | about 21.5GB | about 1GB |
 | Sealed per hour | about 4.9GB with random filler | about 4.9GB with random filler | about 4.9GB with random filler | 120MB with fixed filler |
 
-Every accepted event was stored. Before #204 the refusals came in bursts during a seal: the writer checkpointed the open segment between flushes, and during a seal some of those checkpoints took 12-19s, longer than the 12 seconds of 2KB events the 50MiB ring buffer holds, so it filled. Since #204 the checkpoints run in the background while writes go to the segment's other file; they still take up to about 20s during a seal, but the writer does not wait on them, and the ring buffer stayed under 0.12 full. A 2KB soak passes the throughput budget only with no `429`s, seals included. The ingest p99 at loadgen was over the 50ms target in that run. The memory figures are within the 2KB budget, and the seal time within the 30 minutes the PRD's scaling model (§8.6) allows at this size, though not §8.1's 30 seconds.
+Every accepted event was stored. Before #204 the refusals came in bursts during a seal: the writer checkpointed the open segment between flushes, and during a seal some of those checkpoints took 12-19s, longer than the 12 seconds of 2KB events the 50MiB ring buffer holds, so it filled. Since #204 the checkpoints run in the background while writes go to the segment's other file; they still take up to about 20s during a seal, but the writer does not wait on them, and the ring buffer stayed under 0.12 full. A 2KB soak passes the throughput budget only with no `429`s, seals included. The ingest p99 at loadgen was over the 50ms target in that run. The standard container's one-CPU quota is why: the seal and the open segment's background checkpoints use it up early in each period and the kernel holds Logpond until the next, so requests wait before Logpond reads them. With a whole core, two CPUs of quota or a 10ms quota period, the p99 at loadgen during a seal was 29-41ms with the data on a local disk; on a network volume it stayed over 50ms (74-127ms), held up by the volume's own stalls (#228; see [CPU limits and ingest latency](configuration.md#cpu-limits-and-ingest-latency)). The memory figures are within the 2KB budget, and the seal time within the 30 minutes the PRD's scaling model (§8.6) allows at this size, though not §8.1's 30 seconds.
 
 **Disk and retention for a 7-day run.** With random filler, sealed 2KB events take about 1,360 bytes each, about 110GiB a day at 1,000 a second, so the 250GiB volume (about 233GiB usable) holds under two days. Outside of sealed segments, the data directory needed up to about 37GiB: the closed hour, its spill, the next hour's active segment and the Parquet file being written. Set `retention.max_size: 175GB`, which leaves that, an hour of sealed segments between retention passes and about 15GiB of margin. It keeps about 38 hours of sealed segments. With `retention.max_age: 24h`, as the prerequisites ask, age triggers first and the volume peaks at about 147GiB, so `max_size` is only the safety net.
 
@@ -445,7 +457,7 @@ The PRD's §8.6 estimates every budget for 500B to 32KB events at 1,000 to 10,00
 | Seal duration | the `sealed segment` line for each full hour, not the first partial window |
 | CPU, steady and during seals | `soak-monitor.sh`'s container CPU, median outside and during the seals |
 | Disk writes | `soak-monitor.sh`'s volume write rate, median over whole hours, divided by the incoming MB/s |
-| Ingest p99 | loadgen's final p99 |
+| Ingest p99 | loadgen's final p99, with the container's CPU settings |
 | Disk per hour | the active segment's size at the end of its hour, the most seal spill, and the Parquet file's size |
 | Query latency | `querybench` against at least a day of data at the soak's rate |
 

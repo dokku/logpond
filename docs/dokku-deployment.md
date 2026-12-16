@@ -42,6 +42,28 @@ Logpond also locks `/data` (the file `/data/logpond.lock`): a second Logpond on 
 
 The lock only protects a deploy when the running Logpond already takes it. Keep `checks:disable` for the deploy that upgrades to a version with the lock, and for a downgrade to a version without it.
 
+When you limit Logpond's CPU with `dokku resource:limit --cpu`, Dokku uses a quota (Docker's `--cpus`). A one-CPU quota stalls ingest during seals, so the p99 your senders see goes over 50ms while Logpond's own histogram stays under it (see [CPU limits and ingest latency](configuration.md#cpu-limits-and-ingest-latency)). Give Logpond two CPUs of quota, or a whole core:
+
+```bash
+# two CPUs of quota
+dokku resource:limit --cpu 2 logpond
+```
+
+Or a whole core, with no `--cpu` limit set (`dokku resource:limit-clear logpond` removes one, along with any other resource limits):
+
+```bash
+dokku docker-options:add logpond deploy "--cpuset-cpus 1"
+dokku config:set logpond GOMAXPROCS=2
+```
+
+Or keep one CPU with a 10ms quota period, again with no `--cpu` limit set:
+
+```bash
+dokku docker-options:add logpond deploy "--cpu-period 10000 --cpu-quota 10000"
+```
+
+These were measured with the data on a local disk; on a network block volume the volume's stalls can keep the p99 over 50ms anyway.
+
 ### Step 2: configure with environment variables
 
 For a typical S3-backed deployment (Cloudflare R2 shown - swap the endpoint for AWS or MinIO):
