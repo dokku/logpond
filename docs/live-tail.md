@@ -126,9 +126,18 @@ To change what you are tailing without dropping the connection, send another sub
 A live stream of every event from a busy ingest path would overwhelm the browser. Two caps protect both sides:
 
 - **Per-client rate and byte caps:** 100 events a second (`live_tail.rate_cap`) and 1MiB of frames a second (`live_tail.byte_cap`) by default. The byte cap counts the frames as sent, after long bodies are cut. When more match than the caps allow, each match is sent with the same chance, so what arrives is a random sample spread over the second rather than its first events. No batch (Logpond hands live tail about a second of events at a time) sends more than either cap, and a client averages at most the caps; a second that spans two batches can hold more. The status frame says so in `sampling`, and `events_dropped` counts the matches not sent. Tighten the filter if you see sampling; raising the caps rarely helps because the bottleneck is usually the browser, not the server.
-- **Connection cap:** 20 concurrent clients globally (`live_tail.max_clients`), counting `/api/query/stream` clients and the UI's live tail together. The 21st client gets a `4004 too_many_clients` close. This is conservative - each live tail holds memory and a goroutine - so raise it cautiously.
+- **Connection cap:** 20 concurrent clients globally (`live_tail.max_clients`), counting `/api/query/stream` clients and the UI's live tail together. The 21st client gets a `4004 too_many_clients` close. This is conservative - each live tail holds memory and a goroutine, and its filter runs on every event Logpond takes in (see [Filter cost](#filter-cost)) - so raise it cautiously.
 
 All three are hot-reloadable. A reload changes the rate and byte caps for connected clients from their next event; a client's queue (see [Slow clients](#slow-clients)) keeps the size it had when it connected. A lower connection cap keeps the clients already connected and refuses new ones until fewer are connected than the cap.
+
+## Filter cost
+
+Each client's filter runs on every event Logpond takes in, so the CPU live tail uses grows with the number of clients times the bytes coming in. A field filter (`service:api`, `@http.status:500`) reads only its field and is cheap; a wildcard match inside a field (`service:*api*`) costs at most about 30ns a byte of the field on a fast machine, the most when the term is about as long as the field. A free-text term reads the event's message and its raw JSON, about twice the event's size:
+
+- A term of plain ASCII (letters, digits, punctuation) is the cheap kind: about 0.2ns a byte of event on a fast machine, so 20 clients each tailing a term over 32KB events at 1,000 a second take about 0.3 cores for the search.
+- A term with a non-ASCII character (an accented or non-Latin letter, such as `"café"` or `"ошибка"`), or a term with `i` or `k` on logs that hold `İ` or the Kelvin sign `K` (Turkish text, for example), is compared character by character: about 6-12 times as much a byte, about 1.8 cores for the search for the same 20 clients. A faster path for these terms is tracked in [#316](https://github.com/dokku/logpond/issues/316).
+
+No term, however long or unusual, costs more than a fixed amount a byte of the events it reads. On large events, prefer field filters, or fewer free-text tails with non-ASCII terms.
 
 ## Slow clients
 

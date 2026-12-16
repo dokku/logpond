@@ -466,6 +466,8 @@ type subscription struct {
 	root    query.Node
 	search  string
 	summary string
+	// compiled is search prepared once for matching every event (#315).
+	compiled *query.Search
 }
 
 // control is a pause or resume frame.
@@ -930,7 +932,7 @@ func parseSubscribe(data []byte) (*subscription, error) {
 	if root == nil && strings.TrimSpace(search) == "" {
 		return nil, nil
 	}
-	return &subscription{root: root, search: search, summary: summary}, nil
+	return &subscription{root: root, search: search, summary: summary, compiled: query.PrepareSearch(search)}, nil
 }
 
 func subscriptionMatches(sub *subscription, ev ingest.Event, promoted promote.Snapshot) bool {
@@ -940,7 +942,7 @@ func subscriptionMatches(sub *subscription, ev ingest.Event, promoted promote.Sn
 	if sub.root != nil && !query.MatchWith(sub.root, ev, promoted) {
 		return false
 	}
-	if sub.search != "" && !query.MatchSearch(sub.search, ev) {
+	if sub.compiled != nil && !sub.compiled.Match(ev) {
 		return false
 	}
 	return true
