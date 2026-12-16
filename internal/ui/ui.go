@@ -54,6 +54,8 @@ type Server struct {
 	// segmentWindow is segment_window, for the window of an imported
 	// segment (#231).
 	segmentWindow time.Duration
+	// liveTailRateCap reads live_tail.rate_cap for the tail page (#310).
+	liveTailRateCap func() int
 	// rehydrationDays is the default rehydration time limit in days,
 	// reloadable (#156). Read it through RehydrationTTLDays.
 	rehydrationDays atomic.Int64
@@ -133,6 +135,9 @@ type Options struct {
 	// Disk is the free-space monitor (#144): the Admin view's rehydrate
 	// and import are refused at its flood level. Nil turns it off.
 	Disk *diskspace.Monitor
+	// LiveTailRateCap reads the live tail's per-client rate cap, shown
+	// on the tail page (#310). Nil shows the default, 100.
+	LiveTailRateCap func() int
 }
 
 // RetentionInfo carries the retention policy summary the admin view
@@ -188,6 +193,7 @@ func New(opts Options) (*Server, error) {
 		facetSampleSize: opts.FacetSampleSize,
 		dataDir:         opts.DataDir,
 		segmentWindow:   opts.SegmentWindow,
+		liveTailRateCap: opts.LiveTailRateCap,
 	}
 	srv.SetRehydrationTTLDays(int(opts.RehydrationTTL / rehydration.Day))
 	srv.SetArchiveInfo(opts.Archive)

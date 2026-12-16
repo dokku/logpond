@@ -32,7 +32,7 @@
         <button type="button" class="btn btn-primary" x-on:click="start()" :disabled="!canStart() || running">
           {{icon "play"}} Start tail
         </button>
-        <span class="muted">Rate cap: 100/s</span>
+        <span class="muted">Rate cap: {{.Page.RateCap}}/s</span>
         <span class="status-line">
           Status:
           <template x-if="status === 'live'"><span><span class="dot dot-healthy">●</span> live</span></template>

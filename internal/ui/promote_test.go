@@ -233,8 +233,11 @@ func TestPromoteCardAndDialog_Render(t *testing.T) {
 	if strings.Contains(string(body), `id="pf154-status"`) {
 		t.Error("promote dialog rendered for a viewer")
 	}
-	body, err = tmpl.render("tail.html", pageData{Title: "Tail", View: "tail", Page: struct{}{}})
-	if err == nil && strings.Contains(string(body), "promote154Dialog") {
+	body, err = tmpl.render("tail.html", pageData{Title: "Tail", View: "tail", Page: tailPage{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "promote154Dialog") {
 		t.Error("promote dialog rendered on tail")
 	}
 }

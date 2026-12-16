@@ -31,6 +31,12 @@ type pageData struct {
 	Rehydrate156 *rehydrateDialogView
 }
 
+// tailPage is the body of the Live tail view.
+type tailPage struct {
+	// RateCap is live_tail.rate_cap (#310).
+	RateCap int
+}
+
 // searchPage is the body of the Search view.
 type searchPage struct {
 	// Filled when a query was already submitted via traditional form

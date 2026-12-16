@@ -89,7 +89,7 @@ func TestPages_LoadAppJSBeforeAlpine(t *testing.T) {
 	}
 	pages := map[string]any{
 		"search.html": searchPage{},
-		"tail.html":   nil,
+		"tail.html":   tailPage{RateCap: 100},
 		"admin.html":  adminPage{},
 	}
 	for name, page := range pages {
@@ -119,7 +119,7 @@ func TestTailPage_FilterBarWiring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := tmpl.render("tail.html", pageData{Title: "Live tail", View: "tail"})
+	body, err := tmpl.render("tail.html", pageData{Title: "Live tail", View: "tail", Page: tailPage{RateCap: 100}})
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
