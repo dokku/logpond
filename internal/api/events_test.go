@@ -248,16 +248,18 @@ func TestEvents_Matches(t *testing.T) {
 func TestEvents_RetryableErrors(t *testing.T) {
 	srv, _ := newTestServer(t, 1<<20)
 	for _, c := range []struct {
-		err  error
-		code string
+		err        error
+		code       string
+		retryAfter string
 	}{
-		{fmt.Errorf("segment 202605121300 is sealing: %w", query.ErrSegmentSealing), "segment_sealing"},
-		{fmt.Errorf("segment 202605121300: %w", diskspace.ErrSegmentUnavailable), "segment_unavailable"},
-		{fmt.Errorf("reading: %w", segments.ErrSegmentReopening), "segment_reopening"},
+		// A seal runs for minutes: asking every few seconds is no use.
+		{fmt.Errorf("segment 202605121300 is sealing: %w", query.ErrSegmentSealing), "segment_sealing", "30"},
+		{fmt.Errorf("segment 202605121300: %w", diskspace.ErrSegmentUnavailable), "segment_unavailable", "5"},
+		{fmt.Errorf("reading: %w", segments.ErrSegmentReopening), "segment_reopening", "5"},
 	} {
 		rec := httptest.NewRecorder()
 		srv.writeEventError(rec, c.err)
-		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), `"`+c.code+`"`) {
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != c.retryAfter || !strings.Contains(rec.Body.String(), `"`+c.code+`"`) {
 			t.Errorf("%v: %d, Retry-After %q, %s", c.err, rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
 		}
 	}

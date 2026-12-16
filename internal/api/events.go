@@ -25,6 +25,11 @@ func init() {
 // more than one does.
 const eventMatchesHeader = "X-Logpond-Event-Matches"
 
+// eventSealingRetryAfter is the Retry-After of an event lookup's 503
+// segment_sealing: a seal runs for minutes, longer for large events, so
+// asking every few seconds only repeats the lookup's 1s wait.
+const eventSealingRetryAfter = "30"
+
 // eventResponse is the found event, with matches when more than one
 // stored event fits the id.
 type eventResponse struct {
@@ -86,7 +91,7 @@ func (s *Server) writeEventError(w http.ResponseWriter, err error) {
 	case errors.Is(err, query.ErrSegmentSealing):
 		// The hour that may hold it is sealing: it can be read again
 		// once the seal finishes (#142).
-		w.Header().Set("Retry-After", segmentReopeningRetryAfter)
+		w.Header().Set("Retry-After", eventSealingRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "segment_sealing",
 			"the event's hour is being sealed; try again once the seal has finished", nil)
 	case errors.Is(err, diskspace.ErrSegmentUnavailable):
