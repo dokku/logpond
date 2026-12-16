@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -33,13 +34,14 @@ func (e *Executor) querySealed(ctx context.Context, s catalog.Segment, w *segmen
 func (e *Executor) querySealedFullRow(ctx context.Context, s catalog.Segment, w *segmentWhere, cursorC Compiled, orderBy string, limit int) ([]ResultEvent, int64, error) {
 	var out []ResultEvent
 	var n int64
+	fc := fetchColsOf(ctx)
 	whereFor := func(l Layout) (Compiled, error) {
 		where, err := w.forLayout(l)
 		return andCompiled(where, cursorC), err
 	}
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: formFullRow, where: whereFor,
-		reads: func(l Layout) readSet { return w.reads(l).union(fetchReads()) },
+		reads: func(l Layout) readSet { return w.reads(l).union(fc.reads()) },
 		// Each further thread decodes what the filter reads; the select
 		// list is decoded for the top rows only.
 		stepReads: func(l Layout) readSet { return w.reads(l).union(readSet{colAttributes: readSelect}) },
@@ -48,7 +50,7 @@ func (e *Executor) querySealedFullRow(ctx context.Context, s catalog.Segment, w 
 			if err != nil {
 				return false, err
 			}
-			sqlText := "SELECT " + selectColumns + ", file_row_number FROM " + parquetSource(seg.LocalPath.String)
+			sqlText := "SELECT " + fc.list(false) + ", file_row_number FROM " + parquetSource(seg.LocalPath.String)
 			if where.SQL != "" {
 				sqlText += " WHERE " + where.SQL
 			}
@@ -58,7 +60,15 @@ func (e *Executor) querySealedFullRow(ctx context.Context, s catalog.Segment, w 
 				return false, fmt.Errorf("querying sealed: %w", err)
 			}
 			defer rows.Close()
-			out, n, err = scanEvents(rows, seg.ID)
+			out, n = nil, 0
+			file := fileIdentity(seg, f.key)
+			err = scanFetched(rows, seg.ID, fc, func(ev ResultEvent, pos int64) error {
+				ev.row = rowPos{kind: rowParquet, num: pos}
+				ev.mint.fileID, ev.mint.hasFile = file, true
+				out = append(out, ev)
+				n++
+				return nil
+			})
 			return false, err
 		},
 	})
@@ -124,6 +134,10 @@ func (e *Executor) querySealedKeysFirst(ctx context.Context, s catalog.Segment, 
 	return evs, scanned, nil
 }
 
+// errRowMissing is a fetch's error for a position its file did not
+// have.
+var errRowMissing = errors.New("went missing")
+
 // fetchSealedRows reads the rows at positions of sealed segment s, in
 // positions' order, within window (the request's time range, so
 // row-group statistics prune before positions are matched). sameFile
@@ -131,17 +145,19 @@ func (e *Executor) querySealedKeysFirst(ctx context.Context, s catalog.Segment, 
 // (errSegmentGone) if its row names another by then.
 func (e *Executor) fetchSealedRows(ctx context.Context, s catalog.Segment, sameFile string, window Compiled, positions []int64) ([]ResultEvent, error) {
 	byPos := make(map[int64]ResultEvent, len(positions))
+	fc := fetchColsOf(ctx)
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: formFetch, sameFile: sameFile,
-		reads: func(Layout) readSet { return fetchReads() },
-		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, _ *footer) (bool, error) {
+		reads: func(Layout) readSet { return fc.reads() },
+		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
+			file := fileIdentity(seg, f.key)
 			for start := 0; start < len(positions); start += exportInMax {
 				part := positions[start:min(start+exportInMax, len(positions))]
 				args := append([]any{}, window.Args...)
 				for _, p := range part {
 					args = append(args, p)
 				}
-				q := "SELECT " + selectColumns + ", file_row_number FROM " + parquetSource(seg.LocalPath.String) + " WHERE "
+				q := "SELECT " + fc.list(false) + ", file_row_number FROM " + parquetSource(seg.LocalPath.String) + " WHERE "
 				if window.SQL != "" {
 					q += "(" + window.SQL + ") AND "
 				}
@@ -150,13 +166,15 @@ func (e *Executor) fetchSealedRows(ctx context.Context, s catalog.Segment, sameF
 				if err != nil {
 					return false, fmt.Errorf("fetching sealed rows: %w", err)
 				}
-				evs, _, err := scanEvents(rows, seg.ID)
+				err = scanFetched(rows, seg.ID, fc, func(ev ResultEvent, pos int64) error {
+					ev.row = rowPos{kind: rowParquet, num: pos}
+					ev.mint.fileID, ev.mint.hasFile = file, true
+					byPos[pos] = ev
+					return nil
+				})
 				rows.Close()
 				if err != nil {
 					return false, err
-				}
-				for _, ev := range evs {
-					byPos[ev.row.num] = ev
 				}
 			}
 			return false, nil
@@ -169,7 +187,7 @@ func (e *Executor) fetchSealedRows(ctx context.Context, s catalog.Segment, sameF
 	for _, p := range positions {
 		ev, ok := byPos[p]
 		if !ok {
-			return nil, fmt.Errorf("segment %s: row %d went missing between its key and its fetch", s.ID, p)
+			return nil, fmt.Errorf("segment %s: row %d %w between its key and its fetch", s.ID, p, errRowMissing)
 		}
 		out = append(out, ev)
 	}

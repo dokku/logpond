@@ -158,6 +158,17 @@ Rehydrating is for admins: with sign-in on, a viewer sees "Ask an admin to rehyd
 If the archive backend can't retrieve segments, for example a script backend without a `retrieve` mode or `archive.backend: none`, the banner says so in yellow instead of offering the button. The [rehydration guide](rehydration-and-import.md#when-the-backend-cannot-retrieve) covers what to do then.
 
 <!-- #45 quick filter actions -->
+## Large events
+
+A results page holds only the start of each event's message, so a page of large events stays small and quick to load. A row whose message is longer than 4KB shows its size, such as `32.1 KB`, at the end of the row. The rest of the event, its attributes and its raw payload, loads when you first expand the row; a few grey lines stand in for it while it loads. A message or raw payload longer than about 12 lines is clamped, with a **Show all 32.1 KB** link that shows the rest. **Open raw** opens the raw payload on its own as plain text in a new tab.
+
+An expanded row can show a note in the event's place:
+
+- "This event is no longer stored." Retention removed its hour after the search ran.
+- "This event's hour is archived." The hour was archived and is not on local disk. Admins get the rehydrate button below the note, the same one as the [archived time ranges](#archived-time-ranges) banner; viewers are asked to ask an admin. For an event that came from the live tail, the note says its hour may be archived.
+- "Searches are busy, so the event could not be read." with a **Retry** button.
+- "2 events match this link; showing the first." above the event, when two events from the same source at the same microsecond have identical raw payloads and the row came from the open hour.
+
 ## An open hour that is unavailable
 
 When the disk is full, an open segment can become unreadable for a while, for example after a seal failed and its database could not be reopened. Its events are safe in its files, but search cannot read them until space frees. The results then show a yellow banner such as "The open hour 202605121300 is unavailable while the disk is full. Its events are safe and show again once space frees." Everything else in the range is searched as usual, and the histogram and count leave that hour out too. See [troubleshooting](troubleshooting.md#search-warns-that-an-open-hour-is-unavailable-while-the-disk-is-full).
@@ -203,7 +214,7 @@ The drawer's rows work like search results: click one to expand it. **Show more 
 
 **Open in results** moves the list into the results area, with a banner such as "Context: 10 before and after 03:31:13.886 UTC from worker on dokku-02". **Back to results** brings your search results back as you left them, without running the search again.
 
-If the event has no service or no host, the list holds the events that also have none. If the event is no longer stored, for example after retention removed it, the list still shows the events around its time with a note.
+If the event has no service or no host, the list holds the events that also have none. If the event is no longer stored, for example after retention removed it, the list still shows the events around its time with a note. A View in context link saved from an earlier version, which names the event by a key rather than its id, shows the events around its time without marking one.
 
 <!-- #47 export -->
 ## Export results

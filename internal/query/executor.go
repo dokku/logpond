@@ -58,6 +58,12 @@ type Request struct {
 	// FacetSampleSize bounds the number of most-recent overlapping
 	// segments aggregated for facet values (PRD §7.4.3, default 24).
 	FacetSampleSize int
+
+	// Form is the columns the page's rows are read with, and
+	// DisplayLimit the bytes of message and raw each keeps; 0 keeps
+	// them whole (#142). The zero Form reads every column whole.
+	Form         Form
+	DisplayLimit int64
 }
 
 // FacetSpec is the executor-side view of a facet definition. The API
@@ -80,6 +86,19 @@ type ResultEvent struct {
 	Raw        string
 
 	SegmentID string
+
+	// ID names the event for GET /api/events/{id} while it is stored
+	// (#142); Run sets it.
+	ID string
+	// MessageBytes and RawBytes are message's and raw's full lengths in
+	// bytes, whatever the fetch read of them; RawBytes is 0 when raw
+	// was not read (FormUI). Cut names the bodies a display limit cut.
+	MessageBytes int64
+	RawBytes     int64
+	Cut          Cut
+
+	// mint holds what an id is made of beyond the columns (#142).
+	mint mintInfo
 
 	// row tells the event apart from every other one in its segment
 	// (#232). Run fills it in; the page's last event's goes into the
@@ -355,6 +374,7 @@ func (e *Executor) Run(ctx context.Context, req Request) (Response, error) {
 
 func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 	start := time.Now()
+	ctx = withFetchCols(ctx, fetchColsFor(req))
 	if !req.To.After(req.From) {
 		return Response{}, ErrInvalidTimeRange
 	}
@@ -505,6 +525,11 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 		}
 		resp.Events = resp.Events[:limit]
 	}
+	display := req.DisplayLimit
+	if req.Form == FormFull {
+		display = 0
+	}
+	finishPage(resp.Events, display)
 
 	var facetDurationMs int64
 	if fr != nil {
@@ -886,48 +911,6 @@ func (e *Executor) queryActive(ctx context.Context, id string, where Compiled, s
 			"segment", id, "file", missing.file, "rowid", missing.row)
 		return nil, 0, fmt.Errorf("row %d of file %d went missing", missing.row, missing.file)
 	}
-}
-
-// scanEvents reads the rows of a sealed segment's query: the event's
-// columns, then its file_row_number.
-func scanEvents(rows *sql.Rows, segmentID string) ([]ResultEvent, int64, error) {
-	var out []ResultEvent
-	var n int64
-	for rows.Next() {
-		var ev ResultEvent
-		var attrs sql.NullString
-		var raw sql.NullString
-		if err := rows.Scan(
-			&ev.Timestamp,
-			&ev.Service,
-			&ev.Level,
-			&ev.Message,
-			&ev.Host,
-			&ev.Source,
-			&attrs,
-			&raw,
-			&ev.row.num,
-		); err != nil {
-			return nil, n, fmt.Errorf("scan: %w", err)
-		}
-		if attrs.Valid {
-			ev.Attributes = attrs.String
-		} else {
-			ev.Attributes = "{}"
-		}
-		if raw.Valid {
-			ev.Raw = raw.String
-		}
-		ev.SegmentID = segmentID
-		ev.row.kind = rowParquet
-		ev.Timestamp = ev.Timestamp.UTC()
-		out = append(out, ev)
-		n++
-	}
-	if err := rows.Err(); err != nil {
-		return out, n, err
-	}
-	return out, n, nil
 }
 
 // formatRange writes d as the config does: whole days as "7d",

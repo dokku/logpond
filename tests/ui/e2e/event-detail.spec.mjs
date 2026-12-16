@@ -20,3 +20,23 @@ test("the raw section holds valid JSON", async ({ page }) => {
   const raw = await pre.textContent();
   expect(() => JSON.parse(raw)).not.toThrow();
 });
+
+// #142: the page holds only the start of each event; a row's detail
+// loads once, on its first open, and closing and opening it again does
+// not fetch it again.
+test("a row's detail loads on its first open only", async ({ page }) => {
+  await search(page, "");
+  const row = page.locator("#results .result-row").first();
+  await expect(row.locator(".row-detail .attrs")).toHaveCount(0);
+  const fetches = [];
+  page.on("request", (req) => {
+    if (req.url().includes("/ui/event/")) fetches.push(req.url());
+  });
+  await openRow(page, 0);
+  await row.locator(".row-toggle").click();
+  await expect(row.locator(".row-detail")).toBeHidden();
+  await row.locator(".row-toggle").click();
+  await expect(row.locator(".row-detail .attrs")).toBeVisible();
+  expect(fetches).toHaveLength(1);
+  await expect(row.getByRole("link", { name: "Open raw" })).toHaveAttribute("href", /^\/api\/events\/ev1\..+\?part=raw$/);
+});

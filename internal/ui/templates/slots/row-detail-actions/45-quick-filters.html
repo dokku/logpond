@@ -1,3 +1,4 @@
 {{define "slots/row-detail-actions/45-quick-filters.html" -}}
-{{if .Raw}}<div class="qf-copy"><button type="button" class="btn qf-copy-btn" data-qf-copy>{{icon "copy"}}<span data-qf-copy-label>Copy raw JSON</span></button><span class="qf-sr" role="status" data-qf-copy-status></span></div>{{end}}
+{{if .Raw}}<div class="qf-copy"><button type="button" class="btn qf-copy-btn" data-qf-copy>{{icon "copy"}}<span data-qf-copy-label>Copy raw JSON</span></button>
+{{- with .RawURL}}<a class="btn lp142-open-raw" href="{{.}}" target="_blank" rel="noopener">Open raw</a>{{end}}<span class="qf-sr" role="status" data-qf-copy-status></span></div>{{end}}
 {{- end}}

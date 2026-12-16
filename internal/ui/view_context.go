@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"hash/fnv"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -85,28 +84,19 @@ func (v contextView) Empty() bool {
 	return v.Original == nil && len(v.Before) == 0 && len(v.After) == 0
 }
 
-// ContextKey identifies an event well enough to find it again among the
-// events sharing its timestamp: a hash over its timestamp, source,
-// message and raw payload.
-func (v eventView) ContextKey() string {
-	h := fnv.New64a()
-	for _, part := range []string{v.TimestampISO, v.Source, v.Message, v.Raw} {
-		_, _ = h.Write([]byte(part))
-		_, _ = h.Write([]byte{0})
-	}
-	return strconv.FormatUint(h.Sum64(), 36)
-}
-
-// ContextURL is the /ui/context request for this event. A service or
-// host parameter is left out, not sent empty, when the event has none.
+// ContextURL is the /ui/context request for this event, which names it
+// by its id (#142). A service or host parameter is left out, not sent
+// empty, when the event has none.
 func (v eventView) ContextURL() string {
-	return contextURL(v.TimestampISO, v.ContextKey(), v.Service, v.HasService, v.Host, v.HasHost, contextDefaultN)
+	return contextURL(v.TimestampISO, v.ID, v.Service, v.HasService, v.Host, v.HasHost, contextDefaultN)
 }
 
-func contextURL(ts, key, service string, hasService bool, host string, hasHost bool, n int) string {
+func contextURL(ts, id, service string, hasService bool, host string, hasHost bool, n int) string {
 	q := url.Values{}
 	q.Set("ts", ts)
-	q.Set("key", key)
+	if id != "" {
+		q.Set("id", id)
+	}
 	if hasService {
 		q.Set("service", service)
 	}
@@ -178,6 +168,7 @@ func (s *Server) handleViewContext(w http.ResponseWriter, r *http.Request) {
 		Filter: filter,
 		Sort:   []query.SortKey{{Field: "timestamp", Order: "desc"}},
 		Limit:  n,
+		Form:   query.FormUI, DisplayLimit: rowMessageBytes,
 	})
 	if err != nil {
 		s.renderQueryError(w, err)
@@ -190,6 +181,7 @@ func (s *Server) handleViewContext(w http.ResponseWriter, r *http.Request) {
 		Filter: filter,
 		Sort:   []query.SortKey{{Field: "timestamp", Order: "asc"}},
 		Limit:  n + 1 + contextTieHeadroom,
+		Form:   query.FormUI, DisplayLimit: rowMessageBytes,
 	})
 	if err != nil {
 		s.renderQueryError(w, err)
@@ -205,13 +197,25 @@ func (s *Server) handleViewContext(w http.ResponseWriter, r *http.Request) {
 		later = append(later, toEventView(ev))
 	}
 
-	key := params.Get("key")
+	// The chosen event is the row stored where its id resolves to now:
+	// a row read from its open segment and the same row after the seal
+	// both resolve to its current place (#142). A link from before ids
+	// (key=) shows the events around its time with nothing marked.
+	id := params.Get("id")
+	place := ""
+	if id != "" {
+		if res, err := s.executor.Event(r.Context(), id); err == nil {
+			place = res.Event.PlaceKey()
+		} else {
+			s.logger.Debug("view in context: the chosen event was not found", "err", err)
+		}
+	}
 	at := -1
 	for i, ev := range later {
 		if !ev.Timestamp.Equal(ts) {
 			break
 		}
-		if key != "" && ev.ContextKey() == key {
+		if place != "" && ev.Place == place {
 			at = i
 			break
 		}
@@ -234,7 +238,7 @@ func (s *Server) handleViewContext(w http.ResponseWriter, r *http.Request) {
 	view.Before = earlier
 	view.After = later
 	if n < contextMaxN {
-		view.MoreURL = contextURL(view.TimestampISO, key, view.Service, view.HasService, view.Host, view.HasHost, min(n+contextStepN, contextMaxN))
+		view.MoreURL = contextURL(view.TimestampISO, id, view.Service, view.HasService, view.Host, view.HasHost, min(n+contextStepN, contextMaxN))
 	}
 	s.renderHTML(w, "fragments/view_context.html", view, http.StatusOK)
 }

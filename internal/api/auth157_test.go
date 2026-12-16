@@ -183,6 +183,14 @@ func TestAuth157_TokensRolesAndReadOnly(t *testing.T) {
 	if st, _, _ := e.do(auth157Req{method: "POST", path: "/api/query", body: `{}`, token: tok.Token}); st == 403 || st == 401 {
 		t.Errorf("POST /api/query with read-only token = %d", st)
 	}
+	// The event fetch is a viewer read (#142): a read-only token gets
+	// past auth to the handler, which refuses the bad id; no token is 401.
+	if st, body, _ := e.do(auth157Req{method: "GET", path: "/api/events/x", token: tok.Token}); st == 403 || st == 401 {
+		t.Errorf("GET /api/events with read-only token = %d %s", st, body)
+	}
+	if st, _, _ := e.do(auth157Req{method: "GET", path: "/api/events/x"}); st != 401 {
+		t.Errorf("GET /api/events signed out = %d", st)
+	}
 	// /metrics takes a token only.
 	if st, _, _ := e.do(auth157Req{method: "GET", path: "/metrics", cookie: admin}); st != 401 {
 		t.Errorf("/metrics with a session = %d", st)

@@ -143,6 +143,32 @@ type Query struct {
 	// first sort key is not timestamp, which reads every body in the
 	// range (#245). 0 removes the cap.
 	MaxTermSortRange string `yaml:"max_term_sort_range" reloadable:"false"`
+	// ResultBodyLimit is the bytes of message, raw and each attribute
+	// string POST /api/query returns per event (#142); an empty value is
+	// the default, 0 returns them whole.
+	ResultBodyLimit string `yaml:"result_body_limit" reloadable:"true"`
+}
+
+// DefaultResultBodyLimit is query.result_body_limit's default.
+const DefaultResultBodyLimit = "4KiB"
+
+// MinResultBodyLimit is the smallest non-zero query.result_body_limit:
+// a smaller one can cut a 4-byte character to nothing.
+const MinResultBodyLimit = 256
+
+// ResultBodyLimitBytes is query.result_body_limit in bytes: the default
+// when it is empty, 0 to return bodies whole. A value Validate refuses
+// reads as the default.
+func (q Query) ResultBodyLimitBytes() int64 {
+	s := strings.TrimSpace(q.ResultBodyLimit)
+	if s == "" {
+		s = DefaultResultBodyLimit
+	}
+	n, err := ParseSize(s)
+	if err != nil || n < 0 || (n > 0 && n < MinResultBodyLimit) {
+		n, _ = ParseSize(DefaultResultBodyLimit)
+	}
+	return n
 }
 
 type Facets struct {
@@ -251,7 +277,7 @@ func Defaults() *Config {
 		SealingInterval: "60s",
 		LogLevel:        "info",
 		ExpectedLoad:    ExpectedLoad{EventSize: "1KB", EventsPerSecond: 1000},
-		Query:           Query{MaxTimeRange: "7d", MaxTermSortRange: "24h"},
+		Query:           Query{MaxTimeRange: "7d", MaxTermSortRange: "24h", ResultBodyLimit: DefaultResultBodyLimit},
 		Facets: Facets{
 			SegmentSampleSize:     24,
 			DefaultCardinalityCap: 50,
@@ -646,6 +672,11 @@ func (c *Config) Validate() error {
 	}
 	if _, err := ParseDuration(c.Query.MaxTimeRange); err != nil {
 		errs = append(errs, fmt.Sprintf("query.max_time_range: invalid duration %q", c.Query.MaxTimeRange))
+	}
+	if s := strings.TrimSpace(c.Query.ResultBodyLimit); s != "" {
+		if n, err := ParseSize(s); err != nil || n < 0 || (n > 0 && n < MinResultBodyLimit) {
+			errs = append(errs, fmt.Sprintf("query.result_body_limit: %q must be 0 or a size of at least %d bytes", c.Query.ResultBodyLimit, MinResultBodyLimit))
+		}
 	}
 	if _, err := ParseDuration(c.Retention.EvaluationInterval); err != nil {
 		errs = append(errs, fmt.Sprintf("retention.evaluation_interval: invalid duration %q", c.Retention.EvaluationInterval))

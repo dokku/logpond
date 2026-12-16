@@ -1,6 +1,10 @@
 {{define "fragments/result_row.html" -}}
-<li class="result-row" x-data="{ open: false }">
-  <button type="button" class="row-toggle" x-on:click="open = !open" :aria-expanded="open">
+{{- /* #142: the row carries the start of message and the event's id;
+       the detail (message, attributes, raw, actions) loads from
+       /ui/event/{id} on the row's first open. */ -}}
+<li class="result-row" x-data="{ open: false, loaded: false }">
+  <button type="button" class="row-toggle" :aria-expanded="open"
+    x-on:click="open = !open; if (open && !loaded) { loaded = true; $nextTick(() => window.htmx && htmx.trigger($refs.detail, 'lp-open')) }">
     <span class="caret" x-show="!open">{{icon "chevron-right"}}</span>
     <span class="caret" x-show="open">{{icon "chevron-down"}}</span>
     <time class="ts" data-ts="{{.TimestampISO}}">{{.TimestampDisplay}}</time>
@@ -8,16 +12,14 @@
     {{if .HasService}}<span class="svc">{{.Service}}</span>{{end}}
     {{if .HasHost}}<span class="host muted">{{.Host}}</span>{{end}}
     <span class="msg">{{if .HasMessage}}{{.MessagePreview}}{{end}}</span>
+    {{with .SizeTag}}<span class="lp142-size" title="This event's message is {{.}}">{{.}}</span>{{end}}
   </button>
-  <div class="row-detail" x-show="open" x-cloak>
-    {{if .HasMessage}}<p class="row-message">{{.Message}}</p>{{end}}
-    <dl class="attrs">
-      <dt>source</dt><dd>{{.Source}}{{template "slot/row-attr-actions" (attrSlot . "source" "source" .Source)}}</dd>
-      {{if .HasHost}}<dt>host</dt><dd>{{.Host}}{{template "slot/row-attr-actions" (attrSlot . "host" "host" .Host)}}</dd>{{end}}
-      {{range .AttributeRows}}<dt>{{.Key}}</dt><dd>{{.Value}}{{template "slot/row-attr-actions" (attrSlot $ (printf "@%s" .Key) .Key .Value)}}</dd>{{end}}
-    </dl>
-    {{if .Raw}}<details class="raw"><summary>raw</summary><pre>{{.Raw}}</pre></details>{{end}}
-    {{- template "slot/row-detail-actions" .}}
+  {{- if .DetailURL}}
+  <div class="row-detail" x-show="open" x-cloak x-ref="detail" hx-get="{{.DetailURL}}" hx-trigger="lp-open" hx-swap="innerHTML">
+    <div class="lp142-skeleton" aria-busy="true"><span></span><span></span><span></span><span class="lp142-sr">Loading the event</span></div>
   </div>
+  {{- else}}
+  <div class="row-detail" x-show="open" x-cloak>{{template "fragments/event_body.html" .}}</div>
+  {{- end}}
 </li>
 {{- end}}

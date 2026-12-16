@@ -1459,9 +1459,14 @@ func rowKeysOf(id string, keys [][]any) ([]rowKey, error) {
 // fetchActivePage reads the rows at keys from the segment's files, and
 // returns them in keys' order. open is false when the segment is no
 // longer open, or sealing. missing is the first key whose row was not
-// found, when one was not.
+// found, when one was not. With StreamAll, a search's page reads the
+// columns its request's form asks for (#142).
 func (e *Executor) fetchActivePage(ctx context.Context, segmentID string, cols StreamColumns, keys []rowKey) ([]ResultEvent, *rowKey, bool, error) {
 	columns := columnsFor(cols)
+	fc := fetchColsOf(ctx)
+	if cols == StreamAll {
+		columns = fc.list(true)
+	}
 	ids := [2][]any{}
 	for _, k := range keys {
 		if k.file != 0 && k.file != 1 {
@@ -1481,11 +1486,16 @@ func (e *Executor) fetchActivePage(ctx context.Context, segmentID string, cols S
 		if err != nil || !open {
 			return nil, nil, open, err
 		}
-		err = scanRows(rows, segmentID, cols, func(ev ResultEvent, rowid int64) error {
+		each := func(ev ResultEvent, rowid int64) error {
 			ev.row = rowPos{kind: rowOpen, file: int64(f), num: rowid}
 			got[rowKey{int64(f), rowid}] = ev
 			return nil
-		})
+		}
+		if cols == StreamAll {
+			err = scanFetched(rows, segmentID, fc, each)
+		} else {
+			err = scanRows(rows, segmentID, cols, each)
+		}
 		_ = rows.Close()
 		if err != nil {
 			return nil, nil, true, err

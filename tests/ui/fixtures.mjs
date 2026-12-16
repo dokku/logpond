@@ -75,11 +75,15 @@ export async function search(page, query, preset = "24h") {
   await expect(page.locator("#suggestions")).toBeHidden();
 }
 
-// Expands the i-th result row and returns its locator.
+// Expands the i-th result row and returns its locator once its detail
+// has loaded (#142: the detail loads from /ui/event/{id} on the first
+// open).
 export async function openRow(page, i = 0) {
   const row = page.locator("#results .result-row").nth(i);
   await row.locator(".row-toggle").click();
   await expect(row.locator(".row-detail")).toBeVisible();
+  await expect(row.locator(".row-detail .lp142-skeleton")).toHaveCount(0);
+  await expect(row.locator(".row-detail .attrs")).toBeVisible();
   return row;
 }
 

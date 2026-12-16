@@ -46,6 +46,8 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	// The rows show the start of message; the rest loads on open (#142).
+	req.Form, req.DisplayLimit = query.FormUI, rowMessageBytes
 	resp, err := s.executor.Run(r.Context(), req)
 	if err != nil {
 		s.renderQueryError(w, err)
@@ -88,6 +90,7 @@ func (s *Server) handleLoadMore(w http.ResponseWriter, r *http.Request) {
 	req.Sort = searchSortKeys(timestampOrder(saved.Sort))
 	req.MaxTimeRange = time.Duration(s.maxTimeRange) * time.Second
 	req.MaxTermSortRange = s.maxTermSort
+	req.Form, req.DisplayLimit = query.FormUI, rowMessageBytes
 	resp, err := s.executor.Run(r.Context(), req)
 	if err != nil {
 		s.renderQueryError(w, err)
