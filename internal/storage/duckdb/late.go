@@ -60,6 +60,8 @@ type LateExport struct {
 	TimeStart time.Time
 	TimeEnd   time.Time
 	Sources   []string
+	// Copy is how the export's final copy ran (#141).
+	Copy SealExportResult
 }
 
 // LateAttributesSQL is the attributes column of a row sealed late for
@@ -79,10 +81,11 @@ func LateAttributesSQL(intended string) string {
 // (LateAttributesSQL). The file is attached read-only, so it must hold
 // no WAL (FoldWAL). The rows are copied into a private in-memory
 // database set up by o (its spill folder, a cap on it, and its memory
-// limit; #144), then exported like a seal (ExportParquet). A file with
+// limit; #144), then exported like a seal (ExportParquetWith, with so).
+// A file with
 // no rows writes nothing and reports zero rows. Cancelling ctx stops
 // the copy and the export within milliseconds.
-func ExportLateParquet(ctx context.Context, path, outPath, intended string, o PrivateOptions, promoted ...promote.Field) (LateExport, error) {
+func ExportLateParquet(ctx context.Context, path, outPath, intended string, o PrivateOptions, so SealExportOptions, promoted ...promote.Field) (LateExport, error) {
 	var out LateExport
 	c, err := openPrivate(ctx, o)
 	if err != nil {
@@ -114,7 +117,7 @@ func ExportLateParquet(ctx context.Context, path, outPath, intended string, o Pr
 	if out.Sources, err = c.SourceNames(ctx); err != nil {
 		return fail(err)
 	}
-	if err := c.ExportParquet(ctx, outPath, promoted...); err != nil {
+	if out.Copy, err = c.ExportParquetWith(ctx, outPath, so, promoted...); err != nil {
 		return fail(err)
 	}
 	return out, nil

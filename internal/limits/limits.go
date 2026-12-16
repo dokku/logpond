@@ -90,6 +90,7 @@ type Overrides struct {
 	Checkpoint      int64  // storage.checkpoint_threshold
 	SealCheckpoint  int64  // storage.seal_checkpoint_threshold
 	RowGroupRows    int    // storage.active_row_group_rows
+	SealThreads     int    // duckdb.seal_threads (#141)
 }
 
 // Host is the memory and CPUs available to the process. Zero means
@@ -161,6 +162,10 @@ type Result struct {
 	SealCheckpoint  Limit
 	// GoMemory is the GOMEMLIMIT in effect; Bytes is 0 with GoMemOff.
 	GoMemory Limit
+	// SealThreads is t_s (#141): the threads every seal's final copy
+	// runs on, duckdb.seal_threads clamped, or 1 when it is not set.
+	SealThreads       int
+	SealThreadsSource Source
 
 	// WorstMiB is the model's worst case with the limits in effect, and
 	// Needs what the load needs (uncapped limits).
@@ -216,6 +221,7 @@ func FromConfig(cfg *config.Config) (Load, Overrides, error) {
 		*f.dst = n
 	}
 	o.RowGroupRows = cfg.Storage.ActiveRowGroupRows
+	o.SealThreads = cfg.DuckDB.SealThreads
 	return load, o, nil
 }
 
@@ -328,6 +334,7 @@ func Derive(load Load, o Overrides, gm GoMem, host Host, terms FitTerms) Result 
 
 	r.capMemory(terms)
 	r.checkCPU(terms)
+	r.deriveSealThreads()
 	r.compose()
 	return r
 }
@@ -546,6 +553,10 @@ func Recheck(prev Result, host Host) (warnings, infos []string) {
 		if d.now != d.next {
 			diffs = append(diffs, fmt.Sprintf("%s %s (now %s)", d.name, FormatBytes(d.next), FormatBytes(d.now)))
 		}
+	}
+	if prev.SealThreads != next.SealThreads {
+		infos = append(infos, fmt.Sprintf("host has %s now; restart to apply duckdb.seal_threads %d (now %d)",
+			formatCPUs(host.CPUs), next.SealThreads, prev.SealThreads))
 	}
 	if len(diffs) > 0 {
 		msg := fmt.Sprintf("host memory is now %s; restart to apply %s", hostMemory(host.MemoryBytes), strings.Join(diffs, ", "))

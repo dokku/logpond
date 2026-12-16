@@ -290,9 +290,13 @@ func (m *Manager) sealLate(ctx context.Context, lid, path string, o duckdb.Priva
 			return false, err
 		}
 	}
-	res, err := duckdb.ExportLateParquet(ctx, path, tmpPath, window, o, m.promoted.Snapshot().Fields()...)
+	eo := m.sealExportOptions()
+	res, err := duckdb.ExportLateParquet(ctx, path, tmpPath, window, o, eo, m.promoted.Snapshot().Fields()...)
 	if err != nil {
 		return false, err
+	}
+	if res.Rows > 0 {
+		m.observeSealCopy(lid, eo, res.Copy)
 	}
 	if res.Rows == 0 {
 		return false, nil

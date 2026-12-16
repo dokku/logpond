@@ -14,6 +14,7 @@ import (
 func TestRunWritesLoadgenShapedSegment(t *testing.T) {
 	for _, tc := range []struct{ method, filler string }{
 		{"appender", "repeat"}, {"appender", "random"}, {"sql", "repeat"}, {"sql", "random"},
+		{"appender", "words"}, {"sql", "words"},
 	} {
 		method, filler := tc.method, tc.filler
 		t.Run(method+"-"+filler, func(t *testing.T) {
@@ -71,10 +72,23 @@ func TestRunWritesLoadgenShapedSegment(t *testing.T) {
 			switch {
 			case filler == "repeat" && distinct != 1:
 				t.Fatalf("distinct fillers = %d, want 1", distinct)
-			case filler == "random" && method == "appender" && distinct != 3000:
+			case filler != "repeat" && method == "appender" && distinct != 3000:
 				t.Fatalf("distinct fillers = %d, want 3000", distinct)
-			case filler == "random" && distinct < 2000:
+			case filler != "repeat" && distinct < 2000:
 				t.Fatalf("distinct fillers = %d, want most of 3000", distinct)
+			}
+			// Words are loadgen's: letters in words of 2 to 10, one space
+			// between them.
+			if filler == "words" {
+				var bad int64
+				err = conn.Conn().QueryRowContext(ctx, `SELECT count(*) FROM events
+					WHERE NOT regexp_full_match(substr(message, strpos(message, 'filler=') + 7), '([a-z]{2,10} )*[a-z]{0,10}')`).Scan(&bad)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bad != 0 {
+					t.Fatalf("%d fillers are not words of 2 to 10 letters", bad)
+				}
 			}
 			ws := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
 			if !lo.Equal(ws) || hi.After(ws.Add(2*time.Second)) {

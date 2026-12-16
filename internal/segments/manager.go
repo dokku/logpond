@@ -86,6 +86,18 @@ type Options struct {
 	// ClockObserver, when set, counts the windows the clock went back
 	// into after they had sealed (#229).
 	ClockObserver ClockObserver
+	// SealThreads is t_s (#141, limits.Result.SealThreads): the threads
+	// every seal's final copy runs on, window and late seals alike. 0
+	// copies on one thread.
+	SealThreads int
+	// SealCopyObserver, when set, is told the threads each seal's final
+	// copy finished on and whether it fell back to one (#141).
+	SealCopyObserver SealCopyObserver
+}
+
+// SealCopyObserver receives one call per finished seal export (#141).
+type SealCopyObserver interface {
+	ObserveSealCopy(threads int, fallback bool)
 }
 
 // ClockObserver receives the segment manager's clock events (#229).
@@ -132,6 +144,8 @@ type Manager struct {
 	now             func() time.Time
 	promoted        *promote.Set
 	sealObs         SealObserver
+	sealThreads     int
+	sealCopyObs     SealCopyObserver
 	ckptObs         duckdb.CheckpointObserver
 	clockObs        ClockObserver
 
@@ -194,6 +208,9 @@ type Manager struct {
 	removals map[string]pendingRemoval
 	// queue is the leftover jobs; the seal loop runs them one at a time.
 	queue []leftoverJob
+	// running is the job taken off the queue and running, nil when none
+	// (#141: it still counts as a pending seal).
+	running *leftoverJob
 	// queued is the file ids (a window id or a late id) with a queued
 	// or running job on their own files (a copy check or a late seal);
 	// open refuses them, and Flush writes such a current window's
@@ -320,6 +337,8 @@ func New(opts Options) (*Manager, error) {
 		eventSize:       opts.EventSize,
 		maxThreads:      opts.MaxThreads,
 		sealedReadLimit: opts.SealedReadLimit,
+		sealThreads:     opts.SealThreads,
+		sealCopyObs:     opts.SealCopyObserver,
 	}
 	if opts.SealCheckpointBytes > 0 {
 		m.holdThreshold = fmt.Sprintf("%dB", opts.SealCheckpointBytes)

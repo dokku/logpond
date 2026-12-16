@@ -65,6 +65,11 @@ type leftoverJob struct {
 
 	failures  int
 	notBefore time.Time
+	// queuedAt is when the job, or the late seal job that reserved its
+	// file, was first queued: a queued seal's lag is measured from it
+	// (#141), not from its window's end, which can be hours before a
+	// restart that finds the leftovers. enqueue fills it in.
+	queuedAt time.Time
 }
 
 // ownsWindowFiles reports whether a job of kind k works on its window's
@@ -98,6 +103,9 @@ func (m *Manager) enqueue(j leftoverJob) {
 func (m *Manager) enqueueLocked(j leftoverJob) {
 	if j.window == "" {
 		j.window = fileWindow(j.id)
+	}
+	if j.queuedAt.IsZero() {
+		j.queuedAt = m.now()
 	}
 	m.queue = append(m.queue, j)
 	if ownsWindowFiles(j.kind) {
@@ -153,6 +161,9 @@ func (m *Manager) runQueueOnce(ctx context.Context, behind, currentOnly bool) bo
 		err := m.runJob(jctx, j)
 		release()
 		m.finishJob(j, err)
+		m.mu.Lock()
+		m.running = nil
+		m.mu.Unlock()
 		m.jobMu.Lock()
 		if m.jobDone == done {
 			m.jobStop, m.jobDone = nil, nil
@@ -199,6 +210,7 @@ func (m *Manager) takeJob(ctx context.Context, behind, currentOnly bool) (leftov
 	jctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	m.jobStop, m.jobDone = cancel, done
+	m.running = &j
 	return j, jctx, cancel, done, true
 }
 
@@ -287,7 +299,7 @@ func (m *Manager) runJob(ctx context.Context, j leftoverJob) error {
 	case jobCopyCheck:
 		return m.copyCheck(ctx, j)
 	case jobLateSeal:
-		return m.reserveLate(ctx, j.id, j.window)
+		return m.reserveLate(ctx, j.id, j.window, j.queuedAt)
 	default:
 		return m.sealReserved(ctx, j)
 	}
@@ -365,7 +377,7 @@ func (m *Manager) copyCheck(ctx context.Context, j leftoverJob) error {
 	case counts[0] == ref:
 		m.logger.Info("recovery: a window's leftover first file is a copy of its sealed rows; sealing its second file late",
 			"id", j.id, "rows", ref, "second_file_rows", counts[1])
-		if err := m.reserveOne(ctx, j.window, paths[2]); err != nil {
+		if err := m.reserveOne(ctx, j.window, paths[2], j.queuedAt); err != nil {
 			return err
 		}
 		if err := ctx.Err(); err != nil {
@@ -398,15 +410,16 @@ func (m *Manager) copyCheck(ctx context.Context, j leftoverJob) error {
 	default:
 		m.logger.Warn("recovery: a window's leftover files do not match its archived copy; sealing them late (search may show rows twice if they are an older copy)",
 			"id", j.id, "row_count", ref, "first_file_rows", counts[0], "second_file_rows", counts[1])
-		return m.reserveLate(ctx, j.id, j.window)
+		return m.reserveLate(ctx, j.id, j.window, j.queuedAt)
 	}
 }
 
 // reserveLate reserves the leftover B, then the A, of file id (a window
 // id or a late id) as late files of window, and queues each for its
 // late seal. A crash between the two renames leaves A, which the next
-// start classifies again.
-func (m *Manager) reserveLate(ctx context.Context, id, window string) error {
+// start classifies again. queuedAt is the reserving job's, carried to
+// the late seals it queues.
+func (m *Manager) reserveLate(ctx context.Context, id, window string, queuedAt time.Time) error {
 	a := filepath.Join(m.activeDir, id+".duckdb")
 	for _, p := range []string{a + ".b", a} {
 		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
@@ -415,7 +428,7 @@ func (m *Manager) reserveLate(ctx context.Context, id, window string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := m.reserveOne(ctx, window, p); err != nil {
+		if err := m.reserveOne(ctx, window, p, queuedAt); err != nil {
 			return err
 		}
 	}
@@ -425,7 +438,7 @@ func (m *Manager) reserveLate(ctx context.Context, id, window string) error {
 
 // reserveOne folds the file at path, renames it to window's next free
 // late id and queues its late seal.
-func (m *Manager) reserveOne(ctx context.Context, window, path string) error {
+func (m *Manager) reserveOne(ctx context.Context, window, path string, queuedAt time.Time) error {
 	release, err := m.admitWALs(path)
 	if err != nil {
 		return err
@@ -435,7 +448,7 @@ func (m *Manager) reserveOne(ctx context.Context, window, path string) error {
 	if err != nil {
 		return err
 	}
-	m.enqueue(leftoverJob{kind: jobSealReserved, id: window, lid: lid, path: filepath.Join(m.activeDir, lid+".duckdb.b")})
+	m.enqueue(leftoverJob{kind: jobSealReserved, id: window, lid: lid, path: filepath.Join(m.activeDir, lid+".duckdb.b"), queuedAt: queuedAt})
 	return nil
 }
 

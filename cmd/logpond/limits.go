@@ -92,6 +92,7 @@ func logLimits(logger *slog.Logger, r limits.Result) {
 		"checkpoint_bytes", r.Checkpoint.Bytes,
 		"checkpoint_during_seal_bytes", r.SealCheckpoint.Bytes,
 		"sealed_reads", r.SealedReadLimit,
+		"seal_threads", fmt.Sprintf("%d (%s)", r.SealThreads, r.SealThreadsSource),
 		"go_memory", goMemoryAttr(r.GoMemory),
 		"short", r.Short,
 	)

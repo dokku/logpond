@@ -37,6 +37,12 @@ type settings struct {
 	// the seal runs on one thread, whatever limit is set meanwhile, until
 	// Thaw.
 	sealThreads bool
+	// sealCopyThreads is the thread count while a seal's final copy runs
+	// (#141), set by ExportParquetWith just before the copy and cleared
+	// after it; 0 or 1 is one thread. It holds only while sealThreads is
+	// set, so a new pool connection or a limit set during the copy keeps
+	// it.
+	sealCopyThreads int
 
 	// eventSize and maxThreads are what threads is derived from
 	// (limits.ReaderThreads); either at 0 leaves DuckDB's default.
@@ -69,10 +75,10 @@ func (s *settings) threadsFor(limit string) int {
 }
 
 // effectiveThreadsLocked is the thread count to apply: one while a seal
-// owns the instance.
+// owns the instance, or the copy's count while its final copy runs.
 func (s *settings) effectiveThreadsLocked() int {
 	if s.sealThreads {
-		return 1
+		return max(s.sealCopyThreads, 1)
 	}
 	return s.threads
 }

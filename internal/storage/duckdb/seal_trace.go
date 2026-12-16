@@ -250,3 +250,14 @@ func sealCopyKeepsOrder() bool {
 	}
 	return sealCopyKeepsOrderDefault
 }
+
+// soakSealSliceDiv is LOGPOND_SOAK_SEAL_SLICE_DIV, the divisor of the
+// seal limit a soak build cuts a seal's slices at when its copy runs on
+// several threads (#141), or 0.
+func soakSealSliceDiv() int64 {
+	n, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("LOGPOND_SOAK_SEAL_SLICE_DIV")), 10, 64)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}

@@ -275,12 +275,45 @@ func TestExportLateParquet_Order(t *testing.T) {
 	restore := duckdb.SetSealStatsHook(func(s duckdb.SealStats) { stats = s })
 	defer restore()
 	out := filepath.Join(t.TempDir(), "late.parquet")
-	res, err := duckdb.ExportLateParquet(ctx, path+".b", out, "202605121400", duckdb.PrivateOptions{})
+	res, err := duckdb.ExportLateParquet(ctx, path+".b", out, "202605121400", duckdb.PrivateOptions{}, duckdb.SealExportOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Rows != 3001 || stats.Rows != 3001 {
 		t.Errorf("rows %d, stats %+v, want 3001 rows", res.Rows, stats)
+	}
+	if outOfOrder, _, _ := parquetLayout(t, out); outOfOrder != 0 {
+		t.Errorf("%d rows out of timestamp order", outOfOrder)
+	}
+}
+
+// A late export runs its copy on the threads it is given, and keeps the
+// rows in order (#141).
+func TestExportLateParquet_CopyThreads(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "late.duckdb")
+	c, err := duckdb.OpenWith(ctx, path, duckdb.OpenOptions{MemoryLimit: "128MB", CheckpointBytes: 1 << 40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := 0
+	writeTo(t, c, duckdb.CatalogB, &seq, span(0, 3000)...)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := duckdb.FoldWAL(ctx, path+".b"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(duckdb.SetSealSliceBytesForTest(64 << 10))
+	var copied []int
+	defer duckdb.SetSealCopyHook(func(n int) error { copied = append(copied, n); return nil })()
+	out := filepath.Join(t.TempDir(), "late.parquet")
+	res, err := duckdb.ExportLateParquet(ctx, path+".b", out, "202605121400", duckdb.PrivateOptions{}, duckdb.SealExportOptions{CopyThreads: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Rows != 3000 || res.Copy != (duckdb.SealExportResult{CopyThreads: 2}) || len(copied) != 1 || copied[0] != 2 {
+		t.Errorf("rows %d, copy %+v, copies on %v threads; want 3000 rows on 2 threads once", res.Rows, res.Copy, copied)
 	}
 	if outOfOrder, _, _ := parquetLayout(t, out); outOfOrder != 0 {
 		t.Errorf("%d rows out of timestamp order", outOfOrder)

@@ -20,6 +20,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -34,6 +35,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/config"
+	"github.com/dokku/logpond/internal/fillerwords"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/segments"
@@ -90,15 +92,11 @@ func fillSQL(ctx context.Context, conn *duckdb.Connection, opts options, ws time
 		return 0, err
 	}
 	nFill := 1
-	if gen.pool != nil {
+	if gen.pool != nil || gen.words != nil {
 		nFill = 4096
 	}
 	for k := 0; k < nFill; k++ {
-		f := gen.filler
-		if gen.pool != nil {
-			off := gen.rng.IntN(len(gen.pool) - gen.size)
-			f = gen.pool[off : off+gen.size]
-		}
+		f := gen.nextFiller()
 		if err := exec("INSERT INTO temp.fillers VALUES (?, ?)", k, string(f)); err != nil {
 			return 0, err
 		}
@@ -144,7 +142,7 @@ func main() {
 	flag.DurationVar(&opts.Span, "span", 0, "how much of the window to fill from its start (default: all of it)")
 	flag.Float64Var(&opts.Rate, "rate", 1000, "events per second of window time")
 	flag.IntVar(&opts.MessageBytes, "message-bytes", 32768, "filler bytes in each message, as loadgen's -message-bytes")
-	flag.StringVar(&opts.Filler, "filler", "repeat", "repeat: the same filler in every message, as loadgen -fixed-filler sends; random: different random letters in every message")
+	flag.StringVar(&opts.Filler, "filler", "repeat", "repeat: the same filler in every message, as loadgen -fixed-filler sends; random: different random letters in every message; words: random words from loadgen's vocabulary, as loadgen sends by default")
 	flag.IntVar(&opts.Services, "services", 8, "distinct service names")
 	flag.StringVar(&opts.Source, "source", "default", "source name stored on every row")
 	flag.Uint64Var(&opts.Seed, "seed", 42, "RNG seed")
@@ -190,9 +188,9 @@ func run(ctx context.Context, opts options) (string, int64, error) {
 		span = opts.Window
 	}
 	switch opts.Filler {
-	case "repeat", "random":
+	case "repeat", "random", "words":
 	default:
-		return "", 0, fmt.Errorf("filler must be repeat or random, not %q", opts.Filler)
+		return "", 0, fmt.Errorf("filler must be repeat, random or words, not %q", opts.Filler)
 	}
 	switch opts.Method {
 	case "sql", "appender":
@@ -290,8 +288,11 @@ type generator struct {
 	levels   []string
 	filler   []byte
 	pool     []byte
-	size     int
-	buf      []byte
+	// words is loadgen's vocabulary, for -filler words (#141).
+	words [][]byte
+	size  int
+	buf   []byte
+	wbuf  bytes.Buffer
 }
 
 // rowGroupRows is opts.RowGroupRows, or the row group Logpond derives
@@ -329,12 +330,31 @@ func newGenerator(seed uint64, msgBytes, nServices int, mode string) *generator 
 		}
 		return b
 	}
-	if mode == "random" {
+	switch mode {
+	case "random":
 		g.pool = text(max(randomPoolBytes, 2*msgBytes))
-	} else {
+	case "words":
+		g.words = fillerwords.Vocabulary(r)
+	default:
 		g.filler = text(msgBytes)
 	}
 	return g
+}
+
+// nextFiller is the next message's filler: the repeated one, a cut of
+// the random pool, or fresh random words. It is valid until the next
+// call.
+func (g *generator) nextFiller() []byte {
+	switch {
+	case g.pool != nil:
+		off := g.rng.IntN(len(g.pool) - g.size)
+		return g.pool[off : off+g.size]
+	case g.words != nil:
+		g.wbuf.Reset()
+		fillerwords.Write(&g.wbuf, g.words, g.rng, g.size)
+		return g.wbuf.Bytes()
+	}
+	return g.filler
 }
 
 func (g *generator) line(ts time.Time, seq int64) []byte {
@@ -348,12 +368,7 @@ func (g *generator) line(ts time.Time, seq int64) []byte {
 	b = append(b, `","host":"soakseg","message":"loadgen seq=`...)
 	b = strconv.AppendInt(b, seq, 10)
 	b = append(b, ` filler=`...)
-	if g.pool != nil {
-		off := g.rng.IntN(len(g.pool) - g.size)
-		b = append(b, g.pool[off:off+g.size]...)
-	} else {
-		b = append(b, g.filler...)
-	}
+	b = append(b, g.nextFiller()...)
 	b = append(b, `","user_id":`...)
 	b = strconv.AppendUint(b, uint64(g.rng.Uint32N(10_000)), 10)
 	b = append(b, `,"duration_ms":`...)

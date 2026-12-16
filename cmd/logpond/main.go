@@ -223,6 +223,8 @@ func run() error {
 		Logger:       logger,
 		Promoted:     promoted,
 		SealObserver: metrics.SealObserver{M: m},
+		// #141: the threads each seal's copy ran on, and its fallbacks.
+		SealCopyObserver: m,
 		// #204: background checkpoints of the open segments.
 		CheckpointObserver: metrics.CheckpointObserver{M: m},
 		Disk:               diskMon,
@@ -249,6 +251,8 @@ func run() error {
 	if diskMon != nil {
 		diskMon.SetSegments(mgr)
 	}
+	// #141: the seal backlog, read at scrape time.
+	m.SetSealBacklog(func() (int, time.Duration) { return mgr.SealBacklog(time.Now()) })
 
 	rec, err := mgr.Recover(ctx)
 	if err != nil {

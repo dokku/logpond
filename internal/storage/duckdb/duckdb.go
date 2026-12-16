@@ -1354,7 +1354,7 @@ func (c *Connection) Thaw() {
 	if !c.closed && !c.broken && c.conn != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		c.set.mu.Lock()
-		c.set.sealThreads = false
+		c.set.sealThreads, c.set.sealCopyThreads = false, 0
 		err := c.set.applyThreadsLocked(ctx, connExec(c.conn))
 		c.set.mu.Unlock()
 		if err == nil {
@@ -1366,7 +1366,7 @@ func (c *Connection) Thaw() {
 		}
 	} else {
 		c.set.mu.Lock()
-		c.set.sealThreads = false
+		c.set.sealThreads, c.set.sealCopyThreads = false, 0
 		c.set.mu.Unlock()
 	}
 	c.maybeStartLocked()

@@ -909,6 +909,7 @@ Return the config Logpond is running with and the internal limits it derived, wi
       "memory_limits.seal": { "value": 64000000, "unit": "bytes", "source": "derived", "setting": "64MB" },
       "memory_limits.sealed_reads": { "value": 109051904, "unit": "bytes", "source": "derived", "setting": "109052KB" },
       "duckdb.sealed_read_threads": { "value": 2, "unit": "threads", "source": "capped" },
+      "duckdb.seal_threads": { "value": 1, "unit": "threads", "source": "derived" },
       "storage.active_row_group_rows": { "value": 16384, "unit": "rows", "source": "derived" },
       "storage.checkpoint_threshold": { "value": 16777216, "unit": "bytes", "source": "derived" },
       "storage.seal_checkpoint_threshold": { "value": 33554432, "unit": "bytes", "source": "derived" }
@@ -932,9 +933,9 @@ Each entry of `values` is keyed by the setting that overrides it, with its `valu
 
 - `derived`: worked out from `expected_load`.
 - `explicit`: set in the config or the environment.
-- `capped`: derived, then lowered: the ring buffer or in-flight limit to fit the host's memory or an explicit `GOMEMLIMIT`, `GOMEMLIMIT` to 90% of the host's memory, or the thread count to the host's CPUs. A `capped` thread count is not a problem: it only means the host has fewer CPUs than the open limit has room for reader threads.
+- `capped`: derived, then lowered: the ring buffer or in-flight limit to fit the host's memory or an explicit `GOMEMLIMIT`, `GOMEMLIMIT` to 90% of the host's memory, or the thread count to the host's CPUs; for `duckdb.seal_threads`, a value you set above 4 or above the host's CPUs. A `capped` thread count is not a problem: it only means the host has fewer CPUs than the open limit has room for reader threads.
 
-Two entries have no setting of their own. `GOMEMLIMIT` is the environment variable: `explicit` when you set it, and `value` `0` with `setting` `off` when it is `off` or a limit too large to matter. `duckdb.open_threads` is the number of DuckDB threads an open segment starts with at its limit; it runs one while it seals, and fewer when its limit is lowered. `duckdb.sealed_read_threads` is the most threads a statement on a sealed segment plans for: `memory_limits.sealed_reads` divided by 32,768 times the event size, at most the host's CPUs. With host CPUs unknown, the cap is the CPUs Go sees. `setting` is the value handed to DuckDB for the DuckDB limits.
+Two entries have no setting of their own. `GOMEMLIMIT` is the environment variable: `explicit` when you set it, and `value` `0` with `setting` `off` when it is `off` or a limit too large to matter. `duckdb.open_threads` is the number of DuckDB threads an open segment starts with at its limit; it runs one while it seals, and fewer when its limit is lowered. `duckdb.sealed_read_threads` is the most threads a statement on a sealed segment plans for: `memory_limits.sealed_reads` divided by 32,768 times the event size, at most the host's CPUs. With host CPUs unknown, the cap is the CPUs Go sees. `duckdb.seal_threads` is the threads a seal's final copy runs on at `memory_limits.seal` (see [the setting](configuration.md#full-configuration-reference)). `setting` is the value handed to DuckDB for the DuckDB limits.
 
 `lowered` lists the limits the host cap lowered (`name`, `from`, `to` in bytes), `short` what the expected load lacks on this host (`cpu`, `writer`, `memory`, `go_memory`, `watchdog_off`), and `warnings` the startup warnings about the limits. `storage.disk_reserve` is not here; it changes with ingest's write rate, and `logpond_limit_bytes{limit="disk_reserve"}` shows it.
 
