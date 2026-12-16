@@ -305,11 +305,13 @@ func New(opts Options) *Metrics {
 	reg.MustRegister(m.SegmentHeldReadWaits)
 
 	// The ingest p99 budget is 50ms (PRD §8.1); the buckets resolve
-	// around it and reach the slow tail of large gzip bodies.
+	// around it and reach the slow tail of large gzip bodies. 37.5, 75
+	// and 150ms (#228) split the buckets next to the budget, so a p99
+	// near it reads to within about 12ms instead of a 25-50ms bucket.
 	m.IngestRequestDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "logpond_ingest_request_duration_seconds",
 		Help:    "Duration of POST /ingest/:source requests by HTTP status code (seconds).",
-		Buckets: []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5},
+		Buckets: []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.0375, 0.05, 0.075, 0.1, 0.15, 0.25, 0.5, 1, 2.5},
 	}, []string{"code"})
 	reg.MustRegister(m.IngestRequestDuration)
 	// Create the success series up front so /metrics shows the

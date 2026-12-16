@@ -28,7 +28,14 @@ func startSoakSampler(ctx context.Context, mgr *segments.Manager, logger *slog.L
 	if d, err := time.ParseDuration(os.Getenv("LOGPOND_SOAK_SAMPLE")); err == nil && d > 0 {
 		every = d
 	}
-	logger.Info("soak sampler on", "every", every.String())
+	// LOGPOND_SOAK_RUNTIME=1 adds a "soak runtime" line per sample with
+	// Go's scheduling latency and GC figures for the interval (#228).
+	var rt *soakRuntime
+	if os.Getenv("LOGPOND_SOAK_RUNTIME") == "1" {
+		rt = newSoakRuntime()
+		rt.sample()
+	}
+	logger.Info("soak sampler on", "every", every.String(), "gomaxprocs", runtime.GOMAXPROCS(0), "num_cpu", runtime.NumCPU(), "runtime_metrics", rt != nil)
 	stmt := os.Getenv("LOGPOND_SOAK_SQL")
 	stmtEvery, _ := time.ParseDuration(os.Getenv("LOGPOND_SOAK_SQL_EVERY"))
 	if stmt != "" && stmtEvery > 0 {
@@ -73,6 +80,9 @@ func startSoakSampler(ctx context.Context, mgr *segments.Manager, logger *slog.L
 				"rss_kib", st["VmRSS"], "rss_hwm_kib", st["VmHWM"], "rss_anon_kib", st["RssAnon"], "rss_file_kib", st["RssFile"], "threads", st["Threads"],
 				"duckdb_active_bytes", duck, "duckdb_tags", tags,
 				"go_heap_inuse", ms.HeapInuse, "go_sys", ms.Sys, "go_heap_released", ms.HeapReleased)
+			if rt != nil {
+				logger.Info("soak runtime", rt.sample()...)
+			}
 		}
 	}()
 }

@@ -100,3 +100,23 @@ func TestFlushObserver_RecordsByResult(t *testing.T) {
 	var nilMetrics *Metrics
 	nilMetrics.ObserveIngestRequest(202, time.Second)
 }
+
+// #228: the ingest histogram resolves latencies next to the 50ms budget.
+func TestIngestRequestDuration_BucketsAroundTheBudget(t *testing.T) {
+	m := New(Options{})
+	m.ObserveIngestRequest(202, 40*time.Millisecond)
+	m.ObserveIngestRequest(202, 60*time.Millisecond)
+	body := scrape(t, m)
+	for _, want := range []string{
+		`logpond_ingest_request_duration_seconds_bucket{code="202",le="0.025"} 0`,
+		`logpond_ingest_request_duration_seconds_bucket{code="202",le="0.0375"} 0`,
+		`logpond_ingest_request_duration_seconds_bucket{code="202",le="0.05"} 1`,
+		`logpond_ingest_request_duration_seconds_bucket{code="202",le="0.075"} 2`,
+		`logpond_ingest_request_duration_seconds_bucket{code="202",le="0.1"} 2`,
+		`logpond_ingest_request_duration_seconds_bucket{code="202",le="0.15"} 2`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("/metrics missing %q", want)
+		}
+	}
+}
