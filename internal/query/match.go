@@ -56,14 +56,7 @@ func MatchSearch(search string, ev ingest.Event) bool {
 	if search == "" {
 		return true
 	}
-	needle := strings.ToLower(search)
-	if strings.Contains(strings.ToLower(ev.Message), needle) {
-		return true
-	}
-	if strings.Contains(strings.ToLower(ev.Raw), needle) {
-		return true
-	}
-	return false
+	return containsFold(ev.Message, search) || containsFold(ev.Raw, search)
 }
 
 func matchGroup(g Group, ev ingest.Event, promoted promote.Snapshot) bool {
@@ -126,7 +119,7 @@ func fieldExists(field string, isAttr bool, ev ingest.Event) bool {
 
 func matchEq(l Leaf, isAttr bool, ev ingest.Event) bool {
 	got, present := fieldString(l.Field, isAttr, ev)
-	wantValue, isNil, _ := scalarValue(l.Value)
+	want, isNil := leafText(l.Value)
 	if isNil {
 		// IS NULL semantics.
 		return !present
@@ -134,13 +127,10 @@ func matchEq(l Leaf, isAttr bool, ev ingest.Event) bool {
 	if !present {
 		return false
 	}
-	want := scalarString(wantValue)
-	left, right := got, want
 	if shouldLower(l) {
-		left = strings.ToLower(left)
-		right = strings.ToLower(right)
+		return equalFold(got, want)
 	}
-	return left == right
+	return got == want
 }
 
 func matchIn(l Leaf, isAttr bool, ev ingest.Event) bool {
@@ -152,7 +142,7 @@ func matchIn(l Leaf, isAttr bool, ev ingest.Event) bool {
 	matched := false
 	hasNull := false
 	for _, v := range arr {
-		val, isNil, _ := scalarValue(v)
+		right, isNil := leafText(v)
 		if isNil {
 			hasNull = true
 			continue
@@ -160,12 +150,7 @@ func matchIn(l Leaf, isAttr bool, ev ingest.Event) bool {
 		if !present {
 			continue
 		}
-		left, right := got, scalarString(val)
-		if shouldLower(l) {
-			left = strings.ToLower(left)
-			right = strings.ToLower(right)
-		}
-		if left == right {
+		if (shouldLower(l) && equalFold(got, right)) || (!shouldLower(l) && got == right) {
 			matched = true
 			break
 		}
@@ -178,19 +163,30 @@ func matchSubstring(l Leaf, isAttr bool, ev ingest.Event, anywhere bool) bool {
 	if !present {
 		return false
 	}
-	val, isNil, _ := scalarValue(l.Value)
+	needle, isNil := leafText(l.Value)
 	if isNil {
 		return false
 	}
-	needle := scalarString(val)
-	if shouldLower(l) {
-		got = strings.ToLower(got)
-		needle = strings.ToLower(needle)
-	}
-	if anywhere {
+	switch {
+	case shouldLower(l) && anywhere:
+		return containsFold(got, needle)
+	case shouldLower(l):
+		return hasPrefixFold(got, needle)
+	case anywhere:
 		return strings.Contains(got, needle)
 	}
 	return strings.HasPrefix(got, needle)
+}
+
+// leafText is a leaf value as the text it is compared as, and whether
+// it is null. A string is used as it is: putting it back in an
+// interface, as scalarValue does, would allocate on every live event.
+func leafText(v any) (string, bool) {
+	if s, ok := v.(string); ok {
+		return s, false
+	}
+	val, isNil, _ := scalarValue(v)
+	return scalarString(val), isNil
 }
 
 func matchRange(l Leaf, isAttr bool, ev ingest.Event) bool {
@@ -362,9 +358,11 @@ func attrValue(path string, attrs map[string]any) (any, bool) {
 	if len(attrs) == 0 || path == "" {
 		return nil, false
 	}
-	parts := strings.Split(path, ".")
+	// Walks the dotted path without splitting it, so matching a live
+	// event allocates nothing (#142).
 	var cur any = attrs
-	for _, p := range parts {
+	for rest := path; ; {
+		p, next, more := strings.Cut(rest, ".")
 		m, ok := cur.(map[string]any)
 		if !ok {
 			return nil, false
@@ -374,6 +372,10 @@ func attrValue(path string, attrs map[string]any) (any, bool) {
 			return nil, false
 		}
 		cur = v
+		if !more {
+			break
+		}
+		rest = next
 	}
 	return cur, cur != nil
 }

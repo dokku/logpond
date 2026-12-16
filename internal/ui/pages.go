@@ -20,7 +20,7 @@ func (s *Server) handleTailPage(w http.ResponseWriter, r *http.Request) {
 	if s.liveTailRateCap != nil {
 		rateCap = s.liveTailRateCap()
 	}
-	data.Page = tailPage{RateCap: rateCap}
+	data.Page = tailPage{RateCap: rateCap, TailRows: tailRows}
 	s.renderHTML(w, "tail.html", data, http.StatusOK)
 }
 

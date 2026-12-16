@@ -70,9 +70,9 @@ func TestLiveTail310_CapsFromConfigAndReload(t *testing.T) {
 		t.Cleanup(func() { _ = conn.Close(websocket.StatusNormalClosure, "") })
 		return conn
 	}
-	// subscribe waits for the subscription's ack: the status frame on the
-	// API stream. The UI stream sends no status, so there the ack is the
-	// first matching event, published until one arrives.
+	// subscribe waits for the subscription's ack: the status frame, JSON
+	// on the API stream and the status fragment on the UI one (#142).
+	// publish also feeds events until the ack arrives.
 	subscribe := func(conn *websocket.Conn, ack string, want int, publish bool) {
 		t.Helper()
 		if err := conn.Write(ctx, websocket.MessageText, []byte(`{"q":"service:api"}`)); err != nil {
@@ -125,13 +125,13 @@ func TestLiveTail310_CapsFromConfigAndReload(t *testing.T) {
 		}
 	}
 
-	tailPageShows("Rate cap: 5/s")
+	tailPageShows("cap <b>5</b>/s")
 
 	// One JSON client fills the cap of 1, so the HTML server refuses.
 	subscribe(dial("/api/query/stream"), `"subscribed":true`, 1, false)
 	refused(dial("/ui/query/stream"))
 
-	promote154WriteConfig(t, path, dir, "live_tail:\n  max_clients: 2\n  rate_cap: 9\n")
+	promote154WriteConfig(t, path, dir, "live_tail:\n  max_clients: 2\n  rate_cap: 9\n  byte_cap: 64KiB\nquery:\n  result_body_limit: 512\n")
 	changed, _, err := r.Reload(context.Background(), false)
 	if err != nil {
 		t.Fatal(err)
@@ -139,12 +139,16 @@ func TestLiveTail310_CapsFromConfigAndReload(t *testing.T) {
 	if limits.MaxClients() != 2 || limits.RateCapPerSecond() != 9 {
 		t.Fatalf("reloaded caps = %d/%d, want 2/9 (changed %v)", limits.MaxClients(), limits.RateCapPerSecond(), changed)
 	}
+	// #142: the byte cap and the frames' body limit reload too.
+	if limits.ByteCap() != 64<<10 || limits.BodyLimit() != 512 {
+		t.Fatalf("reloaded byte cap %d, body limit %d, want 65536, 512", limits.ByteCap(), limits.BodyLimit())
+	}
 
-	tailPageShows("Rate cap: 9/s")
+	tailPageShows("cap <b>9</b>/s")
 
 	// The raised cap admits an HTML client, and the next client is
 	// refused by the JSON server.
-	subscribe(dial("/ui/query/stream"), "ack310", 2, true)
+	subscribe(dial("/ui/query/stream"), `id="tail-status"`, 2, false)
 	refused(dial("/api/query/stream"))
 	if jsonTail.ClientCount() != 2 {
 		t.Fatalf("json server count = %d, want 2", jsonTail.ClientCount())
@@ -155,7 +159,7 @@ func TestLiveTail310_CapsFromConfigAndReload(t *testing.T) {
 	if _, _, err := r.Reload(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
-	if limits.MaxClients() != 20 || limits.RateCapPerSecond() != 100 {
-		t.Fatalf("default caps = %d/%d, want 20/100", limits.MaxClients(), limits.RateCapPerSecond())
+	if limits.MaxClients() != 20 || limits.RateCapPerSecond() != 100 || limits.ByteCap() != 1<<20 || limits.BodyLimit() != 4096 {
+		t.Fatalf("default caps = %d/%d, byte cap %d, body limit %d, want 20/100, 1MiB, 4096", limits.MaxClients(), limits.RateCapPerSecond(), limits.ByteCap(), limits.BodyLimit())
 	}
 }

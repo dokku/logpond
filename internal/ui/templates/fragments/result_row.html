@@ -4,7 +4,8 @@
        /ui/event/{id} on the row's first open. A request that fails
        (a non-2xx answer or no answer) shows a notice with Retry and
        leaves the row to ask again on its next open. */ -}}
-<li class="result-row" x-data="{ open: false, loaded: false, loading: false, failed: '' }">
+<li class="result-row{{if .Tail}} tail-row tail-row-new{{end}}" x-data="{ open: false, loaded: false, loading: false, failed: '' }"
+  {{- if .Tail}} x-init="setTimeout(() => $el.classList.remove('tail-row-new'), 1000)"{{end}}>
   <button type="button" class="row-toggle" :aria-expanded="open"
     x-on:click="open = !open; if (open && !loaded && !loading) { loading = true; $nextTick(() => window.htmx && htmx.trigger($refs.detail, 'lp-open')) }">
     <span class="caret" x-show="!open">{{icon "chevron-right"}}</span>

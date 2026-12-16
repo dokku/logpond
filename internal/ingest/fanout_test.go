@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -37,7 +38,7 @@ func TestFanout_DropsWhenQueueFull(t *testing.T) {
 
 	f.Publish([]Event{{Service: "a"}, {Service: "b"}, {Service: "c"}, {Service: "d"}})
 
-	if got := sub.Dropped; got != 2 {
+	if got := sub.Dropped(); got != 2 {
 		t.Fatalf("Dropped=%d, want 2", got)
 	}
 	// Drain so the test doesn't leak.
@@ -107,5 +108,63 @@ func TestFanout_ConcurrentPublishersAndSubscribers(t *testing.T) {
 		if got := received[i].Load(); got == 0 {
 			t.Fatalf("subscriber %d received nothing", i)
 		}
+	}
+}
+
+// A byte-bounded queue drops what would take it over its bytes, keeps
+// at least one event however large, and takes released bytes back
+// (#142).
+func TestFanout_ByteBound(t *testing.T) {
+	f := NewFanout()
+	big := Event{Raw: strings.Repeat("x", 10_000)}
+	size := EventSize(big)
+	sub := f.SubscribeBounded(100, 2*size+size/2)
+	f.Publish([]Event{big, big, big, big})
+	if got := len(sub.Events); got != 2 {
+		t.Fatalf("%d events queued, want 2", got)
+	}
+	if got := sub.Dropped(); got != 2 {
+		t.Fatalf("dropped %d, want 2", got)
+	}
+	<-sub.Events
+	if got := sub.Release(); got != size {
+		t.Fatalf("Release = %d, want %d", got, size)
+	}
+	<-sub.Events
+	sub.Release()
+	huge := Event{Raw: strings.Repeat("x", 100_000)}
+	f.Publish([]Event{huge})
+	if got := len(sub.Events); got != 1 {
+		t.Fatalf("an event larger than the bound was not queued into an empty queue")
+	}
+}
+
+// An owner that takes events without releasing them never blocks
+// Publish: once the size queue is full the fan-out drops instead
+// (#142 review R1).
+func TestFanout_UnreleasedSizesDoNotBlockPublish(t *testing.T) {
+	f := NewFanout()
+	sub := f.SubscribeBounded(2, 1<<30)
+	ev := Event{Raw: "x"}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 10; i++ {
+			f.Publish([]Event{ev})
+			if len(sub.Events) > 0 {
+				<-sub.Events
+			}
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Publish blocked on the size queue")
+	}
+	if sub.Dropped() == 0 {
+		t.Error("no drops once the size queue was full")
+	}
+	if sub := f.Subscribe(4); sub.sizes != nil {
+		t.Error("a subscription without a byte bound has a size queue")
 	}
 }

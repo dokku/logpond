@@ -1,0 +1,32 @@
+{{define "fragments/tail_status.html" -}}
+{{- /* #142: a live tail status frame, swapped in beside the controls
+       and above the list (PRD §11.2). */ -}}
+<span id="tail-status" class="tail-status" role="status" hx-swap-oob="true">
+  {{- if .Paused}}
+  <span class="tail-counts"><span><b>{{formatCount .PausedNew}}</b> new while paused</span></span>
+  {{- else}}
+  {{- if .Sampling.Active}}
+  <span class="tail-chip" title="A random sample, spread evenly across each second">{{icon "triangle-alert"}}{{if .SampleText}}Sampling about {{.SampleText}}{{else}}Sampling: none shown{{end}}</span>
+  <span class="tail-counts"><span><b>{{formatCount .Sampling.MatchedPerSecond}}</b> matched/s</span><span><b>{{formatCount .Sampling.SentPerSecond}}</b> shown/s</span><span><b>{{formatCount .NotShown}}</b> not shown</span></span>
+  {{- else}}
+  <span class="tail-counts"><span><b>{{formatCount .Sampling.MatchedPerSecond}}</b> matched/s</span><span>cap <b>{{formatCount .RateCapN}}</b>/s</span><span><b>{{formatCount .NotShown}}</b> not shown</span></span>
+  {{- end}}
+  {{- end}}
+</span>
+<div id="tail-banner" class="tail-banner" hx-swap-oob="true">
+  {{- if .Paused}}
+  <section class="rh39" role="status"><span class="rh39-icon">{{icon "info"}}</span><div class="rh39-body"><div class="rh39-row"><span class="rh39-msg">Paused. <b>{{formatCount .PausedNew}}</b> new events matched and were not sent. Resume continues from now; it does not replay them.</span><span class="tail-banner-actions"><button type="button" class="btn btn-primary" x-on:click="resume()">Resume</button></span></div></div></section>
+  {{- else if .Sampling.Active}}
+  <section class="rh39 rh39-warn" role="status"><span class="rh39-icon rh39-icon-warn">{{icon "triangle-alert"}}</span><div class="rh39-body"><div class="rh39-row"><span class="rh39-msg">
+    {{- if eq .Sampling.Reason "bytes"}}Events are matching faster than this view can show: about {{.MatchedBytesText}} of events a second, more than its cap of {{.ByteCapText}} a second.
+    {{- else if eq .Sampling.Reason "queue"}}Events are arriving faster than this view can take them, so some are skipped before the filter.
+    {{- else}}Events are matching faster than this view can show: about {{formatCount .Sampling.MatchedPerSecond}} a second against a cap of {{formatCount .RateCapN}}.
+    {{- end}} {{if .SampleText}}You are seeing a random sample of about {{.SampleText}}, spread evenly over each second.{{else}}None are being shown right now.{{end}} Narrow the filter to see every event.</span></div></div></section>
+  {{- end}}
+  {{- /* Queue drops count since the connection opened; the line shows
+         only while they keep the view sampled. */}}
+  {{- if and (not .Paused) .Sampling.Active (gt .Skipped 0)}}
+  <p class="tail-skipped muted"><b>{{formatCount .Skipped}}</b> events skipped before filtering: this view can't keep up.</p>
+  {{- end}}
+</div>
+{{- end}}

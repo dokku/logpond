@@ -32,31 +32,38 @@
         <button type="button" class="btn btn-primary" x-on:click="start()" :disabled="!canStart() || running">
           {{icon "play"}} Start tail
         </button>
-        <span class="muted">Rate cap: {{.Page.RateCap}}/s</span>
         <span class="status-line">
           Status:
           <template x-if="status === 'live'"><span><span class="dot dot-healthy">●</span> live</span></template>
           <template x-if="status === 'connecting'"><span><span class="dot dot-degraded">●</span> connecting</span></template>
           <template x-if="status === 'idle'"><span><span class="dot dot-degraded">●</span> idle</span></template>
+          <template x-if="status === 'paused'"><span><span class="dot dot-degraded">●</span> paused</span></template>
           <template x-if="status === 'error'"><span><span class="dot dot-failing">●</span> disconnected</span></template>
         </span>
-        <span class="muted">Dropped: <span x-text="dropped">0</span></span>
+        {{- /* #142: the server's status frames replace these with live
+               counts, and fill the banner below (fragments/tail_status.html). */}}
+        <span id="tail-status" class="tail-status" role="status"><span class="tail-counts"><span>cap <b>{{.Page.RateCap}}</b>/s</span></span></span>
       </div>
+      <div id="tail-banner" class="tail-banner"></div>
 
       <hr class="rule">
 
-      <div id="tail-events" class="tail-events" aria-live="polite"
+      {{- /* No ws-send here: htmx-ws treats any ws-send attribute, even
+             "false", as a form, and would send each click inside the list
+             (a row opening) to the server as a frame (#142). */}}
+      <div id="tail-events" class="tail-events" aria-live="off"
         x-ref="events"
         hx-ext="ws"
-        ws-connect="/ui/query/stream"
-        ws-send="false">
+        ws-connect="/ui/query/stream">
         <p class="placeholder muted" x-show="!running">Enter a filter and click "Start tail".</p>
+        <ul id="tail-rows" class="tail-rows result-rows" x-ref="rows" data-keep="{{.Page.TailRows}}"></ul>
       </div>
 
       <div class="row tail-foot">
-        <button type="button" class="btn" x-on:click="togglePause()" x-text="paused ? '▶ Resume auto-scroll' : '⏸ Pause auto-scroll'"></button>
+        <button type="button" class="btn" x-on:click="togglePause()" :disabled="!running" x-text="paused ? '▶ Resume' : '⏸ Pause'"></button>
         <button type="button" class="btn" x-on:click="clearEvents()">Clear</button>
         <button type="button" class="btn btn-danger" x-on:click="stop()">{{icon "square"}} Stop tail</button>
+        <span class="muted tail-keeps">Keeps the newest {{.Page.TailRows}} events</span>
       </div>
     </div>
   </main>

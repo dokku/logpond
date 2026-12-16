@@ -313,10 +313,13 @@ describe("searchView.onFacetToggle", () => {
 
 describe("tailView", () => {
   function newTail() {
-    const app = loadApp('<div class="tail"><input name="q"><div id="tail-events"></div></div>');
+    const app = loadApp(
+      '<div class="tail"><input name="q"><div id="tail-banner"><p>banner</p></div><div id="tail-events"><ul id="tail-rows" data-keep="3"></ul></div></div>',
+    );
     const root = app.document.querySelector(".tail");
     const events = app.document.querySelector("#tail-events");
-    const tail = app.component("tailView", { $el: root, $refs: { events } });
+    const rows = app.document.querySelector("#tail-rows");
+    const tail = app.component("tailView", { $el: root, $refs: { events, rows } });
     tail.init();
     const fire = (type, detail) =>
       events.dispatchEvent(new app.window.CustomEvent(type, { detail, cancelable: true, bubbles: true }));
@@ -330,7 +333,8 @@ describe("tailView", () => {
       input.value = q;
       input.dispatchEvent(new app.window.CustomEvent("tail-filter-change", { detail: q, bubbles: true }));
     };
-    return { ...app, tail, root, events, fire, open, setFilter };
+    const sent = (socket) => socket.send.mock.calls.map(([frame]) => JSON.parse(frame));
+    return { ...app, tail, root, events, rows, fire, open, setFilter, sent };
   }
 
   it("canStart follows tail-filter-change", () => {
@@ -342,12 +346,12 @@ describe("tailView", () => {
     expect(tail.canStart()).toBe(false);
   });
 
-  it("start() sends the subscription frame", () => {
-    const { tail, open, setFilter } = newTail();
+  it("start() sends the subscription frame alone", () => {
+    const { tail, open, setFilter, sent } = newTail();
     const socket = open();
     setFilter("  service:api ");
     tail.start();
-    expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ q: "service:api" }));
+    expect(sent(socket)).toEqual([{ q: "service:api" }]);
     expect(tail.running).toBe(true);
     expect(tail.status).toBe("live");
   });
@@ -408,6 +412,55 @@ describe("tailView", () => {
     tail.clearEvents();
     expect(document.querySelectorAll("#tail-events .tail-row")).toHaveLength(0);
     expect(document.querySelectorAll("#tail-events .placeholder")).toHaveLength(1);
+  });
+
+  // #142: pause and resume are server-side; Stop ends the subscription.
+  it("pause and resume send frames and set the status", () => {
+    const { tail, open, setFilter, sent } = newTail();
+    const socket = open();
+    tail.togglePause();
+    expect(tail.paused).toBe(false);
+    setFilter("service:api");
+    tail.start();
+    socket.send.mockClear();
+    tail.togglePause();
+    expect(tail.paused).toBe(true);
+    expect(tail.status).toBe("paused");
+    tail.resume();
+    expect(tail.paused).toBe(false);
+    expect(tail.status).toBe("live");
+    expect(sent(socket)).toEqual([{ type: "pause" }, { type: "resume" }]);
+  });
+
+  it("a reconnect while paused re-sends the subscription and the pause", () => {
+    const { tail, open, fire, setFilter, sent } = newTail();
+    open();
+    setFilter("service:api");
+    tail.start();
+    tail.pause();
+    fire("htmx:wsClose", {});
+    const second = open();
+    expect(sent(second)).toEqual([{ q: "service:api" }, { type: "pause" }]);
+    expect(tail.status).toBe("paused");
+  });
+
+  it("stop() ends the server's subscription and clears the banner", () => {
+    const { tail, open, setFilter, sent, document } = newTail();
+    const socket = open();
+    setFilter("service:api");
+    tail.start();
+    socket.send.mockClear();
+    tail.stop();
+    expect(sent(socket)).toEqual([{ type: "stop" }]);
+    expect(tail.paused).toBe(false);
+    expect(document.querySelector("#tail-banner").children).toHaveLength(0);
+  });
+
+  it("keeps the newest rows after each message", () => {
+    const { rows, fire } = newTail();
+    rows.innerHTML = '<li class="tail-row">5</li><li class="tail-row">4</li><li class="tail-row">3</li><li class="tail-row">2</li><li class="tail-row">1</li>';
+    fire("htmx:wsAfterMessage", {});
+    expect([...rows.children].map((n) => n.textContent)).toEqual(["5", "4", "3"]);
   });
 });
 

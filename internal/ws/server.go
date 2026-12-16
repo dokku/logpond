@@ -41,6 +41,12 @@ const (
 	defaultHeartbeat        = 30 * time.Second
 	defaultSlowClientGrace  = 30 * time.Second
 	defaultSendQueue        = 256
+	// defaultByteCap is live_tail.byte_cap's default: 1MiB of frames a
+	// second per client (#142).
+	defaultByteCap = 1 << 20
+	// statusInterval is how often a status frame is sent while the
+	// client is sampled or paused.
+	statusInterval = time.Second
 )
 
 // Renderer formats fan-out events and subscription status updates into
@@ -49,11 +55,42 @@ const (
 // renderer that emits oob-swap fragments for the live tail view.
 //
 // Returning nil from either method tells the server to skip sending
-// that frame entirely (used by the HTML renderer to drop status
-// heartbeats that have no view representation).
+// that frame entirely.
 type Renderer interface {
-	Event(ev ingest.Event) []byte
-	Status(filterSummary string, subscribed, rateCapped bool, droppedTotal uint64) []byte
+	Event(f EventFrame) []byte
+	Status(st Status) []byte
+}
+
+// EventFrame is an event the client is sent: the event, its id (a time
+// id, resolvable by GET /api/events/{id}) and the body limit
+// (query.result_body_limit) its message, raw and attribute strings are
+// cut at, 0 for whole.
+type EventFrame struct {
+	Event     ingest.Event
+	ID        string
+	BodyLimit int64
+}
+
+// Status is what a status frame says (PRD §13.7).
+type Status struct {
+	Subscribed    bool
+	FilterSummary string
+	Paused        bool
+	// PausedDropped counts the matches since the client paused.
+	PausedDropped uint64
+	// RateCapped is set while Sampling is active.
+	RateCapped bool
+	// EventsDropped counts the matches not sent: sampled out, over the
+	// ceiling, or matched while paused.
+	EventsDropped uint64
+	Sampling      SamplingStatus
+	// QueueDropped counts the events the client's queue dropped before
+	// the filter; QueueDroppedMatching estimates how many of them would
+	// have matched, from the share of the events seen that matched.
+	QueueDropped         uint64
+	QueueDroppedMatching uint64
+	RateCap              int
+	ByteCap              int64
 }
 
 // Limits holds the live-tail connection cap, the per-client rate cap
@@ -66,6 +103,10 @@ type Limits struct {
 	clients    atomic.Int64
 	maxClients atomic.Int64
 	rateCap    atomic.Int64
+	byteCap    atomic.Int64
+	bodyLimit  atomic.Int64
+	// The expected load sizes each client's fan-out queue.
+	eventSize, eventsPerSecond atomic.Int64
 }
 
 // NewLimits returns Limits with the given caps; a value of 0 or below
@@ -97,6 +138,62 @@ func (l *Limits) RateCapPerSecond() int { return int(l.rateCap.Load()) }
 // Clients returns the number of clients connected to every server that
 // shares these Limits.
 func (l *Limits) Clients() int { return int(l.clients.Load()) }
+
+// SetByteCap changes the per-client cap on frame bytes a second
+// (live_tail.byte_cap); 0 or below means the default, 1MiB.
+func (l *Limits) SetByteCap(n int64) {
+	if n <= 0 {
+		n = defaultByteCap
+	}
+	l.byteCap.Store(n)
+}
+
+// ByteCap returns the per-client cap on frame bytes a second.
+func (l *Limits) ByteCap() int64 {
+	if n := l.byteCap.Load(); n > 0 {
+		return n
+	}
+	return defaultByteCap
+}
+
+// SetBodyLimit changes the size events' message, raw and attribute
+// strings are cut at in JSON frames (query.result_body_limit); 0 keeps
+// them whole.
+func (l *Limits) SetBodyLimit(n int64) { l.bodyLimit.Store(max(n, 0)) }
+
+// BodyLimit returns the size bodies are cut at, 0 for whole.
+func (l *Limits) BodyLimit() int64 { return l.bodyLimit.Load() }
+
+// SetExpectedLoad sets the expected_load the fan-out queues are sized
+// from: event size in bytes and events a second.
+func (l *Limits) SetExpectedLoad(eventSize, eventsPerSecond int64) {
+	l.eventSize.Store(max(eventSize, 0))
+	l.eventsPerSecond.Store(max(eventsPerSecond, 0))
+}
+
+// The flusher hands live tail a second's events in one batch, so a
+// client's fan-out queue holds one and a half seconds of input at the
+// expected load (#142 review B1). Its bytes are counted in
+// ingest.EventSize, which holds raw, message and the parsed attributes:
+// about 3.1 times the line for a 1KB line of 15 short fields, so the
+// byte bound is 5 times expected_load's bytes a second.
+const (
+	queueSeconds    = 1.5
+	queueSizeFactor = 5
+)
+
+// QueueEvents is a client's fan-out queue bound in events: a second and
+// a half of input at the expected rate, at least 256.
+func (l *Limits) QueueEvents() int {
+	return int(max(defaultSendQueue, int64(queueSeconds*float64(l.eventsPerSecond.Load()))))
+}
+
+// QueueBytes is a client's fan-out queue bound in bytes: a second and a
+// half of input at the expected load in EventSize terms, or twice the
+// byte cap if more. 5MB at the defaults (1KB at 1,000/s).
+func (l *Limits) QueueBytes() int64 {
+	return max(2*l.ByteCap(), queueSizeFactor*l.eventSize.Load()*l.eventsPerSecond.Load())
+}
 
 // Options bundles the wiring the server needs. Zero-valued knobs fall
 // back to PRD defaults.
@@ -135,6 +232,8 @@ type Server struct {
 	renderer        Renderer
 	promoted        *promote.Set
 	onClose         func(websocket.StatusCode)
+	// newSampler, when set, builds each connection's sampler (tests).
+	newSampler func(rateCap func() int, byteCap func() int64) *sampler
 
 	registryMu sync.Mutex
 	registry   []*clientHandle // ordered by connection age, oldest first
@@ -164,9 +263,6 @@ func New(opts Options) *Server {
 	}
 	if opts.SlowClientGrace <= 0 {
 		opts.SlowClientGrace = defaultSlowClientGrace
-	}
-	if opts.SendQueueCapacity <= 0 {
-		opts.SendQueueCapacity = defaultSendQueue
 	}
 	r := opts.Renderer
 	if r == nil {
@@ -300,9 +396,26 @@ func (s *Server) Handle(w http.ResponseWriter, r *http.Request) {
 type statusMessage struct {
 	Type          string `json:"type"`
 	Subscribed    bool   `json:"subscribed"`
+	Paused        bool   `json:"paused"`
+	PausedDropped uint64 `json:"paused_dropped"`
 	RateCapped    bool   `json:"rate_capped"`
 	EventsDropped uint64 `json:"events_dropped"`
-	FilterSummary string `json:"filter_summary"`
+	// Sampling is the last second of the stream (#142).
+	Sampling             samplingMessage `json:"sampling"`
+	QueueDropped         uint64          `json:"queue_dropped"`
+	QueueDroppedMatching uint64          `json:"queue_dropped_matching"`
+	RateCap              int             `json:"rate_cap"`
+	ByteCap              int64           `json:"byte_cap"`
+	FilterSummary        string          `json:"filter_summary"`
+}
+
+type samplingMessage struct {
+	Active           bool    `json:"active"`
+	Ratio            float64 `json:"ratio"`
+	Reason           string  `json:"reason"`
+	MatchedPerSecond int64   `json:"matched_per_second"`
+	SentPerSecond    int64   `json:"sent_per_second"`
+	BytesPerSecond   int64   `json:"bytes_per_second"`
 }
 
 // eventMessage is the server's per-event frame.
@@ -312,22 +425,35 @@ type eventMessage struct {
 }
 
 // eventPayload is shaped like a row in /api/query's response so the
-// browser-side renderer doesn't need a second formatter.
+// browser-side renderer doesn't need a second formatter: bodies are cut
+// at query.result_body_limit and the event has an id (#142).
 type eventPayload struct {
-	Timestamp  string         `json:"timestamp"`
-	Service    *string        `json:"service"`
-	Level      *string        `json:"level"`
-	Message    *string        `json:"message"`
-	Host       *string        `json:"host"`
-	Source     string         `json:"source"`
-	Attributes map[string]any `json:"attributes"`
-	Raw        string         `json:"raw"`
+	Timestamp  string            `json:"timestamp"`
+	Service    *string           `json:"service"`
+	Level      *string           `json:"level"`
+	Message    *string           `json:"message"`
+	Host       *string           `json:"host"`
+	Source     string            `json:"source"`
+	Attributes map[string]any    `json:"attributes"`
+	Raw        string            `json:"raw"`
+	ID         string            `json:"id,omitempty"`
+	Truncated  *truncatedPayload `json:"truncated,omitempty"`
+}
+
+// truncatedPayload gives the full byte length of each body the limit
+// cut, as /api/query's truncated does.
+type truncatedPayload struct {
+	Message    int64            `json:"message,omitempty"`
+	Raw        int64            `json:"raw,omitempty"`
+	Attributes map[string]int64 `json:"attributes,omitempty"`
 }
 
 // subscribeMessage is the client → server subscription frame. At least
 // one of q/filter/filters must be present, or search must be non-empty
-// (§7.6).
+// (§7.6). Type is "subscribe" or absent; "pause", "resume" and "stop"
+// are control frames (#142).
 type subscribeMessage struct {
+	Type    string            `json:"type,omitempty"`
 	Q       string            `json:"q,omitempty"`
 	Filter  json.RawMessage   `json:"filter,omitempty"`
 	Filters []json.RawMessage `json:"filters,omitempty"`
@@ -342,10 +468,68 @@ type subscription struct {
 	summary string
 }
 
+// control is a pause or resume frame.
+type control int
+
+const (
+	controlNone control = iota
+	controlPause
+	controlResume
+	// controlStop ends the subscription: nothing is matched or sent
+	// until the next subscription (#142 review N9).
+	controlStop
+)
+
 type subEvent struct {
 	sub      *subscription
+	control  control
 	parseErr error // non-nil = client sent malformed/invalid filter
 	readErr  error // non-nil = network/protocol error
+}
+
+// stream is one connection's state while it streams.
+type stream struct {
+	s       *Server
+	sub     *subscription
+	sampler *sampler
+
+	paused        bool
+	pausedDropped uint64
+	pausedSent    uint64 // pausedDropped in the last status sent while paused
+	eventsDropped uint64
+	queueSeen     uint64 // the subscription's Dropped last read
+	lastSize      int64  // the last event's size, the frame size before any frame
+	active        bool   // sampling, as last reported
+	matching      bool   // matches lately, as last reported
+}
+
+func (st *stream) status() Status {
+	samp := st.sampler.status(st.lastSize)
+	if st.paused {
+		samp.Active = false
+	}
+	out := Status{
+		Subscribed: st.sub != nil, Paused: st.paused, PausedDropped: st.pausedDropped,
+		RateCapped: samp.Active, EventsDropped: st.eventsDropped, Sampling: samp,
+		QueueDropped: st.queueSeen, QueueDroppedMatching: uint64(st.sampler.queueMatchingTotal() + 0.5),
+		RateCap: st.s.limits.RateCapPerSecond(), ByteCap: st.s.limits.ByteCap(),
+	}
+	if st.sub != nil {
+		out.FilterSummary = st.sub.summary
+	}
+	return out
+}
+
+// observeQueue folds the queue drops since the last look into the
+// sampler, which estimates how many would have matched from the share
+// of their batch that matched.
+func (st *stream) observeQueue(dropped uint64) {
+	if dropped <= st.queueSeen {
+		return
+	}
+	d := dropped - st.queueSeen
+	st.queueSeen = dropped
+	st.sampler.queueDropped(int64(d))
 }
 
 func (s *Server) runConnection(parent context.Context, conn *websocket.Conn) {
@@ -355,26 +539,37 @@ func (s *Server) runConnection(parent context.Context, conn *websocket.Conn) {
 	subCh := make(chan subEvent, 1)
 	go s.readLoop(ctx, conn, subCh)
 
-	// First message must arrive before we begin streaming.
-	var current *subscription
-	select {
-	case msg := <-subCh:
-		if msg.readErr != nil {
+	st := &stream{s: s}
+	// The first subscription must arrive before we begin streaming; a
+	// pause sent ahead of it applies to the stream it starts.
+	for st.sub == nil {
+		select {
+		case msg := <-subCh:
+			if msg.readErr != nil {
+				s.closeWith(conn, websocket.StatusNormalClosure, "")
+				return
+			}
+			if msg.parseErr != nil {
+				s.closeWith(conn, CloseInvalidFilter, truncateReason(msg.parseErr.Error()))
+				return
+			}
+			switch msg.control {
+			case controlPause:
+				st.paused = true
+				continue
+			case controlResume, controlStop:
+				st.paused = false
+				continue
+			}
+			if msg.sub == nil {
+				s.closeWith(conn, CloseFilterRequired, "subscription requires filter or search")
+				return
+			}
+			st.sub = msg.sub
+		case <-ctx.Done():
 			s.closeWith(conn, websocket.StatusNormalClosure, "")
 			return
 		}
-		if msg.parseErr != nil {
-			s.closeWith(conn, CloseInvalidFilter, truncateReason(msg.parseErr.Error()))
-			return
-		}
-		if msg.sub == nil {
-			s.closeWith(conn, CloseFilterRequired, "subscription requires filter or search")
-			return
-		}
-		current = msg.sub
-	case <-ctx.Done():
-		s.closeWith(conn, websocket.StatusNormalClosure, "")
-		return
 	}
 
 	// Writer goroutine: decoupled from the main select loop so a slow
@@ -388,23 +583,37 @@ func (s *Server) runConnection(parent context.Context, conn *websocket.Conn) {
 	defer stopWriter()
 	go s.writeLoop(ctx, conn, writeQueue, writeErrCh)
 
+	if s.newSampler != nil {
+		st.sampler = s.newSampler(s.limits.RateCapPerSecond, s.limits.ByteCap)
+	} else {
+		st.sampler = newSampler(nil, nil, s.limits.RateCapPerSecond, s.limits.ByteCap)
+	}
+
+	sendStatus := func() bool {
+		status := st.status()
+		st.active = status.Sampling.Active
+		st.matching = status.Sampling.MatchedPerSecond > 0
+		st.pausedSent = st.pausedDropped
+		return s.enqueue(writeQueue, s.renderer.Status(status))
+	}
+
 	// Acknowledge subscription before delivering any events.
-	if !s.enqueue(writeQueue, s.renderStatus(current, false, 0)) {
+	if !sendStatus() {
 		s.closeWith(conn, CloseSlowClient, "slow client")
 		return
 	}
 
-	stream := s.fanout.Subscribe(s.sendQueueCap)
-	defer stream.Cancel()
+	queueEvents := s.sendQueueCap
+	if queueEvents <= 0 {
+		queueEvents = s.limits.QueueEvents()
+	}
+	sub := s.fanout.SubscribeBounded(queueEvents, s.limits.QueueBytes())
+	defer sub.Cancel()
 
 	heartbeat := time.NewTicker(s.heartbeat)
 	defer heartbeat.Stop()
-
-	// Watch for write timeouts. The writer goroutine signals via
-	// writeErrCh; main loop responds by closing 4003.
-	rateLimiter := newRateLimiter(s.limits.RateCapPerSecond, time.Second)
-	var droppedTotal uint64
-	rateCappedNow := false
+	tick := time.NewTicker(statusInterval)
+	defer tick.Stop()
 
 	for {
 		select {
@@ -430,46 +639,99 @@ func (s *Server) runConnection(parent context.Context, conn *websocket.Conn) {
 				s.closeWith(conn, CloseInvalidFilter, truncateReason(msg.parseErr.Error()))
 				return
 			}
-			if msg.sub == nil {
-				s.closeWith(conn, CloseFilterRequired, "subscription requires filter or search")
-				return
+			switch msg.control {
+			case controlPause:
+				if !st.paused {
+					st.paused, st.pausedDropped = true, 0
+				}
+			case controlResume:
+				st.paused = false
+			case controlStop:
+				st.sub, st.paused = nil, false
+			default:
+				if msg.sub == nil {
+					s.closeWith(conn, CloseFilterRequired, "subscription requires filter or search")
+					return
+				}
+				st.sub = msg.sub
 			}
-			current = msg.sub
-			if !s.enqueue(writeQueue, s.renderStatus(current, rateCappedNow, droppedTotal)) {
+			if !sendStatus() {
 				s.closeWith(conn, CloseSlowClient, "slow client")
 				return
 			}
 
 		case <-heartbeat.C:
-			if !s.enqueue(writeQueue, s.renderStatus(current, rateCappedNow, droppedTotal)) {
+			if !sendStatus() {
 				s.closeWith(conn, CloseSlowClient, "slow client")
 				return
 			}
 
-		case ev, ok := <-stream.Events:
+		case <-tick.C:
+			// Once a second while events match or it is sampled, so the
+			// counts stay current, and once more when both stop; while
+			// paused, once a second when more matched. A stopped stream
+			// gets none.
+			st.observeQueue(sub.Dropped())
+			if st.sub == nil {
+				continue
+			}
+			now := st.status().Sampling
+			due := st.active || st.matching || now.Active || now.MatchedPerSecond > 0
+			if st.paused {
+				due = st.pausedDropped != st.pausedSent
+			}
+			if due {
+				if !sendStatus() {
+					s.closeWith(conn, CloseSlowClient, "slow client")
+					return
+				}
+			}
+
+		case ev, ok := <-sub.Events:
 			if !ok {
 				return
 			}
-			if !subscriptionMatches(current, ev, s.promoted.Snapshot()) {
+			size := sub.Release()
+			st.observeQueue(sub.Dropped())
+			if st.sub == nil {
 				continue
 			}
-			if !rateLimiter.allow() {
-				droppedTotal++
-				if !rateCappedNow {
-					rateCappedNow = true
-					if !s.enqueue(writeQueue, s.renderStatus(current, rateCappedNow, droppedTotal)) {
+			st.sampler.seen()
+			if !subscriptionMatches(st.sub, ev, s.promoted.Snapshot()) {
+				continue
+			}
+			if size <= 0 {
+				size = ingest.EventSize(ev)
+			}
+			st.lastSize = size
+			if st.paused {
+				st.sampler.matchPaused()
+				st.eventsDropped++
+				st.pausedDropped++
+				continue
+			}
+			sent := false
+			if st.sampler.match(st.lastSize, len(sub.Events)) && st.sampler.canSend() {
+				// Only a frame that passes the draw and the ceiling is
+				// given an id (hashing raw) and rendered (#142 r2).
+				frame := s.renderer.Event(EventFrame{Event: ev, ID: query.TailEventID(ev), BodyLimit: s.limits.BodyLimit()})
+				if frame != nil && st.sampler.charge(len(frame)) {
+					if !s.enqueue(writeQueue, frame) {
 						s.closeWith(conn, CloseSlowClient, "slow client")
 						return
 					}
+					sent = true
 				}
-				continue
 			}
-			if rateCappedNow {
-				rateCappedNow = false
+			if !sent {
+				st.eventsDropped++
 			}
-			if !s.enqueue(writeQueue, s.renderer.Event(ev)) {
-				s.closeWith(conn, CloseSlowClient, "slow client")
-				return
+			// Say at once when sampling starts.
+			if !st.active && !sent {
+				if !sendStatus() {
+					s.closeWith(conn, CloseSlowClient, "slow client")
+					return
+				}
 			}
 		}
 	}
@@ -509,9 +771,9 @@ func (s *Server) readLoop(ctx context.Context, conn *websocket.Conn, out chan<- 
 			}
 			return
 		}
-		sub, perr := parseSubscribe(data)
+		ev := parseFrame(data)
 		select {
-		case out <- subEvent{sub: sub, parseErr: perr}:
+		case out <- ev:
 		case <-ctx.Done():
 			return
 		}
@@ -570,6 +832,29 @@ func (s *Server) fireOnClose(code websocket.StatusCode) {
 	if s.onClose != nil {
 		s.onClose(code)
 	}
+}
+
+// parseFrame reads a client frame: a pause or resume, or a
+// subscription.
+func parseFrame(data []byte) subEvent {
+	if len(data) > 0 {
+		var msg subscribeMessage
+		if err := json.Unmarshal(data, &msg); err == nil {
+			switch msg.Type {
+			case "pause":
+				return subEvent{control: controlPause}
+			case "resume":
+				return subEvent{control: controlResume}
+			case "stop":
+				return subEvent{control: controlStop}
+			case "", "subscribe":
+			default:
+				return subEvent{parseErr: fmt.Errorf("unknown frame type %q", msg.Type)}
+			}
+		}
+	}
+	sub, err := parseSubscribe(data)
+	return subEvent{sub: sub, parseErr: err}
 }
 
 func parseSubscribe(data []byte) (*subscription, error) {
@@ -661,36 +946,34 @@ func subscriptionMatches(sub *subscription, ev ingest.Event, promoted promote.Sn
 	return true
 }
 
-// renderStatus is a thin wrapper that hands the subscription summary
-// (and not the unexported *subscription value) to the configured
-// renderer. Keeps the renderer interface free of internal types.
-func (s *Server) renderStatus(sub *subscription, rateCapped bool, dropped uint64) []byte {
-	summary := ""
-	subscribed := false
-	if sub != nil {
-		summary = sub.summary
-		subscribed = true
-	}
-	return s.renderer.Status(summary, subscribed, rateCapped, dropped)
-}
-
 // jsonRenderer emits the PRD §13.7 JSON wire shape. It's the default
 // when Options.Renderer is nil.
 type jsonRenderer struct{}
 
-func (jsonRenderer) Event(ev ingest.Event) []byte {
-	msg := eventMessage{Type: "event", Event: eventToPayload(ev)}
+func (jsonRenderer) Event(f EventFrame) []byte {
+	msg := eventMessage{Type: "event", Event: eventToPayload(f)}
 	data, _ := json.Marshal(msg)
 	return data
 }
 
-func (jsonRenderer) Status(filterSummary string, subscribed, rateCapped bool, dropped uint64) []byte {
+func (jsonRenderer) Status(st Status) []byte {
 	msg := statusMessage{
 		Type:          "status",
-		Subscribed:    subscribed,
-		RateCapped:    rateCapped,
-		EventsDropped: dropped,
-		FilterSummary: filterSummary,
+		Subscribed:    st.Subscribed,
+		Paused:        st.Paused,
+		PausedDropped: st.PausedDropped,
+		RateCapped:    st.RateCapped,
+		EventsDropped: st.EventsDropped,
+		Sampling: samplingMessage{
+			Active: st.Sampling.Active, Ratio: st.Sampling.Ratio, Reason: st.Sampling.Reason,
+			MatchedPerSecond: st.Sampling.MatchedPerSecond, SentPerSecond: st.Sampling.SentPerSecond,
+			BytesPerSecond: st.Sampling.BytesPerSecond,
+		},
+		QueueDropped:         st.QueueDropped,
+		QueueDroppedMatching: st.QueueDroppedMatching,
+		RateCap:              st.RateCap,
+		ByteCap:              st.ByteCap,
+		FilterSummary:        st.FilterSummary,
 	}
 	data, _ := json.Marshal(msg)
 	return data
@@ -698,12 +981,28 @@ func (jsonRenderer) Status(filterSummary string, subscribed, rateCapped bool, dr
 
 var errSlowClient = errors.New("slow client write timeout")
 
-func eventToPayload(ev ingest.Event) eventPayload {
+func eventToPayload(f EventFrame) eventPayload {
+	ev := f.Event
 	out := eventPayload{
-		Timestamp:  ev.Timestamp.UTC().Format(time.RFC3339Nano),
-		Source:     ev.Source,
-		Raw:        ev.Raw,
-		Attributes: ev.Attributes,
+		Timestamp: ev.Timestamp.UTC().Format(time.RFC3339Nano),
+		Source:    ev.Source,
+		Raw:       ev.Raw,
+		ID:        f.ID,
+	}
+	// The event's strings and attribute map are shared with every other
+	// client: cut copies, never the originals.
+	var cut truncatedPayload
+	if f.BodyLimit > 0 {
+		if n := int64(len(ev.Message)); n > f.BodyLimit {
+			ev.Message, cut.Message = query.CutText(ev.Message, f.BodyLimit), n
+		}
+		if n := int64(len(ev.Raw)); n > f.BodyLimit {
+			out.Raw, cut.Raw = query.CutText(ev.Raw, f.BodyLimit), n
+		}
+	}
+	out.Attributes, cut.Attributes = query.CutSharedAttributes(ev.Attributes, f.BodyLimit)
+	if cut.Message > 0 || cut.Raw > 0 || cut.Attributes != nil {
+		out.Truncated = &cut
 	}
 	if ev.Service != "" {
 		v := ev.Service
@@ -727,22 +1026,6 @@ func eventToPayload(ev ingest.Event) eventPayload {
 	return out
 }
 
-// rateLimiter is a small fixed-window counter. PRD §7.6 specifies the
-// rate cap as "per second" so a token-bucket would be overkill. limit
-// is read on every event so a reloaded cap applies to connected
-// clients (#310).
-type rateLimiter struct {
-	mu        sync.Mutex
-	limit     func() int
-	window    time.Duration
-	windowEnd time.Time
-	count     int
-}
-
-func newRateLimiter(limit func() int, window time.Duration) *rateLimiter {
-	return &rateLimiter{limit: limit, window: window}
-}
-
 // truncateReason caps a close-frame reason at 123 bytes — the WebSocket
 // protocol limits the reason string to 125 bytes including the two-byte
 // status code.
@@ -752,19 +1035,4 @@ func truncateReason(s string) string {
 		return s
 	}
 	return s[:max]
-}
-
-func (r *rateLimiter) allow() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	now := time.Now()
-	if now.After(r.windowEnd) {
-		r.windowEnd = now.Add(r.window)
-		r.count = 0
-	}
-	if r.count >= r.limit() {
-		return false
-	}
-	r.count++
-	return true
 }
