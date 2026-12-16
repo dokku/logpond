@@ -54,6 +54,19 @@ describe("composeFacetToken", () => {
     expect(compose("@user.id", "42", "number")).toBe("@user.id:42");
     expect(compose("@http.status_code", "500", "number")).toBe("@http.status_code:500");
   });
+
+  // #317: a bare word may hold letters and digits in any script.
+  it("leaves words in any script bare", () => {
+    expect(compose("service", "café", "string")).toBe("service:café");
+    expect(compose("@city", "東京", "string")).toBe("@city:東京");
+    expect(compose("@n", "٤٢", "string")).toBe("@n:٤٢");
+    expect(compose("@e", "½", "string")).toBe('@e:"½"');
+    expect(compose("@e", "a🔥", "string")).toBe('@e:"a🔥"');
+  });
+
+  it("finds a typed non-ASCII value as the facet's token", () => {
+    expect(window.findFacetToken("service:café level:error", compose("service", "café", "string"))).toBe(0);
+  });
 });
 
 describe("stripFacetToken", () => {
@@ -108,6 +121,18 @@ describe("syncFacetChecks", () => {
     const checked = [...document.querySelectorAll("#facets input")].map((b) => b.checked);
     // @user.id:42 is the number 42, not the string facet value "42".
     expect(checked).toEqual([true, false, true, false, true]);
+  });
+
+  // #317: a non-ASCII value is written bare now, but saved queries and
+  // URLs hold the quoted form; both tick the box.
+  it.each(["service:café", 'service:"café"'])("ticks a non-ASCII value written as %s", (query) => {
+    const { window, document } = loadApp(`
+      <div id="facets">
+        <input type="checkbox" data-field="service" data-value="café" data-value-type="string">
+        <input type="checkbox" data-field="service" data-value="東京" data-value-type="string">
+      </div>`);
+    window.syncFacetChecks(document.getElementById("facets"), query + " level:error");
+    expect([...document.querySelectorAll("#facets input")].map((b) => b.checked)).toEqual([true, false]);
   });
 });
 
@@ -175,6 +200,17 @@ describe("searchBar.applySuggestion", () => {
     bar.applySuggestion(root.querySelector(".suggestion"));
     expect(input.value).toBe("service: level:error");
     expect(input.selectionStart).toBe("service:".length);
+  });
+
+  // #317: a word may hold letters outside ASCII.
+  it.each([
+    ["@city:東京", "東京駅", "@city:東京駅 "],
+    ["service:café", "cafés", "service:cafés "],
+    ["service:Прив", "Привет", "service:Привет "],
+  ])("replaces the non-ASCII partial of %s", (typed, text, want) => {
+    const { bar, input, root } = newSearchBar([[text, "value"]], typed);
+    bar.applySuggestion(root.querySelector(".suggestion"));
+    expect(input.value).toBe(want);
   });
 });
 
@@ -295,6 +331,18 @@ describe("searchView.onFacetToggle", () => {
     const { view, input } = newSearchView('service:api @user.id:"42"');
     view.onFacetToggle({ field: "@user.id", value: "42", valueType: "string", checked: false });
     expect(input.value).toBe("service:api");
+  });
+
+  // #317: the value's term may be bare or quoted; unticking removes it in
+  // either form and ticking never adds a second copy.
+  it.each(["service:café", 'service:"café"'])("toggles the existing term %s", (term) => {
+    const { view, input } = newSearchView("level:error " + term);
+    view.onFacetToggle({ field: "service", value: "café", valueType: "string", checked: true });
+    expect(input.value).toBe("level:error " + term);
+    view.onFacetToggle({ field: "service", value: "café", valueType: "string", checked: false });
+    expect(input.value).toBe("level:error");
+    view.onFacetToggle({ field: "service", value: "café", valueType: "string", checked: true });
+    expect(input.value).toBe("level:error service:café");
   });
 
   it("re-ticks the sidebar from the query after each htmx swap", () => {

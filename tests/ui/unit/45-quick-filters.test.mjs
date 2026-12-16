@@ -13,6 +13,14 @@ describe("quickFilterQuery", () => {
     expect(q("level:error ", "@dokku.app", "shop-web", "string", true)).toBe("level:error -@dokku.app:shop-web");
   });
 
+  // #317: a non-ASCII value already in the query bare or quoted counts.
+  it("finds a non-ASCII value in either form", () => {
+    expect(q('service:"café"', "service", "café", "string", false)).toBe('service:"café"');
+    expect(q("service:café", "service", "café", "string", false)).toBe("service:café");
+    expect(q('service:"café"', "service", "café", "string", true)).toBe("-service:café");
+    expect(q('-service:"café" level:error', "service", "café", "string", false)).toBe("level:error service:café");
+  });
+
   it("uses bare names for core fields", () => {
     expect(q("", "host", "app-1", "string", false)).toBe("host:app-1");
     expect(q("", "source", "default", "string", true)).toBe("-source:default");

@@ -9,6 +9,7 @@ import (
 
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/query"
+	"github.com/dokku/logpond/internal/query/parser"
 )
 
 // suggestRequest is the wire shape of POST /api/search-suggest (§13.6).
@@ -102,11 +103,8 @@ func classifyContext(q string, pos int) cursorContext {
 		pos = len(q)
 	}
 	prefix := q[:pos]
-	i := len(prefix) - 1
 	// Walk back over the partial token under the cursor.
-	for i >= 0 && isIdentChar(prefix[i]) {
-		i--
-	}
+	i := parser.SuggestTokenStart(prefix, len(prefix)) - 1
 	partial := prefix[i+1:]
 	// Examine the char immediately preceding the partial token.
 	var prev byte
@@ -149,16 +147,8 @@ func classifyContext(q string, pos int) cursorContext {
 	return cursorContext{kind: ctxField, partial: partial}
 }
 
-func isIdentChar(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-'
-}
-
 func readIdentBackward(s string, end int) string {
-	i := end - 1
-	for i >= 0 && isIdentChar(s[i]) {
-		i--
-	}
-	return s[i+1 : end]
+	return s[parser.SuggestTokenStart(s, end):end]
 }
 
 // findEnclosingField scans back from a comma or open-paren to the

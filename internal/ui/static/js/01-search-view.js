@@ -24,12 +24,17 @@ document.addEventListener("alpine:init", () => {
       const input = document.querySelector("input[name='q']");
       if (!input) return;
       const current = input.value.trim();
-      const token = composeFacetToken(detail.field, detail.value, detail.valueType);
+      // The value's token may be in the query in either form (bare or
+      // quoted); a check adds it once and an uncheck removes every form.
+      const forms = facetTokenForms(detail.field, detail.value, detail.valueType);
+      const token = forms[0];
       let next;
-      if (detail.checked) {
-        next = current ? current + " " + token : token;
+      if (!detail.checked) {
+        next = stripFacetForms(current, forms);
+      } else if (forms.some((t) => findFacetToken(current, t) !== -1)) {
+        next = current;
       } else {
-        next = stripFacetToken(current, token);
+        next = current ? current + " " + token : token;
       }
       input.value = next;
       input.dispatchEvent(new Event("input", { bubbles: true }));

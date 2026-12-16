@@ -2,8 +2,9 @@
 // the search bar query.
 
 // Mirrors the query lexer: a bare value may only hold these characters
-// (`*` and `?` are left out because bare they act as wildcards).
-const BARE_VALUE = /^[A-Za-z0-9_.\-\/+]+$/;
+// and letters and digits in any script (#317) (`*` and `?` are left out
+// because bare they act as wildcards).
+const BARE_VALUE = queryWordRegExp("_./+-", "_./+-");
 // Bare tokens the parser coerces to numbers (strconv.ParseInt/ParseFloat).
 const NUMERIC_VALUE = /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$|^[+-]?(inf|infinity|nan)$/i;
 const KEYWORD_VALUE = /^(AND|OR|NOT|TO)$/;
@@ -19,7 +20,26 @@ function composeFacetToken(field, value, valueType) {
   if (bare) {
     return field + ":" + value;
   }
+  return quotedFacetToken(field, value);
+}
+
+function quotedFacetToken(field, value) {
   return field + ':"' + value.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+}
+
+// Every way a facet's token can be written with the same meaning: the
+// form composeFacetToken writes first, then, for a bare string, its
+// quoted form, which saved queries and URLs written before #317 hold for
+// values outside ASCII. A bare number and its quoted string differ.
+function facetTokenForms(field, value, valueType) {
+  const token = composeFacetToken(field, value, valueType);
+  const quoted = quotedFacetToken(field, value);
+  return token === quoted || NUMERIC_VALUE.test(value) ? [token] : [token, quoted];
+}
+
+// The query with every form of a facet's token removed.
+function stripFacetForms(query, forms) {
+  return forms.reduce((q, t) => stripFacetToken(q, t), query);
 }
 
 // Index of `token` in `query` as a whole term: bounded by the start or
@@ -49,7 +69,7 @@ function stripFacetToken(query, token) {
 // unticks the rest.
 function syncFacetChecks(root, query) {
   root.querySelectorAll("input[type=checkbox][data-field]").forEach((box) => {
-    const token = composeFacetToken(box.dataset.field, box.dataset.value, box.dataset.valueType);
-    box.checked = findFacetToken(query, token) !== -1;
+    const forms = facetTokenForms(box.dataset.field, box.dataset.value, box.dataset.valueType);
+    box.checked = forms.some((t) => findFacetToken(query, t) !== -1);
   });
 }

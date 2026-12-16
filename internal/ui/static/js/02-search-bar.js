@@ -1,6 +1,22 @@
 // Search bar shared by the search view and the live tail: clear
 // button, suggestion keyboard navigation and suggestion insertion.
 
+// The non-ASCII part of a bare word as the query lexer reads it (#317):
+// a letter or decimal digit in any script, then combining marks (not
+// variation selectors) and at most one zero-width joiner. ASCII letters
+// and digits match too.
+const QUERY_WORD_UNIT = String.raw`[\p{L}\p{Nd}](?:(?![\u{FE00}-\u{FE0F}\u{180B}-\u{180D}\u{180F}\u{E0100}-\u{E01EF}])[\p{Mn}\p{Mc}])*[\u200C\u200D]?`;
+
+// A regexp for a whole bare word: a word unit or one of the ASCII
+// characters in `first`, then word units or characters in `rest` (both
+// regexp class bodies; put a `-` last so it is not read as a range).
+function queryWordRegExp(first, rest) {
+  return new RegExp(String.raw`^(?:[${first}]|${QUERY_WORD_UNIT})(?:[${rest}]|${QUERY_WORD_UNIT})*$`, "u");
+}
+
+// The field or value under the cursor, ending at the end of the text.
+const QUERY_PARTIAL = new RegExp(String.raw`(?:[_.\-@]|${QUERY_WORD_UNIT}|[\p{Mn}\p{Mc}\u200C\u200D])*$`, "u");
+
 document.addEventListener("alpine:init", () => {
   Alpine.data("searchBar", () => ({
     q: "",
@@ -79,8 +95,9 @@ document.addEventListener("alpine:init", () => {
       if (!input || !text) return;
       const before = input.value.slice(0, input.selectionStart);
       const after = input.value.slice(input.selectionStart);
-      // Replace the partial token at the cursor with the suggestion.
-      const partial = before.match(/[A-Za-z0-9_.\-@]*$/)[0];
+      // Replace the partial token at the cursor with the suggestion. A
+      // word may hold letters, digits and marks in any script (#317).
+      const partial = before.match(QUERY_PARTIAL)[0];
       const head = before.slice(0, before.length - partial.length);
       const suffix = kind === "field" || kind === "core" || kind === "custom" ? ":" : " ";
       input.value = head + text + suffix + after;

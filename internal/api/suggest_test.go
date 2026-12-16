@@ -22,6 +22,14 @@ func TestClassifyContext_Cases(t *testing.T) {
 		{name: "attr-after-colon", q: "@user.id:", pos: 9, kind: ctxValue, field: "attributes.user.id", partial: ""},
 		{name: "combinator-after-predicate", q: "level:error ", pos: 12, kind: ctxCombinator, partial: ""},
 		{name: "after-AND", q: "level:error AND ", pos: 16, kind: ctxField, partial: ""},
+		// #317: a word with letters outside ASCII is one partial.
+		{name: "non-ascii-word", q: "café", pos: 5, kind: ctxField, partial: "café"},
+		{name: "non-ascii-after-word", q: "level:error 東京", pos: 18, kind: ctxField, partial: "東京"},
+		{name: "non-ascii-value", q: "service:caf", pos: 11, kind: ctxValue, field: "service", partial: "caf"},
+		{name: "non-ascii-value-whole", q: "service:café", pos: 13, kind: ctxValue, field: "service", partial: "café"},
+		{name: "non-ascii-attr", q: "@café.名前:x", pos: 15, kind: ctxValue, field: "attributes.café.名前", partial: "x"},
+		{name: "non-ascii-list", q: "service:(café,", pos: 15, kind: ctxValue, field: "service", partial: ""},
+		{name: "emoji-ends-word", q: "🔥ab", pos: 6, kind: ctxField, partial: "ab"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

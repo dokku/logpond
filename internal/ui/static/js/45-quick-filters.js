@@ -37,16 +37,20 @@ function quickFilterFind(query, token) {
 // filtered to swaps the filter instead of matching nothing, and a token
 // already present is not added twice.
 function quickFilterQuery(query, field, value, valueType, exclude) {
-  const token = composeFacetToken(field, value, valueType);
-  const add = exclude ? "-" + token : token;
-  const drop = exclude ? token : "-" + token;
+  // The token may already be in the query bare or quoted
+  // (facetTokenForms); either form counts.
+  const forms = facetTokenForms(field, value, valueType);
+  const adds = forms.map((t) => (exclude ? "-" + t : t));
+  const drops = forms.map((t) => (exclude ? t : "-" + t));
   let next = query.trim();
-  const at = quickFilterFind(next, drop);
-  if (at !== -1) {
-    next = (next.slice(0, at) + next.slice(at + drop.length)).replace(/\s{2,}/g, " ").trim();
+  for (const drop of drops) {
+    const at = quickFilterFind(next, drop);
+    if (at !== -1) {
+      next = (next.slice(0, at) + next.slice(at + drop.length)).replace(/\s{2,}/g, " ").trim();
+    }
   }
-  if (quickFilterFind(next, add) !== -1) return next;
-  return next ? next + " " + add : add;
+  if (adds.some((t) => quickFilterFind(next, t) !== -1)) return next;
+  return next ? next + " " + adds[0] : adds[0];
 }
 
 // Writes the new query into the search bar and re-runs the search, the

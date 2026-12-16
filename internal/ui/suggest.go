@@ -9,6 +9,7 @@ import (
 
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/query"
+	"github.com/dokku/logpond/internal/query/parser"
 )
 
 func (s *Server) handleSuggest(w http.ResponseWriter, r *http.Request) {
@@ -61,10 +62,7 @@ func classifySuggestContext(q string, pos int) suggestContext {
 		pos = len(q)
 	}
 	prefix := q[:pos]
-	i := len(prefix) - 1
-	for i >= 0 && isIdentChar(prefix[i]) {
-		i--
-	}
+	i := parser.SuggestTokenStart(prefix, len(prefix)) - 1
 	partial := prefix[i+1:]
 	var prev byte
 	if i >= 0 {
@@ -88,16 +86,8 @@ func classifySuggestContext(q string, pos int) suggestContext {
 	return suggestContext{kind: sctxField, partial: partial}
 }
 
-func isIdentChar(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-'
-}
-
 func readIdentBackward(s string, end int) string {
-	i := end - 1
-	for i >= 0 && isIdentChar(s[i]) {
-		i--
-	}
-	return s[i+1 : end]
+	return s[parser.SuggestTokenStart(s, end):end]
 }
 
 func lastTokenEndsPredicate(s string) bool {

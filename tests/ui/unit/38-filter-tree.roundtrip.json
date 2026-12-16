@@ -768,5 +768,102 @@
     },
     "search": null,
     "text": "level:(info OR \"nan\" OR \"Inf\")"
+  },
+  {
+    "q": "@café.名前:x level:error",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.café.名前",
+          "op": "eq",
+          "value": "x"
+        },
+        {
+          "field": "level",
+          "op": "eq",
+          "value": "error"
+        }
+      ]
+    },
+    "search": null,
+    "text": "@café.名前:x level:error"
+  },
+  {
+    "q": "service:café* level:error",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "service",
+          "op": "starts_with",
+          "value": "café"
+        },
+        {
+          "field": "level",
+          "op": "eq",
+          "value": "error"
+        }
+      ]
+    },
+    "search": null,
+    "text": "service:café* level:error"
+  },
+  {
+    "q": "service:*東京*",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "service",
+          "op": "contains",
+          "value": "東京"
+        }
+      ]
+    },
+    "search": null,
+    "text": "service:*東京*"
+  },
+  {
+    "q": "service:café",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "service",
+          "op": "eq",
+          "value": "café"
+        }
+      ]
+    },
+    "search": null,
+    "text": "service:café"
+  },
+  {
+    "q": "service:\"٤٢\"",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "service",
+          "op": "eq",
+          "value": "٤٢"
+        }
+      ]
+    },
+    "search": null,
+    "text": "service:٤٢"
+  },
+  {
+    "q": "東京",
+    "filter": null,
+    "search": "東京",
+    "text": "東京"
+  },
+  {
+    "q": "café Привет",
+    "filter": null,
+    "search": "café Привет",
+    "text": "\"café Привет\""
   }
 ]

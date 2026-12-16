@@ -10,7 +10,7 @@
   </button>
   <div id="ft38-editor" class="ft38-editor" role="group" aria-label="Filter tree" x-show="open" x-cloak>
     <div class="ft38-tree" :class="error && 'ft38-stale'" x-ref="tree" x-on:click="onClick($event)"></div>
-    <p class="ft38-error" role="status" x-show="error" x-text="error"></p>
+    <p class="ft38-error" role="status" x-show="error || notice" x-text="error || notice"></p>
     <div class="ft38-pop" role="dialog" x-ref="pop" x-show="pop" x-cloak :class="pop && pop.mode === 'menu' && 'ft38-pop-menu'"
       :aria-label="pop && pop.mode === 'menu' ? 'Group actions' : 'Edit condition'"
       :style="'left:' + popX + 'px;top:' + popY + 'px'"
