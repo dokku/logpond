@@ -30,6 +30,33 @@
 - **`EventSize` once per event (review N7).** `Release` returns the size `Publish` computed, from a queue of sizes kept in step with the events. The size queue has one more slot than the events, for the event taken and not yet released, and a full size queue drops like a full event queue, so `Publish` never blocks under the subscription's lock (review R1). A subscription without a byte bound has none.
 - **`live_tail.byte_cap` refuses values under 16KiB**, so a frame of an event cut at the default 4KiB body limit always fits.
 
-## Pending
+## PR 3: measurements and budgets
 
-- **PR 3 measurements (review r2 N4).** Measuring 8KB and 32KB with no ingest beside the queries, as the plan proposes for the droplets as they are, departs from done-when 4, which asks for latency at 1,000 events/s. The lead is taking it to the user with the full-scale costs before PR 3.
+- **Where the runs ran (the user's decisions).** The user chose existing servers and no new cost. The `logpond-4kb-a/-b` pair the plan named no longer exists: `deploy/soak/terraform.tfvars` was scaled down to the 1KB and 32KB droplets until #193 needs the full set, and only `logpond-32kb-a` kept its 500GiB volume. So all three sizes ran on `logpond-32kb-a` in turn, with `logpond-32kb-b` (no volume) as the client host for loadgen and querybench. 4KB ran with ingest at 1,000/s beside the queries, as done-when 4 asks. 8KB (8 sealed hours) and 32KB (12 ten-minute segments, 2 hours) ran queries only, with no ingest, because the droplet carries neither at 1,000/s (§8.6.4 needs 4 and 16 cores); this departs from done-when 4 and the user accepted it (review r2 N4). Every 24h figure is extrapolated from the hours measured with §8.6.2's per-row model and labelled estimated (D4).
+- **querybench** gains `-end`, so the 1h and 24h ranges end at prebuilt data, `-only`, the mean response size of every case (`bytes=`), and #142's cases: `query_1h_page_bytes` and `query_1h_page_bytes_full` (a 100-row `/api/query` page at the default `query.result_body_limit` and at `body_limit: 0`), `ui_query_1h_page` (the Search view's `/ui/query`), `query_1h_term` (a free-text term, recorded with no target, D10), and the event fetch: `event_fetch` (ids from the last hour's page, D12's 500ms p95), `event_fetch_open` (the open hour's time ids) and `event_fetch_ties` (ids of events that share one timestamp, from `-ties-at`; `-save-ids` keeps them so the same time ids can be fetched again after their segment seals, from `-ties-ids`).
+- **M3, sealed reads on generated fixtures (local).** measure173's `32kb` part gains `page_api`, `page_ui` and `event_fetch`, and `LP173_MEASURE=fixtures` runs them with `search_all` over folders built elsewhere. On this machine (10 cores, the pool Logpond derives for the size), against the tree before PR 1 (6c41a33) on the same fixtures, every existing case of the `32kb` part was within 7% of its time and 3% of its peak memory. A page of 50 rows:
+
+  | Fixture | `search_all` (whole rows, as before PR 1) | `page_api` | `page_ui` | Event fetch p50 / p95 (first) |
+  | --- | --- | --- | --- | --- |
+  | 8KB, 12 row groups | 0.06s | 0.07s | 0.04s | 44 / 45ms (73ms) |
+  | 32KB message, 12 row groups | 0.19s, 245MiB | 0.18s, 238MiB | 0.10s, 172MiB | 154 / 184ms (158ms) |
+  | 32KB attributes, 12 row groups | 0.21s, 247MiB | 0.18s, 242MiB | 0.02s, 61MiB | 154 / 173ms (167ms) |
+  | 8KB, 1,755 groups (today's full 8KB hour, #304) | 0.24s | 0.17s | 0.17s | 41 / 47ms |
+  | 8KB, 7,143 groups (#141's threaded hour) | 1.29s | 0.72s | 0.72s | 171 / 210ms |
+  | 8KB, 14,286 groups | 2.44s, 355MiB | 1.58s | 1.52s | 441 / 480ms |
+  | 1KB, 880 groups | 0.18s | 0.10s | 0.10s | 23 / 23ms |
+
+  The Search view's page carries 204,800 bytes of bodies for 50 rows (4KiB of message each) and the API's 410,550 (message and raw), against whole 8KB and 32KB rows before. With 32KB of attributes the Search view's page reads no body at all (300 bytes of message), and the API's carries 1.8MB of cut attributes. A one-row fetch by place still visits every row group: the fetch grows with the group count, 41ms at 1,755 groups to 441ms at 14,286, within D12's 500ms there but with little margin. #305's row-group skipping is what would take it further.
+- **M4, live tail (local).** `internal/ws/measure142_test.go` (build tag `measure142`) publishes a second's batch of 1,000 events of each size to 1 or 20 clients with a free-text filter (`needle142`, near the end of 1 message in 8) or a field filter (`service:api`, 1 in 8), at the default caps, for 30 seconds after 5 of warm-up, on this machine. The same harness ran on the tree before PR 2 (bb2dfb2), with that tree's 256-event queue.
+
+  | Case | Frames/s per client, after / before | CPU cores, after / before | Peak RSS, after / before | Delay p50 / p95, after |
+  | --- | --- | --- | --- | --- |
+  | 4KB, 1 client, text | 99.5 / 32.0 | 0.04 / 0.02 | 41 / 39MiB | 24 / 37ms |
+  | 4KB, 20 clients, text | 99.4 / 32.0 | 0.47 / 0.16 | 77 / 62MiB | 63 / 99ms |
+  | 4KB, 20 clients, field | 99.2 / 33.0 | 0.22 / 0.08 | 71 / 56MiB | 35 / 48ms |
+  | 8KB, 20 clients, text | 99.4 / 32.0 | 0.76 / 0.27 | 117 / 93MiB | 84 / 113ms |
+  | 32KB, 1 client, text | 99.4 / 32.0 | 0.13 / 0.05 | 145 / 147MiB | 72 / 118ms |
+  | 32KB, 20 clients, text | 99.7 / 32.0 | 2.40 / 0.86 | 210 / 220MiB | 227 / 343ms |
+  | 32KB, 20 clients, field | 99.2 / 33.0 | 0.30 / 0.22 | 203 / 192MiB | 44 / 63ms |
+
+  Before PR 2 the 256-event queue dropped about three quarters of each batch before the filter, so a client got only the batch's first quarter: every frame came from its first three tenths. After it the queue holds the batch, each client gets about 100 frames a second (the rate cap), and every tenth of the batch is within 6.5-9.7% of the mean with one client and 4.6-5.4% with 20; most of that is the filter matching 13 or 12 events in alternate tenths. The CPU rises because every event now reaches the filter: per event filtered, the free-text match takes about 120µs at 32KB against about 170µs before. A free-text filter at 32KB for 20 clients takes 2.4 cores, more than a 2-CPU host has; the field filter takes 0.3. Delay stays far under §8.1's 2s, before the flusher's up to one second. CPU counts the bench's clients, which only read and decode about 100 frames a second each.
