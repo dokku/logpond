@@ -11,7 +11,8 @@ const (
 // it, for GET /api/admin/config (#202).
 type Named struct {
 	// Name is the config key; GOMEMLIMIT (an env var),
-	// duckdb.open_threads and duckdb.sealed_read_threads (no setting)
+	// duckdb.open_threads and duckdb.sealed_read_threads (reported, not
+	// set: the duckdb config section's only setting is seal_threads)
 	// have none.
 	Name   string
 	Value  int64
@@ -51,6 +52,7 @@ func (r Result) Named() []Named {
 		r.openThreads(),
 		sealedReads,
 		r.sealedReadThreads(),
+		{Name: "duckdb.seal_threads", Value: int64(r.SealThreads), Unit: UnitThreads, Source: r.SealThreadsSource},
 	}
 }
 

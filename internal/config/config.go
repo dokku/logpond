@@ -60,6 +60,10 @@ type Config struct {
 	Auth         Auth         `yaml:"auth"`
 	Audit        Audit        `yaml:"audit" secret:"false"`
 
+	// DuckDB holds DuckDB settings that are not memory limits (#141).
+	// It is unrelated to memory_limits.duckdb, the open limit.
+	DuckDB DuckDB `yaml:"duckdb" secret:"false"`
+
 	// PromotedAttributes lists attribute fields sealing also stores as
 	// typed top-level columns (PRD §7.2). A reload applies to segments
 	// sealed afterwards; sealed segments keep the columns they have.
@@ -113,6 +117,22 @@ type Storage struct {
 	// derived from the expected load and ingest's observed write rate.
 	DiskReserve string `yaml:"disk_reserve" reloadable:"false"`
 }
+
+// DuckDB overrides the derived DuckDB settings that are not memory
+// limits (#141). seal_threads is its only setting: duckdb.open_threads
+// and duckdb.sealed_read_threads are reported by GET /api/admin/config
+// but not set, and a key for them here is ignored.
+type DuckDB struct {
+	// SealThreads is the thread count a seal's final copy runs on; 0
+	// derives it, which is 1 (PRD §8.6.3, #141). Values above 4 are
+	// clamped to 4 and the host's CPUs.
+	SealThreads int `yaml:"seal_threads" reloadable:"false"`
+}
+
+// MaxSealThreadsSetting is the largest duckdb.seal_threads accepted.
+// The limits package clamps the value to what has been measured (4), so
+// a config written for a host's CPUs stays valid when that cap is raised.
+const MaxSealThreadsSetting = 64
 
 // Limits on expected_load (#192). An event can't be larger than the
 // 32MB decompressed body cap, and both bounds keep the derived limits'
@@ -991,6 +1011,9 @@ func (c *Config) validateLimits() []string {
 	}
 	if n := c.Storage.ActiveRowGroupRows; n != 0 && (n < RowGroupMultiple || n > MaxRowGroupRows || n%RowGroupMultiple != 0) {
 		errs = append(errs, fmt.Sprintf("storage.active_row_group_rows: must be a multiple of %d from %d to %d; got %d", RowGroupMultiple, RowGroupMultiple, MaxRowGroupRows, n))
+	}
+	if n := c.DuckDB.SealThreads; n < 0 || n > MaxSealThreadsSetting {
+		errs = append(errs, fmt.Sprintf("duckdb.seal_threads: must be from 0 (derived) to %d; got %d", MaxSealThreadsSetting, n))
 	}
 	return errs
 }

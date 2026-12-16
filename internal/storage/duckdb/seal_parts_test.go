@@ -120,7 +120,7 @@ func TestExportParquet_PartsOverCap(t *testing.T) {
 	}
 	spill := filepath.Join(t.TempDir(), "late.spill")
 	_, err = duckdb.ExportLateParquet(ctx, path+".b", filepath.Join(t.TempDir(), "late.parquet"), "202605121400",
-		duckdb.PrivateOptions{TempDir: spill, MaxTempDirectoryBytes: 1000})
+		duckdb.PrivateOptions{TempDir: spill, MaxTempDirectoryBytes: 1000}, duckdb.SealExportOptions{})
 	if !errors.Is(err, duckdb.ErrSealPartsOverCap) {
 		t.Fatalf("late err = %v, want ErrSealPartsOverCap", err)
 	}
@@ -247,7 +247,7 @@ func TestExportLateParquet_PartsRelativeTempDir(t *testing.T) {
 	var seen []string
 	defer duckdb.SetSealPartHook(func(p string) { seen = append(seen, p) })()
 	out := filepath.Join(t.TempDir(), "late.parquet")
-	if _, err := duckdb.ExportLateParquet(ctx, path+".b", out, "202605121400", duckdb.PrivateOptions{TempDir: tmp}); err != nil {
+	if _, err := duckdb.ExportLateParquet(ctx, path+".b", out, "202605121400", duckdb.PrivateOptions{TempDir: tmp}, duckdb.SealExportOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	want := filepath.Join(tmp, duckdb.SealPartsDir)
@@ -331,7 +331,7 @@ func TestExportLateParquet_Parts(t *testing.T) {
 	defer duckdb.SetSealStatsHook(func(s duckdb.SealStats) { stats = s })()
 	spill := filepath.Join(t.TempDir(), "late.spill")
 	out := filepath.Join(t.TempDir(), "late.parquet")
-	res, err := duckdb.ExportLateParquet(ctx, path+".b", out, "202605121400", duckdb.PrivateOptions{TempDir: spill})
+	res, err := duckdb.ExportLateParquet(ctx, path+".b", out, "202605121400", duckdb.PrivateOptions{TempDir: spill}, duckdb.SealExportOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

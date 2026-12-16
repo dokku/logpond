@@ -174,7 +174,11 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 		return err
 	}
 	tr.step("export")
-	err = seg.conn.ExportParquet(ctx, tmpPath, promoted...)
+	eo := m.sealExportOptions()
+	res, err := seg.conn.ExportParquetWith(ctx, tmpPath, eo, promoted...)
+	if err == nil {
+		m.observeSealCopy(id, eo, res)
+	}
 	if err != nil && limit != "" && m.retryAtOpenLimit(limit) && duckdb.IsOutOfMemory(err) {
 		_ = os.Remove(tmpPath)
 		if duckdb.IsTempSpaceExhausted(err) {
@@ -203,7 +207,12 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 		} else if err := seg.conn.ResetMemoryLimit(ctx); err != nil {
 			return err
 		}
-		err = seg.conn.ExportParquet(ctx, tmpPath, promoted...)
+		// The retry copies on one thread, whatever duckdb.seal_threads
+		// says (#141): it already runs under a different limit, and a
+		// seal that ran out of memory once is not given more threads.
+		if err = seg.conn.ExportParquet(ctx, tmpPath, promoted...); err == nil {
+			m.observeSealCopy(id, duckdb.SealExportOptions{}, duckdb.SealExportResult{CopyThreads: 1})
+		}
 	}
 	if m.hooks.afterExport != nil {
 		m.hooks.afterExport(id)

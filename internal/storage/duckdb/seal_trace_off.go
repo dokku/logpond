@@ -31,3 +31,6 @@ func (*sealTrace) copyOrder(bool) {}
 // sealCopyKeepsOrder reports whether the final copy keeps insertion
 // order; see sealCopyKeepsOrderDefault.
 func sealCopyKeepsOrder() bool { return sealCopyKeepsOrderDefault }
+
+// soakSealSliceDiv is 0 in normal builds.
+func soakSealSliceDiv() int64 { return 0 }

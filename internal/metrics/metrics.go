@@ -38,6 +38,8 @@ type Metrics struct {
 	limitMetrics
 	// #144: free disk, the level, delayed seals and ingest refusals.
 	*diskMetrics
+	// #141: the seal backlog and the seal copy's threads.
+	*sealMetrics
 	// #166: the ingest journal.
 	journalMetrics
 	// #173: the sealed-read pool.
@@ -86,6 +88,7 @@ func New(opts Options) *Metrics {
 	m := &Metrics{Registry: reg}
 	m.limitMetrics = newLimitMetrics(reg)
 	m.diskMetrics = newDiskMetrics(reg)
+	m.sealMetrics = newSealMetrics(reg)
 	m.journalMetrics = newJournalMetrics(reg)
 	m.sealedReadMetrics = newSealedReadMetrics(reg)
 	m.histogramCountsMetrics = newHistogramCountsMetrics(reg)

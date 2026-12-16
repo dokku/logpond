@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/promote"
 	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
 )
@@ -60,13 +61,26 @@ var sealSliceBytes int64 = 8 << 20
 // sliceBytes is sealSliceBytes, or an eighth of the seal limit a soak
 // build was given (LOGPOND_SOAK_SEAL_LIMIT, #162), the ratio of 8MB to
 // the 64MB limit, so a lower limit is not measured with slices sized for
-// 64MB.
-func sliceBytes() int64 {
+// 64MB. A soak build given LOGPOND_SOAK_SEAL_SLICE_DIV cuts a seal whose
+// copy runs on several threads into slices of limit / that divisor
+// instead (#141), limit being the memory limit the seal runs under: on
+// several threads the sealed file gets one row group a part, so larger
+// slices mean fewer row groups.
+func sliceBytes(limit int64, copyThreads int) int64 {
+	if d := soakSealSliceDiv(); d > 0 && copyThreads > 1 && limit > 0 {
+		return max(limit/d, 1)
+	}
 	if n := soakSealLimitBytes(); n > 0 {
 		return n / 8
 	}
 	return sealSliceBytes
 }
+
+// sealCopyHook, when set by a test, runs just before each attempt of
+// the final copy with the threads it runs on; an error it returns is
+// the copy's. It is an unsynchronized package variable: tests that set
+// it must not run in parallel.
+var sealCopyHook func(threads int) error
 
 // sealBoundsHook, when set by a test, replaces the slice boundaries
 // sealBounds finds; ExportParquet still sorts and deduplicates them. It
@@ -134,7 +148,34 @@ type SealStats struct {
 // (sealCopyRowGroupRows).
 const sealCopyKeepsOrderDefault = true
 
-// ExportParquet writes the events table to outPath as Parquet with
+// SealExportOptions are how ExportParquetWith seals.
+type SealExportOptions struct {
+	// CopyThreads is the thread count the final copy runs on (#141); 0
+	// or 1 is one thread. On more than one the copy keeps insertion
+	// order with DuckDB's batch copy, which writes one row group for
+	// each of the parts' row groups whatever ROW_GROUP_SIZE says, so the
+	// sealed file has one row group a slice. The parts are always
+	// sorted on one thread.
+	CopyThreads int
+}
+
+// SealExportResult is how ExportParquetWith's final copy ran.
+type SealExportResult struct {
+	// CopyThreads is the thread count the final copy finished on: the
+	// options' count, or 1 after a fallback.
+	CopyThreads int
+	// CopyFallback is set when the copy ran out of memory on several
+	// threads and was run again on one, from the same parts.
+	CopyFallback bool
+}
+
+// ExportParquet is ExportParquetWith on one thread.
+func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted ...promote.Field) error {
+	_, err := c.ExportParquetWith(ctx, outPath, SealExportOptions{}, promoted...)
+	return err
+}
+
+// ExportParquetWith writes the events table to outPath as Parquet with
 // zstd compression at SealZstdLevel, rows in timestamp order. The file
 // is written via DuckDB's COPY statement, which guarantees a file
 // readable by the DuckDB CLI and pyarrow.
@@ -146,7 +187,7 @@ const sealCopyKeepsOrderDefault = true
 // stays inside attributes.
 //
 // Sealing a full window has to fit the segment's memory limit (#93), so
-// the export runs on one thread in three steps:
+// the export runs in three steps, the first two on one thread:
 //
 //  1. Plan (planSeal): estimate a row's event text from a sample and cut
 //     the rows into time slices of about sealSliceBytes of it.
@@ -156,6 +197,10 @@ const sealCopyKeepsOrderDefault = true
 //  3. Copy the parts, read in order by one read_parquet scan, to
 //     outPath. This step streams: the casts and promoted columns are
 //     computed one chunk at a time, and the writer buffers one row group.
+//     It runs on o.CopyThreads threads (#141). If it runs out of memory
+//     on more than one, the partial file is removed and the copy runs
+//     again on one thread from the same parts; a temp-space failure is
+//     returned as it is.
 //
 // Before #162 step 2 appended the sorted slices to a temporary table,
 // and writing and reading back that table (several GB of spill for an
@@ -173,12 +218,14 @@ const sealCopyKeepsOrderDefault = true
 // step 1. threads and preserve_insertion_order are database-wide
 // settings, which is fine because a sealing segment's database takes no
 // other work; the connection should be closed afterwards.
-func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted ...promote.Field) error {
+func (c *Connection) ExportParquetWith(ctx context.Context, outPath string, o SealExportOptions, promoted ...promote.Field) (SealExportResult, error) {
+	result := SealExportResult{CopyThreads: 1}
 	if err := c.Freeze(ctx); err != nil {
-		return fmt.Errorf("copying to parquet %s: %w", outPath, err)
+		return result, fmt.Errorf("copying to parquet %s: %w", outPath, err)
 	}
 	conn := c.Conn()
-	fail := func(err error) error { return fmt.Errorf("copying to parquet %s: %w", outPath, err) }
+	wrap := func(err error) error { return fmt.Errorf("copying to parquet %s: %w", outPath, err) }
+	fail := func(err error) (SealExportResult, error) { return result, wrap(err) }
 	// tr times the steps below in soaksample builds (#129) and does
 	// nothing otherwise.
 	tr := newSealTrace(ctx, conn, c.path)
@@ -200,6 +247,7 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 	c.set.mu.Lock()
 	c.set.sealThreads = true
 	err := c.set.applyThreadsLocked(ctx, func(_ context.Context, stmt string) error { return exec(stmt) })
+	limitBytes, _ := config.ParseDuckDBSize(c.set.limit)
 	c.set.mu.Unlock()
 	if err != nil {
 		return fail(err)
@@ -211,7 +259,7 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 	if err := exec("SET preserve_insertion_order=true"); err != nil {
 		return fail(err)
 	}
-	plan, err := c.planSeal(ctx, conn, tr)
+	plan, err := c.planSeal(ctx, conn, tr, sliceBytes(limitBytes, o.CopyThreads))
 	if err != nil {
 		return fail(err)
 	}
@@ -289,12 +337,54 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 			return fail(err)
 		}
 	}
-	tr.step("copy")
-	tr.copyOrder(keep)
-	n, err := execN(fmt.Sprintf(
+	copyStmt := fmt.Sprintf(
 		`COPY (SELECT %s FROM %s) TO %s (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL %d, %s, KV_METADATA {%s: '%d'})`,
 		cols, src, quoteString(outPath), SealZstdLevel, rowGroup, ZstdLevelKey, SealZstdLevel,
-	))
+	)
+	// setCopyThreads stores the copy's thread count and applies it. The
+	// clear after the copy runs on a context that is not cancelled, so a
+	// shutdown mid-copy does not leave the instance on several threads.
+	setCopyThreads := func(ctx context.Context, n int) error {
+		c.set.mu.Lock()
+		defer c.set.mu.Unlock()
+		c.set.sealCopyThreads = n
+		return c.set.applyThreadsLocked(ctx, func(ctx context.Context, stmt string) error {
+			_, err := conn.ExecContext(ctx, stmt)
+			tr.statement()
+			return err
+		})
+	}
+	if o.CopyThreads > 1 {
+		if err := setCopyThreads(ctx, o.CopyThreads); err != nil {
+			return fail(err)
+		}
+		result.CopyThreads = o.CopyThreads
+		defer func() { _ = setCopyThreads(context.WithoutCancel(ctx), 0) }()
+	}
+	runCopy := func() (int64, error) {
+		if sealCopyHook != nil {
+			if err := sealCopyHook(result.CopyThreads); err != nil {
+				return 0, err
+			}
+		}
+		return execN(copyStmt)
+	}
+	tr.step("copy")
+	tr.copyOrder(keep)
+	n, err := runCopy()
+	if err != nil && result.CopyThreads > 1 && !IsTempSpaceExhausted(err) && IsOutOfMemory(err) {
+		// More threads hold more batches at once; one thread copies the
+		// same parts within the limit as before #141. A temp-space
+		// failure (which IsOutOfMemory also matches) is not about
+		// threads, so it is returned as it is.
+		_ = os.Remove(outPath)
+		if serr := setCopyThreads(ctx, 0); serr != nil {
+			return fail(serr)
+		}
+		result.CopyThreads, result.CopyFallback = 1, true
+		tr.step("copy_one_thread")
+		n, err = runCopy()
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -311,7 +401,7 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 	}
 	tr.step("drop")
 	cleanup()
-	return nil
+	return result, nil
 }
 
 // SealPartsDir is the folder, inside a database's spill folder, that
@@ -460,10 +550,10 @@ func (p *sealPlan) stats() SealStats {
 }
 
 // planSeal counts the rows, estimates a row's event text and cuts the
-// rows into slices of about sliceBytes of it, at approximate quantiles of
+// rows into slices of about slice bytes of it (sliceBytes), at approximate quantiles of
 // their timestamps. A slice can be empty; its part holds no rows and is
 // dropped.
-func (c *Connection) planSeal(ctx context.Context, conn *sql.Conn, tr *sealTrace) (*sealPlan, error) {
+func (c *Connection) planSeal(ctx context.Context, conn *sql.Conn, tr *sealTrace, slice int64) (*sealPlan, error) {
 	tr.step("size")
 	p := &sealPlan{slices: 1}
 	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM events").Scan(&p.rows); err != nil {
@@ -480,7 +570,7 @@ func (c *Connection) planSeal(ctx context.Context, conn *sql.Conn, tr *sealTrace
 	tr.step("slices")
 	if sealBoundsHook != nil {
 		p.bounds = distinctBounds(sealBoundsHook())
-	} else if p.bounds, err = sealBounds(ctx, conn, `"timestamp" FROM events`, p.rows*p.rowBytes); err != nil {
+	} else if p.bounds, err = sealBounds(ctx, conn, `"timestamp" FROM events`, p.rows*p.rowBytes, slice); err != nil {
 		return nil, err
 	}
 	p.slices = len(p.bounds) + 1
@@ -526,14 +616,14 @@ func (c *Connection) sealRowBytes(ctx context.Context, conn *sql.Conn) (int64, e
 	return int64(max(mean.Float64, p90.Float64, 1)), nil
 }
 
-// sealBounds splits the rows into slices of about sealSliceBytes of
+// sealBounds splits the rows into slices of about slice bytes of
 // event text, given size, the estimated text of all rows, and returns
 // the boundaries between them, ascending and distinct. The boundaries
 // are approximate quantiles of the timestamps, so a burst gets narrower
 // slices; slice sizes only need to be roughly right. No boundaries means
 // one slice.
-func sealBounds(ctx context.Context, conn *sql.Conn, src string, size int64) ([]time.Time, error) {
-	n := int(size/sliceBytes()) + 1
+func sealBounds(ctx context.Context, conn *sql.Conn, src string, size, slice int64) ([]time.Time, error) {
+	n := int(size/slice) + 1
 	if n < 2 {
 		return nil, nil
 	}

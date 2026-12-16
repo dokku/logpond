@@ -46,6 +46,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/dokku/logpond/internal/fillerwords"
 )
 
 type flags struct {
@@ -421,13 +423,6 @@ type eventGenerator struct {
 	tail       []byte
 }
 
-// fillerWords is the size of the vocabulary random fillers draw from, a
-// power of two so a word index is a fixed number of random bits.
-const (
-	fillerWordBits = 12
-	fillerWords    = 1 << fillerWordBits
-)
-
 // newEventGenerator returns a generator whose lines are eventBytes long
 // (without the newline), or, when msgBytes is positive, whose messages
 // carry msgBytes of filler whatever the line's length. With fixed set,
@@ -458,20 +453,11 @@ func newEventGenerator(seed uint64, eventBytes, msgBytes int, fixed bool, nServi
 		filler[i] = alphabet[r.IntN(len(alphabet))]
 	}
 
-	// The vocabulary for random fillers: words of 2-10 letters. Picking
-	// from a fixed vocabulary, as log messages reuse their words, makes the
-	// fillers compress more like real text, where random letters would
-	// barely compress at all.
+	// The vocabulary for random fillers (fillerwords, shared with
+	// cmd/soakseg).
 	var words [][]byte
 	if !fixed {
-		words = make([][]byte, fillerWords)
-		for i := range words {
-			w := make([]byte, 2+r.IntN(9))
-			for j := range w {
-				w[j] = alphabet[r.IntN(len(alphabet)-1)]
-			}
-			words[i] = w
-		}
+		words = fillerwords.Vocabulary(r)
 	}
 
 	hn, _ := os.Hostname()
@@ -506,23 +492,7 @@ func (g *eventGenerator) sizeLabel() string {
 // writeRandomFiller writes exactly n bytes of random words separated by
 // spaces. Called with g.mu held.
 func (g *eventGenerator) writeRandomFiller(buf *bytes.Buffer, n int) {
-	var bits uint64
-	left := 0
-	for n > 0 {
-		if left < fillerWordBits {
-			bits, left = g.rng.Uint64(), 64
-		}
-		w := g.words[bits&(fillerWords-1)]
-		bits >>= fillerWordBits
-		left -= fillerWordBits
-		if len(w) >= n {
-			_, _ = buf.Write(w[:n])
-			return
-		}
-		_, _ = buf.Write(w)
-		_ = buf.WriteByte(' ')
-		n -= len(w) + 1
-	}
+	fillerwords.Write(buf, g.words, g.rng, n)
 }
 
 // batch returns an NDJSON body containing n synthetic events. With

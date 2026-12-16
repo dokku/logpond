@@ -82,6 +82,10 @@ The metrics divide cleanly into a few groups:
 | `logpond_segments{state}`               | Gauge per state (`active`, `sealed`, `archived`, `rehydrated`).              |
 | `logpond_disk_bytes{state}`             | Gauge per state. The sum of these against your disk capacity is your headroom. |
 | `logpond_segment_seal_duration_seconds{result}` | Histogram per outcome (`ok`, `error`). p95 budget is 30 s for an hourly segment at target rate. |
+| `logpond_segment_seals_pending` | Gauge, closed windows not yet sealed: an open segment whose window ended at least the seal grace ago (`sealing_interval`), including one waiting to retry a failed seal, the segment sealing, a segment whose seal and reopen both failed or whose catalog write is unconfirmed, one whose reopen at startup failed on a full disk, and each window with a late seal queued or running. It is 1 while a seal runs, and from a window's end plus the grace until the next seal pass; 2 or more for long means sealing is falling behind. |
+| `logpond_segment_seal_lag_seconds` | Gauge, how long the oldest of those has waited: since its window's end plus the seal grace, or, for a late seal, since it was queued, so leftover files a restart finds don't count from their window's end hours ago. 0 when nothing is pending. Above `segment_window` means seals are not keeping up. |
+| `logpond_segment_seal_threads` | Gauge, the threads the last seal's final copy finished on: `duckdb.seal_threads`, or 1 after a fallback. 0 before the first seal. |
+| `logpond_segment_seal_copy_fallbacks_total` | Counter, seals whose final copy ran out of memory on several threads and was copied again on one. An occasional one costs only time; frequent ones mean `duckdb.seal_threads` is too high for `memory_limits.seal`. |
 | `logpond_segment_flush_duration_seconds{result}` | Histogram per outcome (`ok`, `error`). Time to write one ingest batch into the active segment. Rising p95 means disk is the bottleneck. |
 | `logpond_segment_checkpoint_duration_seconds{result}` | Histogram per outcome (`ok`, `error`). Time to checkpoint one of an active segment's two files. Checkpoints run in the background, so a slow one no longer holds up ingest; it only shows here. |
 | `logpond_segment_checkpoint_waits_total` | Counter. Writes that waited because the file being written had grown to four times the checkpoint threshold while the other file's checkpoint was still running. |
@@ -185,6 +189,7 @@ Suggested alerts:
 - Buffer fill ratio above 0.7 for 5 minutes.
 - RSS above 240 MB for 10 minutes (the watchdog will already be active).
 - `logpond_segment_seal_duration_seconds` p95 above 30 s, or any `result="error"` observations.
+- `logpond_segment_seal_lag_seconds` above your `segment_window` (3600 at the default).
 - Any increase in `logpond_segment_checkpoint_over_cap_writes_total` or `logpond_segment_held_read_waits_total`, or `logpond_segment_checkpoint_duration_seconds{result="error"}` observations.
 - `logpond_disk_level` at 1 or above for 10 minutes (free space is short of the next seal), and at 3 at all (ingest is paused).
 - Any increase in `logpond_segment_seals_delayed_total`, or `logpond_segment_removals_pending` above 0.

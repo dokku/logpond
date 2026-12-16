@@ -65,6 +65,8 @@ func TestValidate_Limits(t *testing.T) {
 		{func(c *Config) { c.Storage.ActiveRowGroupRows = 124928 }, "storage.active_row_group_rows"},
 		{func(c *Config) { c.MemoryLimits.SealedReads = "63MB" }, "memory_limits.sealed_reads: must be at least 64MB"},
 		{func(c *Config) { c.MemoryLimits.SealedReads = "lots" }, "memory_limits.sealed_reads"},
+		{func(c *Config) { c.DuckDB.SealThreads = -1 }, "duckdb.seal_threads"},
+		{func(c *Config) { c.DuckDB.SealThreads = 65 }, "duckdb.seal_threads"},
 	}
 	for _, tc := range cases {
 		c := Defaults()
@@ -76,6 +78,7 @@ func TestValidate_Limits(t *testing.T) {
 	}
 	for _, ok := range []func(*Config){
 		func(c *Config) { c.Storage.ActiveRowGroupRows = 6144 },
+		func(c *Config) { c.DuckDB.SealThreads = 64 },
 		func(c *Config) { c.Storage.ActiveRowGroupRows = 122880 },
 		func(c *Config) { c.MemoryLimits.RingBuffer = "0" },
 		func(c *Config) { c.MemoryLimits.DuckDB = "128M" },
@@ -123,8 +126,9 @@ func TestReloadable_LimitsNotReloadable(t *testing.T) {
 	b.ExpectedLoad = ExpectedLoad{"4KB", 5000}
 	b.MemoryLimits.Seal = "256MB"
 	b.Storage = Storage{CheckpointThreshold: "20MB", SealCheckpointThreshold: "40MB", ActiveRowGroupRows: 4096}
+	b.DuckDB.SealThreads = 2
 	viol := strings.Join(a.Reloadable(b), " ")
-	for _, f := range []string{"expected_load.event_size", "expected_load.events_per_second", "memory_limits.seal", "storage.checkpoint_threshold", "storage.seal_checkpoint_threshold", "storage.active_row_group_rows"} {
+	for _, f := range []string{"duckdb.seal_threads", "expected_load.event_size", "expected_load.events_per_second", "memory_limits.seal", "storage.checkpoint_threshold", "storage.seal_checkpoint_threshold", "storage.active_row_group_rows"} {
 		if !strings.Contains(viol, f) {
 			t.Errorf("%s not reported as non-reloadable: %s", f, viol)
 		}

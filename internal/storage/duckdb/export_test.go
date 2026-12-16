@@ -278,3 +278,15 @@ func GateHeld(c *Connection) bool {
 	defer c.reads.mu.Unlock()
 	return c.reads.held != nil
 }
+
+// SetSealCopyHook sets the function ExportParquetWith runs just before
+// each attempt of its final copy, with the copy's threads; an error it
+// returns is the copy's. It returns a function that removes it.
+func SetSealCopyHook(fn func(threads int) error) func() {
+	sealCopyHook = fn
+	return func() { sealCopyHook = nil }
+}
+
+// SealSliceBytesFor is sliceBytes for a seal under limit bytes whose
+// copy runs on copyThreads.
+func SealSliceBytesFor(limit int64, copyThreads int) int64 { return sliceBytes(limit, copyThreads) }
