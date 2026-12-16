@@ -70,11 +70,26 @@ test("a long message clamps behind Show all", async ({ page, request }) => {
   expect((await msg.boundingBox()).height).toBeGreaterThan(clamped);
 });
 
+// The errors the browser and htmx log for the one detail request each
+// failure spec fails on purpose; each is dropped once, and anything else
+// still fails the spec.
+const expectedErrors = {
+  status: [
+    /^console\.error: Failed to load resource: the server responded with a status of 500 .*\/ui\/event\/ev1\./,
+    /^console\.error: Response Status Error Code 500 from \/ui\/event\/ev1\./,
+  ],
+  network: [
+    /^console\.error: htmx:afterRequest, \[object HTMLDivElement\]/,
+    /^console\.error: htmx:sendError, \[object HTMLDivElement\]/,
+    /^console\.error: Failed to load resource: net::ERR_FAILED .*\/ui\/event\/ev1\./,
+  ],
+};
+
 // #142: a detail request that fails, by a server error or with no
 // answer at all, shows a notice with Retry in the row, and Retry loads
 // the event.
 for (const failure of ["status", "network"]) {
-  test(`a failed detail request (${failure}) offers Retry`, async ({ page }) => {
+  test(`a failed detail request (${failure}) offers Retry`, async ({ page, consoleErrors }) => {
     await search(page, "");
     let fail = true;
     await page.route("**/ui/event/**", (route) => {
@@ -91,5 +106,10 @@ for (const failure of ["status", "network"]) {
     await notice.getByRole("button", { name: "Retry" }).click();
     await expect(row.locator(".row-detail .attrs")).toBeVisible();
     await expect(row.locator(".row-detail .lp142-notice-error")).toHaveCount(0);
+    for (const re of expectedErrors[failure]) {
+      const i = consoleErrors.findIndex((e) => re.test(e));
+      expect(i, `expected error ${re}`).toBeGreaterThanOrEqual(0);
+      consoleErrors.splice(i, 1);
+    }
   });
 }
