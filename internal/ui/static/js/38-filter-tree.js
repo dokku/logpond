@@ -5,7 +5,12 @@
 // into the tree, and every tree edit is written back to it as query text
 // that parses to the same tree, then the search re-runs.
 
-const filterTreeWord = /^[A-Za-z0-9_.\-/+]+$/;
+// A bare word, in any script (#317), with no wildcard.
+const filterTreeWord = queryWordRegExp("_./+-", "_./+-");
+// A field name: it can't start with `-`, `.`, `/` or `+`.
+const filterTreeFieldName = queryWordRegExp("_", "_./+-");
+// A free-text word: it can't start with `-`, which would negate it.
+const filterTreePlainSearch = queryWordRegExp("_./+", "_./+-");
 const filterTreeKeyword = /^(and|or|not|to)$/i;
 const filterTreeCmp = { gt: ">", gte: ">=", lt: "<", lte: "<=" };
 const filterTreeOpLabel = Object.assign({ eq: "=", neq: "!=", in: "in", not_in: "not in", contains: "contains", starts_with: "starts with", exists: "exists" }, filterTreeCmp);
@@ -24,7 +29,7 @@ function filterTreeFieldText(f) {
   if (typeof f !== "string") return null;
   const at = f.startsWith("attributes.");
   const name = at ? f.slice(11) : f;
-  if (!/^[A-Za-z0-9_][A-Za-z0-9_.\-/+]*$/.test(name) || (!at && filterTreeKeyword.test(name))) return null;
+  if (!filterTreeFieldName.test(name) || (!at && filterTreeKeyword.test(name))) return null;
   return (at ? "@" : "") + name;
 }
 
@@ -116,7 +121,7 @@ function filterTreeQuery(root, search) {
   }
   if (search) {
     // One plain word stays bare; anything else is one quoted phrase.
-    const plain = /^[A-Za-z0-9_./+][A-Za-z0-9_.\-/+]*$/.test(search) && !filterTreeKeyword.test(search);
+    const plain = filterTreePlainSearch.test(search) && !filterTreeKeyword.test(search);
     parts.push(plain ? search : filterTreeQuote(search));
   }
   return parts.includes(null) ? null : parts.join(" ");
@@ -279,6 +284,9 @@ document.addEventListener("alpine:init", () => {
     root: null,
     search: null,
     error: "",
+    // A message about the last edit, shown like error but with the tree
+    // current rather than stale.
+    notice: "",
     // The open popover: { mode: "leaf" | "menu", path, add, negated, anchor }.
     pop: null,
     popX: 0,
@@ -316,8 +324,9 @@ document.addEventListener("alpine:init", () => {
       const seq = ++this.seq;
       // The tree already matches: its own edit, or text typed back.
       if (q === this.sent) {
-        if (this.error) {
+        if (this.error || this.notice) {
           this.error = "";
+          this.notice = "";
           this.render();
         }
         return;
@@ -343,6 +352,7 @@ document.addEventListener("alpine:init", () => {
       this.search = body.search || null;
       this.sent = q;
       this.error = "";
+      this.notice = "";
       this.closePop(false);
       this.render();
     },
@@ -352,10 +362,18 @@ document.addEventListener("alpine:init", () => {
     // Writes a tree edit to the search bar and re-runs the search.
     commit(root, search, focusPath) {
       const q = filterTreeQuery(root, search);
+      // An edit the syntax can't write leaves the search bar as it is,
+      // rather than emptying it and searching everything.
+      if (q === null) {
+        this.notice = "That change can't be written as search syntax, so the search is unchanged.";
+        this.closePop(false);
+        return this.render();
+      }
       const input = this.input();
       this.root = root;
       this.search = search;
       this.error = "";
+      this.notice = "";
       this.sent = q;
       this.pop = null;
       this.render();

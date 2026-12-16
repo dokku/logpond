@@ -82,7 +82,7 @@ func auditSeed(t *testing.T) *audittest.Rec {
 	now := time.Now().UTC()
 	rec.Recorder.Record(ctx, audit.Event{At: now.Add(-3 * time.Minute), Actor: &admin, Action: "user.update",
 		Target: audit.Target{Type: "user", ID: "u3", Name: "vera"}, Status: 200,
-		Details: audit.Change(map[string]any{"role": "viewer"}, map[string]any{"role": "admin"})})
+		Details: audit.Change(map[string]any{"role": "viewer"}, map[string]any{"role": "admin", "café": "東京"})})
 	rec.Recorder.Record(ctx, audit.Event{At: now.Add(-2 * time.Minute), Actor: &bot, Action: "saved_query.create",
 		Target: audit.Target{Type: "saved_query", ID: "sq1", Name: "100% errors_today"}, Status: 201})
 	rec.Recorder.Record(ctx, audit.Event{At: now.Add(-time.Minute), Actor: &audit.System, Action: "retention.run", Status: 200})
@@ -115,6 +115,7 @@ func TestSearch_Fields(t *testing.T) {
 		"ip:203.0.113.7":               "user.update",
 		"status:>=201":                 "saved_query.create",
 		"@after.role:admin":            "user.update",
+		"@after.café:東京":               "user.update",
 		"-who:admin -who:robot":        "retention.run",
 		"who:admin OR who:robot":       "saved_query.create,user.update",
 		"result:success who:system":    "retention.run",

@@ -54,7 +54,10 @@ var fields = map[string]auditField{
 	"code":        {"error_code", textField},
 }
 
-var jsonPathRE = regexp.MustCompile(`^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$`)
+// A details path segment holds what a bare word can (#317): letters,
+// decimal digits, combining marks and zero-width joiners in any script,
+// and `_`.
+var jsonPathRE = regexp.MustCompile(`^[\p{L}\p{Nd}\p{Mn}\p{Mc}\x{200C}\x{200D}_]+(\.[\p{L}\p{Nd}\p{Mn}\p{Mc}\x{200C}\x{200D}_]+)*$`)
 
 // Compiled is a SQLite WHERE fragment with its bound arguments.
 type Compiled struct {

@@ -200,6 +200,28 @@ describe("filterTree component", () => {
     expect(w.fetch).not.toHaveBeenCalled();
   });
 
+  // #317: a non-ASCII attribute path is writable, so removing the pill
+  // beside it keeps it in the search bar.
+  it("removes a pill next to a non-ASCII attribute", () => {
+    const { c, input } = setup("");
+    c.root = and(leaf("attributes.café", "eq", "x"), leaf("level", "eq", "error"));
+    c.render();
+    c.onClick({ target: c.$refs.tree.querySelector('[data-act="remove"][data-path="1"]') });
+    expect(input.value).toBe("@café:x");
+  });
+
+  it("leaves the search bar alone when an edit can't be written", () => {
+    const { c, w, input } = setup("keep");
+    c.root = and(leaf("bad field", "eq", "x"), leaf("level", "eq", "error"));
+    c.render();
+    c.onClick({ target: c.$refs.tree.querySelector('[data-act="remove"][data-path="1"]') });
+    expect(input.value).toBe("keep");
+    // The tree is current, so it is not shown as stale like a parse error.
+    expect(c.notice).toMatch(/can't be written/);
+    expect(c.error).toBe("");
+    expect(w.htmx.trigger).not.toHaveBeenCalled();
+  });
+
   it("applies the condition popover, wrapping in NOT when asked", () => {
     const { c, input } = setup("");
     c.root = and(leaf("service", "eq", "api"));

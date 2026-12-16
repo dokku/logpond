@@ -13,7 +13,7 @@ To build or read a query without typing the syntax, open the [Advanced filter ed
 
 ## Field equality
 
-Type `field:value` for an exact-equal predicate. The value is unquoted unless it contains whitespace or one of the reserved characters `:()[]{}"\`.
+Type `field:value` for an exact-equal predicate. The value can be a bare word (see [Bare words](#bare-words)); quote it when it holds anything else.
 
 ```
 service:api
@@ -199,9 +199,26 @@ service:api "connection refused"
 
 That is `service:api AND <free-text "connection refused">`.
 
+## Bare words
+
+A bare (unquoted) word, whether a free-text term, a value or a field name, may hold:
+
+- letters and decimal digits in any script, such as `café`, `naïve`, `Привет`, `東京`, `接続エラー` or `٤٢`;
+- after a letter or digit, combining marks (an `e` followed by a combining acute accent stays one word, as do the vowel signs of scripts such as Devanagari) and the zero-width joiners some scripts write inside a word;
+- `_`, `.`, `-`, `/` and `+`;
+- the wildcards `*` and `?`.
+
+A bare word ends at whitespace or at one of the reserved characters below. Any other character outside quotes is a syntax error: other symbols and punctuation such as `!`, `=`, `#`, `'`, `;` or `。`, emoji, numbers that are not decimal digits such as `½` or `²`, a no-break space, and text that is not valid UTF-8. Quote the word to search for it:
+
+```
+"user=alice"
+```
+
+A bare free-text term finds the same events as the quoted term: `café` and `"café"` match alike, in search and in the live tail. Quoting still matters for the keywords `AND`, `OR`, `NOT` and `TO`, for a leading `-` (negation), and in field values, where it keeps wildcards literal and keeps a value that reads as a number a string. Only ASCII digits make a number: `@lat:>٥٠٠` compares the text `٥٠٠`, not the number 500.
+
 ## Reserved characters and escaping
 
-The characters `:`, `(`, `)`, `[`, `]`, `{`, `}`, `"`, `\`, and unescaped whitespace are reserved. To put them inside a value, wrap it in double quotes:
+The characters `:`, `(`, `)`, `[`, `]`, `{`, `}`, `,`, `<`, `>`, `@`, `"`, `\`, and unescaped whitespace are reserved. To put them inside a value, wrap it in double quotes:
 
 ```
 message:"user said: hi"
