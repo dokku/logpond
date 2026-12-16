@@ -8,6 +8,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/query/parser"
 	"github.com/dokku/logpond/internal/segments"
@@ -34,6 +35,10 @@ type queryRequest struct {
 	Sort      []query.SortKey   `json:"sort,omitempty"`
 	Limit     int               `json:"limit,omitempty"`
 	Cursor    string            `json:"cursor,omitempty"`
+	// BodyLimit is the bytes of message, raw and each attribute string
+	// returned per event (#142): absent is query.result_body_limit, 0
+	// returns them whole.
+	BodyLimit *int64 `json:"body_limit,omitempty"`
 }
 
 type timeRange struct {
@@ -163,6 +168,18 @@ type eventDTO struct {
 	Source     string         `json:"source"`
 	Attributes map[string]any `json:"attributes"`
 	Raw        string         `json:"raw"`
+	// ID names the event for GET /api/events/{id}; Truncated is set
+	// when a body limit cut something (#142).
+	ID        string        `json:"id,omitempty"`
+	Truncated *truncatedDTO `json:"truncated,omitempty"`
+}
+
+// truncatedDTO gives the full byte length of each body a limit cut:
+// message, raw, and each attribute string by its path.
+type truncatedDTO struct {
+	Message    int64            `json:"message,omitempty"`
+	Raw        int64            `json:"raw,omitempty"`
+	Attributes map[string]int64 `json:"attributes,omitempty"`
 }
 
 type statsDTO struct {
@@ -251,6 +268,20 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	bodyLimit := s.resultBodyLimit()
+	if req.BodyLimit != nil {
+		bodyLimit = *req.BodyLimit
+		if bodyLimit < 0 || (bodyLimit > 0 && bodyLimit < query.MinDisplayLimit) {
+			writeError(w, http.StatusBadRequest, "bad_request",
+				fmt.Sprintf("body_limit must be 0 or at least %d", query.MinDisplayLimit), nil)
+			return
+		}
+	}
+	form := query.FormAPI
+	if bodyLimit == 0 {
+		form = query.FormFull
+	}
+
 	specs, unknown := s.resolveFacetSpecs(req.Facets)
 	if len(unknown) > 0 {
 		writeError(w, http.StatusBadRequest, "bad_request",
@@ -271,6 +302,8 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 		MaxTermSortRange: s.maxTermSort,
 		Facets:           specs,
 		FacetSampleSize:  s.facetSampleSize,
+		Form:             form,
+		DisplayLimit:     bodyLimit,
 	})
 	if s.metrics != nil {
 		s.metrics.QueryDuration.Observe(time.Since(queryStart).Seconds())
@@ -296,7 +329,7 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 		Warnings: append(s.segmentWarnings(resp.Unavailable, resp.TooLarge), facetWarnings(resp.Facets)...),
 	}
 	for _, ev := range resp.Events {
-		out.Events = append(out.Events, toEventDTO(ev))
+		out.Events = append(out.Events, toEventDTO(ev, bodyLimit))
 	}
 	for name, fr := range resp.Facets {
 		out.Facets[name] = toFacetDTO(fr)
@@ -406,11 +439,23 @@ func (s *Server) writeQueryError(w http.ResponseWriter, err error) {
 	}
 }
 
-func toEventDTO(ev query.ResultEvent) eventDTO {
+// resultBodyLimit is query.result_body_limit as last applied.
+func (s *Server) resultBodyLimit() int64 {
+	if cfg := s.config.Load(); cfg != nil {
+		return cfg.Query.ResultBodyLimitBytes()
+	}
+	return config.Query{}.ResultBodyLimitBytes()
+}
+
+// toEventDTO shapes an event for the API, cutting each attribute
+// string over limit bytes (0 keeps them whole); the executor already
+// cut message and raw.
+func toEventDTO(ev query.ResultEvent, limit int64) eventDTO {
 	dto := eventDTO{
 		Timestamp: ev.Timestamp.UTC().Format(time.RFC3339Nano),
 		Source:    ev.Source,
 		Raw:       ev.Raw,
+		ID:        ev.ID,
 	}
 	if ev.Service.Valid {
 		v := ev.Service.String
@@ -436,6 +481,10 @@ func toEventDTO(ev query.ResultEvent) eventDTO {
 	}
 	if dto.Attributes == nil {
 		dto.Attributes = map[string]any{}
+	}
+	cut := query.CutAttributes(dto.Attributes, limit)
+	if ev.Cut.Any() || cut != nil {
+		dto.Truncated = &truncatedDTO{Message: ev.Cut.Message, Raw: ev.Cut.Raw, Attributes: cut}
 	}
 	return dto
 }

@@ -20,7 +20,7 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   }
   ```
 
-  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `internal_error`.
+  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `internal_error`.
 - **Redirects.** Trailing slashes redirect with `308`. Wrong method returns `405` with `Allow`.
 - **CORS.** `GET` and `OPTIONS` allow any origin. Mutations are same-origin only.
 - **Authentication.** With sign-in on (see [Authentication](authentication.md)), every route except `POST /ingest/:source_name` and `GET /healthz` needs a principal: a browser session cookie, a trusted proxy's user header, or `Authorization: Bearer lp_...`. A request with none gets `401 unauthorized`; one without the role gets `403 forbidden`; a read-only token on a write gets `403 forbidden`; a user who must change their password gets `403 password_change_required`; a cross-site browser write gets `403 cross_origin`. `GET /metrics` takes a token only. The roles:
@@ -132,7 +132,7 @@ Execute a query across the time range. The body accepts one of three filter form
 }
 ```
 
-`q`, `filter`, and `filters` are mutually exclusive (one or none). `facets`, `sort`, `limit`, and `cursor` are optional. Limit defaults to 100, max 1000 (silently clamped). The time range is required and its span cannot exceed `query.max_time_range` (default 7 days).
+`q`, `filter`, and `filters` are mutually exclusive (one or none). `facets`, `sort`, `limit`, `cursor` and `body_limit` are optional. Limit defaults to 100, max 1000 (silently clamped). The time range is required and its span cannot exceed `query.max_time_range` (default 7 days).
 
 **Paging.** When more events match than `limit`, the response has a `next_cursor`; send it back as `cursor`, with the same query, time range and sort, for the next page. Events with the same timestamp always come back in the same order, so paging through them returns each event once. Events written after the first page that sort before the cursor are not shown. Every sort pages, on any keys: the cursor holds the last event's value for each sort key and its place among events with the same values. Events with no `service`, `level` or `host` sort after every value, in both directions. A sort whose first key is not `timestamp` reads every hour in the time range for each page, so over a long range it is much slower than a sort on `timestamp`: with a word term (free text, or a `message` or `raw` filter) it reads every event's message and raw in the range, and its span is capped by `query.max_term_sort_range` (default 24 hours, `400 time_range_too_large` past it); filtered only on other fields, attributes included, it is not capped but still reads every hour. While such a request runs it holds a place in the sealed-read queue, so several at once can make other searches answer `503 sealed_reads_busy`. A cursor sent with a different sort, another key or the other direction, gets `410 cursor_invalidated`, as does one that does not decode or whose segment was deleted. A cursor held while its hour's segment seals, or one from an older version of Logpond, can return events with the same sort values that an earlier page already showed, once; on a field with few values, such as `level`, that can be many events.
 
@@ -149,7 +149,8 @@ Execute a query across the time range. The body accepts one of three filter form
       "host": "app-1",
       "source": "default",
       "attributes": { "user_id": 42, "request_id": "r-882" },
-      "raw": "{...}"
+      "raw": "{...}",
+      "id": "ev1.UBIyMDI2MDUxMjEwMDDn..."
     }
   ],
   "next_cursor": "eyJ0cyI6...",
@@ -166,6 +167,20 @@ Execute a query across the time range. The body accepts one of three filter form
   }
 }
 ```
+
+**Long bodies.** Each event's `message`, `raw` and every attribute string value longer than `body_limit` bytes is cut to that many, on a character boundary (a character drawn from several, such as an emoji with a skin-tone modifier, may still be split). `body_limit` defaults to `query.result_body_limit` (4KiB unless configured, see [Configuration](configuration.md)); `0` returns every body whole, and other values below 256 get `400 bad_request`. An event that had anything cut gets `truncated`, the full byte length of each cut body, with attribute values by their path (dot-separated; a key holding a dot or starting with a double quote is quoted, and an array element is its index). Attribute keys, numbers, booleans and nulls are never cut. Events with nothing cut have no `truncated` key.
+
+```json
+{
+  "id": "ev1.UBIyMDI2MDUxMjEwMDDn...",
+  "message": "panic: runtime error: index out of range [4096] with length 4096 goroutine 1 [running]: ...",
+  "raw": "{\"ts\":\"2026-05-12T10:58:14.221Z\",\"msg\":\"panic: runtime...",
+  "attributes": { "stack": "goroutine 1 [running]:\nmain.main()...", "user_id": 42 },
+  "truncated": { "message": 32768, "raw": 33190, "attributes": { "stack": 18342, "\"http.body\"": 9120, "items.3.payload": 5000 } }
+}
+```
+
+**Event ids.** Every event has an `id` that `GET /api/events/:id` reads the whole event with. Treat it as opaque: its form can change between versions. It stays valid while the event is stored, whatever `body_limit` the page used.
 
 An open segment that cannot be read while the disk is full is skipped, and the response gets a `warnings` list naming it (the key is left out when there is nothing to warn about). The other segments' events are returned as usual. An open segment whose database is being reopened, for example after a background checkpoint ran out of memory, is not skipped: the request waits for the reopen, up to 30 seconds, and past that fails with `503 segment_reopening` and `Retry-After`:
 
@@ -215,6 +230,32 @@ A facet over a field with many distinct values is approximate (see [Facets](face
 ```
 
 **Errors:** `400 bad_request` (an unknown `sort` field or order), `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large` (also a search with a word term sorted first on a field other than `timestamp` over more than `query.max_term_sort_range`), `400 filter_too_deep`, `410 cursor_invalidated`, `500 query_out_of_memory` (a statement on a sealed segment ran out of memory within its share of `memory_limits.sealed_reads`, again after a retry on one thread with the whole pool), and `503 sealed_reads_busy` with `Retry-After: 1` (the request's first statement on a sealed segment waited 30 seconds for memory while more than four other requests were queued ahead of it; otherwise it keeps waiting, so one Search page alone never gets it; see [Troubleshooting](troubleshooting.md#searches-are-busy)). Count and histogram return the same errors.
+
+## `GET /api/events/:id`
+
+The whole event an `id` from `POST /api/query` (or the Search view) names, never cut by `query.result_body_limit`. The response is the event in the same shape as in `POST /api/query`, with no `truncated` key:
+
+```json
+{
+  "timestamp": "2026-05-12T10:58:14.221000Z",
+  "service": "api", "level": "error", "message": "...", "host": "app-1", "source": "default",
+  "attributes": { "stack": "..." }, "raw": "{...}",
+  "id": "ev1.UBIyMDI2MDUxMjEwMDDn..."
+}
+```
+
+`?part=raw` returns only the raw line, as `text/plain; charset=utf-8`, with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox; default-src 'none'`, so a browser opening it never runs anything in it. Every answer, found or not, has `Cache-Control: private, no-store`, so events never stay in the browser's cache.
+
+An id names one stored event. An id from an open hour finds its event again after the hour seals. Two events whose raw lines are identical, from the same source at the same microsecond, can share an id from an open hour; the answer is then the first of them, and has `"matches": 2` (the number that fit) and an `X-Logpond-Event-Matches: 2` header.
+
+**Errors:** `400 invalid_event_id` (not an id), `400 bad_request` (a `part` other than `raw`), `404 event_not_found` (the event is no longer stored: retention removed its hour), `409 event_archived` (the event's hour is archived and not on local disk; rehydrate it, see [Rehydration and import](rehydration-and-import.md), then ask again). The 409's `details` name the archived `segments` and their time range, `from` and `to`. For an id that does not name its segment, such as one from the live tail, a 409 means the event may be archived: the event is in none of the stored segments that cover its time, and one that covers it is archived, so if a rehydrate does not bring it back it was not stored there. `503 segment_sealing` (the open hour that may hold the event is being sealed; ask again once the seal finishes), `503 segment_unavailable` (that open hour can't be read while the disk is full) and `503 segment_reopening` (its database is being reopened) come with a `Retry-After` header: 30 seconds for a seal, which takes minutes, and 5 for the others. Plus the sealed-read errors of `POST /api/query`: `422 segment_too_large`, `500 query_out_of_memory`, `503 sealed_reads_busy`.
+
+```json
+{ "error": { "code": "event_archived", "message": "the event's segment is archived; rehydrate its time range to read it",
+  "details": { "segments": ["202605121000"], "from": "2026-05-12T10:00:00Z", "to": "2026-05-12T10:59:59Z" } } }
+```
+
+A viewer can read events when sign-in is on.
 
 ## `GET /api/query/export`
 

@@ -323,6 +323,13 @@ type eventView struct {
 	Source           string
 	Raw              string
 	Attributes       map[string]any
+	// ID names the event for /ui/event/{id} (#142), Place where it is
+	// stored, and MessageBytes is message's full length.
+	ID           string
+	Place        string
+	MessageBytes int64
+	// MessageCut is set when the page read only the start of message.
+	MessageCut bool
 }
 
 // attributeRow is one line of an expanded event's attribute list.
@@ -446,6 +453,10 @@ func toEventView(ev query.ResultEvent) eventView {
 		TimestampISO:     ev.Timestamp.UTC().Format(time.RFC3339Nano),
 		Source:           ev.Source,
 		Raw:              ev.Raw,
+		ID:               ev.ID,
+		Place:            ev.PlaceKey(),
+		MessageBytes:     ev.MessageBytes,
+		MessageCut:       ev.Cut.Message > 0,
 	}
 	if ev.Service.Valid {
 		v.Service = ev.Service.String
@@ -459,7 +470,7 @@ func toEventView(ev query.ResultEvent) eventView {
 	}
 	if ev.Message.Valid {
 		v.Message = ev.Message.String
-		v.MessagePreview = shorten(ev.Message.String, 240)
+		v.MessagePreview = previewText(ev.Message.String, previewBytes)
 		v.HasMessage = true
 	}
 	if ev.Host.Valid {

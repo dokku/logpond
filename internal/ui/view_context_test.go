@@ -35,9 +35,16 @@ func ctxEvent(offset time.Duration, service, host, message string) ingest.Event 
 	}
 }
 
+// contextHandler is a router with the UI mounted, and the executor it
+// reads with.
+type contextHandler struct {
+	http.Handler
+	exec *query.Executor
+}
+
 // newContextServer stores events in an active segment and returns a
 // router with the UI mounted on an executor that reads them.
-func newContextServer(t *testing.T, events []ingest.Event) http.Handler {
+func newContextServer(t *testing.T, events []ingest.Event) *contextHandler {
 	t.Helper()
 	dir := t.TempDir()
 	ctx := context.Background()
@@ -61,22 +68,35 @@ func newContextServer(t *testing.T, events []ingest.Event) http.Handler {
 	if err := mgr.Flush(ctx, events); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	s, err := New(Options{Executor: query.NewExecutor(cat, mgr, nil), MaxTimeRange: 86400})
+	exec := query.NewExecutor(cat, mgr, nil)
+	t.Cleanup(exec.Close)
+	s, err := New(Options{Executor: exec, MaxTimeRange: 86400})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	r := chi.NewRouter()
 	s.Register(r)
-	return r
+	return &contextHandler{Handler: r, exec: exec}
 }
 
-// eventURL is the /ui/context URL the row for ev links to.
-func eventURL(ev ingest.Event) string {
-	q := query.ResultEvent{Timestamp: ev.Timestamp, Source: ev.Source, Raw: ev.Raw}
-	q.Message.String, q.Message.Valid = ev.Message, ev.Message != ""
-	q.Service.String, q.Service.Valid = ev.Service, ev.Service != ""
-	q.Host.String, q.Host.Valid = ev.Host, ev.Host != ""
-	return toEventView(q).ContextURL()
+// eventURL is the /ui/context URL the row for ev links to: the stored
+// row's, with its id, or one without an id for an event not stored.
+func eventURL(t *testing.T, h *contextHandler, ev ingest.Event) string {
+	t.Helper()
+	resp, err := h.exec.Run(context.Background(), query.Request{
+		From: ev.Timestamp, To: ev.Timestamp.Add(time.Microsecond), Limit: 100,
+		Form: query.FormUI, DisplayLimit: rowMessageBytes,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range resp.Events {
+		if got.Message.String == ev.Message && got.Service.String == ev.Service && got.Host.String == ev.Host {
+			return toEventView(got).ContextURL()
+		}
+	}
+	ts := ev.Timestamp.UTC().Format(time.RFC3339Nano)
+	return contextURL(ts, "", ev.Service, ev.Service != "", ev.Host, ev.Host != "", contextDefaultN)
 }
 
 func getContext(t *testing.T, h http.Handler, target string) (int, string) {
@@ -86,7 +106,7 @@ func getContext(t *testing.T, h http.Handler, target string) (int, string) {
 	return rr.Code, rr.Body.String()
 }
 
-var msgRe = regexp.MustCompile(`<p class="row-message">([^<]*)</p>`)
+var msgRe = regexp.MustCompile(`<span class="msg">([^<]*)</span>`)
 
 // sections splits the fragment into the messages before, of and after
 // the highlighted event.
@@ -126,7 +146,7 @@ func TestViewContext_SameServiceAndHostAroundTheEvent(t *testing.T) {
 	)
 	h := newContextServer(t, events)
 
-	code, body := getContext(t, h, eventURL(events[12])) // w0
+	code, body := getContext(t, h, eventURL(t, h, events[12])) // w0
 	if code != http.StatusOK {
 		t.Fatalf("status %d: %s", code, body)
 	}
@@ -168,7 +188,7 @@ func TestViewContext_ShowMoreAndWindow(t *testing.T) {
 		ctxEvent(20*time.Minute, "worker", "h", "outside-after"),
 	}
 	h := newContextServer(t, events)
-	code, body := getContext(t, h, eventURL(events[2])+"&n=30")
+	code, body := getContext(t, h, eventURL(t, h, events[2])+"&n=30")
 	if code != http.StatusOK {
 		t.Fatalf("status %d: %s", code, body)
 	}
@@ -192,7 +212,7 @@ func TestViewContext_HighlightsTheEventAmongTies(t *testing.T) {
 	}
 	h := newContextServer(t, events)
 	for _, ev := range events {
-		_, body := getContext(t, h, eventURL(ev))
+		_, body := getContext(t, h, eventURL(t, h, ev))
 		before, original, after := sections(t, body)
 		if strings.Join(original, ",") != ev.Message {
 			t.Errorf("highlighted %v, want %s", original, ev.Message)
@@ -213,7 +233,7 @@ func TestViewContext_MissingServiceOrHost(t *testing.T) {
 	}
 	h := newContextServer(t, events)
 
-	u := eventURL(events[2])
+	u := eventURL(t, h, events[2])
 	if strings.Contains(u, "service=") {
 		t.Errorf("URL %s should leave out the missing service", u)
 	}
@@ -226,7 +246,7 @@ func TestViewContext_MissingServiceOrHost(t *testing.T) {
 		t.Errorf("missing placeholder title")
 	}
 
-	_, body = getContext(t, h, eventURL(events[3]))
+	_, body = getContext(t, h, eventURL(t, h, events[3]))
 	before, original, after = sections(t, body)
 	if len(before) != 0 || strings.Join(original, ",") != "no-either" || strings.Join(after, ",") != "no-either-after" {
 		t.Errorf("got %v %v %v", before, original, after)
@@ -240,7 +260,7 @@ func TestViewContext_EventGone(t *testing.T) {
 	}
 	h := newContextServer(t, events)
 	gone := ctxEvent(0, "worker", "h", "gone")
-	_, body := getContext(t, h, eventURL(gone))
+	_, body := getContext(t, h, eventURL(t, h, gone))
 	before, original, after := sections(t, body)
 	if len(original) != 0 || strings.Join(before, ",") != "before" || strings.Join(after, ",") != "after" {
 		t.Errorf("got %v %v %v", before, original, after)
@@ -281,7 +301,7 @@ func TestViewContext_RowButtonAndDrawerRender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(row), `data-vic-url="/ui/context?key=`) {
+	if !strings.Contains(string(row), `data-vic-url="/ui/context?ts=`) {
 		t.Errorf("row is missing the View in context button: %s", row)
 	}
 	r := chi.NewRouter()

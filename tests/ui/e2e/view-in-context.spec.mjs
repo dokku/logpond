@@ -99,3 +99,12 @@ test("show more around widens the list", async ({ page }) => {
   await expect(d.locator(".vic-original .result-row")).toHaveCount(1);
   expect(await d.locator(".result-row").count()).toBeGreaterThanOrEqual(n);
 });
+
+// #142: the drawer's rows load their details on open like the results.
+test("a row inside the drawer expands", async ({ page }) => {
+  await openContext(page);
+  const row = drawer(page).locator(".vic-original .result-row");
+  await row.locator(".row-toggle").click();
+  await expect(row.locator(".row-detail .attrs")).toBeVisible();
+  await expect(row.getByRole("button", { name: "View in context" })).toBeVisible();
+});

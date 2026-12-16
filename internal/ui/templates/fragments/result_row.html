@@ -1,6 +1,12 @@
 {{define "fragments/result_row.html" -}}
-<li class="result-row" x-data="{ open: false }">
-  <button type="button" class="row-toggle" x-on:click="open = !open" :aria-expanded="open">
+{{- /* #142: the row carries the start of message and the event's id;
+       the detail (message, attributes, raw, actions) loads from
+       /ui/event/{id} on the row's first open. A request that fails
+       (a non-2xx answer or no answer) shows a notice with Retry and
+       leaves the row to ask again on its next open. */ -}}
+<li class="result-row" x-data="{ open: false, loaded: false, loading: false, failed: '' }">
+  <button type="button" class="row-toggle" :aria-expanded="open"
+    x-on:click="open = !open; if (open && !loaded && !loading) { loading = true; $nextTick(() => window.htmx && htmx.trigger($refs.detail, 'lp-open')) }">
     <span class="caret" x-show="!open">{{icon "chevron-right"}}</span>
     <span class="caret" x-show="open">{{icon "chevron-down"}}</span>
     <time class="ts" data-ts="{{.TimestampISO}}">{{.TimestampDisplay}}</time>
@@ -8,16 +14,22 @@
     {{if .HasService}}<span class="svc">{{.Service}}</span>{{end}}
     {{if .HasHost}}<span class="host muted">{{.Host}}</span>{{end}}
     <span class="msg">{{if .HasMessage}}{{.MessagePreview}}{{end}}</span>
+    {{with .SizeTag}}<span class="lp142-size" title="This event's message is {{.}}">{{.}}</span>{{end}}
   </button>
-  <div class="row-detail" x-show="open" x-cloak>
-    {{if .HasMessage}}<p class="row-message">{{.Message}}</p>{{end}}
-    <dl class="attrs">
-      <dt>source</dt><dd>{{.Source}}{{template "slot/row-attr-actions" (attrSlot . "source" "source" .Source)}}</dd>
-      {{if .HasHost}}<dt>host</dt><dd>{{.Host}}{{template "slot/row-attr-actions" (attrSlot . "host" "host" .Host)}}</dd>{{end}}
-      {{range .AttributeRows}}<dt>{{.Key}}</dt><dd>{{.Value}}{{template "slot/row-attr-actions" (attrSlot $ (printf "@%s" .Key) .Key .Value)}}</dd>{{end}}
-    </dl>
-    {{if .Raw}}<details class="raw"><summary>raw</summary><pre>{{.Raw}}</pre></details>{{end}}
-    {{- template "slot/row-detail-actions" .}}
+  {{- if .DetailURL}}
+  <div class="row-detail" x-show="open" x-cloak x-ref="detail" hx-get="{{.DetailURL}}" hx-trigger="lp-open" hx-swap="innerHTML"
+    x-on:htmx:after-request.self="loading = false; if ($event.detail.successful) { loaded = true } else { failed = $event.detail.xhr && $event.detail.xhr.status === 0 ? 'The event could not be read: the server could not be reached.' : 'The event could not be read.'; $el.replaceChildren($refs.failed.content.cloneNode(true)) }">
+    <div class="lp142-skeleton" aria-busy="true"><span></span><span></span><span></span><span class="qf-sr">Loading the event</span></div>
   </div>
+  <template x-ref="failed">
+    <div class="lp142-notice lp142-notice-error" role="status">
+      <span class="lp142-notice-icon">{{icon "info"}}</span>
+      <span class="lp142-notice-msg" x-text="failed"></span>
+      <button type="button" class="btn" x-on:click="loading = true; htmx.trigger($refs.detail, 'lp-open')">Retry</button>
+    </div>
+  </template>
+  {{- else}}
+  <div class="row-detail" x-show="open" x-cloak>{{template "fragments/event_body.html" .}}</div>
+  {{- end}}
 </li>
 {{- end}}

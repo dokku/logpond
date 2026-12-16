@@ -1,0 +1,18 @@
+{{define "fragments/event_body.html" -}}
+{{- /* #142: a whole event inside an open row. Long message and raw
+       blocks clamp to 12 lines behind "Show all". */ -}}
+{{if .HasMessage}}<div class="lp142-block" x-data="{ all: false }">
+  <p class="row-message{{if .MessageClamped}} lp142-clamp{{end}}"{{if .MessageClamped}} :class="{ 'lp142-clamp': !all }"{{end}}>{{.Message}}</p>
+  {{- if .MessageClamped}}<button type="button" class="lp142-showall" x-show="!all" x-on:click="all = true">Show all {{.MessageSize}}</button>{{end}}
+</div>{{end}}
+<dl class="attrs">
+  <dt>source</dt><dd>{{.Source}}{{template "slot/row-attr-actions" (attrSlot . "source" "source" .Source)}}</dd>
+  {{if .HasHost}}<dt>host</dt><dd>{{.Host}}{{template "slot/row-attr-actions" (attrSlot . "host" "host" .Host)}}</dd>{{end}}
+  {{range .AttributeRows}}<dt>{{.Key}}</dt><dd>{{.Value}}{{template "slot/row-attr-actions" (attrSlot $ (printf "@%s" .Key) .Key .Value)}}</dd>{{end}}
+</dl>
+{{if .Raw}}<details class="raw" x-data="{ all: false }"><summary>raw</summary>
+  <pre{{if .RawClamped}} class="lp142-clamp" :class="{ 'lp142-clamp': !all }"{{end}}>{{.Raw}}</pre>
+  {{- if .RawClamped}}<button type="button" class="lp142-showall" x-show="!all" x-on:click="all = true">Show all {{.RawSize}}</button>{{end}}
+</details>{{end}}
+{{- template "slot/row-detail-actions" .}}
+{{- end}}

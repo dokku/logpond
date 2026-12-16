@@ -1,0 +1,17 @@
+{{define "fragments/event_detail.html" -}}
+{{- /* #142: /ui/event/{id}, swapped into an open row's detail. */ -}}
+{{if .Found -}}
+{{if gt .Matches 1}}<p class="lp142-note" role="status">{{.Matches}} events match this link; showing the first.</p>{{end}}
+{{template "fragments/event_body.html" .Event}}
+{{- else -}}
+<div class="lp142-notice lp142-notice-{{.Notice}}" role="status">
+  <span class="lp142-notice-icon">{{icon "info"}}</span>
+  <span class="lp142-notice-msg">{{.Message}}</span>
+  {{- if or (eq .Notice "busy") (eq .Notice "error")}}
+  <button type="button" class="btn" data-url="{{.RetryURL}}"
+    x-on:click="const d = $el.closest('.row-detail'); htmx.ajax('GET', $el.dataset.url, { source: d, target: d, swap: 'innerHTML' })">Retry</button>
+  {{- end}}
+</div>
+{{- if eq .Notice "archived"}}{{template "slots/results-above-list/39-rehydrate-banner.html" .}}{{end}}
+{{- end}}
+{{- end}}

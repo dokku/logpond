@@ -786,6 +786,7 @@ Source, facet and promoted attribute definitions can be set as single JSON env v
 | `storage.seal_checkpoint_threshold`  | `LOGPOND_STORAGE_SEAL_CHECKPOINT_THRESHOLD` | derived (`32MB`)     | No         |
 | `storage.active_row_group_rows`      | `LOGPOND_STORAGE_ACTIVE_ROW_GROUP_ROWS` | derived (`16384`)        | No         |
 | `query.max_time_range`               | `LOGPOND_QUERY_MAX_TIME_RANGE`          | `7d`                     | Yes        |
+| `query.result_body_limit`            | `LOGPOND_QUERY_RESULT_BODY_LIMIT`       | `4KiB`                   | Yes        |
 | `facets.segment_sample_size`         | `LOGPOND_FACETS_SEGMENT_SAMPLE_SIZE`    | `24`                     | Yes        |
 | `facets.default_cardinality_cap`     | `LOGPOND_FACETS_DEFAULT_CARDINALITY_CAP`| `50`                     | Yes        |
 | `facets.builtin.service.cap`         | `LOGPOND_FACETS_BUILTIN_SERVICE_CAP`    | `100`                    | Yes        |
@@ -856,6 +857,8 @@ Each search pushes its state into the `GET /` query string (via `hx-push-url`): 
 When an error line matches a search, the next step is usually to see what happened around it. From an expanded result row, a "View in context" action shows the N events before and after that event from the same `service` and `host`, ignoring the active search filter.
 
 It reuses `POST /api/query` (§13.4) with a narrow time window centered on the event and a two-field filter, so it needs no new query engine work. Results render with the same row component as the search view, with the original event highlighted.
+
+The link names the event by its id (§13.32). The handler resolves the id to where the event is stored now, its segment and position, and highlights the row stored there, so a link made while the event's hour was open still marks it after the hour seals (#142). A link from before ids (`key=`) shows the events around its time with none marked.
 
 #### 7.12.3 Quick filter actions on expanded rows
 
@@ -996,6 +999,8 @@ Added by #157. Every write request is recorded in the `audit_events` table (§10
 **In-flight ingest requests (#136).** Request bodies being read and extracted are capped together by `memory_limits.ingest_requests` (default 32MB, the size of one maximum body). At the target rate, batches of about 25KB keep this under 1MB, inside the Go runtime + HTTP row. A burst of maximum-size bodies can reach the cap, plus about twice that in events being extracted, which the table's peak does not include.
 
 **Sealed reads (#173).** Every read of a sealed or rehydrated Parquet segment (search, facets, value suggestions, histogram, count, export, type suggestions) runs on the request's own in-memory DuckDB, with `memory_limit` and `threads` set before each statement from a grant out of one pool, `memory_limits.sealed_reads` (§8.6.3; 109MB at 1KB). A statement's one-thread need `n` is read from the file's footer: 16MiB plus, for each of `message`, `raw` and `attributes` it reads, k × (nextpow2(largest uncompressed chunk) + nextpow2(0.75 × that chunk)), with k = 1 for a filter, 2 for a select and 4 for JSON over `attributes`; a column read only by a filter adds one 2,048-row vector of its strings, and a statement whose every column is read only by a filter (a term's count, histogram or facets) adds two vectors of its widest such column instead, for the lowered copy a term's `LOWER` makes (#269). A statement on t threads is granted first + (t - 1) × step: first is `n`, at least 64MB for aggregations; step is `n`, or for a search with a term the scan's need without the select list, which is decoded only for the top rows, and on two threads or more its first is then halfway between the two; on one thread it is granted `n`, and on more never less than `n`. A statement runs on min(CPUs, row groups, 1 + (L_read - first) / step) threads, on fewer rather than wait when the pool has less free, and a statement whose `n` is over the pool skips its segment as too large. A request's facets on a segment share one grant, the exact fields in one `GROUPING SETS` statement. Waiting statements are served per request in order, requests round-robin; a request's first statement that has waited 30s fails it with `503 sealed_reads_busy` when more than 4 other requests are queued ahead of it in the ring, and otherwise keeps waiting, so one page (5 requests) is never answered busy. One that runs out of memory is retried once on one thread with the whole pool when nothing was handed on; a facet statement is retried alone. Unfiltered and attribute-only searches read keys first (`timestamp`, `file_row_number`) and then fetch the page's rows by `file_row_number`; a search with a term or a `message`/`raw` filter reads full rows, which at hundreds of row groups is not yet measured. Results are buffered and the grant released before rows are handed on, so a slow client holds no grant. The match cache (§7.4.3, #269) keeps its entries' bytes out of the statement grants that built them, counted as granted, at most L_read / 8; a statement that needs them is granted as if the cache held nothing and takes them back, least recently used first. The pool is what bounds sealed reads' memory: since #269 a filter that no longer fails its first try can run on more threads and peak higher than before (at 32KB in `attributes` the histogram's peak went from 521MiB to 746MiB), within the pool. Since #162 a sealed file's 1KB row groups hold 4,096 rows up to one 2,048-row chunk more (see Sealing), so their largest chunk is up to twice what it was and so is `n`: on two 1KB test hours the fetch's `n` went from 41MiB to 49MiB and from 49MiB to 65MiB, and at the 109MB pool the second's fetch now runs on one thread where it ran on two. Most searches of those hours got 9-12% faster, one attribute search 20% slower, and the server's memory during the reads up to 19MiB higher.
+
+**Page fetches (#142).** A search reads its page's rows with one of three forms. The Search view's form selects the core columns and `left(message, max(4096, 1024))` with `strlen(message)`, and no `raw` or `attributes`, so its fetch reads `message` alone at k = 2. The API's form selects every column with `message` and `raw` cut the same way (`query.result_body_limit` in place of 4096) and their lengths, so its need is unchanged. Export, `logpond read` and the event fetch (§13.32) read every column whole. Picking the rows, facets, counts and histograms read no body unless the filter needs one, as before; the page's display fetch reads `message` for the preview by design. The event fetch's lookup by time reads, at the event's timestamp, only the columns its id's check is made of: `message` at k = 2, plus `raw` at k = 2 for a time id.
 
 **Footers in sealed reads (#304).** DuckDB reads a Parquet's footer into one buffer under `memory_limit` and then keeps a parsed copy, about 3.4 times the footer (`P = 3.4 × R`), outside it. A request's instance sets `parquet_metadata_cache`, so a file's footer is parsed once per request instead of twice per statement. Each statement's first thread adds the footer `R` to its need. `P` is not in any grant: while the statement that parses a file runs, it is outside the pool, as before #304. After that statement the request keeps the parsed footer only if it can reserve `P` out of the pool's free bytes, with no statement waiting and its parsed footers within `max(L_read / 8, 32MiB)` (64MiB without a pool); otherwise, or after the statement ran out of memory, the instance closes. So every parsed footer that outlives its statement is counted, in the request's reservation (the user's decision). The reservation is not revocable: a request holding one whose next statement can't be granted at once on as many threads as after giving it back closes its instance, releases it and waits like any statement. A waiting statement at the head of the ring that would get more threads from idle requests' reservations asks them back, least recently used first; an idle request closes its instance and releases its reservation, and a busy one does so when its statement ends. A file not yet parsed that would take the request's parsed footers past the budget closes the instance first. Counting `R` costs a thread where it crosses a step: at the 1KB pool, on a file with a 20MB footer, a term search page took 9.1s against 7.1s without it and its four facets 3.2s against 2.5s (the user's decision). A segment is too large when `n + R` is over the pool. The executor's footer reader, which reads each file's sizes once, raises its 16MB limit to the footer plus 16MiB for a read whose footer needs more than 16MB (the footer plus 4MiB, the least limit measured), recovery's startup check adds the footer to its first thread, and `logpond read` adds it to its need. Before #304 the footer reader ran at 16MB, so a sealed file with about 7,000 or more row groups at 8KB (a footer over about 16MB) could not be read at all.
 
@@ -1711,7 +1716,7 @@ The spacing above is the default, **Compact** mode. A **Comfortable** mode adds 
   }
   ```
 
-- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `segment_not_found`, `segment_busy`, `segment_reopening`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `field_not_reloadable`, `facet_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `internal_error`.
+- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `internal_error`.
 - Trailing slashes redirect (308). Wrong method returns 405 with `Allow`.
 - CORS: GET/OPTIONS allow `*`; mutations same-origin only.
 
@@ -1831,6 +1836,8 @@ The Go server also exposes HTML-fragment-returning sibling endpoints under `/ui/
 
 `q`, `filter`, and `filters` are mutually exclusive (one or none).
 
+**Long bodies (#142).** An optional `body_limit` (bytes) cuts each event's `message`, `raw` and every attribute string value longer than it, on a UTF-8 boundary (backing off at most 3 bytes). Absent, it is `query.result_body_limit` (default 4KiB); `0` returns bodies whole; 1-255 and negative values are `400 bad_request`. An event with anything cut gets `truncated`: `{ "message": <full bytes>, "raw": <full bytes>, "attributes": { "<path>": <full bytes> } }`, each key present only when cut, attribute paths in the fieldpath form (dot-separated; a key holding a dot or starting with `"` quoted; an array element its index). Keys and non-string values are never cut. Every event gets an `id` (§13.32).
+
 **Response: 200 OK.**
 
 ```json
@@ -1844,7 +1851,8 @@ The Go server also exposes HTML-fragment-returning sibling endpoints under `/ui/
       "host":       "app-1",
       "source":     "default",
       "attributes": { "user_id": 42, "request_id": "r-882", "err": "ECONNREFUSED" },
-      "raw":        "{...}"
+      "raw":        "{...}",
+      "id":         "ev1.UBIyMDI2MDUxMjEwMDDn..."
     }
   ],
   "next_cursor": "eyJ0cyI6...",
@@ -2484,6 +2492,25 @@ Change a UI row's type (`{"type": "number"}`, **200 OK** with the entry) or remo
 
 Samples up to 2,000 non-null values of the field from the active segment and the newest local sealed segments (at most the facet segment sample size), and counts the values each type couldn't hold, using sealing's conversions (§7.2). **Response: 200 OK.** `{"field", "sampled", "segments", "partial", "suggested", "types": [{"type", "wouldnt_fit"}]}`. `suggested` is `bool` when every value is a boolean, else `number` when every value is a number, else `string`. One sample runs at a time across the server; sealed files are read under the sealed-read pool (`memory_limits.sealed_reads`, §8.6.3) on one thread, and the request has a 5s budget. `partial` is true when the budget ran out (a busy pool included), the sampler was busy, or a segment was skipped: unreadable, or too large for the pool. Before #173 a 32MB reader skipped sealed files whose largest `attributes` column chunk was over 12MB. The newest segments are picked by their window (#231).
 
+### 13.32 `GET /api/events/{id}` (#142)
+
+**Purpose.** Read one event whole, by the `id` a search page gave it, so pages can carry only the start of each body.
+
+**Ids.** `ev1.` and a base64url record; opaque to clients and versioned. Two kinds:
+
+- *Place id*, for a row read from a sealed or rehydrated Parquet, which is never rewritten under its segment id: segment id, 6 bytes of file identity (the start of the Parquet's sha256, else of an FNV-64 over the file's cache key; it only tells apart the files one segment id has had), `file_row_number`, the timestamp in microseconds and a check: FNV-64 over timestamp, source, service, host, the first 1,024 bytes of `message` and its byte length.
+- *Time id*, for a row of an open segment: segment id and the row's file and `rowid` while it stays open, the timestamp in microseconds, source, and the first 12 bytes of `md5(raw)`.
+
+Neither depends on a display limit. Changing the check's 1,024 bytes needs `ev2`.
+
+**Lookup.** A place id reads its row by position while its segment still has that file and the check fits; a place id whose segment is archived answers 409 at once. A time id reads its row by `rowid` while the segment is open, waiting once for 1s when the segment's seal has started. Otherwise the event is found by time: in the segments covering the timestamp, the id's own first, then a search's order, the rows at that timestamp (and source, for a time id) whose check fits, reading only the check's columns; the first in position order is then fetched whole, and the lookup starts over once if that row moved between the two steps (a seal or a rehydrate swap). When nothing fits and a covering open segment could not be read, the answer says to ask again rather than that the event is gone: its seal has started (it runs for minutes) or the disk is full. More than one fit (identical `raw` lines) returns the first with `"matches": n` and `X-Logpond-Event-Matches: n`. Sealed reads take grants as any search (§8.2).
+
+**Response: 200 OK.** The event as in §13.4, whole, with `id`. `?part=raw` returns the raw line as `text/plain; charset=utf-8` with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'` and `Content-Disposition: inline`. Every answer has `Cache-Control: private, no-store`.
+
+**Other responses.** `400 invalid_event_id`; `404 event_not_found`; `409 event_archived` when nothing stored fits and a covering segment (or the id's own) is archived, with `details.segments`, `details.from` and `details.to`; for an id that names no segment the message says the event may be archived. `503 segment_sealing` (`Retry-After: 30`), `503 segment_unavailable` and `503 segment_reopening` (`Retry-After: 5`) when the open segment that may hold the event is sealing, unreadable while the disk is full, or being reopened. Plus `422 segment_too_large`, `500 query_out_of_memory`, `503 sealed_reads_busy`. Viewer read (policy rule 10).
+
+The UI's `/ui/event/{id}` renders the same event as an expanded row's detail, or a notice: no longer stored, archived (the rehydrate banner of §14.2, admin button or "ask an admin"), busy with Retry (searches busy, the hour sealing, the disk full or the segment reopening), or "n events match this link". Every notice answers 200; a request that fails anyway (another status or no answer) shows "The event could not be read." with Retry in the row, and the row asks again on its next open.
+
 ## 14. Web UI sketches
 
 ### 14.1 Top bar (all views)
@@ -2555,6 +2582,7 @@ Behaviors:
 - Truncated facets show "+ N more"; clicking expands the list inline.
 - Sidebar footer notes facet sample size.
 - Result rows collapsed by default to one 28px line; click to expand.
+- A page's rows carry the start of the message (4KB read, 240 bytes shown) and an id; a row whose message is longer shows its size. The first expand loads the event from `/ui/event/{id}` (§13.32) behind a skeleton; message and raw longer than 12 lines clamp behind "Show all <size>". "Open raw" opens `GET /api/events/{id}?part=raw` (#142).
 - Browser local timestamps with timezone abbreviation; UTC tooltip on hover.
 - Rehydrate banner when the time range falls outside locally-resident segments.
 - Optional "Advanced ⌄" toggle near the search bar reveals the canonical filter-tree editor for power users; two-way bound to the search bar.
@@ -2934,6 +2962,7 @@ Catalog rebuild from scratch is supported: on startup, Logpond scans `/data/segm
 - **Pixel-exact spacing** ignores user browser-zoom for layout density (§12.4).
 - **Undelivered alert notifications retry at the next check** instead of on their own schedule (§7.13).
 - **Built-in, opt-in sign-in with two roles** instead of leaving UI auth to a reverse proxy (§7.14).
+- **Search pages and API results cut long bodies** and fetch the whole event by id on expand, instead of shipping every body in full (§13.4, §13.32).
 
 ## 17. Open questions
 
