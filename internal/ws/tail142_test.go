@@ -240,9 +240,11 @@ func TestWS_StatusWhileSamplingAndWhenItStops(t *testing.T) {
 
 // Events the queue drops before the filter are reported, with the share
 // that would have matched: half, for a filter on one of two services.
+// The queue holds 200, so the client sees enough of the batch for its
+// share to count (the share is taken over at least 100 events).
 func TestWS_QueueDropsReported(t *testing.T) {
 	fan := ingest.NewFanout()
-	ts, _ := newTestServer(t, Options{Fanout: fan, SendQueueCapacity: 8, RateCapPerSecond: 100000})
+	ts, _ := newTestServer(t, Options{Fanout: fan, SendQueueCapacity: 200, RateCapPerSecond: 100000})
 	conn, _ := dial(t, ts)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

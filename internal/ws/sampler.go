@@ -30,8 +30,8 @@ import (
 //
 // The token bucket refills at exactly rate_cap frames and byte_cap
 // bytes a second and holds one second of each, and a batch, at most a
-// second long, sends no more than the caps: so at the flusher's batch
-// a second, no second sends more than the caps.
+// second long, sends no more than the caps. So a client averages at most
+// the caps; a second that spans two batches can hold more.
 //
 // The match rate for the status is the larger of the window's average
 // and the current batch's: the matches since it began plus the events
@@ -180,7 +180,7 @@ func (s *sampler) settle(t time.Time) {
 	if s.pendingDrops > 0 {
 		share := 0.0
 		if s.batchSeen > 0 {
-			share = float64(s.batchMatched) / float64(s.batchSeen)
+			share = float64(s.batchMatched) / float64(max(s.batchSeen, minShareSeen))
 		}
 		est := float64(s.pendingDrops) * share
 		s.queueMatching += est

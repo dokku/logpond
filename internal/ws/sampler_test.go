@@ -242,18 +242,18 @@ func TestSampler_QueueDropsUseTheirBatchShare(t *testing.T) {
 	}
 }
 
-// No second sends more than the caps: batches a second apart, each
+// No batch sends more than the caps: batches a second apart, each
 // taken at a jittered start and over up to half a second, with 50 to
 // 2,000 matches of 100 to 400 bytes, against a cap of 100 frames and
-// 20KB, never send more than 100 frames or 20KB in a second.
-func TestSampler_NoSecondOverTheCaps(t *testing.T) {
+// 20KB, never send more than 100 frames or 20KB in a batch.
+func TestSampler_NoBatchOverTheCaps(t *testing.T) {
 	const rateCap, byteCap = 100, 20_000
 	clock := newClock()
 	s := testSampler(clock, 5, rateCap, byteCap)
 	r := rand.New(rand.NewPCG(9, 9))
 	start := clock.t
-	type second struct{ frames, bytes int }
-	seconds := map[int64]*second{}
+	type perBatch struct{ frames, bytes int }
+	batches := make([]perBatch, 500)
 	for sec := 0; sec < 500; sec++ {
 		at := start.Add(time.Duration(sec)*time.Second + time.Duration(r.IntN(200))*time.Millisecond)
 		clock.advance(at.Sub(clock.t))
@@ -264,18 +264,14 @@ func TestSampler_NoSecondOverTheCaps(t *testing.T) {
 			s.seen()
 			size := 100 + r.IntN(300)
 			if send(s, size, n-1-i) {
-				k := int64(clock.t.Sub(start) / time.Second)
-				if seconds[k] == nil {
-					seconds[k] = &second{}
-				}
-				seconds[k].frames++
-				seconds[k].bytes += size
+				batches[sec].frames++
+				batches[sec].bytes += size
 			}
 		}
 	}
-	for k, got := range seconds {
+	for k, got := range batches {
 		if got.frames > rateCap || got.bytes > byteCap {
-			t.Errorf("second %d sent %d frames and %d bytes, over the caps of %d and %d", k, got.frames, got.bytes, rateCap, byteCap)
+			t.Errorf("batch %d sent %d frames and %d bytes, over the caps of %d and %d", k, got.frames, got.bytes, rateCap, byteCap)
 		}
 	}
 }
@@ -302,5 +298,25 @@ func TestSampler_QueueDropsLeaveWithTheirBatch(t *testing.T) {
 	clock.advance(1200 * time.Millisecond)
 	if st := s.status(200); st.Active {
 		t.Errorf("status once the batch left the window %+v", st)
+	}
+}
+
+// A batch the client saw few events of, behind a small queue that
+// dropped most of it, estimates the drops that would have matched over
+// at least 100 events, not from a share of 1 in 9 (#142 review T3).
+func TestSampler_SmallQueueDropEstimate(t *testing.T) {
+	clock := newClock()
+	s := testSampler(clock, 1, 100, 1<<30)
+	clock.advance(time.Second)
+	s.queueDropped(3991)
+	for i := 0; i < 9; i++ {
+		s.seen()
+		if i == 0 {
+			send(s, 200, 8)
+		}
+	}
+	clock.advance(200 * time.Millisecond)
+	if got := s.queueMatchingTotal(); got > 50 {
+		t.Fatalf("%.0f queue drops estimated to match, want about 40", got)
 	}
 }
