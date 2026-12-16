@@ -55,10 +55,14 @@ func (f *Fanout) SubscribeBounded(capacity int, maxBytes int64) *Subscription {
 	}
 	sub := &Subscription{
 		Events:   make(chan Event, capacity),
-		sizes:    make(chan int64, capacity),
 		closedCh: make(chan struct{}),
 		parent:   f,
 		maxBytes: maxBytes,
+	}
+	if maxBytes > 0 {
+		// One more slot than Events: the owner has taken an event and
+		// not yet released it while Events has room again.
+		sub.sizes = make(chan int64, capacity+1)
 	}
 	f.mu.Lock()
 	if f.subscribers == nil {
@@ -124,7 +128,9 @@ func (s *Subscription) publish(ev Event, size int64) {
 		s.dropped.Add(1)
 		return
 	}
-	if len(s.Events) == cap(s.Events) {
+	// A full size queue, from an owner that has not released what it
+	// took, also drops, so publish never blocks under s.mu.
+	if len(s.Events) == cap(s.Events) || (s.maxBytes > 0 && len(s.sizes) == cap(s.sizes)) {
 		s.dropped.Add(1)
 		return
 	}

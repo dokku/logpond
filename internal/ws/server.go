@@ -715,8 +715,7 @@ func (s *Server) runConnection(parent context.Context, conn *websocket.Conn) {
 				// Only a frame that passes the draw and the ceiling is
 				// given an id (hashing raw) and rendered (#142 r2).
 				frame := s.renderer.Event(EventFrame{Event: ev, ID: query.TailEventID(ev), BodyLimit: s.limits.BodyLimit()})
-				if frame != nil {
-					st.sampler.charge(len(frame))
+				if frame != nil && st.sampler.charge(len(frame)) {
 					if !s.enqueue(writeQueue, frame) {
 						s.closeWith(conn, CloseSlowClient, "slow client")
 						return

@@ -203,9 +203,9 @@ func TestWS_ByteCapCountsRenderedFrames(t *testing.T) {
 			reason = f.Sampling.Reason
 		}
 	}
-	// The first second's burst is 1.3 times 64KiB, about ten 8KB
-	// frames; counting raw bytes would let about twenty through.
-	if frames == 0 || frames > 12 || bytes > 13*(64<<10)/10+9000 {
+	// The batch sends at most 64KiB of frames, eight 8KB frames;
+	// counting raw bytes would let about sixteen through.
+	if frames == 0 || frames > 8 || bytes > 64<<10 {
 		t.Fatalf("%d frames, %d bytes sent under a 64KiB cap", frames, bytes)
 	}
 	if reason != "bytes" {

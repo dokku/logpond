@@ -14,26 +14,28 @@ import (
 // one-second window would hold none or one batch by phase; two seconds
 // always hold one or two, and rates a second are half their sums.
 //
-// The match rate is the larger of that average and the current batch's:
-// the matches since the batch began plus the events still queued times
-// the share of events that matched lately. A step from 50/s to 1,000/s
-// is so seen on the batch it arrives in. The share counts at least 100
-// events seen, so the first matches of a batch after a quiet spell do
-// not read the whole batch as matching. Each match is then sent with
-// probability
+// Each match is drawn by selection sampling (Knuth, TAOCP vol. 2,
+// 3.4.2): it is sent with probability
 //
-//	p = min(1, rate_cap / match_rate, byte_cap / match_bytes_rate)
+//	p = min(1, frames_left / matches_left, bytes_left / (matches_left × frame))
 //
-// where match_bytes_rate is the match rate times the mean size of the
-// frames sent lately, so what is sent is a uniform random sample spread
-// over each batch rather than its first matches. A token bucket is a
-// hard ceiling behind the draw: it refills at 110% of rate_cap frames
-// and byte_cap bytes a second, and holds a second's worth plus three
-// standard deviations of the sample's size. The draw aims at the caps,
-// so the bucket stays near full and cuts the end of a batch only when
-// the estimate is wrong, not when the draw comes out high; refilled at
-// exactly the caps, its level would wander about half a burst low and
-// cut the end of most batches.
+// where frames_left and bytes_left are what the token bucket holds plus
+// what it will refill before the batch is done, matches_left is this
+// match plus the events still queued times the share of events that
+// matched lately, and frame is the mean size of the frames sent lately.
+// So what is sent is spread evenly over the batch, and the budget runs
+// out at its end rather than its middle. The share counts at least 100
+// events seen, so a narrow filter's first match after a quiet spell does
+// not read the whole batch as matching.
+//
+// The token bucket refills at exactly rate_cap frames and byte_cap
+// bytes a second and holds one second of each, and a batch, at most a
+// second long, sends no more than the caps: so at the flusher's batch
+// a second, no second sends more than the caps.
+//
+// The match rate for the status is the larger of the window's average
+// and the current batch's: the matches since it began plus the events
+// still queued times the share.
 
 const (
 	bucketWidth = 100 * time.Millisecond
@@ -51,9 +53,6 @@ const (
 	// frameMeanWeight is the weight of the newest frame in the mean
 	// frame size.
 	frameMeanWeight = 0.1
-	// ceilingHeadroom is how much faster than the caps the token
-	// bucket refills.
-	ceilingHeadroom = 1.1
 )
 
 type bucket struct {
@@ -81,9 +80,18 @@ type sampler struct {
 
 	meanFrame float64 // mean rendered frame size, bytes; 0 before the first
 
+	// ahead is the seconds of refill the current batch may still draw
+	// on, from how long its events have taken so far: the bucket may
+	// lend that much, so a batch the server takes a while over is not
+	// cut at its end. Zero for a batch taken all at once.
+	ahead float64
+
 	// The current batch.
 	batchStart, lastEvent   time.Time
 	batchSeen, batchMatched int64
+	// batchSent and batchBytes are the frames and frame bytes the
+	// current batch has sent: a batch sends at most the caps.
+	batchSent, batchBytes int64
 	// pendingDrops are queue drops seen during the current batch, not
 	// yet turned into an estimate of how many would have matched.
 	pendingDrops int64
@@ -101,22 +109,19 @@ func newSampler(now func() time.Time, rng *rand.Rand, rateCap func() int, byteCa
 	}
 	s := &sampler{now: now, rng: rng, rateCap: rateCap, byteCap: byteCap}
 	s.refilled = now()
-	s.tokens, s.byteTokens = s.bursts()
+	s.tokens, s.byteTokens = float64(rateCap()), float64(byteCap())
 	return s
 }
 
-// bursts are the token bucket's capacities: a second of each cap plus
-// three standard deviations of a sample of that many frames.
-func (s *sampler) bursts() (frames, bytes float64) {
-	rc, bc := float64(s.rateCap()), float64(s.byteCap())
-	frames = rc + 3*math.Sqrt(rc) + 1
-	size := s.meanFrame
-	if size <= 0 {
-		size = bc / 100
+// refill tops the token bucket up to t: the caps a second, holding a
+// second of each.
+func (s *sampler) refill(t time.Time) {
+	if dt := t.Sub(s.refilled).Seconds(); dt > 0 {
+		rc, bc := float64(s.rateCap()), float64(s.byteCap())
+		s.tokens = min(s.tokens+rc*dt, rc)
+		s.byteTokens = min(s.byteTokens+bc*dt, bc)
+		s.refilled = t
 	}
-	n := max(bc/size, 1)
-	bytes = bc * min(1+3/math.Sqrt(n), 2)
-	return frames, bytes
 }
 
 // cur is the bucket for t, cleared when it last held an older slot.
@@ -127,6 +132,21 @@ func (s *sampler) cur(t time.Time) *bucket {
 		*b = bucket{slot: slot}
 	}
 	return b
+}
+
+// at is the bucket for t if it still holds t's slot, nil when t has
+// left the window.
+func (s *sampler) at(t time.Time) *bucket {
+	slot := t.UnixNano() / int64(bucketWidth)
+	b := &s.buckets[slot%bucketCount]
+	if b.slot == slot {
+		return b
+	}
+	if b.slot < slot {
+		*b = bucket{slot: slot}
+		return b
+	}
+	return nil
 }
 
 // window sums the buckets of the last windowSeconds at t.
@@ -164,10 +184,15 @@ func (s *sampler) settle(t time.Time) {
 		}
 		est := float64(s.pendingDrops) * share
 		s.queueMatching += est
-		s.cur(t).queueMatching += est
+		// Booked when the batch began, so it leaves the window with
+		// the batch's matches (#142 review R2).
+		if b := s.at(s.batchStart); b != nil {
+			b.queueMatching += est
+		}
 		s.pendingDrops = 0
 	}
 	s.batchSeen, s.batchMatched = 0, 0
+	s.batchSent, s.batchBytes = 0, 0
 }
 
 // pendingMatching estimates how many of the current batch's queue drops
@@ -198,6 +223,7 @@ func (s *sampler) queueDropped(n int64) {
 		return
 	}
 	t := s.now()
+	s.settle(t)
 	if s.batchSeen == 0 && s.pendingDrops == 0 {
 		s.batchStart, s.lastEvent = t, t
 	}
@@ -238,15 +264,42 @@ func (s *sampler) frameSize(fallback int64) float64 {
 	return float64(fallback)
 }
 
-// match records a match and draws whether it is sent. fallbackSize is
-// the event's size, used as the frame size before any frame was sent;
-// pending is the number of events still queued.
+// match records a match and draws whether it is sent, by selection
+// sampling over what is left of the batch. fallbackSize is the event's
+// size, used as the frame size before any frame was sent; pending is
+// the number of events still queued.
 func (s *sampler) match(fallbackSize int64, pending int) bool {
 	t := s.now()
 	s.cur(t).matched++
 	s.batchMatched++
-	_, p, _ := s.rates(t, fallbackSize, pending)
+	s.refill(t)
+	// The matches left: this one and the queued events' share.
+	w := s.window(t)
+	share := float64(w.matched+w.pausedMatched) / float64(max(w.seen, minShareSeen))
+	left := 1 + float64(pending)*share
+	// What the bucket will refill before the batch is done, from how
+	// long its events have taken so far.
+	s.ahead = 0
+	if s.batchSeen > 1 {
+		per := t.Sub(s.batchStart).Seconds() / float64(s.batchSeen-1)
+		s.ahead = min(per*float64(pending), 1-min(t.Sub(s.batchStart).Seconds(), 1))
+	}
+	// Whole frames only: a fraction of a frame cannot be sent, so
+	// counting it would draw matches at the end that are then refused.
+	frames, bytes := s.budget()
+	size := s.frameSize(fallbackSize)
+	p := min(1, math.Floor(frames)/left, math.Floor(bytes/size)/left)
 	return p >= 1 || s.rng.Float64() < p
+}
+
+// budget is the frames and bytes the current batch may still send: the
+// token bucket plus the refill the batch can still draw on, and no more
+// than the caps less what the batch sent.
+func (s *sampler) budget() (frames, bytes float64) {
+	rc, bc := float64(s.rateCap()), float64(s.byteCap())
+	frames = min(s.tokens+s.ahead*rc, rc-float64(s.batchSent))
+	bytes = min(s.byteTokens+s.ahead*bc, bc-float64(s.batchBytes))
+	return frames, bytes
 }
 
 // matchPaused records a match that is not sent because the client is
@@ -257,25 +310,28 @@ func (s *sampler) matchPaused() {
 }
 
 // canSend refills the token bucket and reports whether it has room for
-// a frame, so a frame the ceiling refuses is not rendered.
+// a frame, so a frame it would refuse is not rendered.
 func (s *sampler) canSend() bool {
-	t := s.now()
-	if dt := t.Sub(s.refilled).Seconds(); dt > 0 {
-		frames, bytes := s.bursts()
-		s.tokens = min(s.tokens+ceilingHeadroom*float64(s.rateCap())*dt, frames)
-		s.byteTokens = min(s.byteTokens+ceilingHeadroom*float64(s.byteCap())*dt, bytes)
-		s.refilled = t
-	}
-	return s.tokens >= 1 && s.byteTokens > 0
+	s.refill(s.now())
+	frames, bytes := s.budget()
+	return frames >= 1 && bytes > 0
 }
 
-// charge takes a frame of size bytes from the token bucket after
-// canSend said there is room; a frame may overdraw the byte budget so
-// one larger than the burst is not refused for ever.
-func (s *sampler) charge(size int) {
+// charge takes a frame of size bytes from the token bucket, after
+// canSend, and reports false, the frame not sent, when the byte budget
+// lacks room for it. A frame larger than byte_cap goes alone, when the
+// bucket is full, so it is not refused for ever.
+func (s *sampler) charge(size int) bool {
 	t := s.now()
+	if _, bytes := s.budget(); float64(size) > bytes {
+		if s.batchBytes > 0 || s.byteTokens < float64(s.byteCap()) {
+			return false
+		}
+	}
 	s.tokens--
 	s.byteTokens -= float64(size)
+	s.batchSent++
+	s.batchBytes += int64(size)
 	b := s.cur(t)
 	b.sent++
 	b.bytes += int64(size)
@@ -284,6 +340,7 @@ func (s *sampler) charge(size int) {
 	} else {
 		s.meanFrame += frameMeanWeight * (float64(size) - s.meanFrame)
 	}
+	return true
 }
 
 // SamplingStatus is a client's stream lately, for the status frame:

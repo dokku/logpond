@@ -86,7 +86,7 @@ The server sends two kinds of frames:
 
 `events_dropped` counts the matches not sent since the connection opened: those left out by sampling and those that matched while paused. `sampling` describes the last two seconds: `ratio` is the share of matches sent, and `reason` is the cap that binds, `events` (`live_tail.rate_cap`), `bytes` (`live_tail.byte_cap`) or `queue` (see [Slow clients](#slow-clients)). `rate_capped` is `true` while `sampling.active` is. `paused_dropped` counts the matches since the last pause. `queue_dropped` counts the events skipped before the filter because the client's queue was full, and `queue_dropped_matching` estimates how many of them would have matched, from the share of events that matched. `rate_cap` and `byte_cap` are the caps in force.
 
-Status frames arrive on subscribe, on each subscription, pause, resume and stop frame, with the heartbeat, at once when sampling starts, once a second while events match or sampling lasts, and once more when both stop. While paused, one comes each second in which more events matched. A stopped stream gets only the heartbeat.
+Status frames arrive on subscribe, on each subscription, pause, resume and stop frame, with the heartbeat, at once when sampling starts, once a second while events match or sampling lasts, and once more when both stop. While paused, one comes each second in which more events matched. After the status frame that answers a stop, a stopped stream gets only the heartbeat.
 
 **Event:**
 
@@ -113,7 +113,7 @@ The event payload shape matches what `POST /api/query` returns for a single resu
 
 Send `{"type": "pause"}` to stop event frames without dropping the connection; the stream keeps counting matches in `paused_dropped` and `events_dropped`, and sends a status frame each second in which more matched. Send `{"type": "resume"}` to stream again from that moment. A pause sent before the first subscription applies to the stream it starts, so a reconnecting client that was paused can send its subscription and its pause together.
 
-Send `{"type": "stop"}` to end the subscription without dropping the connection: the server stops matching and sends no event or status frames, apart from the heartbeat, until the next subscription, which starts unpaused. The connection still counts against `live_tail.max_clients`.
+Send `{"type": "stop"}` to end the subscription without dropping the connection: the server answers with one status frame, then stops matching and sends no event or status frames, apart from the heartbeat, until the next subscription, which starts unpaused. The connection still counts against `live_tail.max_clients`.
 
 A frame with any other `type` closes the connection with `4002 invalid_filter`.
 
@@ -125,14 +125,14 @@ To change what you are tailing without dropping the connection, send another sub
 
 A live stream of every event from a busy ingest path would overwhelm the browser. Two caps protect both sides:
 
-- **Per-client rate and byte caps:** 100 events a second (`live_tail.rate_cap`) and 1MiB of frames a second (`live_tail.byte_cap`) by default. The byte cap counts the frames as sent, after long bodies are cut. When more match than the caps allow, each match is sent with the same chance, so what arrives is a random sample spread over the second rather than its first events. Behind the sample, a hard ceiling allows at most 110% of each cap a second, with a little more in one second; the status frame says so in `sampling`, and `events_dropped` counts the matches not sent. Tighten the filter if you see sampling; raising the caps rarely helps because the bottleneck is usually the browser, not the server.
+- **Per-client rate and byte caps:** 100 events a second (`live_tail.rate_cap`) and 1MiB of frames a second (`live_tail.byte_cap`) by default. The byte cap counts the frames as sent, after long bodies are cut. When more match than the caps allow, each match is sent with the same chance, so what arrives is a random sample spread over the second rather than its first events. No second's events send more than either cap; the status frame says so in `sampling`, and `events_dropped` counts the matches not sent. Tighten the filter if you see sampling; raising the caps rarely helps because the bottleneck is usually the browser, not the server.
 - **Connection cap:** 20 concurrent clients globally (`live_tail.max_clients`), counting `/api/query/stream` clients and the UI's live tail together. The 21st client gets a `4004 too_many_clients` close. This is conservative - each live tail holds memory and a goroutine - so raise it cautiously.
 
 All three are hot-reloadable. A reload changes the rate and byte caps for connected clients from their next event; a client's queue (see [Slow clients](#slow-clients)) keeps the size it had when it connected. A lower connection cap keeps the clients already connected and refuses new ones until fewer are connected than the cap.
 
 ## Slow clients
 
-Each client has a queue of events waiting to be filtered, sized from `expected_load` to hold a second and a half of events: 1,500 events and 5MB at the defaults, at most twice `live_tail.byte_cap` more for a large byte cap. Logpond hands live tail a second of events at once, so at the expected load nothing is skipped. When a client falls behind, or events arrive faster than expected, and the queue fills, new events are skipped before the filter: `queue_dropped` counts them, `queue_dropped_matching` estimates how many would have matched from the share of their second's events that matched, and when those outnumber the matches left out by the caps, `sampling.reason` is `queue`. While they keep the view sampled, the live tail view shows them on their own line.
+Each client has a queue of events waiting to be filtered, sized from `expected_load` to hold a second and a half of events: 1,500 events and 5MB at the defaults, or twice `live_tail.byte_cap` if that is larger. Logpond hands live tail a second of events at once, so at the expected load nothing is skipped. When a client falls behind, or events arrive faster than expected, and the queue fills, new events are skipped before the filter: `queue_dropped` counts them, `queue_dropped_matching` estimates how many would have matched from the share of their second's events that matched, and when those outnumber the matches left out by the caps, `sampling.reason` is `queue`. While they keep the view sampled, the live tail view shows them on their own line.
 
 If your end of the connection is slow to read (a browser tab in the background, a flaky network), the server's per-client send queue fills. After 30 seconds of stalled writes, the server closes the connection with `4003 slow_client`. The browser UI handles this transparently by reconnecting; a programmatic client should reconnect with backoff.
 

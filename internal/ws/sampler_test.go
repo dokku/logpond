@@ -22,11 +22,7 @@ func testSampler(clock *fakeClock, seed uint64, rateCap int, byteCap int64) *sam
 
 // send runs one match through s as the server does.
 func send(s *sampler, size, pending int) bool {
-	if s.match(int64(size), pending) && s.canSend() {
-		s.charge(size)
-		return true
-	}
-	return false
+	return s.match(int64(size), pending) && s.canSend() && s.charge(size)
 }
 
 // batch runs n events through s as the flusher delivers them, all
@@ -243,5 +239,68 @@ func TestSampler_QueueDropsUseTheirBatchShare(t *testing.T) {
 	st := s.status(200)
 	if !st.Active || st.Reason != "queue" || st.Ratio < 0.4 || st.Ratio > 0.6 {
 		t.Errorf("status %+v, want a ratio near 0.5 for the queue", st)
+	}
+}
+
+// No second sends more than the caps: batches a second apart, each
+// taken at a jittered start and over up to half a second, with 50 to
+// 2,000 matches of 100 to 400 bytes, against a cap of 100 frames and
+// 20KB, never send more than 100 frames or 20KB in a second.
+func TestSampler_NoSecondOverTheCaps(t *testing.T) {
+	const rateCap, byteCap = 100, 20_000
+	clock := newClock()
+	s := testSampler(clock, 5, rateCap, byteCap)
+	r := rand.New(rand.NewPCG(9, 9))
+	start := clock.t
+	type second struct{ frames, bytes int }
+	seconds := map[int64]*second{}
+	for sec := 0; sec < 500; sec++ {
+		at := start.Add(time.Duration(sec)*time.Second + time.Duration(r.IntN(200))*time.Millisecond)
+		clock.advance(at.Sub(clock.t))
+		n := 50 + r.IntN(1950)
+		step := time.Duration(r.IntN(500)) * time.Millisecond / time.Duration(n)
+		for i := 0; i < n; i++ {
+			clock.advance(step)
+			s.seen()
+			size := 100 + r.IntN(300)
+			if send(s, size, n-1-i) {
+				k := int64(clock.t.Sub(start) / time.Second)
+				if seconds[k] == nil {
+					seconds[k] = &second{}
+				}
+				seconds[k].frames++
+				seconds[k].bytes += size
+			}
+		}
+	}
+	for k, got := range seconds {
+		if got.frames > rateCap || got.bytes > byteCap {
+			t.Errorf("second %d sent %d frames and %d bytes, over the caps of %d and %d", k, got.frames, got.bytes, rateCap, byteCap)
+		}
+	}
+}
+
+// A batch's queue-drop estimate leaves the window with the batch, also
+// when the batch is settled late, so the status does not go on saying
+// sampling with none shown after its matches are gone (#142 review R2).
+func TestSampler_QueueDropsLeaveWithTheirBatch(t *testing.T) {
+	clock := newClock()
+	s := testSampler(clock, 1, 1000, 1<<30)
+	clock.advance(time.Second)
+	s.queueDropped(1000)
+	for i := 0; i < 1000; i++ {
+		s.seen()
+		if i%100 == 0 {
+			send(s, 200, 999-i)
+		}
+	}
+	// The next tick settles the batch most of a second later.
+	clock.advance(900 * time.Millisecond)
+	if st := s.status(200); !st.Active || st.Reason != "queue" {
+		t.Fatalf("status while the batch is in the window %+v", st)
+	}
+	clock.advance(1200 * time.Millisecond)
+	if st := s.status(200); st.Active {
+		t.Errorf("status once the batch left the window %+v", st)
 	}
 }

@@ -202,10 +202,9 @@ func TestWS_RateCapDropsAndReports(t *testing.T) {
 			break
 		}
 	}
-	// The ceiling's burst is the cap plus three standard deviations:
-	// 2 + 3√2 + 1, so 7 at most.
-	if events > 7 {
-		t.Fatalf("%d events sent before the status, want at most the burst of 7", events)
+	// A batch sends at most the cap.
+	if events > 2 {
+		t.Fatalf("%d events sent before the status, want at most the cap of 2", events)
 	}
 }
 
