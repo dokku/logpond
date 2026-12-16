@@ -12,22 +12,41 @@ type fakeClock struct{ t time.Time }
 func (c *fakeClock) now() time.Time          { return c.t }
 func (c *fakeClock) advance(d time.Duration) { c.t = c.t.Add(d) }
 
-func testSampler(clock *fakeClock, rateCap int, byteCap int64) *sampler {
-	return newSampler(clock.now, rand.New(rand.NewPCG(1, 2)), func() int { return rateCap }, func() int64 { return byteCap })
+func newClock() *fakeClock {
+	return &fakeClock{t: time.Date(2026, 5, 12, 13, 0, 0, 0, time.UTC)}
 }
 
-// batch runs n matching events through s as the flusher delivers them,
-// all queued at once, each frame size bytes, and returns which were sent.
-func batch(s *sampler, n, size int) []bool {
-	sent := make([]bool, n)
+func testSampler(clock *fakeClock, seed uint64, rateCap int, byteCap int64) *sampler {
+	return newSampler(clock.now, rand.New(rand.NewPCG(seed, 2)), func() int { return rateCap }, func() int64 { return byteCap })
+}
+
+// send runs one match through s as the server does.
+func send(s *sampler, size, pending int) bool {
+	if s.match(int64(size), pending) && s.canSend() {
+		s.charge(size)
+		return true
+	}
+	return false
+}
+
+// batch runs n events through s as the flusher delivers them, all
+// queued at once, each frame size bytes; matches(i) says which match.
+// It returns which matches were sent, by position in the batch, and
+// moves the clock by step per event.
+func batch(s *sampler, clock *fakeClock, n, size int, step time.Duration, matches func(int) bool) (sent, matched []bool) {
+	sent, matched = make([]bool, n), make([]bool, n)
 	for i := 0; i < n; i++ {
+		clock.advance(step)
 		s.seen()
-		if s.match(int64(size), n-1-i) && s.charge(size) {
-			sent[i] = true
+		if matches(i) {
+			matched[i] = true
+			sent[i] = send(s, size, n-1-i)
 		}
 	}
-	return sent
+	return sent, matched
 }
+
+func all(int) bool { return true }
 
 func count(sent []bool) int {
 	n := 0
@@ -39,112 +58,190 @@ func count(sent []bool) int {
 	return n
 }
 
-// A second's batch of 1,000 matches at a cap of 100 sends about 100,
-// spread across the batch rather than its first 100: no tenth of the
-// batch holds more than 30% of what was sent (#142).
-func TestSampler_SpreadsOverTheBatch(t *testing.T) {
-	clock := &fakeClock{t: time.Date(2026, 5, 12, 13, 0, 0, 0, time.UTC)}
-	s := testSampler(clock, 100, 1<<30)
-	for sec := 0; sec < 3; sec++ {
-		clock.advance(time.Second)
-		sent := batch(s, 1000, 200)
-		n := count(sent)
-		if n < 70 || n > 130 {
-			t.Fatalf("second %d: %d sent, want about 100", sec, n)
+// tenths counts what was sent in each tenth of the batch, over many
+// batches, and checks every tenth is within tol of the mean, so neither
+// the start nor the end of a batch is favoured (#142 review S3).
+func checkTenths(t *testing.T, name string, tenths [10]int, tol float64) {
+	t.Helper()
+	sum := 0
+	for _, n := range tenths {
+		sum += n
+	}
+	mean := float64(sum) / 10
+	for i, n := range tenths {
+		if d := (float64(n) - mean) / mean; d > tol || d < -tol {
+			t.Errorf("%s: tenth %d got %d sent against a mean of %.0f (%+.1f%%); all %v", name, i, n, mean, 100*d, tenths)
 		}
-		for slice := 0; slice < 10; slice++ {
-			if k := count(sent[slice*100 : slice*100+100]); float64(k) > 0.3*float64(n) {
-				t.Errorf("second %d: slice %d holds %d of %d sent", sec, slice, k, n)
+	}
+}
+
+// A second's batch of 1,000 matches at a cap of 100 sends about 100 a
+// second, spread evenly over the batch: over 1,000 seconds no tenth
+// gets more than 5% more or fewer than the mean.
+func TestSampler_UniformOverTheBatch(t *testing.T) {
+	clock := newClock()
+	s := testSampler(clock, 7, 100, 1<<30)
+	var tenths [10]int
+	total := 0
+	for sec := 0; sec < 1000; sec++ {
+		clock.advance(time.Second)
+		sent, _ := batch(s, clock, 1000, 200, 0, all)
+		for i, ok := range sent {
+			if ok {
+				tenths[i/100]++
+				total++
 			}
 		}
 	}
+	if per := float64(total) / 1000; per < 95 || per > 105 {
+		t.Errorf("%.1f sent a second, want about 100", per)
+	}
+	checkTenths(t, "instant batches", tenths, 0.05)
+}
+
+// A batch the server takes half a second over, across five buckets, is
+// sampled as evenly.
+func TestSampler_UniformOverASlowBatch(t *testing.T) {
+	clock := newClock()
+	s := testSampler(clock, 3, 100, 1<<30)
+	var tenths [10]int
+	for sec := 0; sec < 1000; sec++ {
+		clock.advance(500 * time.Millisecond)
+		sent, _ := batch(s, clock, 1000, 200, 500*time.Microsecond, all)
+		for i, ok := range sent {
+			if ok {
+				tenths[i/100]++
+			}
+		}
+	}
+	checkTenths(t, "batches over 500ms", tenths, 0.05)
 }
 
 // A step from 10 a second to 1,000 is sampled on the batch it arrives
 // in, spread over it, not sent until the cap runs out.
 func TestSampler_RateStep(t *testing.T) {
-	clock := &fakeClock{t: time.Date(2026, 5, 12, 13, 0, 0, 0, time.UTC)}
-	s := testSampler(clock, 100, 1<<30)
+	clock := newClock()
+	s := testSampler(clock, 1, 100, 1<<30)
 	for sec := 0; sec < 3; sec++ {
 		clock.advance(time.Second)
-		if n := count(batch(s, 10, 200)); n != 10 {
-			t.Fatalf("at 10/s second %d: %d of 10 sent", sec, n)
+		if sent, _ := batch(s, clock, 10, 200, 0, all); count(sent) != 10 {
+			t.Fatalf("at 10/s second %d: %d of 10 sent", sec, count(sent))
 		}
 	}
-	for sec := 0; sec < 2; sec++ {
-		clock.advance(time.Second)
-		sent := batch(s, 1000, 200)
-		n := count(sent)
-		if n < 70 || n > 130 {
-			t.Fatalf("after the step, second %d: %d sent", sec, n)
+	clock.advance(time.Second)
+	sent, _ := batch(s, clock, 1000, 200, 0, all)
+	if n := count(sent); n < 70 || n > 140 {
+		t.Fatalf("on the step: %d sent", n)
+	}
+	if late := count(sent[500:]); late < 30 {
+		t.Errorf("only %d of %d sent from the second half of the step's batch", late, count(sent))
+	}
+}
+
+// Under the cap every match is sent, also for a narrow filter on a
+// burst after a quiet spell, where the first match comes early in the
+// batch (#142 review S2): 10 matches in a batch of 1,000, at a cap of
+// 100, over 200 trials.
+func TestSampler_NarrowFilterAfterQuiet(t *testing.T) {
+	for _, offset := range []int{0, 1, 50} {
+		dropped, total := 0, 0
+		for trial := 0; trial < 200; trial++ {
+			clock := newClock()
+			s := testSampler(clock, uint64(trial), 100, 1<<30)
+			clock.advance(10 * time.Second)
+			sent, matched := batch(s, clock, 1000, 200, 0, func(i int) bool { return i%100 == offset })
+			dropped += count(matched) - count(sent)
+			total += count(matched)
 		}
-		for slice := 0; slice < 10; slice++ {
-			if k := count(sent[slice*100 : slice*100+100]); float64(k) > 0.3*float64(n) {
-				t.Errorf("after the step, second %d: slice %d holds %d of %d sent", sec, slice, k, n)
-			}
+		if dropped > 0 {
+			t.Errorf("matches at %d of each 100: %d of %d dropped under the cap", offset, dropped, total)
 		}
 	}
 }
 
 // The byte cap binds on frame bytes: 10KB frames at 100KB a second send
-// about ten a second, and the status names bytes as the reason.
+// about ten a second, and the status names bytes as the reason with the
+// bytes a second all matches would take.
 func TestSampler_ByteCap(t *testing.T) {
-	clock := &fakeClock{t: time.Date(2026, 5, 12, 13, 0, 0, 0, time.UTC)}
-	s := testSampler(clock, 100, 100_000)
-	for sec := 0; sec < 3; sec++ {
+	clock := newClock()
+	s := testSampler(clock, 1, 100, 100_000)
+	total := 0
+	for sec := 0; sec < 20; sec++ {
 		clock.advance(time.Second)
-		n := count(batch(s, 200, 10_000))
-		if n < 5 || n > 13 {
-			t.Fatalf("second %d: %d sent, want about 10", sec, n)
-		}
+		sent, _ := batch(s, clock, 200, 10_000, 0, all)
+		total += count(sent)
 	}
-	st, _ := s.status(10_000)
-	if !st.Active || st.Reason != "bytes" || st.BytesPerSecond > 130_000 {
+	if per := float64(total) / 20; per < 8 || per > 12 {
+		t.Fatalf("%.1f sent a second, want about 10", per)
+	}
+	st := s.status(10_000)
+	if !st.Active || st.Reason != "bytes" || st.MatchedBytesPerSecond < 1_000_000 {
 		t.Errorf("status %+v", st)
 	}
 }
 
 // Under the caps every match is sent and sampling is not active.
 func TestSampler_UnderTheCap(t *testing.T) {
-	clock := &fakeClock{t: time.Date(2026, 5, 12, 13, 0, 0, 0, time.UTC)}
-	s := testSampler(clock, 100, 1<<20)
+	clock := newClock()
+	s := testSampler(clock, 1, 100, 1<<20)
 	clock.advance(time.Second)
-	if n := count(batch(s, 50, 500)); n != 50 {
-		t.Fatalf("%d of 50 sent", n)
+	if sent, _ := batch(s, clock, 50, 500, 0, all); count(sent) != 50 {
+		t.Fatalf("%d of 50 sent", count(sent))
 	}
 	// Rates a second are averaged over two seconds.
-	if st, _ := s.status(500); st.Active || st.Ratio != 1 || st.MatchedPerSecond != 25 || st.SentPerSecond != 25 {
+	if st := s.status(500); st.Active || st.Ratio != 1 || st.MatchedPerSecond != 25 || st.SentPerSecond != 25 {
 		t.Errorf("status %+v", st)
 	}
-	// Two seconds later the window is empty.
 	clock.advance(2100 * time.Millisecond)
-	if st, _ := s.status(500); st.Active || st.MatchedPerSecond != 0 {
-		t.Errorf("status after a quiet second %+v", st)
+	if st := s.status(500); st.Active || st.MatchedPerSecond != 0 {
+		t.Errorf("status after a quiet spell %+v", st)
 	}
 }
 
-// Queue drops happen before the filter, so only the share that would
-// have matched counts against what is shown: with a filter matching 10%
-// and 1,000 drops, about 100 of them would have matched, and showing
-// the 100 matches that arrived is about half (#142 r2 N1).
-func TestSampler_QueueDropsCountTheirMatchingShare(t *testing.T) {
-	clock := &fakeClock{t: time.Date(2026, 5, 12, 13, 0, 0, 0, time.UTC)}
-	s := testSampler(clock, 1000, 1<<30)
+// Matches while paused count in the rate but not as left out, so the
+// status after a resume under the cap is not sampling (#142 review S1).
+func TestSampler_PausedMatchesAreNotSampling(t *testing.T) {
+	clock := newClock()
+	s := testSampler(clock, 1, 100, 1<<20)
 	clock.advance(time.Second)
-	for i := 0; i < 1000; i++ {
+	for i := 0; i < 20; i++ {
 		s.seen()
-		if i%10 == 0 {
-			if !s.match(200, 0) || !s.charge(200) {
-				t.Fatal("a match under the cap was not sent")
+		s.matchPaused()
+	}
+	st := s.status(500)
+	if st.Active || st.Ratio != 1 || st.MatchedPerSecond != 10 {
+		t.Errorf("status after a resume %+v", st)
+	}
+}
+
+// Queue drops happen before the filter, so only the share of their
+// batch that matched counts against what is shown (#142 review S4).
+// The first event of each batch matches and one in a hundred after
+// it: the estimate follows the whole batch, not the first event.
+func TestSampler_QueueDropsUseTheirBatchShare(t *testing.T) {
+	clock := newClock()
+	s := testSampler(clock, 1, 1000, 1<<30)
+	for sec := 0; sec < 3; sec++ {
+		clock.advance(time.Second)
+		s.queueDropped(1000)
+		for i := 0; i < 1000; i++ {
+			s.seen()
+			if i%100 == 0 {
+				send(s, 200, 999-i)
+			}
+			if i == 0 {
+				if got := s.queueMatchingTotal(); got > float64(10*(sec+1)) {
+					t.Fatalf("second %d, after the first event: %.0f queue drops estimated to match", sec, got)
+				}
 			}
 		}
 	}
-	s.queueDropped(1000)
-	st, share := s.status(200)
-	if share < 0.09 || share > 0.11 {
-		t.Fatalf("matching share %v, want 0.1", share)
+	clock.advance(200 * time.Millisecond)
+	if got := s.queueMatchingTotal(); got < 25 || got > 35 {
+		t.Fatalf("%.1f queue drops estimated to match, want about 30", got)
 	}
-	if !st.Active || st.Reason != "queue" || st.Ratio < 0.45 || st.Ratio > 0.55 {
+	st := s.status(200)
+	if !st.Active || st.Reason != "queue" || st.Ratio < 0.4 || st.Ratio > 0.6 {
 		t.Errorf("status %+v, want a ratio near 0.5 for the queue", st)
 	}
 }

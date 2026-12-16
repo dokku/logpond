@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -73,31 +74,42 @@ func tailEventFromIngest(ev ingest.Event, id string) eventView {
 // tailStatusView is a status frame as the tail view shows it.
 type tailStatusView struct {
 	ws.Status
-	// OneIn is the sample's "1 in N".
-	OneIn int64
+	// SampleText is how much of the matches the sample shows: "1 in 8",
+	// or a percentage from 50% up (#142 review N1), or "" when none.
+	SampleText string
 	// NotShown is the matches not sent, with the queue drops estimated
 	// to have matched; PausedNew the matches since the pause; Skipped
 	// the events the queue dropped before the filter.
-	NotShown, PausedNew, Skipped    int64
-	RateCapN                        int64
-	ByteCapText, BytesPerSecondText string
+	NotShown, PausedNew, Skipped  int64
+	RateCapN                      int64
+	ByteCapText, MatchedBytesText string
 }
 
 func tailStatusFrom(st ws.Status) tailStatusView {
-	v := tailStatusView{
-		Status:             st,
-		OneIn:              1,
-		NotShown:           int64(st.EventsDropped + st.QueueDroppedMatching),
-		PausedNew:          int64(st.PausedDropped),
-		Skipped:            int64(st.QueueDropped),
-		RateCapN:           int64(st.RateCap),
-		ByteCapText:        humanBytes(st.ByteCap),
-		BytesPerSecondText: humanBytes(st.Sampling.BytesPerSecond),
+	return tailStatusView{
+		Status:           st,
+		SampleText:       sampleText(st.Sampling.Ratio),
+		NotShown:         int64(st.EventsDropped + st.QueueDroppedMatching),
+		PausedNew:        int64(st.PausedDropped),
+		Skipped:          int64(st.QueueDropped),
+		RateCapN:         int64(st.RateCap),
+		ByteCapText:      humanBytes(st.ByteCap),
+		MatchedBytesText: humanBytes(st.Sampling.MatchedBytesPerSecond),
 	}
-	if r := st.Sampling.Ratio; r > 0 && r < 1 {
-		v.OneIn = int64(math.Round(1 / r))
+}
+
+// sampleText says how much a sample of ratio shows: a percentage from
+// 50% (capped at 99%, as some are left out), "1 in N" below it, and ""
+// when nothing is shown.
+func sampleText(ratio float64) string {
+	switch {
+	case ratio >= 0.5:
+		return fmt.Sprintf("%d%%", min(99, int(math.Round(100*ratio))))
+	case ratio > 0:
+		return "1 in " + formatCount(int64(max(2, math.Round(1/ratio))))
+	default:
+		return ""
 	}
-	return v
 }
 
 // NewHTMLStreamRenderer returns a Renderer implementation suitable for

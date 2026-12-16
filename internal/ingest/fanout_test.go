@@ -126,8 +126,12 @@ func TestFanout_ByteBound(t *testing.T) {
 	if got := sub.Dropped(); got != 2 {
 		t.Fatalf("dropped %d, want 2", got)
 	}
-	sub.Release(<-sub.Events)
-	sub.Release(<-sub.Events)
+	<-sub.Events
+	if got := sub.Release(); got != size {
+		t.Fatalf("Release = %d, want %d", got, size)
+	}
+	<-sub.Events
+	sub.Release()
 	huge := Event{Raw: strings.Repeat("x", 100_000)}
 	f.Publish([]Event{huge})
 	if got := len(sub.Events); got != 1 {

@@ -171,17 +171,28 @@ func (l *Limits) SetExpectedLoad(eventSize, eventsPerSecond int64) {
 	l.eventsPerSecond.Store(max(eventsPerSecond, 0))
 }
 
-// QueueEvents is a client's fan-out queue bound in events: a second of
-// input at the expected rate, at least 256.
+// The flusher hands live tail a second's events in one batch, so a
+// client's fan-out queue holds one and a half seconds of input at the
+// expected load (#142 review B1). Its bytes are counted in
+// ingest.EventSize, which holds raw, message and the parsed attributes:
+// about 3.1 times the line for a 1KB line of 15 short fields, so the
+// byte bound is 5 times expected_load's bytes a second.
+const (
+	queueSeconds    = 1.5
+	queueSizeFactor = 5
+)
+
+// QueueEvents is a client's fan-out queue bound in events: a second and
+// a half of input at the expected rate, at least 256.
 func (l *Limits) QueueEvents() int {
-	return int(max(defaultSendQueue, l.eventsPerSecond.Load()))
+	return int(max(defaultSendQueue, int64(queueSeconds*float64(l.eventsPerSecond.Load()))))
 }
 
-// QueueBytes is a client's fan-out queue bound in bytes: twice the byte
-// cap, or a quarter of a second of input at the expected load if more
-// (#142 r2 N2).
+// QueueBytes is a client's fan-out queue bound in bytes: a second and a
+// half of input at the expected load in EventSize terms, or twice the
+// byte cap if more. 5MB at the defaults (1KB at 1,000/s).
 func (l *Limits) QueueBytes() int64 {
-	return max(2*l.ByteCap(), l.eventSize.Load()*l.eventsPerSecond.Load()/4)
+	return max(2*l.ByteCap(), queueSizeFactor*l.eventSize.Load()*l.eventsPerSecond.Load())
 }
 
 // Options bundles the wiring the server needs. Zero-valued knobs fall
@@ -439,8 +450,8 @@ type truncatedPayload struct {
 
 // subscribeMessage is the client → server subscription frame. At least
 // one of q/filter/filters must be present, or search must be non-empty
-// (§7.6). Type is "subscribe" or absent; "pause" and "resume" are
-// control frames (#142).
+// (§7.6). Type is "subscribe" or absent; "pause", "resume" and "stop"
+// are control frames (#142).
 type subscribeMessage struct {
 	Type    string            `json:"type,omitempty"`
 	Q       string            `json:"q,omitempty"`
@@ -464,6 +475,9 @@ const (
 	controlNone control = iota
 	controlPause
 	controlResume
+	// controlStop ends the subscription: nothing is matched or sent
+	// until the next subscription (#142 review N9).
+	controlStop
 )
 
 type subEvent struct {
@@ -481,22 +495,23 @@ type stream struct {
 
 	paused        bool
 	pausedDropped uint64
+	pausedSent    uint64 // pausedDropped in the last status sent while paused
 	eventsDropped uint64
-	queueSeen     uint64  // the subscription's Dropped last read
-	queueMatching float64 // estimated matching queue drops
-	lastSize      int64   // the last event's size, the frame size before any frame
-	active        bool    // sampling, as last reported
+	queueSeen     uint64 // the subscription's Dropped last read
+	lastSize      int64  // the last event's size, the frame size before any frame
+	active        bool   // sampling, as last reported
+	matching      bool   // matches lately, as last reported
 }
 
 func (st *stream) status() Status {
-	samp, _ := st.sampler.status(st.lastSize)
+	samp := st.sampler.status(st.lastSize)
 	if st.paused {
 		samp.Active = false
 	}
 	out := Status{
 		Subscribed: st.sub != nil, Paused: st.paused, PausedDropped: st.pausedDropped,
 		RateCapped: samp.Active, EventsDropped: st.eventsDropped, Sampling: samp,
-		QueueDropped: st.queueSeen, QueueDroppedMatching: uint64(st.queueMatching + 0.5),
+		QueueDropped: st.queueSeen, QueueDroppedMatching: uint64(st.sampler.queueMatchingTotal() + 0.5),
 		RateCap: st.s.limits.RateCapPerSecond(), ByteCap: st.s.limits.ByteCap(),
 	}
 	if st.sub != nil {
@@ -506,7 +521,8 @@ func (st *stream) status() Status {
 }
 
 // observeQueue folds the queue drops since the last look into the
-// sampler and the estimate of how many would have matched.
+// sampler, which estimates how many would have matched from the share
+// of their batch that matched.
 func (st *stream) observeQueue(dropped uint64) {
 	if dropped <= st.queueSeen {
 		return
@@ -514,8 +530,6 @@ func (st *stream) observeQueue(dropped uint64) {
 	d := dropped - st.queueSeen
 	st.queueSeen = dropped
 	st.sampler.queueDropped(int64(d))
-	_, share := st.sampler.status(st.lastSize)
-	st.queueMatching += float64(d) * share
 }
 
 func (s *Server) runConnection(parent context.Context, conn *websocket.Conn) {
@@ -543,7 +557,7 @@ func (s *Server) runConnection(parent context.Context, conn *websocket.Conn) {
 			case controlPause:
 				st.paused = true
 				continue
-			case controlResume:
+			case controlResume, controlStop:
 				st.paused = false
 				continue
 			}
@@ -578,6 +592,8 @@ func (s *Server) runConnection(parent context.Context, conn *websocket.Conn) {
 	sendStatus := func() bool {
 		status := st.status()
 		st.active = status.Sampling.Active
+		st.matching = status.Sampling.MatchedPerSecond > 0
+		st.pausedSent = st.pausedDropped
 		return s.enqueue(writeQueue, s.renderer.Status(status))
 	}
 
@@ -630,6 +646,8 @@ func (s *Server) runConnection(parent context.Context, conn *websocket.Conn) {
 				}
 			case controlResume:
 				st.paused = false
+			case controlStop:
+				st.sub, st.paused = nil, false
 			default:
 				if msg.sub == nil {
 					s.closeWith(conn, CloseFilterRequired, "subscription requires filter or search")
@@ -649,10 +667,20 @@ func (s *Server) runConnection(parent context.Context, conn *websocket.Conn) {
 			}
 
 		case <-tick.C:
-			// Once a second while sampled or paused, and once when the
-			// sampling stops.
+			// Once a second while events match or it is sampled, so the
+			// counts stay current, and once more when both stop; while
+			// paused, once a second when more matched. A stopped stream
+			// gets none.
 			st.observeQueue(sub.Dropped())
-			if st.paused || st.active || st.status().Sampling.Active {
+			if st.sub == nil {
+				continue
+			}
+			now := st.status().Sampling
+			due := st.active || st.matching || now.Active || now.MatchedPerSecond > 0
+			if st.paused {
+				due = st.pausedDropped != st.pausedSent
+			}
+			if due {
 				if !sendStatus() {
 					s.closeWith(conn, CloseSlowClient, "slow client")
 					return
@@ -663,13 +691,19 @@ func (s *Server) runConnection(parent context.Context, conn *websocket.Conn) {
 			if !ok {
 				return
 			}
-			sub.Release(ev)
+			size := sub.Release()
 			st.observeQueue(sub.Dropped())
+			if st.sub == nil {
+				continue
+			}
 			st.sampler.seen()
 			if !subscriptionMatches(st.sub, ev, s.promoted.Snapshot()) {
 				continue
 			}
-			st.lastSize = ingest.EventSize(ev)
+			if size <= 0 {
+				size = ingest.EventSize(ev)
+			}
+			st.lastSize = size
 			if st.paused {
 				st.sampler.matchPaused()
 				st.eventsDropped++
@@ -677,11 +711,12 @@ func (s *Server) runConnection(parent context.Context, conn *websocket.Conn) {
 				continue
 			}
 			sent := false
-			if st.sampler.match(st.lastSize, len(sub.Events)) {
-				// Only a frame that passes the draw is given an id
-				// (hashing raw) and rendered (#142 r2).
+			if st.sampler.match(st.lastSize, len(sub.Events)) && st.sampler.canSend() {
+				// Only a frame that passes the draw and the ceiling is
+				// given an id (hashing raw) and rendered (#142 r2).
 				frame := s.renderer.Event(EventFrame{Event: ev, ID: query.TailEventID(ev), BodyLimit: s.limits.BodyLimit()})
-				if frame != nil && st.sampler.charge(len(frame)) {
+				if frame != nil {
+					st.sampler.charge(len(frame))
 					if !s.enqueue(writeQueue, frame) {
 						s.closeWith(conn, CloseSlowClient, "slow client")
 						return
@@ -811,6 +846,8 @@ func parseFrame(data []byte) subEvent {
 				return subEvent{control: controlPause}
 			case "resume":
 				return subEvent{control: controlResume}
+			case "stop":
+				return subEvent{control: controlStop}
 			case "", "subscribe":
 			default:
 				return subEvent{parseErr: fmt.Errorf("unknown frame type %q", msg.Type)}

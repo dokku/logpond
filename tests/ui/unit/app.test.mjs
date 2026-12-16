@@ -346,12 +346,12 @@ describe("tailView", () => {
     expect(tail.canStart()).toBe(false);
   });
 
-  it("start() sends the subscription frame, then resumes", () => {
+  it("start() sends the subscription frame alone", () => {
     const { tail, open, setFilter, sent } = newTail();
     const socket = open();
     setFilter("  service:api ");
     tail.start();
-    expect(sent(socket)).toEqual([{ q: "service:api" }, { type: "resume" }]);
+    expect(sent(socket)).toEqual([{ q: "service:api" }]);
     expect(tail.running).toBe(true);
     expect(tail.status).toBe("live");
   });
@@ -414,7 +414,7 @@ describe("tailView", () => {
     expect(document.querySelectorAll("#tail-events .placeholder")).toHaveLength(1);
   });
 
-  // #142: pause and resume are server-side; Stop pauses the server.
+  // #142: pause and resume are server-side; Stop ends the subscription.
   it("pause and resume send frames and set the status", () => {
     const { tail, open, setFilter, sent } = newTail();
     const socket = open();
@@ -444,14 +444,14 @@ describe("tailView", () => {
     expect(tail.status).toBe("paused");
   });
 
-  it("stop() pauses the server and clears the banner", () => {
+  it("stop() ends the server's subscription and clears the banner", () => {
     const { tail, open, setFilter, sent, document } = newTail();
     const socket = open();
     setFilter("service:api");
     tail.start();
     socket.send.mockClear();
     tail.stop();
-    expect(sent(socket)).toEqual([{ type: "pause" }]);
+    expect(sent(socket)).toEqual([{ type: "stop" }]);
     expect(tail.paused).toBe(false);
     expect(document.querySelector("#tail-banner").children).toHaveLength(0);
   });

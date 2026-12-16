@@ -21,9 +21,11 @@ type Fanout struct {
 // fan-out skipped because the queue was full, by events or by bytes.
 //
 // A subscription with a byte bound counts the EventSize of what it
-// holds: its owner calls Release for each event it takes off Events.
+// holds: its owner calls Release for each event it takes off Events,
+// in order, and gets back the size Publish computed.
 type Subscription struct {
 	Events   chan Event
+	sizes    chan int64 // the EventSize of each queued event, in order
 	mu       sync.Mutex
 	closed   bool
 	closedCh chan struct{}
@@ -53,6 +55,7 @@ func (f *Fanout) SubscribeBounded(capacity int, maxBytes int64) *Subscription {
 	}
 	sub := &Subscription{
 		Events:   make(chan Event, capacity),
+		sizes:    make(chan int64, capacity),
 		closedCh: make(chan struct{}),
 		parent:   f,
 		maxBytes: maxBytes,
@@ -121,22 +124,29 @@ func (s *Subscription) publish(ev Event, size int64) {
 		s.dropped.Add(1)
 		return
 	}
-	select {
-	case s.Events <- ev:
-		if s.maxBytes > 0 {
-			s.queued.Add(size)
-		}
-	default:
+	if len(s.Events) == cap(s.Events) {
 		s.dropped.Add(1)
+		return
 	}
+	// The size goes first, so the owner that takes the event finds its
+	// size queued; s.mu keeps the two queues in step.
+	if s.maxBytes > 0 {
+		s.sizes <- size
+		s.queued.Add(size)
+	}
+	s.Events <- ev
 }
 
-// Release gives back the bytes of an event taken off Events, on a
-// subscription with a byte bound.
-func (s *Subscription) Release(ev Event) {
-	if s.maxBytes > 0 {
-		s.queued.Add(-EventSize(ev))
+// Release gives back the bytes of the event just taken off Events, on a
+// subscription with a byte bound, and returns its EventSize; on one
+// without a byte bound it returns 0.
+func (s *Subscription) Release() int64 {
+	if s.maxBytes <= 0 {
+		return 0
 	}
+	size := <-s.sizes
+	s.queued.Add(-size)
+	return size
 }
 
 // Dropped returns how many events the fan-out skipped for this

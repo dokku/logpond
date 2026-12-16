@@ -3,6 +3,7 @@ package ws
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -202,9 +203,9 @@ func TestWS_ByteCapCountsRenderedFrames(t *testing.T) {
 			reason = f.Sampling.Reason
 		}
 	}
-	// 64KiB a second, with a second of burst, fits about eight 8KB
-	// frames; counting raw bytes would let sixteen through.
-	if frames == 0 || frames > 11 || bytes > 64<<10+9000 {
+	// The first second's burst is 1.3 times 64KiB, about ten 8KB
+	// frames; counting raw bytes would let about twenty through.
+	if frames == 0 || frames > 12 || bytes > 13*(64<<10)/10+9000 {
 		t.Fatalf("%d frames, %d bytes sent under a 64KiB cap", frames, bytes)
 	}
 	if reason != "bytes" {
@@ -254,9 +255,137 @@ func TestWS_QueueDropsReported(t *testing.T) {
 		evs = append(evs, apiEvents(1, "api")[0], apiEvents(1, "web")[0])
 	}
 	fan.Publish(evs)
-	f := readUntil(t, conn, ctx, func(f frame) bool { return f.Type == "status" && f.QueueDropped > 0 })
+	// The estimate is made from the batch's share once the batch ends.
+	f := readUntil(t, conn, ctx, func(f frame) bool { return f.Type == "status" && f.QueueDroppedMatching >= 1000 })
 	share := float64(f.QueueDroppedMatching) / float64(f.QueueDropped)
 	if share < 0.3 || share > 0.7 {
 		t.Fatalf("queue_dropped %d, matching %d: share %v, want about half", f.QueueDropped, f.QueueDroppedMatching, share)
+	}
+}
+
+// realisticEvents are 1KB lines with 15 short fields, as the default
+// expected_load describes; one in a hundred is from service api.
+func realisticEvents(n int) []ingest.Event {
+	evs := make([]ingest.Event, n)
+	for i := range evs {
+		attrs := map[string]any{}
+		for k := 0; k < 15; k++ {
+			attrs[fmt.Sprintf("field_%02d", k)] = strings.Repeat("v", 40)
+		}
+		svc := "web"
+		if i%100 == 0 {
+			svc = "api"
+		}
+		evs[i] = ingest.Event{Timestamp: time.Now().UTC(), Service: svc, Source: "default", Message: strings.Repeat("m", 100), Raw: strings.Repeat("r", 1024), Attributes: attrs}
+	}
+	return evs
+}
+
+// At the default expected load (1KB at 1,000 a second), each second's
+// batch fits the client's queue: nothing is dropped before the filter
+// and a 1% filter is not sampled (#142 review B1).
+func TestWS_DefaultLoadDropsNothing(t *testing.T) {
+	fan := ingest.NewFanout()
+	limits := NewLimits(0, 0)
+	limits.SetExpectedLoad(1000, 1000)
+	ts, _ := newTestServer(t, Options{Fanout: fan, Limits: limits})
+	conn, _ := dial(t, ts)
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	subscribe(t, ctx, conn)
+	waitFor(t, func() bool { return fan.SubscriberCount() >= 1 }, time.Second)
+
+	go func() {
+		for i := 0; i < 3; i++ {
+			fan.Publish(realisticEvents(1000))
+			time.Sleep(time.Second)
+		}
+	}()
+	events := 0
+	for events < 30 {
+		f, _ := readFrame(t, conn, ctx)
+		switch {
+		case f.Type == "event":
+			events++
+		case f.QueueDropped > 0 || f.Sampling.Active:
+			t.Fatalf("after %d events: status %+v", events, f.statusMessage)
+		}
+	}
+}
+
+// The status sent on a resume, under the cap, is not sampling, though
+// matches went unsent while paused (#142 review S1).
+func TestWS_ResumeIsNotSampling(t *testing.T) {
+	fan := ingest.NewFanout()
+	ts, _ := newTestServer(t, Options{Fanout: fan})
+	conn, _ := dial(t, ts)
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	subscribe(t, ctx, conn)
+	waitFor(t, func() bool { return fan.SubscriberCount() >= 1 }, time.Second)
+	sendJSON(t, conn, ctx, map[string]string{"type": "pause"})
+	readUntil(t, conn, ctx, func(f frame) bool { return f.Type == "status" && f.Paused })
+	fan.Publish(apiEvents(20, "api"))
+	readUntil(t, conn, ctx, func(f frame) bool { return f.PausedDropped == 20 })
+	sendJSON(t, conn, ctx, map[string]string{"type": "resume"})
+	f := readUntil(t, conn, ctx, func(f frame) bool { return f.Type == "status" && !f.Paused })
+	if f.Sampling.Active || f.RateCapped || f.Sampling.Ratio != 1 {
+		t.Fatalf("resume status %+v", f.statusMessage)
+	}
+}
+
+// A paused stream gets a status a second only when more matched; a
+// stopped stream gets none, matches nothing, and a new subscription
+// starts it again (#142 review N9).
+func TestWS_PausedAndStoppedStatuses(t *testing.T) {
+	fan := ingest.NewFanout()
+	ts, _ := newTestServer(t, Options{Fanout: fan})
+	conn, _ := dial(t, ts)
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	subscribe(t, ctx, conn)
+	waitFor(t, func() bool { return fan.SubscriberCount() >= 1 }, time.Second)
+
+	// Reading with a deadline would close the connection, so silence is
+	// checked by waiting and then finding a frame's ack next.
+	sendJSON(t, conn, ctx, map[string]string{"type": "pause"})
+	readUntil(t, conn, ctx, func(f frame) bool { return f.Type == "status" && f.Paused })
+	time.Sleep(1500 * time.Millisecond)
+	sendJSON(t, conn, ctx, map[string]string{"type": "stop"})
+	if f, _ := readFrame(t, conn, ctx); f.Type != "status" || f.Subscribed || f.Paused {
+		t.Fatalf("paused with nothing new, then stop: next frame %+v", f)
+	}
+
+	fan.Publish(apiEvents(5, "api"))
+	time.Sleep(1500 * time.Millisecond)
+	sendJSON(t, conn, ctx, map[string]string{"q": "service:api"})
+	if f, _ := readFrame(t, conn, ctx); f.Type != "status" || !f.Subscribed || f.Paused || f.EventsDropped != 0 {
+		t.Fatalf("stopped, then a new subscription: next frame %+v", f)
+	}
+	fan.Publish(apiEvents(1, "api"))
+	readUntil(t, conn, ctx, func(f frame) bool { return f.Type == "event" })
+}
+
+// Under the cap the counts still update: a status comes each second
+// while events match, and one more when they stop.
+func TestWS_CountsUpdateUnderTheCap(t *testing.T) {
+	fan := ingest.NewFanout()
+	ts, _ := newTestServer(t, Options{Fanout: fan})
+	conn, _ := dial(t, ts)
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	subscribe(t, ctx, conn)
+	waitFor(t, func() bool { return fan.SubscriberCount() >= 1 }, time.Second)
+	fan.Publish(apiEvents(8, "api"))
+	f := readUntil(t, conn, ctx, func(f frame) bool { return f.Type == "status" })
+	if f.Sampling.MatchedPerSecond != 4 || f.Sampling.Active {
+		t.Fatalf("status %+v", f.statusMessage)
+	}
+	if f := readUntil(t, conn, ctx, func(f frame) bool { return f.Type == "status" && f.Sampling.MatchedPerSecond == 0 }); f.Sampling.Active {
+		t.Fatalf("status after the events %+v", f.statusMessage)
 	}
 }

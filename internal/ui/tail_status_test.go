@@ -29,7 +29,7 @@ func TestTailStatus_States(t *testing.T) {
 		Sampling: ws.SamplingStatus{Active: true, Ratio: 0.123, Reason: "events", MatchedPerSecond: 812, SentPerSecond: 100},
 	})
 	for _, want := range []string{
-		`id="tail-status"`, `hx-swap-oob="true"`, `id="tail-banner"`,
+		`id="tail-status" class="tail-status" role="status"`, `hx-swap-oob="true"`, `id="tail-banner"`,
 		"Sampling about 1 in 8", "<b>812</b> matched/s", "<b>100</b> shown/s", "<b>5,214</b> not shown",
 		`class="rh39 rh39-warn"`, "about 812 a second against a cap of 100", "random sample of about 1 in 8",
 	} {
@@ -38,9 +38,21 @@ func TestTailStatus_States(t *testing.T) {
 		}
 	}
 
-	bytes := render(ws.Status{Sampling: ws.SamplingStatus{Active: true, Ratio: 0.25, Reason: "bytes", MatchedPerSecond: 400}})
-	if !strings.Contains(bytes, "more than its cap of 1.0 MB a second") {
+	bytes := render(ws.Status{Sampling: ws.SamplingStatus{Active: true, Ratio: 0.25, Reason: "bytes", MatchedPerSecond: 400, MatchedBytesPerSecond: 4 << 20}})
+	if !strings.Contains(bytes, "about 4.0 MB of events a second, more than its cap of 1.0 MB a second") || !strings.Contains(bytes, "about 1 in 4,") {
 		t.Errorf("bytes: %s", bytes)
+	}
+
+	// From 50% up the sample is a percentage, never "1 in 1"; with
+	// nothing sent it says so (#142 review N1).
+	for ratio, want := range map[float64]string{0.7: "Sampling about 70%", 0.995: "Sampling about 99%", 0.5: "Sampling about 50%", 0.4: "Sampling about 1 in 3", 0: "Sampling: none shown"} {
+		out := render(ws.Status{Sampling: ws.SamplingStatus{Active: true, Ratio: ratio, Reason: "events"}})
+		if !strings.Contains(out, want) || strings.Contains(out, "1 in 1<") || strings.Contains(out, "1 in 1,") {
+			t.Errorf("ratio %v: missing %q", ratio, want)
+		}
+	}
+	if out := render(ws.Status{Sampling: ws.SamplingStatus{Active: true, Ratio: 0}}); !strings.Contains(out, "None are being shown right now.") {
+		t.Errorf("ratio 0 banner: %s", out)
 	}
 
 	under := render(ws.Status{Sampling: ws.SamplingStatus{Ratio: 1, MatchedPerSecond: 23, SentPerSecond: 23}})

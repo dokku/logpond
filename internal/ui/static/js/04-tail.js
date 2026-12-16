@@ -33,8 +33,8 @@ document.addEventListener("alpine:init", () => {
           this.connected = false;
           if (this.running) this.status = "error";
         });
-        // Stop pauses the server, but frames already on their way are
-        // dropped instead of swapped in.
+        // Stop ends the server's subscription, but frames already on
+        // their way are dropped instead of swapped in.
         el.addEventListener("htmx:wsBeforeMessage", (e) => {
           if (!this.running) e.preventDefault();
         });
@@ -64,17 +64,17 @@ document.addEventListener("alpine:init", () => {
         this.running = true;
         this.paused = false;
         this.status = "connecting";
+        // Stop ended the server's subscription, so a new one streams
+        // from now, unpaused.
         this.subscribe();
-        // Stop paused the server; a new tail streams from now.
-        this.send({ type: "resume" });
       },
       stop() {
         this.running = false;
         this.paused = false;
         this.status = "idle";
-        // The server has no unsubscribe frame: pausing stops it sending
-        // events this tab would throw away (#142).
-        this.send({ type: "pause" });
+        // Ends the server's subscription, so it neither matches nor sends
+        // anything this tab would throw away (#142).
+        this.send({ type: "stop" });
         const banner = document.getElementById("tail-banner");
         if (banner) banner.replaceChildren();
       },
