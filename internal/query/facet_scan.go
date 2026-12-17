@@ -578,9 +578,10 @@ func (e *Executor) firstPass(ctx context.Context, i int, s catalog.Segment, base
 }
 
 // openFacetScan runs facet_scan on the open segment, with insertion
-// order off for it alone. plain reports that today's statements must
-// run instead: the source cannot run it, the limit is unknown, m would
-// be over B, or the statement ran out of memory.
+// order off for it alone, or facet_positions when m would be over B
+// (#329). plain reports that today's statements must run instead: the
+// source cannot run facet_scan, the limit is unknown, or a statement
+// ran out of memory.
 func (e *Executor) openFacetScan(ctx context.Context, i int, s catalog.Segment, base *segmentWhere, promoted promote.Snapshot, exact, approx []*facetJob) (plain bool, err error) {
 	release := e.acquireSegment(s.ID)
 	defer release()
@@ -612,7 +613,7 @@ func (e *Executor) openFacetScan(ctx context.Context, i int, s catalog.Segment, 
 	}
 	b := facetScanRows(limit, w)
 	if b < 1 {
-		return true, nil
+		return e.openFacetPositions(ctx, i, s, base, promoted, exact, approx)
 	}
 	sqlText, args, err := buildFacetScan("events", nil, exact, approx, promoted, base, b+1, nil, 0)
 	if err != nil {
@@ -650,8 +651,8 @@ func (e *Executor) openFacetScan(ctx context.Context, i int, s catalog.Segment, 
 		return false, nil
 	}
 	if buf.rows > b {
-		e.logger.Debug("facet statement over its row bound; running the facet statements one by one", "segment", s.ID, "bound", b)
-		return true, nil
+		e.logger.Debug("facet statement over its row bound; counting the facets over the matching rows", "segment", s.ID, "bound", b)
+		return e.openFacetPositions(ctx, i, s, base, promoted, exact, approx)
 	}
 	buf.merge(i, exact, approx)
 	return false, nil
@@ -696,10 +697,10 @@ const (
 
 // sealedFacetScan runs the first pass on a sealed segment under one
 // shared grant: facet_scan with insertion order off for it alone, or
-// in the same grant today's statements, when the try may not spill or
-// m would be over B. A facet_scan that runs out of memory is not
-// retried with the whole pool: today's statements run under a grant
-// of their own, with today's retry and split.
+// in the same grant facet_positions (#329), when the try may not spill
+// or m would be over B. A facet_scan or facet_positions that runs out
+// of memory is not retried with the whole pool: today's statements run
+// under a grant of their own, with today's retry and split.
 func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment, base *segmentWhere, promoted promote.Snapshot, exact, approx []*facetJob) error {
 	if !s.LocalPath.Valid {
 		return nil
@@ -737,14 +738,34 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 				route = routePlain
 				return false, e.runSharedQueries(ctx, conn, seg, f, qs)
 			}
+			// runPositions counts the facets over the matching rows in
+			// one statement in the same grant (#329): it holds no rows
+			// in a CTE, so it needs neither B nor a spill. Out of
+			// memory, today's statements run under a grant of their own.
+			runPositions := func() (bool, error) {
+				if facetPositionsOff {
+					return runPlain()
+				}
+				got, err := e.execFacetPositions(ctx, conn, seg, f, exact, approx, promoted, base)
+				switch {
+				case isOOM(err):
+					route = routeOOM
+					e.logPositionsOOM(seg.ID, err)
+					return false, nil
+				case err != nil:
+					return false, err
+				}
+				route, buf = routeScan, got
+				return false, nil
+			}
 			if tryBounded && spill == 0 {
-				return runPlain()
+				return runPositions()
 			}
 			if !tryBounded {
 				// No pool: the instance's own limit.
 				l, err := connLimit(ctx, conn)
 				if err != nil {
-					return runPlain()
+					return runPositions()
 				}
 				tryLimit = l
 			}
@@ -758,7 +779,7 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 			}
 			b := facetScanRows(tryLimit, w)
 			if b < 1 {
-				return runPlain()
+				return runPositions()
 			}
 			got, err := e.execFacetScan(ctx, conn, seg, f, exact, approx, promoted, base, b, nil, match)
 			switch {
@@ -772,9 +793,9 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 				return false, err
 			}
 			if got.rows > b {
-				e.logger.Debug("facet statement over its row bound; running the facet statements one by one", "segment", seg.ID, "bound", b)
+				e.logger.Debug("facet statement over its row bound; counting the facets over the matching rows", "segment", seg.ID, "bound", b)
 				mb.over()
-				return runPlain()
+				return runPositions()
 			}
 			buf = got
 			mb.found(got)
