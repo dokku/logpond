@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/diskspace"
+	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
@@ -90,6 +91,10 @@ func TestDiskFull_CommitFailsWithoutInvalidating(t *testing.T) {
 	}
 	if !diskspace.IsFull(err) {
 		t.Fatalf("IsFull(%v) = false", err)
+	}
+	// #326: a full disk is transient, never a row the segment refuses.
+	if pe, ok := ingest.AsPoison(err); ok {
+		t.Fatalf("a full disk came back as a PoisonError: %+v", pe)
 	}
 	if c.Broken() {
 		t.Fatal("a failed commit broke the connection")

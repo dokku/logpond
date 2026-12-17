@@ -45,6 +45,12 @@ func (f *Flusher) loadChunk() {
 		f.journalWait, f.journalBackoff = false, 0
 		return
 	}
+	if f.journal.onlyLoaned() {
+		// Every pending event is a suspect in the quarantine (#326),
+		// resolved on its own; the buffer drains meanwhile.
+		f.journalWait, f.journalBackoff = false, 0
+		return
+	}
 	if err == nil {
 		// Not expected: every pending event is past the cursor. Store
 		// newer events meanwhile rather than stall ingest; the next

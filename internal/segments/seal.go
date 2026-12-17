@@ -467,6 +467,7 @@ func (m *Manager) finishSeal(seg *activeSegment) {
 	delete(m.sealUnresolved, seg.id)
 	delete(m.backoff, seg.id)
 	delete(m.delayed, seg.id)
+	delete(m.stores, seg.id)
 	m.clearLateLocked(seg.id)
 	m.mu.Unlock()
 }
@@ -485,6 +486,7 @@ func (m *Manager) handOff(seg *activeSegment, j leftoverJob) {
 	delete(m.sealUnresolved, seg.id)
 	delete(m.backoff, seg.id)
 	delete(m.delayed, seg.id)
+	delete(m.stores, seg.id)
 	m.clearLateLocked(seg.id)
 	m.enqueueLocked(j)
 	m.mu.Unlock()

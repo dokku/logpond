@@ -47,6 +47,7 @@ type Metrics struct {
 	*sealMetrics
 	// #166: the ingest journal.
 	journalMetrics
+	deadLetterMetrics
 	// #173: the sealed-read pool.
 	sealedReadMetrics
 	// #130: histograms from stored counts.
@@ -95,6 +96,7 @@ func New(opts Options) *Metrics {
 	m.diskMetrics = newDiskMetrics(reg)
 	m.sealMetrics = newSealMetrics(reg)
 	m.journalMetrics = newJournalMetrics(reg)
+	m.deadLetterMetrics = newDeadLetterMetrics(reg)
 	m.sealedReadMetrics = newSealedReadMetrics(reg)
 	m.histogramCountsMetrics = newHistogramCountsMetrics(reg)
 
@@ -109,7 +111,7 @@ func New(opts Options) *Metrics {
 	// only what the journal cannot take.
 	m.IngestEventsDroppedTotal = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "logpond_ingest_events_dropped_total",
-		Help: "Number of accepted events that could not be stored or written to the ingest journal and were dropped.",
+		Help: "Number of accepted events that could not be stored or written to the ingest journal and were dropped, including events the segment refused for good that the dead-letter folder could not take.",
 	})
 	reg.MustRegister(m.IngestEventsDroppedTotal)
 

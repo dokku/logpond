@@ -145,11 +145,21 @@ type Journal struct {
 	id    [16]byte
 	hasID bool
 	segs  []*segment
-	// cursor is the offset in segs[0] chunk loading resumes at.
-	cursor int64
-	// readFailures counts reads of segs[0] in a row that failed; past
-	// maxJournalReadFailures the segment is set aside.
+	// readFirst names the segment chunk loading reads (#326): the first
+	// segment whose first sequence is at least readFirst. cursor is the
+	// offset in that segment loading resumes at; it belongs to that
+	// segment and never moves backward during a run, so a chunk never
+	// holds a sequence behind it, and an event lent to the flusher's
+	// quarantine is never loaded twice. Both reset only when loading
+	// moves on to the next segment, and at load.
+	readFirst uint64
+	cursor    int64
+	// readFailures counts reads of the read segment in a row that
+	// failed; past maxJournalReadFailures the segment is set aside.
 	readFailures int
+	// loaned holds the sequences of journalled events the flusher keeps
+	// in its quarantine (#326): pending, but out of the chunk flow.
+	loaned map[uint64]struct{}
 
 	stored      runSet
 	intents     map[uint64][2]uint64 // unanswered INTENT ranges, by attempt
@@ -188,6 +198,7 @@ func OpenJournal(opts JournalOptions) (*Journal, error) {
 		maxBytes:    2*ring + seg,
 		chunkSize:   max(ring/4, 1),
 		intents:     map[uint64][2]uint64{},
+		loaned:      map[uint64]struct{}{},
 		nextSeq:     1,
 		nextAttempt: 1,
 		cursor:      journalHeaderLen,
@@ -284,7 +295,7 @@ func (j *Journal) load() error {
 		}
 	}
 	j.pending.Store(int64(pending))
-	j.dropStoredSegments(false)
+	j.dropStoredSegments()
 	if pending == 0 {
 		j.removeAll()
 		j.publish()
@@ -310,7 +321,7 @@ func (j *Journal) load() error {
 	if j.ledgerSize > ledgerRewriteBytes {
 		j.rewriteLedger()
 	}
-	j.cursor = journalHeaderLen
+	j.readFirst, j.cursor = 0, journalHeaderLen
 	j.publish()
 	return nil
 }
@@ -545,21 +556,21 @@ func (j *Journal) rewriteLedger() {
 	j.ledgerSize = int64(len(buf))
 }
 
-// dropStoredSegments removes segments whose every event is stored, from
-// the oldest; with all set, any such segment.
-func (j *Journal) dropStoredSegments(onlyLeading bool) {
+// dropStoredSegments removes every segment whose events are all
+// stored, wherever it is, so a segment held back by a pending event
+// lent to the quarantine keeps no later stored segment on disk (#326).
+// The read position names its segment by sequence, so removing segments
+// never moves it.
+func (j *Journal) dropStoredSegments() {
 	kept := j.segs[:0]
 	removed := false
-	for i, s := range j.segs {
+	for _, s := range j.segs {
 		full := s.n == 0 || j.stored.countIn(s.lo, s.hi()) == s.n
-		if full && (!onlyLeading || len(kept) == 0) {
+		if full {
 			if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				j.logger.Warn("removing a stored ingest journal segment failed", "path", s.path, "err", err)
 			}
 			removed = true
-			if i == 0 || len(kept) == 0 {
-				j.cursor = journalHeaderLen
-			}
 			continue
 		}
 		kept = append(kept, s)
@@ -604,14 +615,15 @@ func (j *Journal) removeAll() {
 	j.intents = map[uint64][2]uint64{}
 	j.nextSeq, j.nextAttempt = 1, 1
 	j.ledgerSize = 0
-	j.cursor = journalHeaderLen
+	j.readFirst, j.cursor = 0, journalHeaderLen
+	j.loaned = map[uint64]struct{}{}
 	j.pending.Store(0)
 }
 
 // finish removes the journal once nothing in it is pending, and reports
 // whether it did.
 func (j *Journal) finish() bool {
-	if j.pending.Load() > 0 {
+	if j.pending.Load() > 0 || len(j.loaned) > 0 {
 		return false
 	}
 	if len(j.segs) > 0 || j.hasID {
@@ -624,14 +636,19 @@ func (j *Journal) finish() bool {
 
 // loadChunk reads the next pending events in sequence order, up to a
 // quarter of the ring buffer by their recorded size (at least one), and
-// never past the end of a segment. It returns nil when nothing is
-// pending. Call it only when no journalled event is held.
+// never past the end of a segment. It never returns an event behind the
+// read position, so events already loaded (held, or lent to the
+// quarantine) are not loaded again; at the end of a segment it moves on
+// to the next. It returns nil when nothing past the read position is
+// pending.
 func (j *Journal) loadChunk() ([]Event, error) {
-	for len(j.segs) > 0 {
-		s := j.segs[0]
-		if s.n == 0 || j.stored.countIn(s.lo, s.hi()) == s.n {
-			j.dropStoredSegments(true)
-			j.publish()
+	for {
+		s := j.readSegment()
+		if s == nil {
+			return nil, nil
+		}
+		if s.n == 0 || j.stored.countIn(s.lo, s.hi()) == s.n || j.cursor >= s.size {
+			j.nextReadSegment(s)
 			continue
 		}
 		out, next, err := j.readChunk(s, j.cursor)
@@ -644,18 +661,105 @@ func (j *Journal) loadChunk() ([]Event, error) {
 			j.readFailures++
 			var de *journalDecodeError
 			if errors.As(err, &de) || errors.Is(err, fs.ErrNotExist) || j.readFailures >= maxJournalReadFailures {
-				j.setAsideFirst(err)
+				j.setAsideRead(s, err)
 				continue
 			}
 			return nil, err
 		}
 		j.readFailures = 0
 		j.cursor = next
-		// Nothing past the cursor is pending, so what is left of this
-		// segment is held and not stored yet; nothing to load until it is.
+		if len(out) == 0 {
+			// The rest of this segment is stored, held or lent.
+			j.nextReadSegment(s)
+			continue
+		}
 		return out, nil
 	}
-	return nil, nil
+}
+
+// readSegment returns the segment loading reads, the first whose first
+// sequence is at least readFirst, starting its cursor at the header when
+// loading arrives at a new segment.
+func (j *Journal) readSegment() *segment {
+	for _, s := range j.segs {
+		if s.first < j.readFirst {
+			continue
+		}
+		if s.first != j.readFirst {
+			j.readFirst, j.cursor, j.readFailures = s.first, journalHeaderLen, 0
+		}
+		return s
+	}
+	return nil
+}
+
+// nextReadSegment moves loading past s; fully stored segments go.
+func (j *Journal) nextReadSegment(s *segment) {
+	j.readFirst, j.cursor, j.readFailures = s.first+1, journalHeaderLen, 0
+	j.dropStoredSegments()
+	j.publish()
+}
+
+// lend records that ev, a journalled event, stays pending outside the
+// chunk flow, in the flusher's quarantine (#326).
+func (j *Journal) lend(ev Event) {
+	if ev.journalSeq != 0 {
+		j.loaned[ev.journalSeq] = struct{}{}
+	}
+}
+
+// unlend ends a loan from lend: the event was stored, set aside, or
+// taken back at a stop (where it stays pending on disk).
+func (j *Journal) unlend(ev Event) {
+	delete(j.loaned, ev.journalSeq)
+}
+
+// onlyLoaned reports whether every pending event is lent to the
+// quarantine, so nothing is left to load.
+func (j *Journal) onlyLoaned() bool {
+	return j.pending.Load() > 0 && j.pending.Load() == int64(len(j.loaned))
+}
+
+// orphans returns copies, not journalled, of the journalled events whose
+// segment is no longer on disk (set aside after a read failure while they
+// were held or lent), and forgets them as pending, so a stop writes them
+// again instead of losing them.
+func (j *Journal) orphans(events []Event) []Event {
+	var out []Event
+	for _, ev := range events {
+		if ev.journalSeq == 0 || j.onDisk(ev.journalSeq) || j.stored.has(ev.journalSeq) {
+			continue
+		}
+		delete(j.loaned, ev.journalSeq)
+		j.pending.Add(-1)
+		ev.journalSeq = 0
+		out = append(out, ev)
+	}
+	if len(out) > 0 {
+		j.publish()
+	}
+	return out
+}
+
+// onDisk reports whether seq is in a segment the journal still has.
+func (j *Journal) onDisk(seq uint64) bool {
+	for _, s := range j.segs {
+		if s.n > 0 && seq >= s.lo && seq <= s.hi() {
+			return true
+		}
+	}
+	return false
+}
+
+// loanedIn counts lent events in s not yet stored.
+func (j *Journal) loanedIn(s *segment) uint64 {
+	var n uint64
+	for seq := range j.loaned {
+		if s.n > 0 && seq >= s.lo && seq <= s.hi() && !j.stored.has(seq) {
+			n++
+		}
+	}
+	return n
 }
 
 func (j *Journal) readChunk(s *segment, from int64) ([]Event, int64, error) {
@@ -731,23 +835,29 @@ type journalDecodeError struct{ err error }
 func (e *journalDecodeError) Error() string { return "decoding a journal record: " + e.err.Error() }
 func (e *journalDecodeError) Unwrap() error { return e.err }
 
-// setAsideFirst gives up segs[0] after a read error, setting it aside so
-// the segments after it still replay and ingest is not stalled by one
-// unreadable file. Its pending events are lost and counted.
-func (j *Journal) setAsideFirst(cause error) {
-	s := j.segs[0]
+// setAsideRead gives up s, the segment loading reads, after a read
+// error, setting it aside so the segments after it still replay and
+// ingest is not stalled by one unreadable file. Its pending events are
+// lost and counted, except those already lent to the quarantine, which
+// are in memory and still counted pending until they resolve (#326).
+func (j *Journal) setAsideRead(s *segment, cause error) {
 	left := uint64(0)
 	if s.n > 0 {
-		left = s.n - j.stored.countIn(s.lo, s.hi())
+		left = s.n - j.stored.countIn(s.lo, s.hi()) - j.loanedIn(s)
 	}
 	j.logger.Error("reading the ingest journal failed; setting the segment aside",
 		"path", s.path, "events", left, "err", cause)
 	j.pending.Add(-int64(left))
 	j.obs.JournalLost(int64(left))
 	j.setAside(s.path, "it could not be read", s.size)
-	j.segs = j.segs[1:]
-	j.cursor = journalHeaderLen
-	j.readFailures = 0
+	kept := j.segs[:0]
+	for _, x := range j.segs {
+		if x != s {
+			kept = append(kept, x)
+		}
+	}
+	j.segs = kept
+	j.readFirst, j.cursor, j.readFailures = s.first+1, journalHeaderLen, 0
 	j.publish()
 }
 
@@ -797,11 +907,16 @@ func (j *Journal) openLedger() (journalFile, error) {
 }
 
 func (j *Journal) appendLedger(typ byte, payload []byte) error {
+	return j.appendLedgerRecords(appendRecord(nil, typ, payload))
+}
+
+// appendLedgerRecords writes rec, one or more whole records, in one
+// write and one fsync; a failed write is cut back whole.
+func (j *Journal) appendLedgerRecords(rec []byte) error {
 	f, err := j.openLedger()
 	if err != nil {
 		return err
 	}
-	rec := appendRecord(nil, typ, payload)
 	if n, err := f.Write(rec); err != nil {
 		if n > 0 {
 			_ = f.Truncate(j.ledgerSize)
@@ -815,10 +930,7 @@ func (j *Journal) appendLedger(typ byte, payload []byte) error {
 // intent records that batch, journalled events, is about to be stored,
 // and returns the attempt's number.
 func (j *Journal) intent(batch []Event) (uint64, error) {
-	lo, hi := batch[0].journalSeq, batch[0].journalSeq
-	for _, ev := range batch[1:] {
-		lo, hi = min(lo, ev.journalSeq), max(hi, ev.journalSeq)
-	}
+	lo, hi := seqRange(batch)
 	a := j.nextAttempt
 	if err := j.appendLedger(recIntent, encodeIntent(a, lo, hi)); err != nil {
 		return 0, err
@@ -830,6 +942,55 @@ func (j *Journal) intent(batch []Event) (uint64, error) {
 // markStored records which of batch were stored by attempt a: every
 // event not in unstored.
 func (j *Journal) markStored(a uint64, batch, unstored []Event) {
+	lo, hi := seqRange(batch)
+	j.markStoredAttempts([]journalAttempt{{a, lo, hi}}, batch, unstored)
+}
+
+func seqRange(batch []Event) (lo, hi uint64) {
+	lo, hi = batch[0].journalSeq, batch[0].journalSeq
+	for _, ev := range batch[1:] {
+		lo, hi = min(lo, ev.journalSeq), max(hi, ev.journalSeq)
+	}
+	return lo, hi
+}
+
+// journalAttempt is one attempt of a replay store: an INTENT for the run
+// lo..hi of the store's sequence numbers.
+type journalAttempt struct{ a, lo, hi uint64 }
+
+// maxAttemptRuns caps the runs of sequence numbers one store may cover,
+// so one store writes at most that many INTENT and STORED records
+// (#326); the flusher splits a store with more.
+const maxAttemptRuns = 64
+
+// intentRuns records that part, journalled events, is about to be
+// stored: one attempt per run of its sequence numbers, so an attempt's
+// INTENT range holds only events of this store and the in-doubt count
+// after a kill is exact (#326). The INTENT records go out in one write.
+func (j *Journal) intentRuns(part []Event) ([]journalAttempt, error) {
+	seqs := make([]uint64, 0, len(part))
+	for _, ev := range part {
+		seqs = append(seqs, ev.journalSeq)
+	}
+	runs := runsOf(seqs)
+	atts := make([]journalAttempt, 0, len(runs))
+	var rec []byte
+	for i, r := range runs {
+		a := j.nextAttempt + uint64(i)
+		atts = append(atts, journalAttempt{a, r.lo, r.hi})
+		rec = appendRecord(rec, recIntent, encodeIntent(a, r.lo, r.hi))
+	}
+	if err := j.appendLedgerRecords(rec); err != nil {
+		return nil, err
+	}
+	j.nextAttempt += uint64(len(runs))
+	return atts, nil
+}
+
+// markStoredAttempts records which of part its attempts stored: every
+// event not in unstored. Every attempt gets a STORED record, an empty
+// one when nothing in its run stored, so no INTENT is left unanswered.
+func (j *Journal) markStoredAttempts(atts []journalAttempt, part, unstored []Event) {
 	if j.hooks.beforeStored != nil {
 		j.hooks.beforeStored()
 	}
@@ -837,25 +998,66 @@ func (j *Journal) markStored(a uint64, batch, unstored []Event) {
 	for _, ev := range unstored {
 		left[ev.journalSeq] = struct{}{}
 	}
-	seqs := make([]uint64, 0, len(batch)-len(unstored))
-	for _, ev := range batch {
+	seqs := make([]uint64, 0, len(part)-len(unstored))
+	for _, ev := range part {
 		if _, ok := left[ev.journalSeq]; !ok && ev.journalSeq != 0 {
 			seqs = append(seqs, ev.journalSeq)
+			// Stored, so no longer lent (#326).
+			delete(j.loaned, ev.journalSeq)
 		}
 	}
 	runs := runsOf(seqs)
-	if err := j.appendLedger(recStored, encodeStored(a, runs)); err != nil {
+	var rec []byte
+	for _, at := range atts {
+		var in []run
+		for _, r := range runs {
+			if lo, hi := max(r.lo, at.lo), min(r.hi, at.hi); lo <= hi {
+				in = append(in, run{lo, hi})
+			}
+		}
+		rec = appendRecord(rec, recStored, encodeStored(at.a, in))
+	}
+	j.recordDone(rec, runs, len(seqs), 0)
+}
+
+// markDead records events, journalled, as resolved without being stored:
+// set aside in the dead-letter folder or dropped (#326). It writes one
+// STORED record under a new attempt number with no INTENT, which an
+// older Logpond reads the same way.
+func (j *Journal) markDead(events []Event) {
+	seqs := make([]uint64, 0, len(events))
+	for _, ev := range events {
+		if ev.journalSeq != 0 {
+			seqs = append(seqs, ev.journalSeq)
+			delete(j.loaned, ev.journalSeq)
+		}
+	}
+	if len(seqs) == 0 {
+		return
+	}
+	runs := runsOf(seqs)
+	a := j.nextAttempt
+	j.nextAttempt++
+	j.recordDone(appendRecord(nil, recStored, encodeStored(a, runs)), runs, len(seqs), len(seqs))
+}
+
+// recordDone writes STORED records rec for runs, n events of which dead
+// were not stored, and forgets them as pending.
+func (j *Journal) recordDone(rec []byte, runs []run, n, dead int) {
+	if err := j.appendLedgerRecords(rec); err != nil {
 		j.logger.Error("recording stored journal events failed; they will be replayed again at the next start",
-			"count", len(seqs), "err", err)
+			"count", n, "err", err)
 	}
 	for _, r := range runs {
 		j.stored.add(r.lo, r.hi)
 	}
-	if len(seqs) > 0 {
-		j.pending.Add(-int64(len(seqs)))
-		j.obs.JournalReplayed(len(seqs))
+	if n > 0 {
+		j.pending.Add(-int64(n))
+		if n > dead {
+			j.obs.JournalReplayed(n - dead)
+		}
 	}
-	j.dropStoredSegments(true)
+	j.dropStoredSegments()
 	j.publish()
 }
 
@@ -1154,14 +1356,18 @@ func decodeEvent(p []byte) (Event, error) {
 	// A journal written before #323 can hold a raw line with invalid
 	// UTF-8, which would fail its replay batch at every start; the
 	// strings are made valid the way ingest makes them now.
+	fix := validUTF8
+	if !journalRepair {
+		fix = func(b []byte) string { return string(b) }
+	}
 	ev := Event{
 		Timestamp: time.Unix(sec, nsec).UTC(),
-		Service:   validUTF8(f[0]),
-		Level:     validUTF8(f[1]),
-		Message:   validUTF8(f[2]),
-		Host:      validUTF8(f[3]),
-		Source:    validUTF8(f[4]),
-		Raw:       validUTF8(f[5]),
+		Service:   fix(f[0]),
+		Level:     fix(f[1]),
+		Message:   fix(f[2]),
+		Host:      fix(f[3]),
+		Source:    fix(f[4]),
+		Raw:       fix(f[5]),
 	}
 	if a := f[6]; !bytes.Equal(a, []byte("{}")) {
 		dec := json.NewDecoder(bytes.NewReader(a))
@@ -1177,7 +1383,7 @@ func decodeEvent(p []byte) (Event, error) {
 	// stores, which would fail its replay batch at every start. Its
 	// ingest time is not recorded, so it takes the replay's time, marked
 	// as a fallback; its raw line keeps the value it was sent with.
-	if !Storable(ev.Timestamp) {
+	if journalRepair && !Storable(ev.Timestamp) {
 		ev.Timestamp = journalNow().UTC()
 		if ev.Attributes == nil {
 			ev.Attributes = map[string]any{}
@@ -1187,6 +1393,10 @@ func decodeEvent(p []byte) (Event, error) {
 	}
 	return ev, nil
 }
+
+// journalRepair turns off decodeEvent's repairs when false, so tests
+// can replay a record a segment refuses (#326).
+var journalRepair = true
 
 // journalNow is the replay's clock for events whose timestamp cannot be
 // stored (a variable for tests).

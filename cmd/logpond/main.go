@@ -275,6 +275,9 @@ func run() error {
 
 	fanout := ingest.NewFanout()
 	flusher := newIngestFlusher(buf, mgr, fanout, m, logger)
+	// #326: events the segment refuses for good are set aside here so
+	// the rest of their batch is stored.
+	flusher.SetDeadLetter(newDeadLetter(cfg.DataDir, m, logger))
 	// #166: events a stop could not store are in the journal; they are
 	// held now, before ingest is served, and stored before anything new.
 	journal, err := ingest.OpenJournal(ingest.JournalOptions{
@@ -663,7 +666,22 @@ func newIngestFlusher(buf *ingest.Buffer, mgr segmentFlusher, fanout *ingest.Fan
 	flusher.OnDrop(func(events []ingest.Event, _ error) {
 		m.IngestEventsDroppedTotal.Add(float64(len(events)))
 	})
+	flusher.OnDeadLetter(func(reason string, n int) {
+		m.IngestEventsDeadletteredTotal.WithLabelValues(reason).Add(float64(n))
+	})
+	flusher.OnQuarantine(func(n int) {
+		m.IngestQuarantinedEvents.Set(float64(n))
+	})
 	return flusher
+}
+
+// newDeadLetter opens <data_dir>/ingest-deadletter (#326).
+func newDeadLetter(dataDir string, m *metrics.Metrics, logger *slog.Logger) *ingest.DeadLetter {
+	return ingest.OpenDeadLetter(ingest.DeadLetterOptions{
+		Dir:     filepath.Join(dataDir, "ingest-deadletter"),
+		Logger:  logger,
+		OnBytes: func(n int64) { m.IngestDeadletterBytes.Set(float64(n)) },
+	})
 }
 
 // newLogger builds the process's one JSON handler on w. Its level is a

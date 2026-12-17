@@ -154,67 +154,47 @@ func TestIngest_InvalidUTF8StoredWithItsBatch(t *testing.T) {
 // TestRestart_InvalidUTF8JournalRecovers reproduces a data dir stuck by
 // #323 before the fix and checks that it recovers on upgrade with no
 // manual step: a batch whose raw line holds invalid UTF-8 (as Extract
-// kept it before) is refused by the segment, held, and journalled at the
-// stop. At the next start the journal replays, the bad bytes become
-// U+FFFD, the whole batch is stored, and ingest goes on.
+// kept it before) is refused by the segment, held whole, and journalled
+// at the stop (written straight to the journal here). At the next start
+// the journal replays, the bad bytes become U+FFFD, the whole batch is
+// stored, and ingest goes on.
 func TestRestart_InvalidUTF8JournalRecovers(t *testing.T) {
 	h := newUTF8Harness(t)
-	const (
-		heldMsg     = "storing events failed; holding them for a retry"
-		replayedMsg = "stored every journalled event; removed the ingest journal"
-	)
+	const replayedMsg = "stored every journalled event; removed the ingest journal"
 	ctx := context.Background()
 
-	// First run, as before the fix: the batch fails, is held, and is
-	// journalled at the stop.
-	sig := newLogSignal(heldMsg)
-	logger := slog.New(sig)
-	mgr := h.manager(logger)
+	// The stop before the fix: the batch, held because the segment
+	// refused it whole, is journalled as it was.
+	logger := slog.New(slog.DiscardHandler)
 	j, err := ingest.OpenJournal(h.journalOptions(logger))
 	if err != nil {
 		t.Fatal(err)
 	}
-	buf := ingest.NewBuffer(64 << 20)
-	fl := newIngestFlusher(buf, mgr, ingest.NewFanout(), metrics.New(metrics.Options{}), logger)
-	fl.SetRetry(time.Hour, time.Hour)
-	fl.SetJournal(j)
-	runCtx, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() { fl.Run(runCtx); close(done) }()
 	old := []ingest.Event{
 		{Timestamp: h.clock, Level: "info", Source: "default", Message: "good", Raw: `{"msg":"good"}`},
 		{Timestamp: h.clock, Level: "info", Source: "default", Message: "bad �", Raw: "{\"msg\":\"bad \xff\"}"},
 	}
-	if err := buf.Append(old); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the bad batch held", sig.ch(heldMsg))
-	stop()
-	<-done
-	if j.Pending() != 2 {
-		t.Fatalf("journalled %d events at the stop, want 2", j.Pending())
+	if dropped, err := j.Append(old); err != nil || len(dropped) > 0 {
+		t.Fatalf("journalling the batch: %v, dropped %d", err, len(dropped))
 	}
 	_ = j.Close()
-	if err := mgr.Close(); err != nil {
-		t.Fatal(err)
-	}
 
 	// Second run, with the fix: the journal replays and new events follow.
-	sig = newLogSignal(replayedMsg)
+	sig := newLogSignal(replayedMsg)
 	logger = slog.New(sig)
-	mgr = h.manager(logger)
+	mgr := h.manager(logger)
 	t.Cleanup(func() { _ = mgr.Close() })
 	j, err = ingest.OpenJournal(h.journalOptions(logger))
 	if err != nil {
 		t.Fatal(err)
 	}
-	buf = ingest.NewBuffer(64 << 20)
+	buf := ingest.NewBuffer(64 << 20)
 	fanout := ingest.NewFanout()
 	tail := fanout.Subscribe(64)
-	fl = newIngestFlusher(buf, mgr, fanout, metrics.New(metrics.Options{}), logger)
+	fl := newIngestFlusher(buf, mgr, fanout, metrics.New(metrics.Options{}), logger)
 	fl.SetJournal(j)
-	runCtx, stop = context.WithCancel(ctx)
-	done = make(chan struct{})
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
 	go func() { fl.Run(runCtx); close(done) }()
 	waitFor(t, "the journal replayed", sig.ch(replayedMsg))
 	after := ingest.Event{Timestamp: h.clock, Level: "info", Source: "default", Message: "after", Raw: `{"msg":"after"}`}
