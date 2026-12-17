@@ -245,11 +245,10 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 			keySeg, keyFile = seg, f.key
 			// runPositions runs fold_positions in the same grant (#331):
 			// it holds no rows in a CTE, so it needs neither B nor a
-			// spill. A file over its row bound, or fold_positions off,
-			// runs today's statements; out of memory too, the facets'
-			// under a grant of their own.
+			// spill. fold_positions off runs today's statements; out of
+			// memory too, the facets' under a grant of their own.
 			runPositions := func() (bool, error) {
-				if !foldPositionsFits(f.rows) {
+				if !foldPositionsOn() {
 					return false, nil
 				}
 				k := keys
