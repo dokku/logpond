@@ -84,7 +84,8 @@ func TestGrantPool_HoldsStayWhenNoFit(t *testing.T) {
 // The candidates of a page by milliseconds: the cursor's millisecond
 // whole, then limit rows past it and their ties.
 func TestMatchCandidates(t *testing.T) {
-	m := &matchEntry{pos: []int64{0, 1, 2, 3, 4, 5, 6}, ms: []int64{10, 20, 20, 30, 30, 30, 40}}
+	rows, _ := packMatches([]int64{0, 1, 2, 3, 4, 5, 6}, []int64{10, 20, 20, 30, 30, 30, 40})
+	m := &matchEntry{rows: rows}
 	cur := &cursorState{vals: []any{time.UnixMilli(30).Add(500 * time.Microsecond)}}
 	got, ok := matchCandidates(m, cur, true, 2)
 	if !ok || len(got) != 5 {

@@ -6,6 +6,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,8 +22,9 @@ import (
 // with facets, then the histogram and Load more over the same range, and
 // each evaluated the term over the bodies of every sealed segment again.
 // The statements that already evaluate it for a request's facets (the
-// fold and facet_scan) also return the matching rows' positions and
-// times, 16 bytes a row, and the cache keeps them for a while: the
+// fold and facet_scan, and over facet_scan's bound facet_positions in
+// its bitmap form, #332) also return the matching rows' positions and
+// times, 8 bytes a row (#332), and the cache keeps them for a while: the
 // histogram then buckets the times, the count takes their number, and a
 // search sorted on timestamp alone reads only the timestamp of the rows
 // its page can hold and fetches the page. None of them reads a body. A
@@ -49,8 +53,12 @@ var matchTTL = 60 * time.Second
 const matchShare = 8
 
 // matchRowBytes is an entry's bytes a matching row: its position and its
-// time.
-const matchRowBytes = 16
+// time, packed (#332).
+const matchRowBytes = 8
+
+// matchScanRowBytes is a statement's bytes a row it returns for the
+// cache: its position and its time, as BIGINT.
+const matchScanRowBytes = 16
 
 // matchEntryOverhead is an entry's bytes besides its rows.
 const matchEntryOverhead = 512
@@ -63,12 +71,47 @@ var matchRowsCap int64 = 1 << 17
 // matchKey identifies an entry.
 type matchKey struct{ seg, file, where string }
 
+// matchRows is a segment's matching rows (#332): each one's position in
+// the file and its time in epoch milliseconds less base, 8 bytes a row.
+type matchRows struct {
+	base int64
+	pos  []uint32
+	ms   []int32
+}
+
+func (r matchRows) len() int { return len(r.pos) }
+
+// msAt is row i's time in epoch milliseconds.
+func (r matchRows) msAt(i int) int64 { return r.base + int64(r.ms[i]) }
+
+// packMatches packs rows given as positions and times in epoch
+// milliseconds, base being the earliest time. ok is false, and nothing
+// is packed, when a position is negative or past uint32, or the times
+// span more than int32 milliseconds (about 24.8 days).
+func packMatches(pos, ms []int64) (r matchRows, ok bool) {
+	if len(pos) != len(ms) {
+		return matchRows{}, false
+	}
+	if len(pos) == 0 {
+		return matchRows{}, true
+	}
+	base := slices.Min(ms)
+	r = matchRows{base: base, pos: make([]uint32, len(pos)), ms: make([]int32, len(ms))}
+	for i := range pos {
+		d := ms[i] - base
+		if pos[i] < 0 || pos[i] > math.MaxUint32 || d < 0 || d > math.MaxInt32 {
+			return matchRows{}, false
+		}
+		r.pos[i], r.ms[i] = uint32(pos[i]), int32(d)
+	}
+	return r, true
+}
+
 // matchEntry is a segment's matching rows for one clause, or the mark
 // that they were more than a statement returns.
 type matchEntry struct {
 	key   matchKey
-	pos   []int64
-	ms    []int64
+	rows  matchRows
 	over  bool
 	hold  *poolHold
 	timer *time.Timer
@@ -93,6 +136,7 @@ type matchBuild struct {
 type matchCache struct {
 	pool  *grantPool
 	share int64
+	log   *slog.Logger // nil: no log (tests)
 
 	mu      sync.Mutex
 	entries map[matchKey]*matchEntry
@@ -180,6 +224,9 @@ func (c *matchCache) lookup(key matchKey) (*matchEntry, *matchBuild) {
 	m := c.entries[key]
 	if m != nil && !m.valid() {
 		c.removeLocked(m)
+		if c.log != nil {
+			c.log.Debug("match cache: the segment's matching rows were taken back by the sealed-read pool", "segment", key.seg)
+		}
 		m = nil
 	}
 	if m != nil {
@@ -250,13 +297,13 @@ func (c *matchCache) storeOver(key matchKey, gen uint64) {
 	c.insertLocked(&matchEntry{key: key, over: true})
 }
 
-// store keeps pos and ms as key's entry out of a statement's grant of
+// store keeps rows as key's entry out of a statement's grant of
 // grant bytes, which it releases: kept reports that it did, the bytes
 // it kept staying granted as the entry's hold. Nothing is stored when
 // the segment's file was removed since the build began (gen), or when
 // the entry is larger than the cache.
-func (c *matchCache) store(key matchKey, gen uint64, pos, ms []int64, grant int64) (kept bool) {
-	bytes := matchEntryOverhead + matchRowBytes*int64(len(pos))
+func (c *matchCache) store(key matchKey, gen uint64, rows matchRows, grant int64) (kept bool) {
+	bytes := matchEntryOverhead + matchRowBytes*int64(rows.len())
 	if bytes > c.share || bytes > grant {
 		return false
 	}
@@ -278,7 +325,7 @@ func (c *matchCache) store(key matchKey, gen uint64, pos, ms []int64, grant int6
 		evicted = append(evicted, old.hold)
 		c.removeLocked(old)
 	}
-	c.insertLocked(&matchEntry{key: key, pos: pos, ms: ms, hold: h})
+	c.insertLocked(&matchEntry{key: key, rows: rows, hold: h})
 	c.mu.Unlock()
 	for _, old := range evicted {
 		c.pool.drop(old)
@@ -463,13 +510,14 @@ type matchBuilder struct {
 	key   matchKey
 	gen   uint64
 	build *matchBuild
+	log   *slog.Logger
 	err   error
 	ended bool
 	// A try's state: asked is set when it asked for the rows, rows or
 	// tooMany once it got them or found them too many.
 	asked   bool
 	tooMany bool
-	pos, ms []int64
+	m       matchRows
 	rows    bool
 }
 
@@ -488,7 +536,7 @@ func (e *Executor) beginMatch(ctx context.Context, s catalog.Segment, base *segm
 	if !ok {
 		return nil
 	}
-	return &matchBuilder{c: c, key: key, gen: gen, build: b}
+	return &matchBuilder{c: c, key: key, gen: gen, build: b, log: e.logger}
 }
 
 // reset starts a try.
@@ -496,7 +544,7 @@ func (mb *matchBuilder) reset() {
 	if mb == nil {
 		return
 	}
-	mb.asked, mb.tooMany, mb.rows, mb.pos, mb.ms = false, false, false, nil, nil
+	mb.asked, mb.tooMany, mb.rows, mb.m = false, false, false, matchRows{}
 }
 
 // cap is how many rows a try on the file f describes may return for the
@@ -509,13 +557,14 @@ func (mb *matchBuilder) cap(f *footer) int64 {
 	return matchRowsCap
 }
 
-// found takes a try's rows.
+// found takes a try's rows: facet_positions' replace facet_scan's
+// over() (#332).
 func (mb *matchBuilder) found(buf *facetScanBuf) {
 	if mb == nil || !mb.asked {
 		return
 	}
 	if buf.matched {
-		mb.pos, mb.ms, mb.rows = buf.pos, buf.ms, true
+		mb.m, mb.rows, mb.tooMany = buf.m, true, false
 		return
 	}
 	mb.tooMany = true
@@ -535,9 +584,16 @@ func (mb *matchBuilder) keep(grant int64) bool {
 	}
 	switch {
 	case mb.rows:
-		return mb.c.store(mb.key, mb.gen, mb.pos, mb.ms, grant)
+		kept := mb.c.store(mb.key, mb.gen, mb.m, grant)
+		if kept {
+			mb.log.Debug("match cache: keeping the segment's matching rows", "segment", mb.key.seg, "rows", mb.m.len())
+		} else {
+			mb.log.Debug("match cache: the segment's matching rows are larger than the cache or the statement's grant", "segment", mb.key.seg, "rows", mb.m.len())
+		}
+		return kept
 	case mb.tooMany:
 		mb.c.storeOver(mb.key, mb.gen)
+		mb.log.Debug("match cache: the segment's matching rows are more than a statement returns", "segment", mb.key.seg)
 	}
 	return false
 }

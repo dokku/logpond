@@ -3,9 +3,11 @@ package query
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
+	mbits "math/bits"
 	"sort"
 	"strconv"
 	"strings"
@@ -196,10 +198,14 @@ type facetScanBuf struct {
 	top   []map[string]int64
 	// keys is the fold's page, in the search's order (#269).
 	keys []foldRow
-	// pos and ms are m's rows' positions and times, for the match cache
-	// (#269); matched is set when the statement returned them.
-	pos, ms []int64
+	// m is the matching rows' positions and times, for the match cache
+	// (#269); matched is set when the statement returned them all. packed
+	// is set when the rows the statement returned fit m (#332): facet_scan's
+	// rows, packed after the scan, or facet_positions' text, which held as
+	// many rows as it counted.
+	m       matchRows
 	matched bool
+	packed  bool
 }
 
 func newFacetScanBuf(nExact, nApprox int) *facetScanBuf {
@@ -218,6 +224,13 @@ func newFacetScanBuf(nExact, nApprox int) *facetScanBuf {
 // scanFacetScan reads facet_scan's rows into a fresh buffer.
 func scanFacetScan(rows *sql.Rows, nExact, nApprox int) (*facetScanBuf, error) {
 	b := newFacetScanBuf(nExact, nApprox)
+	// pos and ms are facet_scan's t 6 rows, packed into b.m after the scan.
+	var pos, ms []int64
+	var (
+		offsets, bits                  sql.NullString
+		offsetsN, bitsN, bitsLen, base int64
+		haveOffsets, haveBits          bool
+	)
 	for rows.Next() {
 		var t, f int64
 		var r sql.NullString
@@ -253,16 +266,84 @@ func scanFacetScan(rows *sql.Rows, nExact, nApprox int) (*facetScanBuf, error) {
 			}
 		case t == 5:
 			b.keys = append(b.keys, foldRow{k: f, pos: c.Int64, file: e.Int64})
+		case t == 6 && f == 1:
+			// facet_positions' times (#332).
+			offsets, offsetsN, base, haveOffsets = r, c.Int64, e.Int64, true
+		case t == 7:
+			// facet_positions' bitmap (#332).
+			bits, bitsN, bitsLen, haveBits = r, c.Int64, e.Int64, true
 		case t == 6:
-			b.ms = append(b.ms, c.Int64)
-			b.pos = append(b.pos, e.Int64)
+			ms = append(ms, c.Int64)
+			pos = append(pos, e.Int64)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if haveOffsets {
+		b.packed = haveBits && bitsN == offsetsN && b.parseMatches(bits, bitsLen, offsets, base, offsetsN)
+	} else {
+		b.m, b.packed = packMatches(pos, ms)
+	}
 	sort.Slice(b.keys, func(i, j int) bool { return b.keys[i].k < b.keys[j].k })
 	return b, nil
+}
+
+// parseMatches reads facet_positions' matches (#332) into b.m: bits,
+// the file's bitmap of bitsLen bits as base64 of its bytes, the first
+// (8 - bitsLen%8) % 8 bits padding, so that bit i after them marks
+// position i; and offsets, each marked row's time in epoch milliseconds
+// less base, in position order joined with ",". ok is false, and nothing
+// is kept, unless the bitmap marks exactly n rows, its padding none, the
+// offsets are n numbers that fit an int32, and every position fits a
+// uint32. No bitmap with n 0 is none marked.
+func (b *facetScanBuf) parseMatches(bits sql.NullString, bitsLen int64, offsets sql.NullString, base, n int64) (ok bool) {
+	b.m = matchRows{}
+	if n < 0 || bitsLen < 0 || bitsLen-1 > math.MaxUint32 {
+		return false
+	}
+	if !bits.Valid {
+		return n == 0 && (!offsets.Valid || offsets.String == "")
+	}
+	raw, err := base64.StdEncoding.DecodeString(bits.String)
+	if err != nil || int64(len(raw)) != (bitsLen+7)/8 {
+		return false
+	}
+	pad := (8 - bitsLen%8) % 8
+	// Exactly n, so an entry's 8 bytes a row are its slices' size.
+	pos, ms := make([]uint32, 0, n), make([]int32, 0, n)
+	s := ""
+	if offsets.Valid {
+		s = offsets.String
+	}
+	for k, by := range raw {
+		for by != 0 {
+			j := mbits.LeadingZeros8(by)
+			by &^= 0x80 >> j
+			i := int64(k)*8 + int64(j) - pad
+			if i < 0 || int64(len(pos)) == n || s == "" {
+				return false
+			}
+			v := s
+			if c := strings.IndexByte(s, ','); c >= 0 {
+				v, s = s[:c], s[c+1:]
+			} else {
+				s = ""
+			}
+			d, err := strconv.ParseInt(v, 10, 32)
+			if err != nil || d < 0 {
+				return false
+			}
+			pos, ms = append(pos, uint32(i)), append(ms, int32(d))
+		}
+	}
+	if int64(len(pos)) != n || s != "" {
+		return false
+	}
+	if n > 0 {
+		b.m = matchRows{base: base, pos: pos, ms: ms}
+	}
+	return true
 }
 
 // merge adds the buffer to the jobs as the sample's i-th segment.
@@ -742,11 +823,13 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 			// one statement in the same grant (#329): it holds no rows
 			// in a CTE, so it needs neither B nor a spill. Out of
 			// memory, today's statements run under a grant of their own.
+			// In the bitmap form it also returns the matching rows for
+			// the cache (#332), which replace facet_scan's over().
 			runPositions := func() (bool, error) {
 				if facetPositionsOff {
 					return runPlain()
 				}
-				got, err := e.execFacetPositions(ctx, conn, seg, f, exact, approx, promoted, base)
+				got, err := e.execFacetPositions(ctx, conn, seg, f, exact, approx, promoted, base, mb)
 				switch {
 				case isOOM(err):
 					route = routeOOM
@@ -756,6 +839,7 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 					return false, err
 				}
 				route, buf = routeScan, got
+				mb.found(got)
 				return false, nil
 			}
 			if tryBounded && spill == 0 {
@@ -775,7 +859,7 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 			}
 			match := mb.cap(f)
 			if match > 0 {
-				w += matchRowBytes
+				w += matchScanRowBytes
 			}
 			b := facetScanRows(tryLimit, w)
 			if b < 1 {
@@ -844,6 +928,11 @@ func (e *Executor) execFacetScan(ctx context.Context, conn *sql.Conn, seg catalo
 	if keys != nil {
 		form = formFold
 	}
+	// Over B the rows are thrown away, so they are asked for only up to
+	// B (#332).
+	if match > b {
+		match = b
+	}
 	sqlText, args, err := buildFacetScan(src, f.layout, exact, approx, promoted, base, b+1, keys, match)
 	if err != nil {
 		return nil, err
@@ -878,7 +967,7 @@ func (e *Executor) execFacetScan(ctx context.Context, conn *sql.Conn, seg catalo
 				qerr = cerr
 			}
 			if qerr == nil && match > 0 {
-				buf.matched = buf.rows <= match
+				buf.matched = buf.rows <= match && buf.packed
 			}
 		}
 	}

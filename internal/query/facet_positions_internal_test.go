@@ -65,7 +65,7 @@ func TestFacetPositionsSQL_Args(t *testing.T) {
 		{"clause, approximate only", false, nil, approx, []any{"x", 2, "x", 2}, 2},
 		{"clause, exact only", false, exact, nil, wargs, 1},
 	} {
-		sqlText, args := facetPositionsSQL("src", where, wargs, c.bitmap, 100, c.exact, c.approx)
+		sqlText, args := facetPositionsSQL("src", where, wargs, c.bitmap, 100, c.exact, c.approx, 0)
 		if !reflect.DeepEqual(args, c.want) {
 			t.Errorf("%s: args %v, want %v", c.name, args, c.want)
 		}
@@ -165,7 +165,7 @@ func TestFacetPositions_SameAsFacetScan(t *testing.T) {
 				want := run(sqlText, args, len(s.exact), len(s.approx))
 				for _, bitmap := range []bool{true, false} {
 					label := fmt.Sprintf("max %d, %s clause, %s, bitmap %v", exactMax, c.name, s.name, bitmap)
-					sqlText, args, err := buildFacetPositions(parquetSource(path), nil, bitmap, 20000, s.exact, s.approx, promote.Snapshot{}, w)
+					sqlText, args, err := buildFacetPositions(parquetSource(path), nil, bitmap, 20000, s.exact, s.approx, promote.Snapshot{}, w, 0)
 					if err != nil {
 						t.Fatal(err)
 					}

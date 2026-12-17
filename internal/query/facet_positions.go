@@ -42,6 +42,19 @@ import (
 //     statement is one snapshot.
 //
 // Measurements in docs/internals/notes/329-facet-fallback-once.md.
+//
+// For the match cache (#332), facet_positions in the bitmap form also
+// returns the matching rows when at most match rows match: a t 6 row
+// whose r holds each row's time in epoch milliseconds less the first
+// (e), in position order joined with ",", and a t 7 row whose r holds
+// the bitmap's bytes in base64. Two rows rather than one a match, as
+// facet_scan returns them: handing a row to Go costs about 400ns, which
+// over 600,000 matches made the statement 0.24s slower to save the
+// histogram's 0.16s. The times grow with the matches and the bitmap with
+// the file's rows, an eighth of a byte each. The clause form returns
+// none: its pass would evaluate the clause again, costing about what the
+// histogram it saves costs. Measurements in
+// docs/internals/notes/332-cache-over-bound.md.
 
 // formFacetPositions is the statement's form, for the hooks.
 const formFacetPositions stmtForm = "facet_positions"
@@ -54,6 +67,15 @@ var facetPositionsOff bool
 // DuckDB 1.4.1's bitstring_agg refuses a range of 1,000,000,000 bits or
 // more (max - min of at most 999,999,999).
 const positionsMaxRows = 1_000_000_000
+
+// positionsMatchMaxRows is the most rows a file has for facet_positions
+// to return its matching rows (#332). Its pass over the file's times, like
+// each of its passes over the bitmap, costs more than the rows alone
+// account for: on one thread it took 16-19% of what the histogram it
+// saves takes at 1,900,000 and 3,660,000 rows, 31% at 4,290,000 and 150%
+// at 6,520,000. At most 4,194,304 rows also keeps the bitmap it returns
+// at 512KiB, 700KB in base64 (a variable for tests).
+var positionsMatchMaxRows int64 = 32 * (1 << 17)
 
 // positionsBitmap reports whether facet_positions uses the bitmap on a
 // file of rows rows, for a clause that reads clause and facets that
@@ -88,8 +110,13 @@ func jobsReads(jobs []*facetJob, promoted promote.Snapshot, layout Layout) readS
 // 0 the matching rows' count, t 1 an exact facet's value and count, t 2
 // an approximate facet's first pass, t 3 its every value's count when
 // its estimate is at most facetExactMaxDistinct, else t 4 its top
-// list's counts.
-func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, rows int64, exact, approx []scanCol) (string, []any) {
+// list's counts. With the bitmap and match positive, and at most match
+// rows matching, t 6 is the matching rows' times less the first (r, in
+// position order), their number (c) and the first (e), and t 7 the
+// bitmap in base64 (r), the matching rows' count (c) and its length in
+// bits (e); with more matching neither comes back. The clause form has
+// neither.
+func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, rows int64, exact, approx []scanCol, match int64) (string, []any) {
 	var args []any
 	// from is a pass's FROM clause over the matching rows.
 	from := func() string {
@@ -102,8 +129,12 @@ func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, rows int
 	maxDistinct := strconv.FormatInt(facetExactMaxDistinct, 10)
 	var ctes []string
 	if bitmap {
+		t0 := ""
+		if match > 0 {
+			t0 = `, MIN(epoch_ms("timestamp")) AS lp_t0`
+		}
 		ctes = append(ctes, "lp_bm AS MATERIALIZED (SELECT bitstring_agg(file_row_number, 0, "+strconv.FormatInt(rows-1, 10)+
-			") AS lp_b, COUNT(*) AS lp_n FROM "+src+where+")")
+			") AS lp_b, COUNT(*) AS lp_n"+t0+" FROM "+src+where+")")
 		args = append(args, whereArgs...)
 	}
 	if len(approx) > 0 {
@@ -169,12 +200,18 @@ func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, rows int
 		fmt.Fprintf(&b, " UNION ALL SELECT CASE WHEN (SELECT e%d FROM ag) <= %s THEN 3 ELSE 4 END, %d, r, c, NULL, NULL FROM gs WHERE f = %d AND r IS NOT NULL",
 			i, maxDistinct, i, len(exact)+i)
 	}
+	if bitmap && match > 0 {
+		gate := "lp_bm.lp_n <= " + strconv.FormatInt(match, 10)
+		b.WriteString(` UNION ALL SELECT 6, 1, string_agg((epoch_ms("timestamp") - lp_bm.lp_t0)::VARCHAR, ',' ORDER BY file_row_number), COUNT(*), ANY_VALUE(lp_bm.lp_t0), NULL FROM ` +
+			src + ", lp_bm WHERE " + gate + " AND get_bit(lp_bm.lp_b, file_row_number::INTEGER) = 1")
+		b.WriteString(" UNION ALL SELECT 7, 0, to_base64(lp_b::BLOB), lp_n, bit_length(lp_b), NULL FROM lp_bm WHERE " + gate)
+	}
 	return b.String(), args
 }
 
 // buildFacetPositions is facet_positions over src for layout, and its
 // arguments.
-func buildFacetPositions(src string, layout Layout, bitmap bool, rows int64, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere) (string, []any, error) {
+func buildFacetPositions(src string, layout Layout, bitmap bool, rows int64, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, match int64) (string, []any, error) {
 	ex, err := scanCols(exact, promoted, layout)
 	if err != nil {
 		return "", nil, err
@@ -187,7 +224,7 @@ func buildFacetPositions(src string, layout Layout, bitmap bool, rows int64, exa
 	if err != nil {
 		return "", nil, err
 	}
-	sqlText, all := facetPositionsSQL(src, where, args, bitmap, rows, ex, ap)
+	sqlText, all := facetPositionsSQL(src, where, args, bitmap, rows, ex, ap, match)
 	return sqlText, all, nil
 }
 
@@ -198,15 +235,22 @@ func (e *Executor) logPositionsOOM(id string, err error) {
 // execFacetPositions runs facet_positions on a sealed request's
 // statement connection. preserve_insertion_order is left on, unlike
 // facet_scan's: its passes are aggregates with no LIMIT, so the setting
-// changes neither its plan nor its memory (measured within noise).
-func (e *Executor) execFacetPositions(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere) (*facetScanBuf, error) {
+// changes neither its plan nor its memory (measured within noise). In
+// the bitmap form, on a file of at most positionsMatchMaxRows rows, it
+// asks mb for the matching rows (#332): the buffer's matched is set when
+// they all came back.
+func (e *Executor) execFacetPositions(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, mb *matchBuilder) (*facetScanBuf, error) {
 	jobs := append(append([]*facetJob{}, exact...), approx...)
 	bitmap := positionsBitmap(base.reads(f.layout), jobsReads(jobs, promoted, f.layout), f.rows)
 	src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(seg.LocalPath.String))
+	var match int64
 	if bitmap {
 		src = parquetSource(seg.LocalPath.String)
+		if f.rows <= positionsMatchMaxRows {
+			match = mb.cap(f)
+		}
 	}
-	sqlText, args, err := buildFacetPositions(src, f.layout, bitmap, f.rows, exact, approx, promoted, base)
+	sqlText, args, err := buildFacetPositions(src, f.layout, bitmap, f.rows, exact, approx, promoted, base, match)
 	if err != nil {
 		return nil, err
 	}
@@ -229,6 +273,16 @@ func (e *Executor) execFacetPositions(ctx context.Context, conn *sql.Conn, seg c
 	if err != nil {
 		return nil, err
 	}
+	if match > 0 && buf.rows <= match {
+		// The text must hold every matching row: one it could not render
+		// (a NULL time) or parse leaves the cache without them, and the
+		// facets as they are.
+		buf.matched = buf.packed && int64(buf.m.len()) == buf.rows
+		if !buf.matched {
+			e.logger.Debug("facet statement's matching rows incomplete; keeping none for the match cache", "segment", seg.ID, "rows", buf.rows, "returned", buf.m.len())
+			buf.m = matchRows{}
+		}
+	}
 	return buf, nil
 }
 
@@ -239,7 +293,7 @@ func (e *Executor) openFacetPositions(ctx context.Context, i int, s catalog.Segm
 	if facetPositionsOff {
 		return true, nil
 	}
-	sqlText, args, err := buildFacetPositions("events", nil, false, 0, exact, approx, promoted, base)
+	sqlText, args, err := buildFacetPositions("events", nil, false, 0, exact, approx, promoted, base, 0)
 	if err != nil {
 		return false, err
 	}
