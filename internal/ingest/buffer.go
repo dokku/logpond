@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math"
 	"sync"
@@ -286,6 +285,11 @@ const (
 // buffered after one more try is written to the ingest journal and
 // replayed at the next start (#166); only what the journal cannot take
 // is logged and passed to the DropFunc.
+//
+// A store refused by the segment for the rows in it (a PoisonError) is
+// split to find those rows, which go to the dead-letter folder or the
+// quarantine, so the rest is stored and ingest goes on (#326, see
+// isolate.go).
 type Flusher struct {
 	buf      *Buffer
 	interval time.Duration
@@ -313,6 +317,32 @@ type Flusher struct {
 	// the load is retried at nextRetry with journalBackoff.
 	journalWait    bool
 	journalBackoff time.Duration
+
+	// #326: rows the segment refuses for good, and suspects.
+	deadLetter   *DeadLetter
+	onDeadLetter func(reason string, n int)
+	onQuarantine func(n int)
+	suspects     []*suspect
+	suspectBytes int64
+	// heldNeedsEvidence is set when the held events are a single row
+	// that failed alone for a reason not recognised, with nothing stored
+	// in its bisection and room in the quarantine: the next retry adds
+	// newer events (or the journal's next chunk) once, so it can tell a
+	// refused row from a store that is down. heldLoneRetained is the same
+	// for a retained failure (memory, internal): no events are added, the
+	// row goes to the quarantine, where it is never set aside.
+	heldNeedsEvidence bool
+	heldLoneRetained  bool
+	// resume is what a paused bisection left of the held events, and
+	// resumeProg its progress, for the next retry to go on with rather
+	// than start over.
+	resume     [][]Event
+	resumeProg bisectProgress
+
+	bisectBudget                                         time.Duration
+	suspectMinRetry, suspectMaxRetry, suspectMaxRetained time.Duration
+	suspectFailures                                      int
+	suspectMinAge                                        time.Duration
 }
 
 // NewFlusher returns a Flusher that drains buf every interval (or
@@ -340,12 +370,33 @@ func NewFlusher(buf *Buffer, interval time.Duration, batch int, fn FlushFunc, lo
 		minRetry: defaultMinRetry, maxRetry: defaultMaxRetry,
 		wake:           make(chan struct{}, 1),
 		shutdownBudget: defaultShutdownBudget,
+
+		bisectBudget:       defaultBisectBudget,
+		suspectMinRetry:    defaultSuspectMinRetry,
+		suspectMaxRetry:    defaultSuspectMaxRetry,
+		suspectMaxRetained: defaultSuspectMaxRetained,
+		suspectFailures:    defaultSuspectFailures,
+		suspectMinAge:      defaultSuspectMinAge,
 	}
 }
 
+// SetDeadLetter gives the flusher the dead-letter folder for events the
+// segment refuses for good (#326); without one they are dropped and
+// counted.
+func (f *Flusher) SetDeadLetter(d *DeadLetter) { f.deadLetter = d }
+
+// OnDeadLetter sets the function told how many events were set aside
+// for a reason, whether or not the folder took them.
+func (f *Flusher) OnDeadLetter(fn func(reason string, n int)) { f.onDeadLetter = fn }
+
+// OnQuarantine sets the function told the quarantine's size when it
+// changes.
+func (f *Flusher) OnQuarantine(fn func(n int)) { f.onQuarantine = fn }
+
 // Wake makes Run retry held events now instead of at the end of their
 // backoff, for when the cause of the failure has gone, such as free
-// disk space coming back (#144). It never blocks.
+// disk space coming back (#144), and every quarantined suspect too. It
+// never blocks.
 func (f *Flusher) Wake() {
 	select {
 	case f.wake <- struct{}{}:
@@ -375,8 +426,8 @@ func (f *Flusher) Run(ctx context.Context) {
 	for {
 		var retry <-chan time.Time
 		var timer *time.Timer
-		if len(f.held) > 0 || f.journalWait {
-			timer = time.NewTimer(time.Until(f.nextRetry))
+		if at, ok := f.nextWake(); ok {
+			timer = time.NewTimer(time.Until(at))
 			retry = timer.C
 		}
 		select {
@@ -385,17 +436,23 @@ func (f *Flusher) Run(ctx context.Context) {
 			f.shutdown()
 			return
 		case <-retry:
-			if f.journalWait {
+			f.retrySuspects(ctx)
+			due := !time.Now().Before(f.nextRetry)
+			if f.journalWait && due {
 				f.loadChunk()
-			} else if f.store(ctx, f.held) {
+			} else if len(f.held) > 0 && due && f.retryHeld(ctx) == storeOK {
 				f.drainOnce(ctx)
 			}
 		case <-f.wake:
+			for _, s := range f.suspects {
+				s.nextTry = time.Now()
+			}
+			f.retrySuspects(ctx)
 			if f.journalWait {
 				f.loadChunk()
 			} else if len(f.held) > 0 {
 				f.backoff = 0
-				if f.store(ctx, f.held) {
+				if f.retryHeld(ctx) == storeOK {
 					f.drainOnce(ctx)
 				}
 			}
@@ -410,6 +467,69 @@ func (f *Flusher) Run(ctx context.Context) {
 		}
 		stopTimer(timer)
 	}
+}
+
+// nextWake returns when Run must wake for held events, a journal wait
+// or a quarantined suspect, whichever is first.
+func (f *Flusher) nextWake() (time.Time, bool) {
+	at, ok := f.nextSuspect()
+	if len(f.held) > 0 || f.journalWait {
+		if !ok || f.nextRetry.Before(at) {
+			at = f.nextRetry
+		}
+		ok = true
+	}
+	return at, ok
+}
+
+// retryHeld stores the held events again. When they are a lone row that
+// failed alone for a reason not recognised (heldNeedsEvidence), newer
+// buffered events (or, for a journalled row, the journal's next chunk)
+// go with it, after it, so the bisection can see whether the segment
+// stores other rows; with nothing left in the journal to compare, the
+// row is quarantined anyway, so a journal ending in a poison row never
+// stalls a start. A lone row that failed for lack of memory or with an
+// internal error is quarantined without adding anything.
+func (f *Flusher) retryHeld(ctx context.Context) storeResult {
+	batch := f.held
+	force := false
+	var lent *Event
+	switch {
+	case f.heldLoneRetained:
+		force = true
+	case f.heldNeedsEvidence && batch[0].journalSeq != 0 && f.journal != nil:
+		// The journal reads on while this row is held: lent, it is not
+		// counted lost if its segment is set aside meanwhile.
+		ev := batch[0]
+		f.journal.lend(ev)
+		lent = &ev
+		chunk, err := f.journal.loadChunk()
+		if len(chunk) > 0 {
+			batch = append([]Event{ev}, chunk...)
+		} else if err == nil {
+			force = true
+		}
+	case f.heldNeedsEvidence && batch[0].journalSeq == 0:
+		if more := f.buf.Drain(f.batch); len(more) > 0 {
+			batch = append([]Event{batch[0]}, more...)
+		}
+	}
+	res := f.storeWith(ctx, batch, force)
+	if lent != nil && !f.isSuspect(lent.journalSeq) {
+		f.journal.unlend(*lent)
+	}
+	return res
+}
+
+// isSuspect reports whether the journalled event seq is in the
+// quarantine.
+func (f *Flusher) isSuspect(seq uint64) bool {
+	for _, s := range f.suspects {
+		if s.ev.journalSeq == seq {
+			return true
+		}
+	}
+	return false
 }
 
 func stopTimer(t *time.Timer) {
@@ -430,45 +550,63 @@ func (f *Flusher) drainOnce(ctx context.Context) {
 	f.store(ctx, batch)
 }
 
-// store hands batch to the FlushFunc and reports whether every event was
-// stored. Events that were not are held for a retry in place of whatever
-// was held before; batch is either the held events or a fresh drain,
-// which only happens when nothing is held.
+// store hands batch to the FlushFunc; see storeWith.
+func (f *Flusher) store(ctx context.Context, batch []Event) storeResult {
+	return f.storeWith(ctx, batch, false)
+}
+
+// storeWith hands batch to the FlushFunc, isolating rows the segment
+// refuses (isolate), and reports what it did. Events not stored are held
+// for a retry in place of whatever was held before; batch is the held
+// events (perhaps with newer ones after them, retryHeld) or a fresh
+// drain, which only happens when nothing is held.
 //
-// A batch of journalled events (#166) is bracketed by the journal's
-// INTENT and STORED records, and once it is stored the next chunk of the
+// Journalled events (#166) are bracketed by the journal's INTENT and
+// STORED records, and once the batch is done the next chunk of the
 // journal is held in its place, so the buffer is not drained until the
-// journal is empty.
-func (f *Flusher) store(ctx context.Context, batch []Event) bool {
+// journal is empty (or only quarantined suspects are left in it).
+func (f *Flusher) storeWith(ctx context.Context, batch []Event, force bool) storeResult {
 	retrying := len(f.held) > 0
 	replay := f.journal != nil && len(batch) > 0 && batch[0].journalSeq != 0
-	var unstored []Event
-	var err error
-	if replay {
-		var attempt uint64
-		attempt, err = f.journal.intent(batch)
-		if err != nil {
-			unstored, err = batch, fmt.Errorf("recording the journal replay attempt: %w", err)
-		} else {
-			unstored, err = f.flush(ctx, batch)
-			f.journal.markStored(attempt, batch, unstored)
-		}
-	} else {
-		unstored, err = f.flush(ctx, batch)
+	stack := [][]Event{batch}
+	var prog bisectProgress
+	if retrying && len(f.resume) > 0 && len(batch) == len(f.held) {
+		stack, prog = f.resume, f.resumeProg
 	}
-	if len(unstored) == 0 {
+	f.resume, f.resumeProg = nil, bisectProgress{}
+	res := f.isolate(ctx, stack, prog, force)
+	f.setAside(res.dead)
+	if len(res.held) == 0 {
+		f.heldNeedsEvidence, f.heldLoneRetained = false, false
 		if replay {
 			f.loadChunk()
 		} else if retrying {
 			f.logger.Info("stored held events after retrying", "count", len(batch))
 			f.release()
 		}
-		return true
+		return storeOK
 	}
+	err := res.err
 	if err == nil {
 		err = errors.New("events were not stored")
 	}
-	f.hold(unstored, err)
+	f.hold(res.held, err)
+	// Only a lone row with nothing stored around it and room in the
+	// quarantine looks for evidence: a held set never grows by a batch
+	// per retry, and a candidate the full quarantine refused keeps its
+	// place before newer events (#165).
+	pe, ok := AsPoison(err)
+	lone := ok && !pe.Known && !res.paused && len(res.held) == 1 &&
+		!res.progress.storedAny && f.canAdmit(res.held[0])
+	f.heldNeedsEvidence = lone && !pe.Retain
+	f.heldLoneRetained = lone && pe.Retain
+	if res.paused {
+		// Not a failure: the next retry goes on at once, where this one
+		// stopped, with the same failed-flush budget.
+		f.resume, f.resumeProg = res.stack, res.progress
+		f.nextRetry = time.Now()
+		return storePaused
+	}
 	if f.backoff == 0 {
 		f.backoff = f.minRetry
 	} else {
@@ -476,8 +614,8 @@ func (f *Flusher) store(ctx context.Context, batch []Event) bool {
 	}
 	f.nextRetry = time.Now().Add(f.backoff)
 	f.logger.Warn("storing events failed; holding them for a retry",
-		"count", len(unstored), "retry_in", f.backoff, "err", err)
-	return false
+		"count", len(res.held), "retry_in", f.backoff, "err", err)
+	return storeHeld
 }
 
 // hold makes events the held events, moving the buffer's charge by the
@@ -500,6 +638,8 @@ func (f *Flusher) hold(events []Event, err error) {
 func (f *Flusher) release() {
 	f.buf.Unhold(f.heldBytes)
 	f.held, f.heldBytes, f.heldErr, f.backoff = nil, 0, nil, 0
+	f.resume, f.resumeProg = nil, bisectProgress{}
+	f.heldNeedsEvidence, f.heldLoneRetained = false, false
 }
 
 // shutdown runs when Run's context ends (#166). It closes the buffer, so
@@ -521,7 +661,7 @@ func (f *Flusher) shutdown() {
 			continue
 		}
 		if len(f.held) > 0 {
-			if !f.store(ctx, f.held) {
+			if f.store(ctx, f.held) == storeHeld {
 				break
 			}
 			continue
@@ -530,7 +670,7 @@ func (f *Flusher) shutdown() {
 		if len(batch) == 0 {
 			break
 		}
-		if !f.store(ctx, batch) {
+		if f.store(ctx, batch) == storeHeld {
 			break
 		}
 	}
@@ -539,14 +679,30 @@ func (f *Flusher) shutdown() {
 
 // journalRest writes the held events that are not journalled yet and
 // everything still buffered to the journal. Journalled events still held
-// are on disk already.
+// are on disk already, unless their segment was set aside after a read
+// failure while they were in memory: those are written again.
 func (f *Flusher) journalRest() {
 	var rest []Event
-	if len(f.held) > 0 && f.held[0].journalSeq == 0 {
-		rest = append(rest, f.held...)
+	if len(f.held) > 0 {
+		if f.held[0].journalSeq == 0 {
+			rest = append(rest, f.held...)
+		} else if f.journal != nil {
+			rest = append(rest, f.journal.orphans(f.held)...)
+		}
 	}
 	cause := f.heldErr
 	f.release()
+	// Quarantined suspects are never set aside at a stop (#326): those
+	// not journalled go to the journal with the rest; journalled ones
+	// are there already and replay at the next start.
+	for _, s := range append([]*suspect(nil), f.suspects...) {
+		if s.ev.journalSeq == 0 {
+			rest = append(rest, s.ev)
+		} else if f.journal != nil {
+			rest = append(rest, f.journal.orphans([]Event{s.ev})...)
+		}
+		f.removeSuspect(s)
+	}
 	rest = append(rest, f.buf.Drain(math.MaxInt)...)
 	if len(rest) == 0 {
 		return

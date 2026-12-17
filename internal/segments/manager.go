@@ -180,6 +180,12 @@ type Manager struct {
 	// writes, and openOrCreate refuses their ids (#208).
 	sealing map[string]*activeSegment
 	closing bool // set during Close to refuse new writes
+	// stores counts the writes stored into each segment id the manager
+	// holds, for the flusher's evidence that a segment stores other rows
+	// than one it refuses (#326). An entry goes when its segment leaves
+	// the manager for good (finishSeal, handOff), not when a seal starts,
+	// since a failed seal puts the window back.
+	stores map[string]uint64
 
 	// #144: the disk guard.
 	disk          *diskspace.Monitor
@@ -315,6 +321,7 @@ func New(opts Options) (*Manager, error) {
 		clockObs:    opts.ClockObserver,
 		active:      map[string]*activeSegment{},
 		sealing:     map[string]*activeSegment{},
+		stores:      map[string]uint64{},
 
 		disk:           opts.Disk,
 		retentionPass:  opts.RetentionPass,
@@ -488,8 +495,18 @@ func (m *Manager) insert(ctx context.Context, seg *activeSegment, rows []ingest.
 		if errors.Is(err, duckdb.ErrFrozen) {
 			return fmt.Errorf("writing %d events to segment %s: %w", len(rows), seg.id, errSealing)
 		}
+		if pe, ok := ingest.AsPoison(err); ok {
+			// Name the segment and how many writes it has stored, so the
+			// flusher can tell whether it stores other rows (#326).
+			m.mu.Lock()
+			pe.Segment, pe.SegmentStores = seg.id, m.stores[seg.id]
+			m.mu.Unlock()
+		}
 		return fmt.Errorf("writing %d events to segment %s: %w", len(rows), seg.id, err)
 	}
+	m.mu.Lock()
+	m.stores[seg.id]++
+	m.mu.Unlock()
 	return nil
 }
 

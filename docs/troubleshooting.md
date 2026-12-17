@@ -67,13 +67,42 @@ Events Logpond accepted with `202` but could not store when it stopped, because 
 
 A replay of many large events can take a while. During it, ingest takes new events only into the ring buffer room the replay leaves and answers `429 buffer_full` once that fills, and `/healthz` returns `503` with `ingest ring buffer full: replaying N journalled events`. A health check with a short timeout can fail a deploy meanwhile. Replayed events whose window has sealed are stored in the current segment with `attributes.logpond_late:true`, like any late event.
 
-The journal holds at most twice `memory_limits.ring_buffer` plus one segment file. Events past that, or that a full disk will not take at a stop, are dropped, logged as `dropping accepted events that could not be stored` and counted in `logpond_ingest_events_dropped_total`. A SIGKILL or an out-of-memory kill skips the stop, so the ring buffer's events are lost then; Vector's disk buffer remains the durability layer for crashes.
+The journal holds at most twice `memory_limits.ring_buffer` plus one segment file. Events past that, or that a full disk will not take at a stop, are dropped, logged as `dropping accepted events that could not be stored` and counted in `logpond_ingest_events_dropped_total`. A SIGKILL or an out-of-memory kill skips the stop, so the ring buffer's events, and quarantined suspects not yet in the journal (see [Events the segment refused](#events-the-segment-refused)), are lost then; Vector's disk buffer remains the durability layer for crashes.
 
 If Logpond is killed while it stores a replayed batch, that batch is replayed again at the next start and may be stored twice. The start logs `replaying journalled events whose last store was interrupted; they may be stored twice` with the count and the range, and `logpond_ingest_journal_in_doubt_events_total` counts them. At most one batch is affected; nothing is lost.
 
 ### The ingest journal is damaged
 
 A stop that was killed while it wrote the journal leaves a cut-off last record; the next start removes it with a warning, `cutting a torn write from the ingest journal`, and replays the rest. Anything else that does not read back (a checksum mismatch, a bad header) is logged as `the ingest journal is damaged; replaying the records before the damage` (or `...; moved aside` for a whole file) with the file and offset: the records before it are replayed, and the bytes from the damage on are copied to `<file>.damaged-<time>` in the journal folder (moved there whole for a bad header) and counted in `logpond_ingest_journal_discarded_bytes_total`. Events in those bytes are lost. Damage in the journal's `ledger` loses its record of what was already stored after the damage, so those events are stored again. Logpond starts either way. A segment that cannot be read during the replay is retried for a while, with `reading the ingest journal failed; retrying`, and newer events wait behind it; if it keeps failing, or a record in it does not decode, it is set aside the same way, `reading the ingest journal failed; setting the segment aside`, its events are counted in `logpond_ingest_events_dropped_total`, and the replay goes on with the next segment. Once you have looked at a `.damaged-` file, delete it.
+
+### Events the segment refused
+
+A segment can refuse a row for good because of what is in it, for example a timestamp DuckDB cannot store. Retried as it is, such a batch would fail for ever, holding back every event accepted after it. So Logpond looks for the rows that cause it, by storing halves of the batch, down to single rows, and stores the rest.
+
+A row refused for a reason Logpond recognises is set aside at once in the dead-letter folder, `<data_dir>/ingest-deadletter/`, and logged once per batch at error level, `set aside events the segment refuses for good; the rest of the batch was stored`, with the count, the reason, the source, the error and the folder. `logpond_ingest_events_deadlettered_total{reason}` counts them. The reasons are `conversion`, `out_of_range`, `invalid_input`, `invalid_utf8`, `type_mismatch` and `constraint`, plus `unknown` for suspects (below).
+
+A row that fails on its own for a reason Logpond does not recognise is a suspect. It goes to a small quarantine (`quarantined an event the segment refused on its own; retrying it alone`, `logpond_ingest_quarantined_events`) and newer events keep flowing past it. It is retried alone, after 1 second and then twice as long each time up to 30 seconds. It is set aside with reason `unknown` only once it has failed 5 times while other rows were stored in the same segment between its tries, and at least a minute after it was quarantined, so a store that is down or flapping does not set rows aside. If it stores in the meantime, it is stored after the newer events, the one exception to Logpond storing events in the order it accepted them. A suspect that failed for lack of memory or with a DuckDB internal error is never set aside; it is retried every 5 minutes at most. The quarantine's limits:
+
+- It holds at most 16 events and a quarter of `memory_limits.ring_buffer` (one larger event fits when it is empty, counted as a quarter). While it is full, a batch with a new suspect is held and retried as before, so a fault that hits many different rows still costs availability rather than data. Suspects count against the ring buffer while they wait, so `logpond_ring_buffer_fill_ratio` and `/healthz`'s buffer-full reason include them.
+- A sender that keeps sending the same unrecognised bad row drains at about 16 rows a minute: each suspect needs a minute before it is set aside, and the quarantine holds 16.
+- At a stop, suspects are written to the ingest journal and never set aside; the next start replays them and they begin again. A suspect from the journal keeps its journal file, and `logpond_ingest_journal_pending_events` above 0, until it resolves, and up to 16 such files count against the next stop's journal cap. A SIGKILL or an out-of-memory kill loses suspects that are not in the journal, with the ring buffer.
+
+Errors that pass with time are not rows: a full or failing disk, an interrupted or conflicting write, an invalidated database being reopened, a segment that is sealing, a cancelled write. Their events are held and retried as before, with nothing set aside.
+
+Each line in the folder's `.ndjson` files is one event: `time` (when it was set aside), `reason`, `error`, `source`, `timestamp` (the event's time as Logpond read it), `raw` (the line as received, and `raw_base64` too when it is not valid UTF-8). The raw lines can hold anything your applications log, secrets included, so treat the folder like the logs themselves. Files roll at 8MiB. The folder holds at most 64MiB; Logpond never deletes from it. Once it is full, further refused rows are dropped, logged at error level as `dropping events the segment refuses: the dead-letter folder could not take them` and counted in `logpond_ingest_events_dropped_total`; a failed write to the folder drops them the same way. So a bug that made every row refused would lose the rows past 64MiB; watch `logpond_ingest_events_deadlettered_total` and `logpond_ingest_deadletter_bytes`. Deleting files frees room at once. The folder is not part of the disk reserve.
+
+To send set-aside events again once the cause is fixed, take their raw lines per source and post them in bodies under the 32MiB limit:
+
+```sh
+cd /data/ingest-deadletter
+jq -r 'select(.source=="web") | .raw' *.ndjson | split -C 30m - web-
+for f in web-*; do
+  curl --fail --data-binary @"$f" -H 'Content-Type: application/x-ndjson' \
+    -H 'Authorization: Bearer <web token>' http://logpond:8080/ingest/web
+done
+```
+
+Then delete the files you sent.
 
 ### `415 Unsupported Media Type`
 

@@ -832,7 +832,10 @@ func (c *Connection) Conn() *sql.Conn {
 // event is committed (in the WAL, so it survives a crash), and on error
 // none is, so the caller can retry the whole batch without duplicating
 // rows (#165). An error that invalidated the database reopens it first,
-// so a retry can succeed.
+// so a retry can succeed. An error from appending the rows or flushing
+// the appender that is not known to be transient comes back as an
+// *ingest.PoisonError (#326), so the caller can look for the rows that
+// cause it.
 //
 // On a file-backed connection the batch goes to the file writes are
 // routed to, and a checkpoint that becomes due runs in the background
@@ -891,7 +894,7 @@ func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event, ca
 			// Close flushes what was appended into the open transaction,
 			// which the rollback then discards.
 			_ = appender.Close()
-			return rollback(fmt.Errorf("appending row %d: %w", i, err))
+			return rollback(classifyAppendError(fmt.Errorf("appending row %d: %w", i, err)))
 		}
 	}
 	// A DuckDB appender keeps rows whose flush failed and flushes them
@@ -899,7 +902,7 @@ func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event, ca
 	// and destroys it, and the rows are either committed below or
 	// rolled back with it.
 	if err := appender.Close(); err != nil {
-		return rollback(fmt.Errorf("flushing appender: %w", err))
+		return rollback(classifyAppendError(fmt.Errorf("flushing appender: %w", err)))
 	}
 	if c.inTx != nil {
 		c.inTx()
