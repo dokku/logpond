@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,9 +33,50 @@ func openParityDB(t *testing.T) *duckdb.Connection {
 // chr refuses.
 const allCodePoints = `SELECT cp FROM range(0, 1114112) t(cp) WHERE cp < 55296 OR cp > 57343`
 
+// lowerNewerThanDuckDB holds, for each unicode.Version, the code points
+// Go lowercases and DuckDB's lower, on Unicode 15.0's tables, leaves as
+// they are. Only the contains(LOWER(col), ?) fallback reads DuckDB's
+// lowercase, so there a term with one of these misses what the class
+// scan finds (#339, #342).
+var lowerNewerThanDuckDB = map[string][]rune{
+	"15.0.0": nil,
+	// Latin additions, Garay (U+10D50-U+10D65) and Beria Erfe
+	// (U+16EA0-U+16EB8).
+	"17.0.0": slices.Concat(
+		[]rune{0x1C89, 0xA7CB, 0xA7CC, 0xA7CE, 0xA7D2, 0xA7D4, 0xA7DA, 0xA7DC},
+		runeRange(0x10D50, 0x10D65),
+		runeRange(0x16EA0, 0x16EB8),
+	),
+}
+
+func runeRange(lo, hi rune) []rune {
+	var rs []rune
+	for r := lo; r <= hi; r++ {
+		rs = append(rs, r)
+	}
+	return rs
+}
+
+// DuckDB's lower is Go's unicode.ToLower for every code point but the
+// ones pinned for this Unicode version, which DuckDB leaves as they are.
+// An unknown version fails rather than skips, and the pinned set is
+// exact both ways: a Go upgrade that lowers more shows as a new
+// disagreement, a DuckDB upgrade that catches up as a pinned code point
+// DuckDB now lowers.
 func TestSearchParity_LowerAllCodePoints(t *testing.T) {
+	newer, ok := lowerNewerThanDuckDB[unicode.Version]
+	if !ok {
+		t.Fatalf("no DuckDB lower disagreements pinned for Unicode %s; add an entry after comparing DuckDB's lower with this toolchain's", unicode.Version)
+	}
+	if n := len(lowerNewerThanDuckDB["17.0.0"]); n != 55 {
+		t.Fatalf("Unicode 17.0.0 pins %d code points, want 55", n)
+	}
 	if testing.Short() {
 		t.Skip("reads every code point")
+	}
+	pinned := map[rune]bool{}
+	for _, r := range newer {
+		pinned[r] = true
 	}
 	c := openParityDB(t)
 	rows, err := c.DB().QueryContext(context.Background(), `SELECT cp, lower(chr(cp::INTEGER)) FROM (`+allCodePoints+`)`)
@@ -42,7 +84,7 @@ func TestSearchParity_LowerAllCodePoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	n, bad := 0, 0
+	n, bad, caught := 0, 0, 0
 	for rows.Next() {
 		var cp int64
 		var got string
@@ -50,17 +92,33 @@ func TestSearchParity_LowerAllCodePoints(t *testing.T) {
 			t.Fatal(err)
 		}
 		n++
-		if want := string(unicode.ToLower(rune(cp))); got != want {
-			if bad++; bad <= 10 {
-				t.Errorf("U+%04X: DuckDB lower %q, Go %q", cp, got, want)
+		r := rune(cp)
+		goLower := string(unicode.ToLower(r))
+		if !pinned[r] {
+			if got != goLower {
+				if bad++; bad <= 10 {
+					t.Errorf("U+%04X: DuckDB lower %q, Go %q", cp, got, goLower)
+				}
+			}
+			continue
+		}
+		if got != string(r) || goLower == string(r) {
+			if caught++; caught <= 10 {
+				t.Errorf("U+%04X, pinned for Unicode %s: DuckDB lower %q, Go %q, want DuckDB %q and Go another rune", cp, unicode.Version, got, goLower, string(r))
 			}
 		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if n != 1112064 || bad > 0 {
-		t.Errorf("%d code points, %d disagree", n, bad)
+	if n != 1112064 {
+		t.Errorf("%d code points, want 1112064", n)
+	}
+	if bad > 0 {
+		t.Errorf("Unicode %s: %d new disagreements between DuckDB's lower and Go's", unicode.Version, bad)
+	}
+	if caught > 0 {
+		t.Errorf("Unicode %s: %d pinned code points no longer differ the pinned way (DuckDB now lowers them, or Go does not)", unicode.Version, caught)
 	}
 }
 

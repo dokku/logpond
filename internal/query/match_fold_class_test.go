@@ -42,9 +42,11 @@ func TestFoldClassPreimages(t *testing.T) {
 	}
 }
 
-// The classes whose runes differ in length end a run. The list pins them,
-// so a Unicode version that adds one is seen.
+// The classes whose runes differ in length end a run. The list pins them
+// for each Unicode version Go has shipped them in, so a version that
+// adds one is seen: an unknown version fails rather than skips (#339).
 func TestFoldMixedWidthClasses(t *testing.T) {
+	want, ok := mixedWidthClasses[unicode.Version]
 	var got []rune
 	seen := map[rune]bool{}
 	for r := rune(0); r <= unicode.MaxRune; r++ {
@@ -62,13 +64,20 @@ func TestFoldMixedWidthClasses(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	want := mixedWidthClasses
+	if !ok {
+		t.Fatalf("no mixed-width classes pinned for Unicode %s; this toolchain's are %q", unicode.Version, string(got))
+	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("mixed-width classes:\n got %q\nwant %q", string(got), string(want))
+		t.Fatalf("mixed-width classes on Unicode %s:\n got %q\nwant %q", unicode.Version, string(got), string(want))
 	}
 }
 
-var mixedWidthClasses = []rune("ikßåȿɀɐɑɒɜɡɥɦɪɫɬɱɽʂʇʝʞωⱥⱦ")
+// mixedWidthClasses is keyed by unicode.Version. Unicode 17.0 (Go 1.27)
+// adds ɤ and ƛ, the lowercase of the 3-byte U+A7CB and U+A7DC.
+var mixedWidthClasses = map[string][]rune{
+	"15.0.0": []rune("ikßåȿɀɐɑɒɜɡɥɦɪɫɬɱɽʂʇʝʞωⱥⱦ"),
+	"17.0.0": []rune("ikßåƛȿɀɐɑɒɜɡɤɥɦɪɫɬɱɽʂʇʝʞωⱥⱦ"),
+}
 
 // Decoding backward from a rune start gives the runes decoding forward
 // gave, in reverse, invalid and truncated sequences included: verify
