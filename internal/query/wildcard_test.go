@@ -174,7 +174,8 @@ func TestWildcard_Semantics(t *testing.T) {
 // pattern of many positions over text that keeps most of them live),
 // at the limits. The bound is several times the automaton's cost (about
 // 45ns a byte at the position cap) and far below Go's regexp's (about
-// 580ns a byte at 81 positions, growing with the pattern).
+// 580ns a byte at 81 positions, growing with the pattern). Under the
+// race detector the cases still run but the bound isn't checked.
 func TestWildcard_TimeBound(t *testing.T) {
 	cases := []struct {
 		name, word, text string
@@ -204,7 +205,11 @@ func TestWildcard_TimeBound(t *testing.T) {
 		}
 		perByte := float64(best.Nanoseconds()) / float64(len(c.text))
 		t.Logf("%s: %d positions, %.1f ns/B", c.name, len(parseWildcard(c.word)), perByte)
-		if perByte > 150 {
+		// The race detector slows the automaton about 8 times, past the
+		// bound on most cases. The matcher's work a rune is fixed, so it
+		// has no step count to assert instead; the bound is checked
+		// without -race.
+		if perByte > 150 && !raceEnabled {
 			t.Errorf("%s: %.1f ns a byte, want at most 150", c.name, perByte)
 		}
 	}
