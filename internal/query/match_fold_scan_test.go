@@ -180,6 +180,9 @@ func FuzzContainsFold(f *testing.F) {
 	for _, c := range [][2]string{
 		{"İstanbul", "istanbul"}, {"5 K", "5 k"}, {"Ⱥ", "ⱥ"}, {"\xff", "�"},
 		{strings.Repeat("-", 100) + "A-b", "a-B"}, {strings.Repeat("a", 300) + "e", "aaaaE"},
+		// The class scan's (#316).
+		{"CAFÉ au lait", "café"}, {"ОШИБКА", "ошибка"}, {"エラー発生", "エラー"}, {"İstanbul timeout", "timeout"},
+		{strings.Repeat("Xêê", 16) + "zxİİêê", "xiiêê"}, {"\xffé\xffê", "�ê"}, {"ǅǇǆ", "ǆǆ"},
 	} {
 		f.Add(c[0], c[1])
 	}
@@ -227,6 +230,29 @@ func foldWorstCases() []foldCase {
 			foldCase{fmt.Sprintf("periodic-runes/%d", k), strings.Repeat("éa", 10922), strings.Repeat("éa", k/2) + "ê"},
 		)
 	}
+	// The class scan's (#316): candidates at every position that fail
+	// late, mixed-width prefixes the fallback backs off over, and the
+	// costliest runes for KMP once the budget runs out (dense invalid
+	// bytes, and Latin Extended-B, where unicode.ToLower's search is
+	// slow; from the plan review).
+	for _, k := range []int{64, 1024, 8192} {
+		cs = append(cs,
+			foldCase{fmt.Sprintf("class-run/%d", k), strings.Repeat("é", 16384), strings.Repeat("É", k-1) + "x"},
+			foldCase{fmt.Sprintf("cyrillic-periodic/%d", k), strings.Repeat("шa", 10922), strings.Repeat("ШA", k/2) + "щ"},
+			foldCase{fmt.Sprintf("mixed-prefix/%d", k), strings.Repeat("ié", 10922), strings.Repeat("ié", k/2) + "iè"},
+			foldCase{fmt.Sprintf("guard-k/%d", k), "K" + strings.Repeat("m", 32765), strings.Repeat("m", k-1) + "k"},
+		)
+	}
+	cs = append(cs,
+		foldCase{"ik-prefix-dense-é", strings.Repeat("é", 16384), strings.Repeat("ik", 200) + strings.Repeat("é", 50) + "x"},
+		foldCase{"İ-prefix-iké", strings.Repeat("iké", 6553), strings.Repeat("İ", 300) + "éx"},
+		foldCase{"fffd-prefix", strings.Repeat("\xffé", 10922), strings.Repeat("�é", 400) + "x"},
+		foldCase{"fffd-dense", strings.Repeat("\xffé", 10922), strings.Repeat("�é", 8) + "�ê"},
+		foldCase{"cyrillic-lead", strings.Repeat("Шш", 8192), strings.Repeat("шш", 1000) + "щ"},
+		foldCase{"latin-ext-b", strings.Repeat("ǅǇǆ", 5461), "ǆǆǆx"},
+		foldCase{"kelvin-run", strings.Repeat("Ka", 10922), strings.Repeat("ka", 4000) + "kb"},
+		foldCase{"café-french", strings.Repeat("caféÉ ", 4681), "cafée"},
+	)
 	return cs
 }
 
