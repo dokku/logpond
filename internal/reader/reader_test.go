@@ -295,6 +295,12 @@ func TestReadMatchesExecutor(t *testing.T) {
 		"@status:* level:info",
 		"host:web-1 OR level:warn",
 		`timestamp:>="2026-05-12T11:30:00Z"`,
+		// Free text (#321): each word on its own, wildcards, nested terms.
+		"hour 11 request",
+		"req*st 1?",
+		"hour**3",
+		"level:warn OR \"hour 12\"",
+		"request -11",
 	}
 	ctx := context.Background()
 	for _, q := range queries {

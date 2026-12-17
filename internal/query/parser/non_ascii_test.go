@@ -30,7 +30,6 @@ var nonASCIIWords = []struct {
 	{"non_ascii_digits", "٤٢"},
 	{"mixed_scripts", "café-東京_v2"},
 	{"mixed_ascii_cyrillic", "error42ошибка"},
-	{"wildcard_middle", "ca?é"},
 }
 
 func TestParse_NonASCIIBareWord_SameAsQuoted(t *testing.T) {

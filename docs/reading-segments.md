@@ -52,7 +52,7 @@ logpond read ./segments '@http.status_code:>=500'
 
 The last argument is taken as the query when there are at least two arguments, `--query` is not set, and the last one is not an existing file or folder, a glob that matches something, or a name ending in `.parquet` or `.json`. Quote the query so the shell passes it as one argument. With no query, every event matches.
 
-The syntax is the [search syntax](search-syntax.md) of the search bar. Promoted fields compare by their type, as in the UI. `read` has no config file, so it treats a field as promoted when a file has a column for it, with the type of that column (`VARCHAR` is string, `DOUBLE` number, `BOOLEAN` bool); files without the column read the same typed value from the JSON. If a field is promoted in your config but no file you read was sealed with its column, `read` compares it as an unpromoted attribute.
+The syntax is the [search syntax](search-syntax.md) of the search bar, free text included: each word matches on its own in the message or the raw line, a quoted phrase matches exactly, and `*` and `?` in a bare word are wildcards (see [Free text](search-syntax.md#free-text)). Promoted fields compare by their type, as in the UI. `read` has no config file, so it treats a field as promoted when a file has a column for it, with the type of that column (`VARCHAR` is string, `DOUBLE` number, `BOOLEAN` bool); files without the column read the same typed value from the JSON. If a field is promoted in your config but no file you read was sealed with its column, `read` compares it as an unpromoted attribute.
 
 ## Time range
 

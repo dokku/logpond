@@ -463,7 +463,9 @@ type subscribeMessage struct {
 // subscription is the compiled, ready-to-match version of a
 // subscribeMessage.
 type subscription struct {
-	root    query.Node
+	root query.Node
+	// match is root with its search leaves prepared (#321).
+	match   query.Node
 	search  string
 	summary string
 	// compiled is search prepared once for matching every event (#315).
@@ -893,13 +895,9 @@ func parseSubscribe(data []byte) (*subscription, error) {
 		if pres.Filter != nil {
 			root = pres.Filter
 		}
-		if pres.Search != "" {
-			if search != "" {
-				search = search + " " + pres.Search
-			} else {
-				search = pres.Search
-			}
-		}
+		// Each side's terms are written again, so an open quote in the
+		// raw search can't take in q's terms (#321).
+		search = query.JoinSearch(search, pres.Search)
 		summary = strings.TrimSpace(msg.Q)
 	case len(msg.Filter) > 0:
 		n, err := query.UnmarshalNode(msg.Filter)
@@ -921,25 +919,35 @@ func parseSubscribe(data []byte) (*subscription, error) {
 		summary = "filter:tree"
 	}
 
+	var match query.Node
 	if root != nil {
 		if err := query.Validate(root); err != nil {
 			return nil, err
 		}
+		// Search leaves are prepared once; promoted fields are still
+		// read per event (#321).
+		match = query.PrepareSearchLeaves(root)
 	}
-	if search != "" && summary == "" {
+	if err := query.ValidateSearches(search, root); err != nil {
+		return nil, err
+	}
+	// A search with no terms, such as `""`, matches every event, so it
+	// is no filter (#321).
+	compiled := query.PrepareSearch(search)
+	if !compiled.Empty() && summary == "" {
 		summary = "search:" + search
 	}
-	if root == nil && strings.TrimSpace(search) == "" {
+	if root == nil && compiled.Empty() {
 		return nil, nil
 	}
-	return &subscription{root: root, search: search, summary: summary, compiled: query.PrepareSearch(search)}, nil
+	return &subscription{root: root, match: match, search: search, summary: summary, compiled: compiled}, nil
 }
 
 func subscriptionMatches(sub *subscription, ev ingest.Event, promoted promote.Snapshot) bool {
 	if sub == nil {
 		return false
 	}
-	if sub.root != nil && !query.MatchWith(sub.root, ev, promoted) {
+	if sub.match != nil && !query.MatchWith(sub.match, ev, promoted) {
 		return false
 	}
 	if sub.compiled != nil && !sub.compiled.Match(ev) {

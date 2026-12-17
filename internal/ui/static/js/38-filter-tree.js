@@ -13,7 +13,7 @@ const filterTreeFieldName = queryWordRegExp("_", "_./+-");
 const filterTreePlainSearch = queryWordRegExp("_./+", "_./+-");
 const filterTreeKeyword = /^(and|or|not|to)$/i;
 const filterTreeCmp = { gt: ">", gte: ">=", lt: "<", lte: "<=" };
-const filterTreeOpLabel = Object.assign({ eq: "=", neq: "!=", in: "in", not_in: "not in", contains: "contains", starts_with: "starts with", exists: "exists" }, filterTreeCmp);
+const filterTreeOpLabel = Object.assign({ eq: "=", neq: "!=", in: "in", not_in: "not in", contains: "contains", starts_with: "starts with", exists: "exists", search: "free text" }, filterTreeCmp);
 
 function filterTreeIsGroup(n) {
   return !!n && Array.isArray(n.children);
@@ -59,9 +59,18 @@ function filterTreeRangeText(g) {
   return f + ":" + (incl ? "[" : "{") + lo + " TO " + hi + (incl ? "]" : "}");
 }
 
-// One leaf as query text. `nested` is true below a top-level group,
-// where the parser turns a quoted term into a message contains leaf.
-function filterTreeLeafText(l, nested) {
+// A search leaf's text (#321): the one word or phrase the parser made
+// it from, or `*` for one with no terms. Null for several terms, which
+// the parser never puts in one leaf.
+function filterTreeSearchLeafText(v) {
+  const terms = filterTreeSearchTerms(typeof v === "string" ? v : "");
+  if (!terms.length) return "*";
+  return terms.length === 1 ? filterTreeSearchText(terms) : null;
+}
+
+// One leaf as query text.
+function filterTreeLeafText(l) {
+  if (l.op === "search") return filterTreeSearchLeafText(l.value);
   const f = filterTreeFieldText(l.field);
   const v = l.value;
   const s = filterTreeScalar(v);
@@ -81,8 +90,8 @@ function filterTreeLeafText(l, nested) {
     case "contains":
     case "starts_with":
       if (typeof v !== "string" || !v) return null;
-      if (nested && l.op === "contains" && l.field === "message") return filterTreeQuote(v);
-      if (filterTreeWord.test(v) && !/[*?]/.test(v)) return f + ":" + (l.op === "contains" ? "*" : "") + v + "*";
+      // A literal *, ? or \ is escaped (#321).
+      if (filterTreeWord.test(v.replace(/[*?\\]/g, "x"))) return f + ":" + (l.op === "contains" ? "*" : "") + v.replace(/[*?\\]/g, "\\$&") + "*";
   }
   return null;
 }
@@ -92,38 +101,112 @@ function filterTreeNot(s) {
 }
 
 // A child of a group as query text: plain groups get parentheses.
-function filterTreeItemText(n, nested) {
-  const s = filterTreeNodeText(n, nested);
+function filterTreeItemText(n) {
+  const s = filterTreeNodeText(n);
   return s !== null && filterTreeIsGroup(n) && !n.not && !filterTreeRangeText(n) ? "(" + s + ")" : s;
 }
 
-function filterTreeNodeText(n, nested) {
-  if (!filterTreeIsGroup(n)) return filterTreeLeafText(n, nested);
+function filterTreeNodeText(n) {
+  if (!filterTreeIsGroup(n)) return filterTreeLeafText(n);
   const range = filterTreeRangeText(n);
   if (range) return range;
-  const parts = n.children.map((c) => filterTreeItemText(c, true));
+  const parts = n.children.map((c) => filterTreeItemText(c));
   if (!parts.length || parts.includes(null)) return null;
   const s = parts.join(n.op === "or" ? " OR " : " ");
   if (!n.not) return s;
   return filterTreeNot(parts.length === 1 ? parts[0] : "(" + s + ")");
 }
 
+// Only Go's unicode.IsSpace runes: a term of nothing else is no term.
+const filterTreeBlank = /^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$/;
+// A wildcard word the search bar can hold: a bare word with * and ?,
+// once its \*, \? and \\ escapes are set aside.
+const filterTreeWildWord = queryWordRegExp("_./+*?", "_./+*?-");
+
+// The terms of a free-text search as the parser returns it (#321), read
+// the way the server reads them (query.SearchTerms), each as { text,
+// wildcard }: whitespace separates terms; a double-quoted run, in which
+// \" is a quote and \\ a backslash, is one phrase; anything else is a
+// word, ending at whitespace or a quote. In a word, \*, \? and \\ are
+// literal, and an unescaped * or ? makes it a wildcard term, kept as
+// written. Blank terms and words of only stars are dropped.
+function filterTreeSearchTerms(search) {
+  const out = [];
+  const s = search || "";
+  const space = (c) => c === " " || c === "\t" || c === "\n" || c === "\r";
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && space(s[i])) i++;
+    if (i >= s.length) break;
+    if (s[i] !== '"') {
+      let word = "";
+      let text = "";
+      let wildcard = false;
+      let stars = true;
+      while (i < s.length && !space(s[i]) && s[i] !== '"') {
+        if (s[i] === "\\" && "*?\\".includes(s[i + 1] || "")) {
+          word += s[i] + s[i + 1];
+          text += s[i + 1];
+          stars = false;
+          i += 2;
+          continue;
+        }
+        if (s[i] === "*" || s[i] === "?") wildcard = true;
+        if (s[i] !== "*") stars = false;
+        word += s[i];
+        text += s[i++];
+      }
+      if (!stars && !filterTreeBlank.test(word)) out.push(wildcard ? { text: word, wildcard } : { text, wildcard });
+      continue;
+    }
+    let term = "";
+    for (i++; i < s.length && s[i] !== '"'; i++) {
+      if (s[i] === "\\" && i + 1 < s.length) {
+        i++;
+        if (s[i] !== '"' && s[i] !== "\\") term += "\\";
+      }
+      term += s[i];
+    }
+    i++;
+    if (!filterTreeBlank.test(term)) out.push({ text: term, wildcard: false });
+  }
+  return out;
+}
+
+// One term as search bar text: a plain word stays bare, other plain
+// text is a quoted phrase, and a wildcard word stays as written, or
+// null when the search bar can't hold it (it can't be quoted, which
+// would make it literal).
+function filterTreeTermText(t) {
+  if (!t.wildcard) return filterTreePlainSearch.test(t.text) && !filterTreeKeyword.test(t.text) ? t.text : filterTreeQuote(t.text);
+  return !t.text.startsWith("-") && filterTreeWildWord.test(t.text.replace(/\\[*?\\]/g, "x")) ? t.text : null;
+}
+
+// A term in the search syntax, as query.FormatSearchTerm writes it.
+function filterTreeFormatTerm(t) {
+  return t.wildcard || !/[\s"*?\\]/.test(t.text) ? t.text : filterTreeQuote(t.text);
+}
+
+// Free-text terms as search bar text, each its own term; null when one
+// can't be written.
+function filterTreeSearchText(terms) {
+  const parts = terms.map(filterTreeTermText);
+  return parts.includes(null) ? null : parts.join(" ");
+}
+
 // The search bar text for a tree and free-text search, or null when some
 // part of the tree cannot be written in the syntax.
 function filterTreeQuery(root, search) {
   const parts = [];
+  const terms = filterTreeSearchTerms(search);
   if (root) {
     const kids = root.op === "and" && !root.not ? root.children : [root];
     const k = kids[0];
     // A lone OR group needs no parentheses: a OR b parses to the same tree.
-    if (kids.length === 1 && !search && filterTreeIsGroup(k) && k.op === "or" && !k.not) return filterTreeNodeText(k, false);
-    for (const c of kids) parts.push(filterTreeItemText(c, false));
+    if (kids.length === 1 && !terms.length && filterTreeIsGroup(k) && k.op === "or" && !k.not) return filterTreeNodeText(k);
+    for (const c of kids) parts.push(filterTreeItemText(c));
   }
-  if (search) {
-    // One plain word stays bare; anything else is one quoted phrase.
-    const plain = filterTreePlainSearch.test(search) && !filterTreeKeyword.test(search);
-    parts.push(plain ? search : filterTreeQuote(search));
-  }
+  if (terms.length) parts.push(filterTreeSearchText(terms));
   return parts.includes(null) ? null : parts.join(" ");
 }
 
@@ -202,6 +285,7 @@ function filterTreeSetNegated(root, path, on) {
 
 // "service = api", "@user.id in 1, 2", "@trace exists".
 function filterTreeLabel(l) {
+  if (l.op === "search") return "free text " + (l.value || "*");
   const f = (l.field || "").replace(/^attributes\./, "@");
   const v = Array.isArray(l.value) ? l.value.join(", ") : l.value;
   return f + " " + (filterTreeOpLabel[l.op] || l.op) + (l.op === "exists" ? "" : " " + v);
@@ -268,13 +352,16 @@ function filterTreeRenderNode(el, n, path) {
 function filterTreeRender(el, root, search) {
   el.textContent = "";
   if (root) filterTreeRenderItems(el, root, []);
-  if (search) {
-    if (root) el.append(filterTreeEl("span", "ft38-op", "AND"));
+  // One pill per free-text term, since each must match on its own (#321).
+  const terms = filterTreeSearchTerms(search);
+  terms.forEach((t, i) => {
+    if (root || i) el.append(filterTreeEl("span", "ft38-op", "AND"));
     const pill = filterTreeEl("span", "ft38-pill ft38-text", "", { title: "Free text" });
-    pill.append(filterTreeEl("span", "", '"' + search + '"'), filterTreeEl("button", "ft38-x", "×", { "data-act": "text", "aria-label": "Remove free text " + search }));
+    const shown = t.wildcard ? t.text : '"' + t.text + '"';
+    pill.append(filterTreeEl("span", "", shown), filterTreeEl("button", "ft38-x", "×", { "data-act": "text", "data-term": String(i), "aria-label": "Remove free text " + shown }));
     el.append(pill);
-  }
-  if (!root && !search) el.append(filterTreeEl("span", "muted", "No filters"));
+  });
+  if (!root && !terms.length) el.append(filterTreeEl("span", "muted", "No filters"));
   el.append(filterTreeEl("button", "ft38-add ft38-add-root", "+ add", { "data-act": "menu", "data-path": "" }));
 }
 
@@ -398,8 +485,10 @@ document.addEventListener("alpine:init", () => {
           return this.commit(filterTreeRemove(this.root, path), this.search);
         case "op":
           return this.commit(filterTreeToggleOp(this.root, path), this.search);
-        case "text":
-          return this.commit(this.root, null);
+        case "text": {
+          const terms = filterTreeSearchTerms(this.search).filter((_, i) => String(i) !== b.dataset.term);
+          return this.commit(this.root, terms.length ? terms.map(filterTreeFormatTerm).join(" ") : null);
+        }
         case "menu":
           this.place(b);
           this.pop = { mode: "menu", path, anchor: b, negated: !!path.length && filterTreeNegated(this.root, path) };
@@ -423,7 +512,7 @@ document.addEventListener("alpine:init", () => {
       this.fValue = l.value === undefined ? "" : Array.isArray(l.value) ? l.value.join(", ") : String(l.value);
       this.fNot = !add && filterTreeNegated(this.root, path);
       this.fError = "";
-      this.$nextTick(() => this.$refs.field.focus());
+      this.$nextTick(() => ((this.fOp === "search" && this.$refs.pop.querySelector(".ft38-value")) || this.$refs.field).focus());
     },
     closePop(refocus = true) {
       const a = this.pop && this.pop.anchor;
@@ -436,9 +525,18 @@ document.addEventListener("alpine:init", () => {
       let op = this.fOp;
       let value = op === "exists" ? undefined : filterTreeValue(this.fValue, op);
       if (Array.isArray(value) && value.length === 1) [op, value] = ["eq", value[0]];
-      if (!field) return (this.fError = "Enter a field.");
-      if (value === "" || (Array.isArray(value) && !value.length)) return (this.fError = "Enter a value.");
-      const leaf = op === "exists" ? { field, op } : { field, op, value };
+      let leaf;
+      if (op === "search") {
+        // Free text (#321): one word, wildcard word or quoted phrase,
+        // matched against the message and the raw line.
+        const terms = filterTreeSearchTerms(this.fValue);
+        if (terms.length !== 1) return (this.fError = "Enter one word or one quoted phrase.");
+        leaf = { op, value: filterTreeFormatTerm(terms[0]) };
+      } else {
+        if (!field) return (this.fError = "Enter a field.");
+        if (value === "" || (Array.isArray(value) && !value.length)) return (this.fError = "Enter a value.");
+        leaf = op === "exists" ? { field, op } : { field, op, value };
+      }
       const node = this.fNot ? { op: "and", not: true, children: [leaf] } : leaf;
       let root;
       let focus;

@@ -87,13 +87,8 @@ func (e *Executor) histogram(ctx context.Context, req Request) (HistogramResult,
 	if req.MaxTimeRange > 0 && req.To.Sub(req.From) > req.MaxTimeRange {
 		return HistogramResult{}, ErrTimeRangeTooLarge
 	}
-	if req.Filter != nil {
-		if err := Validate(req.Filter); err != nil {
-			if IsFilterTooDeep(err) {
-				return HistogramResult{}, err
-			}
-			return HistogramResult{}, fmt.Errorf("%w: %v", ErrInvalidFilter, err)
-		}
+	if err := validateRequest(req); err != nil {
+		return HistogramResult{}, err
 	}
 	from, to := req.From.UTC(), req.To.UTC()
 	where, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{timeSpan(from, to)}, CompileSearch(req.Search))

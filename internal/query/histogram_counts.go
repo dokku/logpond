@@ -261,7 +261,7 @@ type countsPlan struct {
 // counts, or nil when it reads every segment as before. from and to
 // are the request's bounds and iv its interval, after Validate.
 func (e *Executor) newCountsPlan(ctx context.Context, req Request, from, to time.Time, iv time.Duration, segs []catalog.Segment) *countsPlan {
-	if storedCountsOff.Load() || e.cat == nil || CompileSearch(req.Search).SQL != "" {
+	if storedCountsOff.Load() || e.cat == nil || len(SearchTerms(req.Search)) > 0 {
 		return nil
 	}
 	if req.Filter != nil && !levelOnly(req.Filter) {

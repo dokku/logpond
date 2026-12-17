@@ -39,14 +39,23 @@ describe("filterTreeQuery", () => {
 
   it("returns null for trees the syntax cannot write", () => {
     expect(window.filterTreeQuery(and(leaf("host", "contains", "a b")), null)).toBeNull();
-    expect(window.filterTreeQuery(and(leaf("host", "starts_with", "a*")), null)).toBeNull();
+    expect(window.filterTreeQuery(and(leaf("host", "starts_with", "a*")), null)).toBe("host:a\\**");
     expect(window.filterTreeQuery(and(leaf("bad field", "eq", "x")), null)).toBeNull();
     expect(window.filterTreeQuery(and(leaf("level", "in", [])), null)).toBeNull();
     expect(window.filterTreeQuery(and(leaf("level", "eq", null)), null)).toBeNull();
   });
 
-  it("writes nested message contains as a quoted term", () => {
-    expect(window.filterTreeQuery(and(or(leaf("level", "eq", "error"), leaf("message", "contains", "a b"))), null)).toBe('level:error OR "a b"');
+  // #321: a word or phrase under OR or NOT is a search leaf, which reads
+  // message and raw; a message contains leaf stays a field wildcard.
+  it("writes search leaves as their term and message contains as a field wildcard", () => {
+    const search = (value) => ({ op: "search", value });
+    expect(window.filterTreeQuery(and(or(leaf("level", "eq", "error"), search('"a b"'))), null)).toBe('level:error OR "a b"');
+    expect(window.filterTreeQuery(and(or(leaf("level", "eq", "error"), search("err*"))), null)).toBe("level:error OR err*");
+    expect(window.filterTreeQuery(and(not(search("a\\*b"))), null)).toBe('-"a*b"');
+    expect(window.filterTreeQuery(and(or(leaf("level", "eq", "error"), search(""))), null)).toBe("level:error OR *");
+    expect(window.filterTreeQuery(and(or(leaf("level", "eq", "error"), search("a b"))), null)).toBeNull();
+    expect(window.filterTreeQuery(and(or(leaf("level", "eq", "error"), leaf("message", "contains", "abc"))), null)).toBe("level:error OR message:*abc*");
+    expect(window.filterTreeQuery(and(or(leaf("level", "eq", "error"), leaf("message", "contains", "a b"))), null)).toBeNull();
     expect(window.filterTreeQuery(and(leaf("message", "contains", "abc")), null)).toBe("message:*abc*");
   });
 
@@ -140,6 +149,57 @@ describe("filterTreeRender", () => {
     expect(el.querySelector(".ft38-add-root").textContent).toBe("+ add");
     for (const b of el.querySelectorAll("button")) expect(b.type).toBe("button");
   });
+
+  // #321: each free-text word or phrase is its own term, so its own pill.
+  it("renders one pill per free-text term", () => {
+    const { window, document } = loadApp('<div id="t"></div>');
+    const el = document.getElementById("t");
+    window.filterTreeRender(el, and(leaf("service", "eq", "api")), 'timeout "connection refused"');
+    expect([...el.querySelectorAll(".ft38-text span")].map((s) => s.textContent)).toEqual(['"timeout"', '"connection refused"']);
+    expect([...el.querySelectorAll('[data-act="text"]')].map((b) => b.dataset.term)).toEqual(["0", "1"]);
+    expect([...el.children].filter((c) => c.classList.contains("ft38-op")).map((c) => c.textContent)).toEqual(["AND", "AND"]);
+  });
+});
+
+describe("filterTreeSearchTerms", () => {
+  const { window } = loadApp();
+
+  const p = (text) => ({ text, wildcard: false });
+  const w = (text) => ({ text, wildcard: true });
+
+  // The same cases as TestSearchTerms in internal/query/search_terms_test.go.
+  it.each([
+    ["", []],
+    ["connection refused", [p("connection"), p("refused")]],
+    ['"connection refused" timeout', [p("connection refused"), p("timeout")]],
+    ['timeout"connection refused"', [p("timeout"), p("connection refused")]],
+    ['"say \\"hi\\"" "C:\\\\temp" "a\\nb"', [p('say "hi"'), p("C:\\temp"), p("a\\nb")]],
+    ["C:\\temp", [p("C:\\temp")]],
+    ['"" "  " x', [p("x")]],
+    ["\u00a0 x", [p("x")]],
+    ['"unclosed phrase', [p("unclosed phrase")]],
+    ['"trailing\\', [p("trailing\\")]],
+    ["err* conn?ction", [w("err*"), w("conn?ction")]],
+    ["a\\*b a\\?b a\\\\b", [p("a*b"), p("a?b"), p("a\\b")]],
+    ["a\\*b* C:\\temp*", [w("a\\*b*"), w("C:\\temp*")]],
+    ["* ** *** x", [p("x")]],
+    ['"a*b"', [p("a*b")]],
+  ])("reads %j", (search, want) => {
+    expect(window.filterTreeSearchTerms(search)).toEqual(want);
+  });
+
+  it("writes terms back so each stays its own term", () => {
+    expect(window.filterTreeSearchText([p("café"), p("connection refused"), p("user=alice"), p("OR"), p("-x"), p("a*b")])).toBe('café "connection refused" "user=alice" "OR" "-x" "a*b"');
+    expect(window.filterTreeSearchText([w("err*"), w("a\\*b*"), w("x**y")])).toBe("err* a\\*b* x**y");
+    // A wildcard word the search bar can't hold can't be quoted.
+    expect(window.filterTreeSearchText([w("C:\\temp*")])).toBeNull();
+    expect(window.filterTreeSearchText([w("-x*")])).toBeNull();
+  });
+
+  it("formats terms as the server does", () => {
+    const f = window.filterTreeFormatTerm;
+    expect([f(p("x")), f(p("a b")), f(p("a*b")), f(p("C:\\temp")), f(w("C:\\temp*")), f(w("a\\*b*"))]).toEqual(["x", '"a b"', '"a*b"', '"C:\\\\temp"', "C:\\temp*", "a\\*b*"]);
+  });
 });
 
 describe("filterTree component", () => {
@@ -210,6 +270,20 @@ describe("filterTree component", () => {
     expect(input.value).toBe("@café:x");
   });
 
+  // #321: removing one free-text pill keeps the other terms as terms.
+  it("removes one free-text term", () => {
+    const { c, input } = setup("");
+    c.root = and(leaf("level", "eq", "error"));
+    c.search = 'timeout "connection refused" café';
+    c.render();
+    c.onClick({ target: c.$refs.tree.querySelector('[data-act="text"][data-term="0"]') });
+    expect(input.value).toBe('level:error "connection refused" café');
+    c.onClick({ target: c.$refs.tree.querySelector('[data-act="text"][data-term="1"]') });
+    expect(input.value).toBe('level:error "connection refused"');
+    c.onClick({ target: c.$refs.tree.querySelector('[data-act="text"][data-term="0"]') });
+    expect(input.value).toBe("level:error");
+  });
+
   it("leaves the search bar alone when an edit can't be written", () => {
     const { c, w, input } = setup("keep");
     c.root = and(leaf("bad field", "eq", "x"), leaf("level", "eq", "error"));
@@ -251,6 +325,29 @@ describe("filterTree component", () => {
     c.apply();
     expect(input.value).toBe("service:api (level:(error OR warn))");
     expect(c.root.children[1]).toEqual(or(leaf("level", "in", ["error", "warn"])));
+  });
+
+  // #321: a free-text condition is a search leaf, edited as its term.
+  it("adds and edits a free-text condition", () => {
+    const { c, input } = setup("");
+    c.root = and(leaf("service", "eq", "api"));
+    c.render();
+    c.onClick({ target: c.$refs.tree.querySelector(".ft38-add-root") });
+    c.menuAdd(true);
+    c.fOp = "search";
+    c.fValue = '"connection refused"';
+    c.apply();
+    expect(c.root.children[1]).toEqual(or({ op: "search", value: '"connection refused"' }));
+    expect(input.value).toBe('service:api ("connection refused")');
+    c.onClick({ target: c.$refs.tree.querySelector('[data-act="edit"][data-path="1.0"]') });
+    expect([c.fOp, c.fValue]).toEqual(["search", '"connection refused"']);
+    c.fValue = "two words";
+    c.apply();
+    expect(c.fError).toBe("Enter one word or one quoted phrase.");
+    c.fValue = "err*";
+    c.fNot = true;
+    c.apply();
+    expect(input.value).toBe("service:api (-err*)");
   });
 
   it("refuses a condition the syntax cannot write", () => {

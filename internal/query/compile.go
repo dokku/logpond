@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/dokku/logpond/internal/promote"
 )
@@ -159,6 +160,17 @@ func positiveOp(o Op) (Op, bool) {
 }
 
 func (c *compiler) leaf(l Leaf) (string, *rule, error) {
+	if l.Op == OpSearch {
+		// A free-text search leaf (#321), the top-level search's SQL. One
+		// with no terms is TRUE, not "", so an OR around it stays true.
+		s, _ := l.Value.(string)
+		sc := CompileSearch(s)
+		if sc.SQL == "" {
+			return "TRUE", nil, nil
+		}
+		c.args = append(c.args, sc.Args...)
+		return sc.SQL, nil, nil
+	}
 	// neq and not_in are the complement of eq and in, the same as a
 	// negated group around them (PRD §7.3.2 folds one into the other).
 	if pos, ok := positiveOp(l.Op); ok {
@@ -702,20 +714,56 @@ func escapeSingleQuotes(s string) string { return strings.ReplaceAll(s, "'", "''
 
 func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
-// CompileSearch builds a free-text search predicate against `message`
-// and `raw`: either contains the text, case-insensitively. Empty input
-// returns an empty Compiled. contains gives the rows LIKE '%text%'
-// gave, 2-3 times faster on wide columns (#217).
+// CompileSearch builds the free-text search predicate (#321): each term
+// of text (SearchTerms) must be in `message` or in `raw`, so the terms
+// are AND-ed and each one reads both columns. A text with no terms
+// returns an empty Compiled.
+//
+// A term is an RE2 regexp over the stored text with no LOWER: each
+// character of the term is the class of the characters whose lower case
+// (unicode.ToLower, Go's own tables) is the term character's, so a
+// substring matches exactly when its lower case, rune by rune, is the
+// term's, as the live tail's matchers test. It reads the column once
+// and is faster than lowering it (#321's measurements). A plain term
+// past MaxSearchPositions or MaxSearchPattern, where RE2 can slow down
+// by hundreds of times, uses contains(LOWER(col), ?) instead, whose
+// agreement with Go's case mapping the all-code-point test pins.
 func CompileSearch(text string) Compiled {
-	text = strings.TrimSpace(text)
-	if text == "" {
+	terms := SearchTerms(text)
+	if len(terms) == 0 {
 		return Compiled{}
 	}
-	needle := strings.ToLower(text)
-	return Compiled{
-		SQL:  `(contains(LOWER(message), ?) OR contains(LOWER(raw), ?))`,
-		Args: []any{needle, needle},
+	sqls := make([]string, len(terms))
+	args := make([]any, 0, 2*len(terms))
+	for i, t := range terms {
+		s, arg := searchTermSQL(t)
+		sqls[i] = s
+		args = append(args, arg, arg)
 	}
+	return Compiled{SQL: strings.Join(sqls, " AND "), Args: args}
+}
+
+const (
+	searchRegexpSQL   = `(regexp_matches(message, ?) OR regexp_matches(raw, ?))`
+	searchContainsSQL = `(contains(LOWER(message), ?) OR contains(LOWER(raw), ?))`
+)
+
+// searchTermSQL returns one term's predicate and the argument it takes
+// twice.
+func searchTermSQL(t SearchTerm) (string, string) {
+	if t.Wildcard {
+		if CheckWildcard(t.Text) == nil {
+			return searchRegexpSQL, wildPattern(parseWildcard(t.Text))
+		}
+		// Refused by ValidateSearch; a stored one is its literal text.
+		t = SearchTerm{Text: unescapeWord(t.Text)}
+	}
+	if utf8.RuneCountInString(t.Text) <= MaxSearchPositions {
+		if p := plainPattern(t.Text); len(p) <= MaxSearchPattern {
+			return searchRegexpSQL, p
+		}
+	}
+	return searchContainsSQL, strings.ToLower(t.Text)
 }
 
 // CombineAnd joins two compiled WHERE fragments with AND. Empty

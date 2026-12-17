@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -102,6 +103,11 @@ func TestHistogram_ErrorEnvelope(t *testing.T) {
 		{"two forms", `{` + histogramRange + `,"q":"service:api","filter":{"field":"level","op":"eq","value":"error"}}`, http.StatusBadRequest, "bad_request"},
 		{"bad filter", `{` + histogramRange + `,"filter":{"field":"level","op":"fuzzy","value":"x"}}`, http.StatusBadRequest, "invalid_filter"},
 		{"bad filters", `{` + histogramRange + `,"filters":[{"op":"eq"}]}`, http.StatusBadRequest, "invalid_filter"},
+		// #321: a raw search or search leaf that can't run.
+		{"long wildcard", `{` + histogramRange + `,"search":"` + strings.Repeat("?", 400) + `"}`, http.StatusBadRequest, "invalid_query_syntax"},
+		{"long wildcard leaf", `{` + histogramRange + `,"filter":{"op":"or","children":[{"op":"search","value":"` + strings.Repeat("?", 400) + `"}]}}`, http.StatusBadRequest, "invalid_query_syntax"},
+		{"long wildcard in q", `{` + histogramRange + `,"q":"` + strings.Repeat("?", 400) + `"}`, http.StatusBadRequest, "invalid_query_syntax"},
+		{"search leaf with a field", `{` + histogramRange + `,"filter":{"field":"message","op":"search","value":"x"}}`, http.StatusBadRequest, "invalid_filter"},
 	}
 	for _, c := range cases {
 		rr := histogramPost(srv, "/api/query/histogram", c.body)
@@ -110,7 +116,7 @@ func TestHistogram_ErrorEnvelope(t *testing.T) {
 		if rr.Code != c.status || env.Error.Code != c.code {
 			t.Errorf("%s: status = %d code = %q, want %d %q (%s)", c.name, rr.Code, env.Error.Code, c.status, c.code, rr.Body.String())
 		}
-		if c.code == "invalid_query_syntax" {
+		if c.code == "invalid_query_syntax" && strings.Contains(c.body, `"q":`) {
 			if _, ok := env.Error.Details["column"]; !ok {
 				t.Errorf("%s: details.column missing", c.name)
 			}

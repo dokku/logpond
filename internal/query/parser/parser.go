@@ -12,10 +12,12 @@ import (
 // Result is the output of Parse.
 //
 // Filter is nil when the input contained only free-text or was empty.
-// Search is the concatenation of free-text terms in source order; "" if
-// none. Warnings collects non-fatal observations (slow wildcards,
-// non-core bare fields, free-text terms compiled into message-contains
-// leaves).
+// Search holds the top-level free-text terms in source order, in the
+// search syntax query.SearchTerms reads (#321), each as
+// query.FormatSearchTerm writes it, one space apart, so each word and
+// each phrase is its own term; "" if none. A word or phrase under OR or
+// NOT is a search leaf in Filter instead. Warnings collects non-fatal
+// observations (slow field wildcards, non-core bare fields).
 type Result struct {
 	Filter   query.Node
 	Search   string
@@ -35,32 +37,46 @@ func (e ParseError) Error() string { return fmt.Sprintf("col %d: %s", e.Col, e.M
 // Parse parses a Datadog-style search bar string. An empty or
 // whitespace-only input yields the zero-value Result.
 func Parse(input string) (Result, error) {
+	res, _, err := parse(input, false)
+	return res, err
+}
+
+// ParseStored parses a stored query, such as an alert's saved query.
+// A free-text wildcard word over the limits (query.CheckWildcard) is no
+// error there: it matches as its literal text, as it did before #321
+// made it a wildcard, so a query saved then keeps running.
+func ParseStored(input string) (Result, error) {
+	res, _, err := parse(input, true)
+	return res, err
+}
+
+func parse(input string, stored bool) (Result, *parser, error) {
 	toks, err := tokenize(input)
 	if err != nil {
 		var le lexErr
 		if errors.As(err, &le) {
-			return Result{}, ParseError{Col: le.Col, Msg: le.Msg}
+			return Result{}, nil, ParseError{Col: le.Col, Msg: le.Msg}
 		}
-		return Result{}, ParseError{Col: 1, Msg: err.Error()}
+		return Result{}, nil, ParseError{Col: 1, Msg: err.Error()}
 	}
-	p := &parser{toks: toks}
+	p := &parser{toks: toks, stored: stored}
 	if p.peek().kind == tkEOF {
-		return Result{Warnings: []string{}}, nil
+		return Result{Warnings: []string{}}, p, nil
 	}
 	root, err := p.parseDisjunction()
 	if err != nil {
-		return Result{}, err
+		return Result{}, nil, err
 	}
 	if p.peek().kind != tkEOF {
 		t := p.peek()
-		return Result{}, ParseError{Col: t.col, Msg: fmt.Sprintf("unexpected token %s", describeToken(t))}
+		return Result{}, nil, ParseError{Col: t.col, Msg: fmt.Sprintf("unexpected token %s", describeToken(t))}
 	}
 	filter, search := p.finalize(root)
 	warnings := p.warnings
 	if warnings == nil {
 		warnings = []string{}
 	}
-	return Result{Filter: filter, Search: search, Warnings: warnings}, nil
+	return Result{Filter: filter, Search: search, Warnings: warnings}, p, nil
 }
 
 // pNode is the parser's internal tree. It carries pTerm (a free-text
@@ -94,6 +110,8 @@ func (pLeaf) isPNode() {}
 
 type pTerm struct {
 	value string
+	// quoted is set for a quoted string, a phrase (#321).
+	quoted bool
 }
 
 func (pTerm) isPNode() {}
@@ -102,6 +120,12 @@ type parser struct {
 	toks     []token
 	pos      int
 	warnings []string
+	// stored lets over-limit wildcard words through (ParseStored).
+	stored bool
+	// starWords counts free-text words of only stars, which match
+	// everything since #321 and were the literal `*` before; the
+	// startup warning reads it (FreeTextChanges).
+	starWords int
 }
 
 func (p *parser) peek() token { return p.toks[p.pos] }
@@ -247,7 +271,7 @@ func (p *parser) parseAtom() (pNode, error) {
 		return p.parseIdentAtom()
 	case tkString:
 		p.advance()
-		return pTerm{value: t.text}, nil
+		return pTerm{value: t.text, quoted: true}, nil
 	default:
 		return nil, ParseError{Col: t.col, Msg: fmt.Sprintf("unexpected %s", describeToken(t))}
 	}
@@ -265,6 +289,9 @@ func (p *parser) parseIdentAtom() (pNode, error) {
 	t := p.peek()
 	if p.peekAt(1).kind == tkColon {
 		field := t.text
+		if strings.Contains(field, `\`) {
+			return nil, ParseError{Col: t.col, Msg: "a field name can't hold a backslash"}
+		}
 		if !coreFields[field] {
 			p.warn(fmt.Sprintf("col %d: bare field %q is not a core field; use @%s for attribute paths", t.col, field, field))
 		}
@@ -273,6 +300,14 @@ func (p *parser) parseIdentAtom() (pNode, error) {
 		return p.parsePredicateRHS(field)
 	}
 	p.advance()
+	if strings.Trim(t.text, "*") == "" {
+		p.starWords++
+	}
+	if query.HasWildcard(t.text) && !p.stored {
+		if err := query.CheckWildcard(t.text); err != nil {
+			return nil, ParseError{Col: t.col, Msg: err.Error()}
+		}
+	}
 	return pTerm{value: t.text}, nil
 }
 
@@ -281,7 +316,11 @@ func (p *parser) parseAttributePredicate() (pNode, error) {
 	if p.peek().kind != tkIdent {
 		return nil, ParseError{Col: at.col, Msg: "expected attribute path after '@'"}
 	}
-	path := p.advance().text
+	pt := p.advance()
+	path := pt.text
+	if strings.Contains(path, `\`) {
+		return nil, ParseError{Col: pt.col, Msg: "an attribute path can't hold a backslash"}
+	}
 	field := "attributes." + path
 	if p.peek().kind != tkColon {
 		// `@path` without a colon is interpreted as an exists check on
@@ -357,6 +396,15 @@ func (p *parser) parseScalar() (scalar, error) {
 	return scalar{}, ParseError{Col: t.col, Msg: "expected value"}
 }
 
+// value is the scalar's text with a bare token's `\*`, `\?` and `\\`
+// escapes resolved (#321).
+func (v scalar) value() string {
+	if v.quoted {
+		return v.text
+	}
+	return query.UnescapeWord(v.text)
+}
+
 func (p *parser) makeValueLeaf(field string, v scalar) pNode {
 	if v.quoted {
 		return pLeaf{leaf: query.Leaf{Field: field, Op: query.OpEq, Value: v.text}}
@@ -364,19 +412,41 @@ func (p *parser) makeValueLeaf(field string, v scalar) pNode {
 	if v.text == "*" {
 		return pLeaf{leaf: query.Leaf{Field: field, Op: query.OpExists}}
 	}
-	if strings.ContainsAny(v.text, "*?") {
+	if query.HasWildcard(v.text) {
 		// Trailing `*` with no other wildcards → starts_with.
 		if strings.HasSuffix(v.text, "*") {
 			prefix := v.text[:len(v.text)-1]
-			if !strings.ContainsAny(prefix, "*?") {
-				return pLeaf{leaf: query.Leaf{Field: field, Op: query.OpStartsWith, Value: prefix}}
+			// The lexer only lets a backslash pair with `*`, `?` or `\`,
+			// so the star is unescaped when an even run of backslashes
+			// comes before it.
+			n := len(prefix) - len(strings.TrimRight(prefix, `\`))
+			if n%2 == 0 && !query.HasWildcard(prefix) {
+				return pLeaf{leaf: query.Leaf{Field: field, Op: query.OpStartsWith, Value: query.UnescapeWord(prefix)}}
 			}
 		}
 		p.warn(fmt.Sprintf("col %d: non-prefix wildcard in %s will be slow", v.col, field))
-		stripped := strings.ReplaceAll(strings.ReplaceAll(v.text, "*", ""), "?", "")
-		return pLeaf{leaf: query.Leaf{Field: field, Op: query.OpContains, Value: stripped}}
+		return pLeaf{leaf: query.Leaf{Field: field, Op: query.OpContains, Value: stripWildcards(v.text)}}
 	}
 	return pLeaf{leaf: query.Leaf{Field: field, Op: query.OpEq, Value: coerceValue(v)}}
+}
+
+// stripWildcards drops a value's unescaped `*` and `?` and resolves its
+// escapes.
+func stripWildcards(s string) string {
+	var sb strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\\' && i+1 < len(s) && (s[i+1] == '*' || s[i+1] == '?' || s[i+1] == '\\') {
+			sb.WriteByte(s[i+1])
+			i++
+			continue
+		}
+		if c == '*' || c == '?' {
+			continue
+		}
+		sb.WriteByte(c)
+	}
+	return sb.String()
 }
 
 func (p *parser) parseRange(field string, inclusive bool) (pNode, error) {
@@ -480,14 +550,16 @@ func coerceValue(v scalar) any {
 	if n, err := strconv.ParseFloat(v.text, 64); err == nil {
 		return n
 	}
-	return v.text
+	return v.value()
 }
 
 // finalize wraps the root in the outer AND envelope shown across the
 // §7.3.2 examples, then lifts free-text terms that sit at the top
-// level into the `search` string. Terms nested under OR/NOT are
-// compiled into `message contains` leaves so they can still influence
-// the boolean tree.
+// level into the `search` string, each its own term (#321): a word as
+// typed, a quoted string as query.FormatSearchTerm writes it, and a
+// blank quoted string or a word of only stars dropped, since it is no
+// term. Terms nested under OR/NOT become search leaves, which read
+// message and raw as the top-level search does.
 func (p *parser) finalize(root pNode) (query.Node, string) {
 	if root == nil {
 		return nil, ""
@@ -502,13 +574,15 @@ func (p *parser) finalize(root pNode) (query.Node, string) {
 	var keep []pNode
 	for _, c := range topChildren {
 		if t, ok := c.(pTerm); ok {
-			terms = append(terms, t.value)
+			if s := t.search(); s != "" {
+				terms = append(terms, s)
+			}
 			continue
 		}
 		keep = append(keep, c)
 	}
 	for i, c := range keep {
-		keep[i] = p.convertNestedTerms(c)
+		keep[i] = convertNestedTerms(c)
 	}
 	search := strings.Join(terms, " ")
 	if len(keep) == 0 {
@@ -521,20 +595,42 @@ func (p *parser) finalize(root pNode) (query.Node, string) {
 	return out, search
 }
 
-// convertNestedTerms walks the tree and replaces any pTerm it finds
-// with a `message contains` leaf, emitting a warning so the UI can
-// surface the implicit conversion.
-func (p *parser) convertNestedTerms(n pNode) pNode {
+// search returns the term in the search syntax: a word as
+// query.FormatSearchTerm writes the term it is (a wildcard word as
+// typed, escapes kept), a quoted string as a phrase; "" for a blank
+// phrase or a word of only stars, which are no term.
+func (t pTerm) search() string {
+	if t.quoted {
+		if strings.TrimSpace(t.value) == "" {
+			return ""
+		}
+		return query.FormatSearchTerm(query.SearchTerm{Text: t.value})
+	}
+	st, ok := query.WordTerm(t.value)
+	if !ok {
+		return ""
+	}
+	return query.FormatSearchTerm(st)
+}
+
+// leaf is the term as a search leaf (#321), which matches message and
+// raw as the top-level search does.
+func (t pTerm) leaf() query.Leaf {
+	return query.Leaf{Op: query.OpSearch, Value: t.search()}
+}
+
+// convertNestedTerms walks the tree and replaces any pTerm it finds,
+// one under OR or NOT, with a search leaf.
+func convertNestedTerms(n pNode) pNode {
 	switch x := n.(type) {
 	case pGroup:
 		out := pGroup{op: x.op, not: x.not, children: make([]pNode, len(x.children))}
 		for i, c := range x.children {
-			out.children[i] = p.convertNestedTerms(c)
+			out.children[i] = convertNestedTerms(c)
 		}
 		return out
 	case pTerm:
-		p.warn(fmt.Sprintf("free-text term %q inside grouping or negation compiled as message contains", x.value))
-		return pLeaf{leaf: query.Leaf{Field: "message", Op: query.OpContains, Value: x.value}}
+		return pLeaf{leaf: x.leaf()}
 	}
 	return n
 }
@@ -551,9 +647,8 @@ func compile(n pNode) query.Node {
 		return g
 	case pTerm:
 		// Unreachable in practice: finalize/convertNestedTerms handle
-		// every pTerm before compile runs. Compile defensively into a
-		// message contains so a stray term never crashes the pipeline.
-		return query.Leaf{Field: "message", Op: query.OpContains, Value: x.value}
+		// every pTerm before compile runs.
+		return x.leaf()
 	}
 	return nil
 }

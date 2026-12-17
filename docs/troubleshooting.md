@@ -150,6 +150,12 @@ A search, count, histogram or export answers `500 query_out_of_memory`: a statem
 
 One facet in the sidebar shows "Too many values to count in memory. Narrow the search or the time range." in place of its values, and the API's facet block has `unavailable` with the code `out_of_memory` and a `facet_unavailable` warning. Its statements ran out of memory; the results, the other facets, the histogram and the count are complete. Narrow the search or the time range, or raise `memory_limits.sealed_reads`. A facet on `message` or `raw` shows "Message and raw can't be used as facets." instead: those fields can't be faceted (see [Facets](facets.md#how-facets-are-computed)). `logpond_facet_unavailable_total{reason}` counts both.
 
+### `saved query free text may match differently since this upgrade` at startup
+
+Free text changed meaning: each word now matches on its own and quotes mean an exact phrase (see [Free text](search-syntax.md#free-text)). On the first start after the upgrade, Logpond logs this warning once for each saved query whose free text may now find other events, with its id, name, whether it has an alert, the reasons, and its search text, then a line with the total. It does not log them again on later starts.
+
+The reasons are `terms` (several words, which now match apart), `padded phrase` (a lone quoted phrase with spaces at either end, which some paths dropped before), `nested term` (a word under `OR` or `NOT`, which now also reads the raw line), `wildcard` (a word with `*` or `?`, now a wildcard, or a word of only stars such as `*`, which was the literal `*` and now adds no condition), `search syntax` (raw API `search` text holding a quote or a backslash, which it took literally before) and `no longer parses` (a query that is a syntax error now). Pick each query in the **Saved** menu and check that it finds what you meant; quote a phrase to keep matching its words together. A saved query can't be edited in place: to change one, delete it with the trash icon in the **Saved** menu (which also deletes its alert), then save the corrected query under the same name, with **Alert on this query** ticked if it had an alert.
+
 ### Query latency spikes after a seal
 
 Sealing an hourly segment at target ingest rate (1,000 events/s) takes about 12-17 seconds, and the budget is 30 seconds. During that window the executor skips the sealing segment and queries fall back to the already-sealed Parquet files. Spikes longer than 30 seconds point at disk pressure.
@@ -234,7 +240,7 @@ The global subscriber cap is hit. The default is 20 concurrent live-tail subscri
 
 ### Connection closed with code `4001`
 
-`filter_required`: your subscription had no leaf predicates. Live tail rejects unfiltered streams because they would saturate the rate cap immediately. Send a subscription with at least one `field:value` predicate or a free-text term.
+`filter_required`: your subscription had no leaf predicates. Live tail rejects unfiltered streams because they would saturate the rate cap immediately. Send a subscription with at least one `field:value` predicate or a free-text term. Empty quotes (`""`) and a word of only stars (`*`) are no terms.
 
 ## Active segments
 

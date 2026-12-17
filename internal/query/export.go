@@ -306,13 +306,8 @@ func (e *Executor) exportRequest(req Request) ([]SortKey, *segmentWhere, error) 
 	if req.MaxTimeRange > 0 && req.To.Sub(req.From) > req.MaxTimeRange {
 		return nil, nil, ErrTimeRangeTooLarge
 	}
-	if req.Filter != nil {
-		if err := Validate(req.Filter); err != nil {
-			if IsFilterTooDeep(err) {
-				return nil, nil, err
-			}
-			return nil, nil, fmt.Errorf("%w: %v", ErrInvalidFilter, err)
-		}
+	if err := validateRequest(req); err != nil {
+		return nil, nil, err
 	}
 	sortKeys := req.Sort
 	if len(sortKeys) == 0 {

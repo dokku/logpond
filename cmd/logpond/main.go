@@ -157,6 +157,11 @@ func run() error {
 		return fmt.Errorf("reading migrations: %w", err)
 	}
 	logger.Info("catalog ready", "path", catalogPath, "migrations", applied)
+	// Only a warning pass (#321): a failure is logged, the marker stays
+	// unwritten and the next start checks again.
+	if err := checkFreeText(ctx, cat, logger, time.Now()); err != nil {
+		logger.Warn("could not check saved queries' free text; will check again on the next start", "err", err)
+	}
 
 	// #192: every internal limit derives from the expected event size
 	// and rate, capped to the host's memory.

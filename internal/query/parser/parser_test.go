@@ -112,7 +112,7 @@ func TestParse_PRDExamples_RoundTrip(t *testing.T) {
 			name:       "free_text_only",
 			input:      `"connection refused"`,
 			wantTree:   ``, // nil filter
-			wantSearch: "connection refused",
+			wantSearch: `"connection refused"`,
 		},
 		{
 			name:  "mixed_predicate_and_free_text",
@@ -120,7 +120,7 @@ func TestParse_PRDExamples_RoundTrip(t *testing.T) {
 			wantTree: `{"op":"and","children":[
 				{"field":"service","op":"eq","value":"api"}
 			]}`,
-			wantSearch: "connection refused",
+			wantSearch: `"connection refused"`,
 		},
 		{
 			name:  "trailing_wildcard_starts_with",
@@ -321,15 +321,17 @@ func TestParse_NonPrefixWildcard_EmitsWarning(t *testing.T) {
 	}
 }
 
-func TestParse_FreeTextInsideOr_BecomesMessageContains(t *testing.T) {
+// A word under OR is a search leaf, which reads message and raw as the
+// top-level search does (#321).
+func TestParse_FreeTextInsideOr_BecomesSearchLeaf(t *testing.T) {
 	res, err := Parse("foo OR bar")
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
 	want := `{"op":"and","children":[
 		{"op":"or","children":[
-			{"field":"message","op":"contains","value":"foo"},
-			{"field":"message","op":"contains","value":"bar"}
+			{"op":"search","value":"foo"},
+			{"op":"search","value":"bar"}
 		]}
 	]}`
 	var w any
@@ -337,8 +339,8 @@ func TestParse_FreeTextInsideOr_BecomesMessageContains(t *testing.T) {
 		t.Fatalf("decoding want JSON: %v", err)
 	}
 	equalJSON(t, res.Filter, w)
-	if len(res.Warnings) == 0 {
-		t.Errorf("expected warnings for nested free-text, got none")
+	if len(res.Warnings) != 0 {
+		t.Errorf("warnings = %v, want none", res.Warnings)
 	}
 }
 

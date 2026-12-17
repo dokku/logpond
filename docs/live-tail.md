@@ -52,6 +52,8 @@ Once connected, send a subscription message containing a filter. Three forms are
 ] }
 ```
 
+Free text in `search` and `q` matches as it does in search: each word on its own and a quoted phrase exactly, in the message or the raw line (see [Free text](search-syntax.md#free-text)). A wildcard word too long to run closes the connection with `4002 invalid_filter`.
+
 A subscription frame may also carry `"type": "subscribe"`. At least one leaf predicate or a non-empty free-text `search`/`q` is required - an unfiltered stream would mean every event from every source, which is not what you want and would saturate the rate cap immediately. An empty subscription closes the connection with code `4001 filter_required`.
 
 ## Incoming messages
@@ -136,6 +138,7 @@ Each client's filter runs on every event Logpond takes in, so the CPU live tail 
 
 - A term of plain ASCII (letters, digits, punctuation) is the cheap kind: about 0.2ns a byte of event on a fast machine, so 20 clients each tailing a term over 32KB events at 1,000 a second take about 0.3 cores for the search.
 - A term with a non-ASCII character (an accented or non-Latin letter, such as `"café"` or `"ошибка"`), or a term with `i` or `k` on logs that hold `İ` or the Kelvin sign `K` (Turkish text, for example), is compared character by character: about 6-12 times as much a byte, about 1.8 cores for the search for the same 20 clients. A faster path for these terms is tracked in [#316](https://github.com/dokku/logpond/issues/316).
+- A free-text word with wildcards (`conn*ion`, `err?r`) is matched by a small automaton: about 1.2ns a byte of event on a fast machine, between the two kinds above, and at most about 40ns a byte at the longest word allowed.
 
 No term, however long or unusual, costs more than a fixed amount a byte of the events it reads. On large events, prefer field filters, or fewer free-text tails with non-ASCII terms.
 

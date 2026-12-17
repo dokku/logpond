@@ -70,8 +70,8 @@ func TestParseQuery_FreeTextOnly_PopulatesSearch(t *testing.T) {
 	if resp["filter"] != nil {
 		t.Errorf("filter = %v, want nil", resp["filter"])
 	}
-	if s, _ := resp["search"].(string); s != "connection refused" {
-		t.Errorf("search = %q, want connection refused", s)
+	if s, _ := resp["search"].(string); s != `"connection refused"` { // a phrase stays quoted (#321)
+		t.Errorf("search = %q, want the quoted phrase", s)
 	}
 }
 

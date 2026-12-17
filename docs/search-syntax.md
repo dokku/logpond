@@ -152,6 +152,8 @@ service:api-*
 
 Leading or middle wildcards (`*-api`, `ap*i`) and single-character `?` wildcards are accepted but compile to a slower full-scan substring match. The UI shows a "this query will be slow" warning when it sees one. Use trailing-only wildcards if you can.
 
+In a field value, `\*`, `\?` and `\\` are a literal `*`, `?` and `\`: `host:web\**` finds hosts starting with `web*`. Free-text words have their own wildcards; see [Wildcards in free text](#wildcards-in-free-text).
+
 ## Existence check
 
 `field:*` asks "is this attribute present and non-null on this event?":
@@ -177,27 +179,60 @@ When the server's clock goes back into a window that has already sealed, that wi
 
 ## Free text
 
-Unquoted bare tokens that are not `field:value` predicates are treated as free-text search terms. Multiple terms are AND-combined and matched against the `message` and `raw` columns case-insensitively:
+Words that are not `field:value` predicates are free-text terms. Each term must appear somewhere in the event's `message` or its `raw` line, ignoring case, in any order and at any distance, as in Datadog and Kibana:
 
 ```
 connection refused
 ```
 
-That matches events whose message or raw line contains both `connection` and `refused`.
+That matches events whose message or raw line contains both `connection` and `refused`: `connection refused`, `refused connection from 10.0.0.1`, and a `connection reset` event whose raw line holds `"reason":"refused"`.
 
-To search for a literal phrase with whitespace, quote it:
+To search for an exact phrase, quote it. A phrase matches only those words, in that order, with the same spaces between them:
 
 ```
 "connection refused"
 ```
 
-You can mix free-text and predicates freely:
+Phrases and words mix, and each is its own term:
+
+```
+"connection refused" timeout
+```
+
+That matches events holding the phrase `connection refused` and, anywhere, `timeout`. Free text mixes with predicates too:
 
 ```
 service:api "connection refused"
 ```
 
-That is `service:api AND <free-text "connection refused">`.
+That is `service:api AND <free-text "connection refused">`. Repeating a term, in any case, changes nothing. A quoted phrase that is empty or only spaces is no term.
+
+Under `OR` or `NOT`, a word or phrase is a free-text condition of its own, which also reads the message and the raw line:
+
+```
+level:error OR timeout
+connection -refused
+```
+
+The first matches error events and events mentioning `timeout`; the second matches events mentioning `connection` and not mentioning `refused` anywhere. To match the message alone, use the field: `message:*timeout*`.
+
+Case is compared with Unicode's simple case mapping, one character to one character: `istanbul` finds `İstanbul` and `KELVIN` finds the Kelvin sign `K`, but `strasse` does not find `straße`.
+
+### Wildcards in free text
+
+In a bare free-text word, `*` matches any run of characters that are not whitespace (possibly none), `?` matches one character that is not whitespace, and `**` matches any run of characters at all, spaces included, as in Datadog:
+
+```
+conn*ion
+err?r
+conn**refused
+```
+
+`conn*ion` finds `connection` and `connotation` but not `conn ion`; `conn**refused` finds `connection refused`. The word may match anywhere in the text, so stars at either end add nothing (`*error*` is `error`), and a word of only stars is no term. Wildcards in free text cost about as much as plain words.
+
+A quoted phrase is always literal: `"err*"` finds the text `err*`. In a bare word, `\*`, `\?` and `\\` are a literal `*`, `?` and `\`, so `a\*b*` finds `a*b` followed by anything. Any other backslash outside quotes is a syntax error; quote the word instead.
+
+A wildcard word may hold up to 1,024 characters and wildcards, and fewer when it holds many `?` and `*` or letters with several case forms (its search pattern must stay under 6KB). A longer one is a syntax error that says so; quote it to search for it literally. An alert on a saved query that already holds such a word keeps running, matching the word as its literal text.
 
 ## Bare words
 
@@ -206,15 +241,15 @@ A bare (unquoted) word, whether a free-text term, a value or a field name, may h
 - letters and decimal digits in any script, such as `café`, `naïve`, `Привет`, `東京`, `接続エラー` or `٤٢`;
 - after a letter or digit, combining marks (an `e` followed by a combining acute accent stays one word, as do the vowel signs of scripts such as Devanagari) and the zero-width joiners some scripts write inside a word;
 - `_`, `.`, `-`, `/` and `+`;
-- the wildcards `*` and `?`.
+- the wildcards `*` and `?`, and the escapes `\*`, `\?` and `\\` (not in a field name or an `@` path).
 
-A bare word ends at whitespace or at one of the reserved characters below. Any other character outside quotes is a syntax error: other symbols and punctuation such as `!`, `=`, `#`, `'`, `;` or `。`, emoji, numbers that are not decimal digits such as `½` or `²`, a no-break space, and text that is not valid UTF-8. Quote the word to search for it:
+A bare word ends at whitespace or at one of the reserved characters below. Any other character outside quotes is a syntax error: other symbols and punctuation such as `!`, `=`, `#`, `'`, `;` or `。`, emoji, numbers that are not decimal digits such as `½` or `²`, a no-break space, a backslash not followed by `*`, `?` or `\`, and text that is not valid UTF-8. Quote the word to search for it:
 
 ```
 "user=alice"
 ```
 
-A bare free-text term finds the same events as the quoted term: `café` and `"café"` match alike, in search and in the live tail. Quoting still matters for the keywords `AND`, `OR`, `NOT` and `TO`, for a leading `-` (negation), and in field values, where it keeps wildcards literal and keeps a value that reads as a number a string. Only ASCII digits make a number: `@lat:>٥٠٠` compares the text `٥٠٠`, not the number 500.
+A bare free-text word without wildcards finds the same events as the quoted word: `café` and `"café"` match alike, in search and in the live tail. Quoting still matters for the keywords `AND`, `OR`, `NOT` and `TO`, for a leading `-` (negation), for `*` and `?`, which are wildcards in a bare word and literal in quotes, and in field values, where it keeps a value that reads as a number a string. Only ASCII digits make a number: `@lat:>٥٠٠` compares the text `٥٠٠`, not the number 500.
 
 ## Reserved characters and escaping
 
@@ -224,7 +259,7 @@ The characters `:`, `(`, `)`, `[`, `]`, `{`, `}`, `,`, `<`, `>`, `@`, `"`, `\`, 
 message:"user said: hi"
 ```
 
-Inside a quoted string, `\"` escapes a double quote and `\\` escapes a backslash.
+Inside a quoted string, `\"` escapes a double quote and `\\` escapes a backslash; any other backslash is itself. Outside quotes, `\*`, `\?` and `\\` are the only escapes.
 
 ## Empty query
 
@@ -300,6 +335,8 @@ The response shows the canonical tree:
 }
 ```
 
-Every leaf has a `field`, an `op` (`eq`, `neq`, `in`, `not_in`, `contains`, `starts_with`, `gt`, `lt`, `gte`, `lte`, `exists`), and a `value` (omitted for `exists`). Group nodes have an `op` of `and` or `or` plus a `children` array and an optional `not: true` for negation. The full schema is in [API Reference](api-reference.md#post-apiquery).
+Every leaf has a `field`, an `op` (`eq`, `neq`, `in`, `not_in`, `contains`, `starts_with`, `gt`, `lt`, `gte`, `lte`, `exists`), and a `value` (omitted for `exists`). A free-text word or phrase under `OR` or `NOT` is a `search` leaf instead, with no `field`: `level:error OR timeout` gives `{"op":"or","children":[{"field":"level","op":"eq","value":"error"},{"op":"search","value":"timeout"}]}`. Group nodes have an `op` of `and` or `or` plus a `children` array and an optional `not: true` for negation. The full schema is in [API Reference](api-reference.md#post-apiquery).
+
+The top-level free-text terms come back in `search`, one space apart: a word as typed (a wildcard word keeps its escapes) and a phrase in double quotes, so `"connection refused" timeout` gives `"search": "\"connection refused\" timeout"`. The `search` field of `POST /api/query` reads that same syntax.
 
 Nesting is capped at 32 levels deep. Beyond that you get `filter_too_deep`, which only triggers on programmatically generated queries.

@@ -37,7 +37,7 @@ func lowerContains(s, sub string) bool {
 	return strings.Contains(strings.ToLower(s), strings.ToLower(sub))
 }
 
-// checkFold fails t when containsFold, a prepared Search over a single
+// checkFold fails t when containsFold, a prepared term over a single
 // field, or the oracles disagree on sub in s.
 func checkFold(t testing.TB, s, sub string) {
 	t.Helper()
@@ -45,8 +45,8 @@ func checkFold(t testing.TB, s, sub string) {
 	if got := containsFold(s, sub); got != want {
 		t.Fatalf("containsFold(%q, %q) = %v, want %v", s, sub, got, want)
 	}
-	if strings.TrimSpace(sub) == sub {
-		if got := PrepareSearch(sub).in(s); got != want && sub != "" {
+	if sub != "" {
+		if got := prepareTerm(sub).in(s); got != want {
 			t.Fatalf("Search(%q).in(%q) = %v, want %v", sub, s, got, want)
 		}
 	}
@@ -151,7 +151,7 @@ func TestFoldCases(t *testing.T) {
 					b[p+k] = "Ab1-Cd2"[k%7]
 				}
 				sub := strings.ToLower("Ab1-Cd2Ab1-"[:n])
-				if !containsFold(string(b), sub) || !PrepareSearch(sub).in(string(b)) {
+				if !containsFold(string(b), sub) || !prepareTerm(sub).in(string(b)) {
 					t.Fatalf("missed %q in %q", sub, b)
 				}
 			}
@@ -169,7 +169,7 @@ func TestFoldTextEnd(t *testing.T) {
 				continue
 			}
 			s := strings.Repeat("z", size-len(sub)) + strings.ToUpper(sub)
-			if !containsFold(s, sub) || !PrepareSearch(sub).in(s) {
+			if !containsFold(s, sub) || !prepareTerm(sub).in(s) {
 				t.Fatalf("missed %q at the end of %d bytes", sub, size)
 			}
 		}
@@ -237,7 +237,7 @@ func foldWorstCases() []foldCase {
 func TestFoldWorstCasesLinear(t *testing.T) {
 	const bound = 25 * time.Millisecond
 	for _, c := range foldWorstCases() {
-		q := PrepareSearch(c.sub)
+		q := prepareTerm(c.sub)
 		for _, impl := range []struct {
 			name string
 			f    func() bool
@@ -278,7 +278,7 @@ func TestSearchMatchesMatchSearch(t *testing.T) {
 	tm := strings.Repeat("m", 32768)
 	term := strings.Repeat("m", 1024-257) + thueMorse(256, "l", "n") + "m"
 	match := tm[:4096] + term + tm[:4096]
-	q := PrepareSearch(term)
+	q := prepareTerm(term)
 	var wg sync.WaitGroup
 	for g := range 2 {
 		wg.Add(1)
@@ -341,7 +341,7 @@ func BenchmarkContainsFold(b *testing.B) {
 	cs = append(cs, foldCase{"turkish/timeout", tr, "timeout"})
 	cs = append(cs, foldWorstCases()...)
 	for _, c := range cs {
-		q := PrepareSearch(c.sub)
+		q := prepareTerm(c.sub)
 		b.Run(c.name+"/containsFold", func(b *testing.B) {
 			b.SetBytes(int64(len(c.s)))
 			for range b.N {

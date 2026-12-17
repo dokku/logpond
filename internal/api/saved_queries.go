@@ -13,6 +13,8 @@ import (
 	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
+	"github.com/dokku/logpond/internal/query"
+	"github.com/dokku/logpond/internal/query/parser"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -116,6 +118,9 @@ func (s *Server) handleCreateSavedQuery(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", "query must be a JSON object", map[string]any{"field": "query"})
 		return
 	}
+	if !checkSavedSearches(w, q) {
+		return
+	}
 	var alertRule *catalog.AlertRule
 	if a := bytes.TrimSpace(req.Alert); len(a) > 0 && string(a) != "null" {
 		rule, ok := s.parseAlertRule(w, a, "", "alert.")
@@ -175,6 +180,55 @@ func (s *Server) handleCreateSavedQuery(w http.ResponseWriter, r *http.Request) 
 		out.Alert = &a
 	}
 	writeJSON(w, http.StatusCreated, out)
+}
+
+// checkSavedSearches refuses a new saved query whose q, raw search or a
+// search leaf of its filter holds a wildcard word over the limits, as
+// POST /api/query does (#321). Fields that don't decode are left to the
+// query that runs them, as before.
+func checkSavedSearches(w http.ResponseWriter, q map[string]json.RawMessage) bool {
+	var search string
+	if raw, ok := q["search"]; ok {
+		_ = json.Unmarshal(raw, &search)
+	}
+	var nodes []query.Node
+	if raw, ok := q["filter"]; ok {
+		if n, err := query.UnmarshalNode(raw); err == nil {
+			nodes = append(nodes, n)
+		}
+	}
+	if raw, ok := q["filters"]; ok {
+		var list []json.RawMessage
+		if json.Unmarshal(raw, &list) == nil {
+			for _, r := range list {
+				if n, err := query.UnmarshalNode(r); err == nil {
+					nodes = append(nodes, n)
+				}
+			}
+		}
+	}
+	// q is not parsed on save, as before #321, so other syntax errors
+	// still save; only its free-text words get the wildcard check.
+	if raw, ok := q["q"]; ok {
+		var text string
+		if json.Unmarshal(raw, &text) == nil {
+			if res, err := parser.ParseStored(text); err == nil {
+				search = query.JoinSearch(search, res.Search)
+				if res.Filter != nil {
+					nodes = append(nodes, res.Filter)
+				}
+			}
+		}
+	}
+	var root query.Node
+	if len(nodes) > 0 {
+		root = query.Group{Op: query.OpAnd, Children: nodes}
+	}
+	if err := query.ValidateSearches(search, root); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_query_syntax", err.Error(), map[string]any{"field": "query"})
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleDeleteSavedQuery(w http.ResponseWriter, r *http.Request) {

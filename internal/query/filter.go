@@ -29,6 +29,12 @@ const (
 	OpGte        Op = "gte"
 	OpLte        Op = "lte"
 	OpExists     Op = "exists"
+	// OpSearch is a free-text search leaf (#321): its value is a search in
+	// the syntax SearchTerms reads, matched against message and raw as
+	// the top-level search is, and it has no field. It is what the search
+	// bar makes of a word or phrase under OR or NOT. A value with no
+	// terms matches every event.
+	OpSearch Op = "search"
 )
 
 // GroupOp enumerates boolean combinators for group nodes.
@@ -65,11 +71,13 @@ type Leaf struct {
 func (Leaf) isNode() {}
 
 // UnmarshalNode parses a single node (group or leaf). The dispatch key
-// is presence of `children` (group) vs `field` (leaf).
+// is presence of `children` (group) vs `field` (leaf); a `search` leaf
+// has no field (#321).
 func UnmarshalNode(raw json.RawMessage) (Node, error) {
 	var probe struct {
 		Children json.RawMessage `json:"children"`
 		Field    *string         `json:"field"`
+		Op       string          `json:"op"`
 	}
 	if err := json.Unmarshal(raw, &probe); err != nil {
 		return nil, fmt.Errorf("decoding node: %w", err)
@@ -77,7 +85,7 @@ func UnmarshalNode(raw json.RawMessage) (Node, error) {
 	if probe.Children != nil {
 		return unmarshalGroup(raw)
 	}
-	if probe.Field != nil {
+	if probe.Field != nil || Op(probe.Op) == OpSearch {
 		return unmarshalLeaf(raw)
 	}
 	return nil, fmt.Errorf("node has neither 'children' nor 'field'")
@@ -153,6 +161,16 @@ func validate(n Node, depth int) error {
 }
 
 func validateLeaf(l Leaf) error {
+	if l.Op == OpSearch {
+		if l.Field != "" {
+			return fmt.Errorf("op %q takes no field", l.Op)
+		}
+		s, ok := l.Value.(string)
+		if !ok {
+			return fmt.Errorf("op %q requires a string value", l.Op)
+		}
+		return ValidSearchText(s)
+	}
 	if l.Field == "" {
 		return fmt.Errorf("leaf missing field")
 	}
@@ -172,6 +190,36 @@ func validateLeaf(l Leaf) error {
 		return fmt.Errorf("invalid op %q", l.Op)
 	}
 	return nil
+}
+
+// validateRequest checks req's filter (Validate) and search
+// (ValidSearchText). A filter too deep comes back as it is, a search that
+// can't run (the top-level one or a search leaf's) wraps
+// ErrInvalidSearch, and any other filter error wraps ErrInvalidFilter.
+// A stored over-limit wildcard word passes and matches as its literal
+// text; new searches are refused where they come in (ValidateSearches).
+func validateRequest(req Request) error {
+	if req.Filter != nil {
+		if err := Validate(req.Filter); err != nil {
+			if IsFilterTooDeep(err) || errors.Is(err, ErrInvalidSearch) {
+				return err
+			}
+			return fmt.Errorf("%w: %v", ErrInvalidFilter, err)
+		}
+	}
+	return ValidSearchText(req.Search)
+}
+
+// MarshalJSON writes a leaf; a search leaf has no field (#321).
+func (l Leaf) MarshalJSON() ([]byte, error) {
+	if l.Op == OpSearch && l.Field == "" {
+		return json.Marshal(struct {
+			Op    Op  `json:"op"`
+			Value any `json:"value"`
+		}{l.Op, l.Value})
+	}
+	type plain Leaf
+	return json.Marshal(plain(l))
 }
 
 // ErrFilterTooDeep is returned when the tree nests beyond MaxFilterDepth.

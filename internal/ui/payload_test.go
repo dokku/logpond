@@ -25,11 +25,14 @@ import (
 // promoted fields, brought it to 69,938 bytes, and from 69 KiB when #156's
 // rehydrate dialog brought it to 71,638 bytes, and from 71 KiB when #142's
 // size tags, loading skeleton and "Show all" clamp brought it to 73,109
-// bytes, so a change that adds more weight has to raise it on purpose (see
-// docs/internals/ui-layout.md).
+// bytes, and from 72 KiB when #321's free-text editor and search-term
+// reader brought it to 74,367 bytes. That raise went to 76 KiB, by the
+// user's choice, to leave room for the next few UI changes rather than
+// raising it on each one. A change that adds more weight still has to
+// raise it on purpose (see docs/internals/ui-layout.md).
 // The IBM Plex Mono files are not counted: the head template does not
 // link them, and the browser fetches a weight only when a page uses it.
-const payloadBudget = 72 * 1024
+const payloadBudget = 76 * 1024
 
 // staticRefPattern finds the /static/ assets the head template loads.
 var staticRefPattern = regexp.MustCompile(`(?:href|src)="/static/([^"]+)"`)

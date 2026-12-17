@@ -473,8 +473,47 @@
   {
     "q": "\"connection refused\"",
     "filter": null,
-    "search": "connection refused",
+    "search": "\"connection refused\"",
     "text": "\"connection refused\""
+  },
+  {
+    "q": "connection refused",
+    "filter": null,
+    "search": "connection refused",
+    "text": "connection refused"
+  },
+  {
+    "q": "\"connection refused\" timeout",
+    "filter": null,
+    "search": "\"connection refused\" timeout",
+    "text": "\"connection refused\" timeout"
+  },
+  {
+    "q": "\"say \\\"hi\\\" now\" \"user=alice\" \"OR\"",
+    "filter": null,
+    "search": "\"say \\\"hi\\\" now\" user=alice OR",
+    "text": "\"say \\\"hi\\\" now\" \"user=alice\" \"OR\""
+  },
+  {
+    "q": "\"C:\\\\temp dir\" \"\" timeout",
+    "filter": null,
+    "search": "\"C:\\\\temp dir\" timeout",
+    "text": "\"C:\\\\temp dir\" timeout"
+  },
+  {
+    "q": "café service:api naïve",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "service",
+          "op": "eq",
+          "value": "api"
+        }
+      ]
+    },
+    "search": "café naïve",
+    "text": "service:api café naïve"
   },
   {
     "q": "timeout",
@@ -494,7 +533,7 @@
         }
       ]
     },
-    "search": "connection refused",
+    "search": "\"connection refused\"",
     "text": "service:api \"connection refused\""
   },
   {
@@ -659,9 +698,8 @@
               "value": "error"
             },
             {
-              "field": "message",
-              "op": "contains",
-              "value": "time out"
+              "op": "search",
+              "value": "\"time out\""
             }
           ]
         }
@@ -684,8 +722,7 @@
               "value": "error"
             },
             {
-              "field": "message",
-              "op": "contains",
+              "op": "search",
               "value": "timeout"
             }
           ]
@@ -693,7 +730,7 @@
       ]
     },
     "search": null,
-    "text": "level:error OR \"timeout\""
+    "text": "level:error OR timeout"
   },
   {
     "q": "level:error OR service:api",
@@ -864,6 +901,105 @@
     "q": "café Привет",
     "filter": null,
     "search": "café Привет",
-    "text": "\"café Привет\""
+    "text": "café Привет"
+  },
+  {
+    "q": "level:error OR timeout*",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "op": "or",
+          "children": [
+            {
+              "field": "level",
+              "op": "eq",
+              "value": "error"
+            },
+            {
+              "op": "search",
+              "value": "timeout*"
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "level:error OR timeout*"
+  },
+  {
+    "q": "-err?r service:api",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "op": "and",
+          "not": true,
+          "children": [
+            {
+              "op": "search",
+              "value": "err?r"
+            }
+          ]
+        },
+        {
+          "field": "service",
+          "op": "eq",
+          "value": "api"
+        }
+      ]
+    },
+    "search": null,
+    "text": "-err?r service:api"
+  },
+  {
+    "q": "a\\*b* x**y \"a*b\"",
+    "filter": null,
+    "search": "a\\*b* x**y \"a*b\"",
+    "text": "a\\*b* x**y \"a*b\""
+  },
+  {
+    "q": "service:a\\*b host:web\\**",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "service",
+          "op": "eq",
+          "value": "a*b"
+        },
+        {
+          "field": "host",
+          "op": "starts_with",
+          "value": "web*"
+        }
+      ]
+    },
+    "search": null,
+    "text": "service:\"a*b\" host:web\\**"
+  },
+  {
+    "q": "level:error OR *",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "op": "or",
+          "children": [
+            {
+              "field": "level",
+              "op": "eq",
+              "value": "error"
+            },
+            {
+              "op": "search",
+              "value": ""
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "level:error OR *"
   }
 ]

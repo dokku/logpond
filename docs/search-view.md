@@ -96,7 +96,7 @@ Tick **Alert on this query** in the Save query form to be notified when the quer
 
 ## Advanced filter editor
 
-Click **Advanced** under the search bar to see the query as a filter tree you can edit with the mouse or keyboard. Each condition is a pill such as `service = api`, and a group in parentheses is a dashed bracket around its pills. The words between items show how they combine: `AND`, `OR`, and `AND NOT` before an excluded item. Free text shows as a dashed pill in quotes; its `×` removes it, and you edit it in the search bar. Click **Advanced** again to hide the editor.
+Click **Advanced** under the search bar to see the query as a filter tree you can edit with the mouse or keyboard. Each condition is a pill such as `service = api`, and a group in parentheses is a dashed bracket around its pills. The words between items show how they combine: `AND`, `OR`, and `AND NOT` before an excluded item. Free text shows as a dashed pill, a phrase in quotes and a wildcard word as typed; its `×` removes it, and you edit it in the search bar. To add a free-text condition inside a group, for example to match `level:error OR timeout`, add a condition and pick **free text** as its operator, then enter one word or one quoted phrase. Click **Advanced** again to hide the editor.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/filter-tree-dark.webp">

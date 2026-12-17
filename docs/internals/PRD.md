@@ -226,7 +226,7 @@ The internal canonical form is a tree of boolean operators with leaf predicates:
 ```
 
 - `field` is the column or attribute path.
-- `op` is one of `eq`, `neq`, `in`, `not_in`, `contains`, `starts_with`, `gt`, `lt`, `gte`, `lte`, `exists`.
+- `op` is one of `eq`, `neq`, `in`, `not_in`, `contains`, `starts_with`, `gt`, `lt`, `gte`, `lte`, `exists`, or `search` (#321): a free-text condition with no `field` whose string `value` is free text in the search syntax (§7.3.2), matched against `message` and `raw` as the top-level `search` is (§7.3.4).
 - `value` is required for all ops except `exists`.
 - `case_sensitive` is optional, default false (string ops only).
 
@@ -251,7 +251,7 @@ value-list   := value ( "OR" value )+ | value ( "," value )+
 range-expression := "[" value "TO" value "]" | "{" value "TO" value "}"   # [] inclusive, {} exclusive
 wildcard     := bare-token containing "*" or "?"
 value        := bare-token | quoted-string
-term         := bare-token | quoted-string             # free-text search (matches message + raw)
+term         := bare-token | quoted-string             # free-text search (matches message + raw); each term on its own (#321)
 ```
 
 Keywords `AND`, `OR`, `NOT`, `TO` are case-insensitive but conventionally uppercased in the UI.
@@ -355,13 +355,13 @@ The `@` prefix is sugar for the `attributes.` prefix. Numeric-looking values are
 →
 
 ```json
-{ "search": "connection refused" }
+{ "search": "\"connection refused\"" }
 ```
 
-Unquoted bare tokens that aren't `field:value` predicates are also treated as free-text search terms, joined with spaces. Mixed predicate + free-text:
+Unquoted bare tokens that aren't `field:value` predicates are also free-text search terms. Each term is matched on its own and the terms are AND-combined, as in Datadog and Kibana (#321): `connection refused` matches events holding both words in any order, at any distance, and `"connection refused"` matches the exact phrase. Terms on either side of a predicate don't join. The top-level terms come back in `search` one space apart, a word as typed and a phrase in double quotes, so `search` reads the same syntax; repeated terms (ignoring case) are written once. Mixed predicate + free-text:
 
 ```
-service:api "connection refused"
+service:api "connection refused" timeout
 ```
 
 →
@@ -371,9 +371,13 @@ service:api "connection refused"
   "filter": { "op": "and", "children": [
     { "field": "service", "op": "eq", "value": "api" }
   ] },
-  "search": "connection refused"
+  "search": "\"connection refused\" timeout"
 }
 ```
+
+A term under `OR` or `NOT` becomes a `search` leaf in the tree: `level:error OR timeout` → `{ "op": "or", "children": [ { "field": "level", "op": "eq", "value": "error" }, { "op": "search", "value": "timeout" } ] }`. It matches `message` and `raw` like a top-level term.
+
+**Free-text wildcards (#321).** In a bare free-text word, `*` matches a run of non-whitespace characters (possibly none), `?` one non-whitespace character, and `**` (two or more stars) any run of characters, as in Datadog. The word matches anywhere in the text, so stars at either end are dropped and a word of only stars is no term. A quoted phrase is literal. In a bare word, `\*`, `\?` and `\\` escape a literal `*`, `?` and `\`, in free text and in field values alike; any other backslash outside quotes is a syntax error. A wildcard word is refused with a syntax error ("quote it to search literally") above 1,024 pattern positions (characters and wildcards) or 6KiB of compiled RE2 pattern, the limits measured to keep both the SQL regexp and the live tail's matcher linear (see `docs/internals/notes/321-and-free-text-words.md`); a raw `search` or `search` leaf over them in a request or a new saved query is a 400 `invalid_query_syntax`, while the executor and alerts run a stored one, matching the word as its literal text.
 
 **Wildcards.**
 
@@ -460,7 +464,7 @@ The `field:>value` shorthand (without surrounding brackets) is sugar for `field:
 
 Operators of the same level associate left-to-right.
 
-**Reserved characters.** `:`, `(`, `)`, `[`, `]`, `{`, `}`, `"`, `\`, and unescaped whitespace are reserved. Use double quotes to include them in values. Within quoted strings, `\"` escapes a quote and `\\` escapes a backslash.
+**Reserved characters.** `:`, `(`, `)`, `[`, `]`, `{`, `}`, `"`, `\`, and unescaped whitespace are reserved. Use double quotes to include them in values. Within quoted strings, `\"` escapes a quote and `\\` escapes a backslash. Outside quotes, `\*`, `\?` and `\\` are the only escapes (#321).
 
 **Empty query.** An empty search bar means "all events in the time range" — the API receives no `filter` and no `search`, and the time range governs the result set.
 
@@ -487,14 +491,14 @@ Passing both `q` and `filter` is an error (`bad_request` with `details.conflict:
 - String operators (`eq`, `neq`, `contains`, `starts_with`) are case-insensitive by default; per-leaf `case_sensitive: true` opts into case-sensitive matching. The search-bar syntax has no inline case-sensitive marker in v1 — power users wanting case sensitivity use the API or check a "case sensitive" toggle in the UI.
 - `in`/`not_in` accept arrays; null in the array matches null cells; mixed-type arrays allowed.
 - `exists` returns true for any non-null value (including empty strings, empty arrays, zero, false). Missing keys and explicit nulls return false.
-- Negation is the complement: a negated group (`NOT` / `-`) matches exactly the events its children don't, so an event that lacks the field, or holds an explicit null, matches a negated predicate on it (`-@status:200` returns events with no `status`). `neq` and `not_in` are the complement of `eq` and `in` in the same way. Search, counts, histogram, facets and live tail (§7.6) apply the same rule.
+- Negation is the complement: a negated group (`NOT` / `-`) matches exactly the events its children don't, so an event that lacks the field, or holds an explicit null, matches a negated predicate on it (`-@status:200` returns events with no `status`). `neq` and `not_in` are the complement of `eq` and `in` in the same way. A negated free-text term (`-error`) drops events holding it in `message` or `raw` (#321). Search, counts, histogram, facets and live tail (§7.6) apply the same rule.
 - `gt`/`lt`/`gte`/`lte` on `timestamp` as timestamps; on string core columns as strings; on attributes by the value's stored JSON type.
 - Lenient type coercion on attribute filters: numeric strings ↔ numbers, `"true"`/`"false"` ↔ booleans. Coercion failures don't match (no query-level error).
 - A promoted attribute (§7.2) compares by its type. On segments that store its column the filter reads the column; on the active segment and on segments sealed before the promotion it computes the same typed value from `attributes`, so both match the same rows. `string` compares text like any attribute. `number` compares numbers: `eq`, `in` and ranges coerce the filter value to a number (`@status:200` matches `200`, `"200"` and `200.0`), and a filter value that is not a number matches nothing. `bool` coerces `"true"`/`"false"` the same way. `exists` is true when the typed value is not NULL, so it is false for an explicit JSON null and, on `number` and `bool` fields, for a value that does not coerce. `contains` and `starts_with` compare the text form on every type. The live tail (§7.6) applies the same rules.
 
 > **⚖ Trade-off.** Lenient coercion means `@user_id:42` matches rows where `user_id` is `42`, `"42"`, or `42.0`. Strict typing would surface upstream inconsistencies; we prefer the matches happen because Vector ships data from many languages with varying JSON conventions.
 
-**Free-text search.** Top-level `search` (or unquoted text in the search bar) does case-insensitive substring match against `message` and `raw`. Implicitly AND-combined with any filter tree.
+**Free-text search.** Top-level `search` (or unquoted text in the search bar) is free text in the §7.3.2 syntax: each word or quoted phrase is a term, and each term must be a case-insensitive substring of `message` or of `raw` (a term may match in either, independently of the others) (#321). Terms are AND-combined with each other and with any filter tree; a `search` leaf (§7.3.1) applies the same rule inside the tree. Case-insensitive means Unicode's simple case mapping, one rune to one rune, in SQL and in the live tail alike: SQL matches each term with an RE2 pattern that spells every letter as the class of runes Go lowers to its lower case, and falls back to DuckDB `LOWER` with `contains` for a plain term past the §7.3.2 limits; all-code-point tests lock DuckDB's `LOWER` and the classes to Go's tables. With `q`, the request's `search` and `q`'s top-level terms are joined term by term. Search, counts, histogram, facets, exports, alerts, live tail (§7.6) and `logpond read` give the same answers.
 
 **Sort.** Defaults to `[{"field":"timestamp","order":"desc"}]`. Sortable fields: `timestamp`, `service`, `level`, `host`, `source`. Sorting on `attributes.*`, `message`, or `raw` is rejected with 400.
 
@@ -1119,7 +1123,7 @@ The p95 is about 1.15 times the median (1.11 in #116, 1.15 in #145). The peak du
 
 **Live tail.** Each live tail client's fan-out queue holds up to `max(2 × byte_cap, 5 × S × R)` bytes of `ingest.EventSize` (§7.6): 5MB at 1KB and 1,000/s, so about 100MB at the default 20 clients, and `5 × S × R × max_clients` in general. It fills only while a client falls behind or a batch arrives; at the expected load it drains each second. Each client also holds up to 16 rendered frames waiting to be written, small at the default `query.result_body_limit` of 4KiB but up to 16 times twice the raw event with the limit at 0. Neither is in the worst case below (#142).
 
-**Live tail CPU (#315).** Every live tail client's filter runs on every incoming event. A field filter reads its field; a free-text term reads `message` and `raw`, about `2 × S` bytes, at a cost a byte that depends on the term. On the machine #142 and #315 measured on, an ASCII term costs about 0.22ns a byte with letters only, less with a rarer byte such as a digit. A term with a non-ASCII character, or a term with `i` or `k` on an event holding `İ` (U+0130) or the Kelvin sign (U+212A), is matched rune by rune: about 1.4ns a byte on ASCII text and 2.7ns on Turkish text. No term costs more than about 5ns a byte, whatever its length within the 32KiB frame limit: when candidate matches keep failing, a linear scan (Knuth-Morris-Pratt) takes over, and the term is prepared once per subscription. A field filter's `contains` prepares its term on each event, after turning down at once a term with more characters than the field has bytes, so a term costs up to about 30ns a byte of the field, the most when the term has about as many characters as the field has bytes and preparing it dominates (under 6ns a byte for terms up to 1KB on fields much longer than the term). So `C` free-text clients take about `C × R × 2 × S × t`. At 32KB and 1,000/s with 20 clients, #142's live tail bench measured 0.67 cores with a letters-only ASCII term (0.38 with a field filter, the fan-out and frames alone) and 1.9 with a non-ASCII term, against 2.2 and 7.9 before #315. At #129's factor of 4-5, `t` is about 1ns with an ASCII term and 6-12ns with a non-ASCII one on the reference host, and at most about 23ns for a free-text term and about 130ns a byte of the field for a field filter's `contains` term. The search for 20 ASCII clients at 32KB and 1,000/s takes about 1.3 cores there, more than the standard container's `--cpus 1`, for 20 non-ASCII clients about 8.5, and for one about 0.4. At 1KB and 1,000/s, the search for 20 clients takes about 0.04 cores with ASCII terms and 0.3 with non-ASCII terms. `live_tail.max_clients` bounds `C`. The droplet figures are estimated from local measurements, not measured on the droplets. #316 tracks a faster path for non-ASCII terms.
+**Live tail CPU (#315).** Every live tail client's filter runs on every incoming event. A field filter reads its field; a free-text term reads `message` and `raw`, about `2 × S` bytes, at a cost a byte that depends on the term. On the machine #142 and #315 measured on, an ASCII term costs about 0.22ns a byte with letters only, less with a rarer byte such as a digit. A term with a non-ASCII character, or a term with `i` or `k` on an event holding `İ` (U+0130) or the Kelvin sign (U+212A), is matched rune by rune: about 1.4ns a byte on ASCII text and 2.7ns on Turkish text. No plain term costs more than about 5ns a byte, whatever its length within the 32KiB frame limit: when candidate matches keep failing, a linear scan (Knuth-Morris-Pratt) takes over, and the term is prepared once per subscription. A field filter's `contains` prepares its term on each event, after turning down at once a term with more characters than the field has bytes, so a term costs up to about 30ns a byte of the field, the most when the term has about as many characters as the field has bytes and preparing it dominates (under 6ns a byte for terms up to 1KB on fields much longer than the term). So `C` free-text clients take about `C × R × 2 × S × t`. At 32KB and 1,000/s with 20 clients, #142's live tail bench measured 0.67 cores with a letters-only ASCII term (0.38 with a field filter, the fan-out and frames alone) and 1.9 with a non-ASCII term, against 2.2 and 7.9 before #315. At #129's factor of 4-5, `t` is about 1ns with an ASCII term and 6-12ns with a non-ASCII one on the reference host, and at most about 23ns for a free-text term and about 130ns a byte of the field for a field filter's `contains` term. The search for 20 ASCII clients at 32KB and 1,000/s takes about 1.3 cores there, more than the standard container's `--cpus 1`, for 20 non-ASCII clients about 8.5, and for one about 0.4. At 1KB and 1,000/s, the search for 20 clients takes about 0.04 cores with ASCII terms and 0.3 with non-ASCII terms. `live_tail.max_clients` bounds `C`. The droplet figures are estimated from local measurements, not measured on the droplets. #316 tracks a faster path for non-ASCII terms. A free-text wildcard word (#321) runs a Shift-And automaton of up to 1,024 positions, about 1.2ns a byte on that machine for a short word and at most about 40ns a byte at 1,024 positions, with no allocation, so no free-text term costs more than about 40ns a byte.
 
 The worst case, every limit full at once, is `N + L_open + 1.75 × L_seal + L_read + GOMEMLIMIT`, with `L_read` the sealed-read pool (§8.6.3, #173). Neither it nor the seal peak includes a type-suggestion sample (§13.31.4), which adds 15-19MiB next to a seal (#154), nor the check of a sealed Parquet's rows, time range and sources that a seal, a late seal, the leftover copy check or a delayed catalog write runs on one thread at 64MB outside `L_read` (#255), or at the footer plus 32MiB for a footer over 32MB (#304), nor the footer reader's instance, at 16MB, or for a footer over about 12MB at the footer plus 16MiB, one footer at a time (#304). The parsed footers that sealed reads keep after a statement are counted in `L_read`; a statement's own parse is not, as before (#304). Startup's check of unknown Parquets runs before any query and within `L_read`.
 
@@ -1792,7 +1796,9 @@ The Go server also exposes HTML-fragment-returning sibling endpoints under `/ui/
 }
 ```
 
-**Response: 400 Bad Request.** Malformed syntax (`invalid_query_syntax` with column number).
+Top-level free-text terms come back in `search` in the §7.3.2 free-text syntax, one space apart (`"\"connection refused\" timeout"`), and terms under `OR` or `NOT` as `search` leaves in `filter` (#321).
+
+**Response: 400 Bad Request.** Malformed syntax (`invalid_query_syntax` with column number), including a backslash outside quotes not followed by `*`, `?` or `\`, and a wildcard word over the §7.3.2 limits.
 
 ### 13.4 `POST /api/query`
 

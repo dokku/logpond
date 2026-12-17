@@ -199,14 +199,15 @@ func BuildRequest(queryJSON string, from, to time.Time, maxRange time.Duration) 
 	req := query.Request{From: from.UTC(), To: to.UTC(), Search: b.Search, MaxTimeRange: maxRange}
 	switch {
 	case strings.TrimSpace(b.Q) != "":
-		res, err := parser.Parse(b.Q)
+		// A stored query: an over-limit wildcard word is its literal
+		// text rather than an error, so the alert keeps running (#321).
+		res, err := parser.ParseStored(b.Q)
 		if err != nil {
 			return req, fmt.Errorf("invalid query: %w", err)
 		}
 		req.Filter = res.Filter
-		if res.Search != "" {
-			req.Search = strings.TrimSpace(req.Search + " " + res.Search)
-		}
+		// Each side's terms are written again (#321).
+		req.Search = query.JoinSearch(req.Search, res.Search)
 	case len(b.Filter) > 0 && string(b.Filter) != "null":
 		n, err := query.UnmarshalNode(b.Filter)
 		if err != nil {
