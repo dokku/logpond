@@ -313,3 +313,12 @@ func SetGrantedHookForTest(fn func(id string)) func() {
 	grantedHook = func(s catalog.Segment) { fn(s.ID) }
 	return func() { grantedHook = old }
 }
+
+// SetFacetPositionsOffForTest makes a segment over facet_scan's bound
+// run today's separate facet statements instead of facet_positions
+// (#329), and returns a function that restores it.
+func SetFacetPositionsOffForTest(off bool) func() {
+	old := facetPositionsOff
+	facetPositionsOff = off
+	return func() { facetPositionsOff = old }
+}

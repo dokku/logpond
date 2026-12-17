@@ -311,11 +311,12 @@ func TestRuledOut_FileChangedAfterGrant(t *testing.T) {
 
 // A facet statement that ran out of memory is run again: alone, after
 // the shared grant (retry alone, and facet_scan's plain route), or as
-// today's statements after facet_scan ran out (its OOM route). When the
+// today's statements after facet_scan or facet_positions ran out (their
+// OOM route, #329). When the
 // file changed to one its WHERE rules out, the second run skips it as a
 // statement that found nothing does (#305 R3.4).
 func TestRuledOut_FacetRetryAlone(t *testing.T) {
-	for _, route := range []string{"retry alone", "facet_scan out of memory", "facet_scan plain"} {
+	for _, route := range []string{"retry alone", "facet_scan out of memory", "facet_scan plain", "facet_positions out of memory"} {
 		t.Run(route, func(t *testing.T) {
 			defer query.SetFoldOffForTest(true)()
 			switch route {
@@ -323,12 +324,15 @@ func TestRuledOut_FacetRetryAlone(t *testing.T) {
 				defer query.SetFacetScanOffForTest(true)()
 			case "facet_scan plain":
 				defer query.SetFacetScanRowsForTest(func(int64) int64 { return 0 })()
+				defer query.SetFacetPositionsOffForTest(true)()
+			case "facet_positions out of memory":
+				defer query.SetFacetScanRowsForTest(func(int64) int64 { return 0 })()
 			}
 			// trigger is the statement that runs out of memory.
 			trigger := func(form string) bool {
 				switch route {
-				case "facet_scan out of memory":
-					return form == "facet_scan"
+				case "facet_scan out of memory", "facet_positions out of memory":
+					return form == strings.TrimSuffix(route, " out of memory")
 				default:
 					return form != "facet_scan"
 				}
@@ -370,7 +374,7 @@ func TestRuledOut_FacetRetryAlone(t *testing.T) {
 				// The rest of the shared try runs on the file it holds;
 				// nothing runs again on the new one.
 				again := slices.Index(forms[1:], forms[0]) >= 0
-				if route == "facet_scan out of memory" {
+				if strings.HasSuffix(route, " out of memory") {
 					again = len(forms) > 1
 				}
 				if skip && again {

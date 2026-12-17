@@ -251,8 +251,9 @@ func TestFacetScan_CandidateStatements(t *testing.T) {
 }
 
 // A filter that matches more rows than facet_scan's bound B: one
-// facet_scan, whose rows are thrown away, then today's statements, on a
-// sealed and an open segment, with today's results.
+// facet_scan, whose rows are thrown away, then facet_positions (#329),
+// on a sealed and an open segment, with today's results; with
+// facet_positions off, today's statements.
 func TestFacetScan_RowBound(t *testing.T) {
 	t.Cleanup(query.SetFoldOffForTest(true))
 	e := newSealedEnv(t)
@@ -270,16 +271,28 @@ func TestFacetScan_RowBound(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := forms.take(); got != "facet_scan,facet,facet_approx,facet" {
-			t.Errorf("%s: statements %s, want facet_scan then today's", w[0].Format("15:04"), got)
+		if got := forms.take(); got != "facet_scan,facet_positions" {
+			t.Errorf("%s: statements %s, want facet_scan then facet_positions", w[0].Format("15:04"), got)
 		}
 		allAvailable(t, w[0].Format("15:04"), resp.Facets)
 		sameFacets(t, w[0].Format("15:04"), resp.Facets, want)
+
+		restore := query.SetFacetPositionsOffForTest(true)
+		resp, err = e.exec.Run(e.ctx, req)
+		restore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := forms.take(); got != "facet_scan,facet,facet_approx,facet" {
+			t.Errorf("%s, facet_positions off: statements %s, want facet_scan then today's", w[0].Format("15:04"), got)
+		}
+		sameFacets(t, w[0].Format("15:04")+", facet_positions off", resp.Facets, want)
 	}
 }
 
-// A sealed try that may not spill runs today's statements in the same
-// grant, never facet_scan, with the same results as one that may.
+// A sealed try that may not spill runs facet_positions in the same
+// grant (#329), never facet_scan, with the same results as one that
+// may, a clause matching no row included.
 func TestFacetScan_NoSpill(t *testing.T) {
 	t.Cleanup(query.SetFoldOffForTest(true))
 	e := newSealedEnv(t)
@@ -302,7 +315,7 @@ func TestFacetScan_NoSpill(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "facet,facet_approx,facet"
+		want := "facet_positions"
 		if allowed {
 			want = "facet_scan"
 		}
@@ -313,6 +326,20 @@ func TestFacetScan_NoSpill(t *testing.T) {
 		got[i] = resp.Facets
 	}
 	sameFacets(t, "no spill against spill", got[0], got[1])
+
+	spill.Store(false)
+	req = sealedReq(t, "nosuchword", hm(10, 0), hm(11, 0))
+	req.Facets = []query.FacetSpec{{Name: "service", Field: "service", CardinalityCap: 10}, {Name: "k", Field: "attributes.k", CardinalityCap: 10}}
+	want := separately(t, e.exec, req)
+	forms.take()
+	resp, err := e.exec.Run(e.ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := forms.take(); s != "facet_positions" {
+		t.Errorf("no match: statements %s, want facet_positions", s)
+	}
+	sameFacets(t, "no match", resp.Facets, want)
 }
 
 // oomCounter is the out-of-memory counter of m by its retried label.
