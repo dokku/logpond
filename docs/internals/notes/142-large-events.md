@@ -127,3 +127,34 @@
   | `query_24h_core_with_histogram_all` | 2s | 7.6s | up to 26s |
 
   These figures have no ingest and twice the 4KB run's CPUs, so they are not comparable with the 4KB figures above: the 4KB sealed-hour cases ran beside ingest at 1,000/s and its seals, on 2 CPUs.
+- **32KB on `logpond-32kb-a`, queries only.** The container had 4 CPUs and 6GB, with `expected_load` at 32KB and 1,000/s, `segment_window: 10m` and no ingest. The plan was twelve 10-minute segments, but ten ran (08:00-09:40 on 16 December). A prebuilt segment of 600,000 rows is a 39.5GB active file and seals to 23.5GB. Beside ten sealed segments, the eleventh's seal was held back by the free-disk check: it needed 224GB plus a 7.5GB reserve, and 226GB was free. So that segment was dropped. Segments were built and sealed one at a time; with no load each sealed in 1,755-2,492s on one thread (#138: 1,864s). The 1h cases ran on 08:40-09:40, six sealed segments, with p95 over 20 iterations. The 24h cases ran over the 100 minutes built, with 5 iterations, and their estimates scale by 14.4 (24 hours over 100 minutes), a thinner base than at 4KB and 8KB.
+
+  | Case | Target | 32KB, sealed hour |
+  | --- | --- | --- |
+  | `query_1h_core` | 500ms | 3.8s |
+  | `query_1h_attribute` | 2.5s | 9.8s |
+  | `query_count_1h` | 100ms | 115ms |
+  | `search_suggest_field` | 100ms | 3.0ms |
+  | `search_suggest_value` | 100ms | 948ms |
+  | `parse_query` | 5ms | 6.8ms (p50 1.8ms) |
+  | `histogram_1h` | 500ms | 9.4ms |
+  | `query_1h_attr_eq` | 2.5s | 4.8s |
+  | `search_suggest_attr_value` | 100ms | 6.6s |
+  | `query_1h_core_with_histogram` | 500ms | 3.6s |
+  | `query_1h_page_bytes` / `_full` | 500ms | 2.1s (851KB) / 2.1s (6.6MB) |
+  | `ui_query_1h_page` | 500ms | 2.5s (158KB) |
+  | `query_1h_term` | none | over 15 minutes: 3 of 3 timed out at 900s |
+  | `event_fetch` | 500ms (D12) | 445ms (66KB for 50 events) |
+
+  | 24h case | Target | Measured, 100 minutes | Estimated, 24 hours |
+  | --- | --- | --- | --- |
+  | `query_24h_core` | 2s | 5.0s | up to 72s |
+  | `histogram_24h` / `_all` | 2s | 10ms / 8.4ms | up to 147ms / 121ms |
+  | `query_24h_attr_eq` | 10s | 5.4s | up to 77s |
+  | `query_24h_attr_range` | 10s | 3.3s | up to 48s |
+  | `query_24h_attr_string` | 10s | 5.3s | up to 76s |
+  | `query_count_24h_attr` | 500ms | 4.6s | up to 67s |
+  | `query_24h_core_with_histogram` | 2s | 5.2s | up to 74s |
+  | `query_24h_core_with_histogram_all` | 2s | 2.6s | up to 38s |
+
+  With whole bodies, a 100-row API page is 6.6MB at 32KB, against 851KB at the default body limit, and both take about the same time: the cost is picking and reading the rows, not shipping them. The Search view's page is 158KB at every size.

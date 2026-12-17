@@ -387,7 +387,7 @@ To compare two commits, check both out on the test droplet and run `deploy/soak/
 
 The `32kb` part also loads a page with the API's and the Search view's fetch forms (`page_api`, `page_ui`) beside `search_all`, which reads whole rows, and times 20 event fetches by id (`event_fetch`). To run those four over fixture folders built elsewhere, each a `catalog.db` and its sealed files, set `LP173_MEASURE=fixtures` and `LP173_FIXTURES=<name>=<dir>:<event size>,...`.
 
-The live tail has its own bench, `internal/ws/measure142_test.go`, behind the `measure142` build tag: it publishes 1,000 events a second of 4KB, 8KB and 32KB to 1 and 20 clients with a free-text and a field filter, and reports CPU, peak memory, frames and bytes a second per client, how evenly the frames come from each part of a second's batch, and the delay. Run it with `go test -tags measure142 ./internal/ws -run '^TestMeasure142Tail$' -v -timeout 2h`; `LP142_CASES` picks cases (such as `32kb-20-text`) and `LP142_SECONDS` sets each one's length.
+The live tail has its own bench, `internal/ws/measure142_test.go`, behind the `measure142` build tag: it publishes 1,000 events a second of 4KB, 8KB and 32KB to 1 and 20 clients with a free-text term, a field filter, a word and a quoted non-ASCII term, and reports CPU, peak memory, frames and bytes a second per client, how evenly the frames come from each part of a second's batch, and the delay. Run it with `go test -tags measure142 ./internal/ws -run '^TestMeasure142Tail$' -v -timeout 2h`; `LP142_CASES` picks cases (such as `32kb-20-text`) and `LP142_SECONDS` sets each one's length.
 
 ### Tiers
 
