@@ -21,6 +21,11 @@ type Metrics struct {
 	IngestEventsDroppedTotal      prometheus.Counter
 	IngestAuthFailuresTotal       *prometheus.CounterVec
 	ArchiveScriptInvocationsTotal *prometheus.CounterVec
+
+	// #324: events whose numeric timestamp could not be stored and took
+	// the ingest time instead.
+	IngestTimestampOutOfRangeTotal *prometheus.CounterVec
+
 	// #157: sign-in and audit log counters.
 	AuthFailuresTotal *prometheus.CounterVec
 	AuditEventsTotal  *prometheus.CounterVec
@@ -113,6 +118,12 @@ func New(opts Options) *Metrics {
 		Help: "Number of NDJSON lines skipped during ingest.",
 	}, []string{"source", "reason"})
 	reg.MustRegister(m.IngestSkippedLinesTotal)
+
+	m.IngestTimestampOutOfRangeTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "logpond_ingest_timestamp_out_of_range_total",
+		Help: "Events whose numeric timestamp was outside the range a segment stores; they took the ingest time (#324).",
+	}, []string{"source"})
+	reg.MustRegister(m.IngestTimestampOutOfRangeTotal)
 
 	m.IngestAuthFailuresTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "logpond_ingest_auth_failures_total",

@@ -12,7 +12,7 @@ Every config below is an instance of the same contract, described in full in [AP
 - `Content-Encoding: gzip` is accepted. The decompressed body is capped at 32 MB.
 - When the source has `ingest_tokens`, the request needs `Authorization: Bearer <token>`. Ingest tokens are separate from sign-in: ingest never needs a user session, and a source without tokens is open.
 - A request is answered with `202` and `{"accepted": N, "skipped": M}`. When the buffer is full, Logpond answers `429` with `Retry-After: 1`, and when its disk is nearly full, `429 disk_full` with `Retry-After: 30`.
-- Each line's timestamp must be RFC 3339 or a Unix-seconds number.
+- Each line's timestamp must be RFC 3339 or a Unix timestamp in seconds, milliseconds, microseconds or nanoseconds (see [`timestamp`](sources-and-extraction.md#timestamp)).
 
 ## The output settings that matter
 
@@ -23,7 +23,7 @@ The same `http` output block is used in every example. Each setting, and why it 
 | `host`, `port`, `uri`            | Logpond's address and `/ingest/<source>` | The `uri` ends with the source name from `logpond.yaml`.                                                 |
 | `format`                         | `json_lines`                         | One JSON object per line, which is NDJSON. The default `json` format sends one array and Logpond skips it.   |
 | `json_date_key`                  | `date`                               | The key Fluent Bit writes each record's time into. Map it with `timestamp: [date]` in the source.            |
-| `json_date_format`               | `iso8601`                            | Writes RFC 3339 times that Logpond parses. The default `double` (Unix seconds) also works, but is harder to read in `raw`. |
+| `json_date_format`               | `iso8601`                            | Writes RFC 3339 times that Logpond parses. The default `double` (Unix seconds with a fraction, kept to the microsecond) also works, but is harder to read in `raw`. |
 | `compress`                       | `gzip`                               | Compresses each request. Logpond decompresses it.                                                            |
 | `header`                         | `Authorization Bearer <token>`       | Only needed when the source has `ingest_tokens`. Read the token from an environment variable.                |
 | `retry_limit`                    | `false`                              | Retry without limit when Logpond or the network is down, instead of dropping after one retry.                |

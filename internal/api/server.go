@@ -427,7 +427,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accepted, skipped, events := s.parseAndExtract(sourceName, ex, body)
+	accepted, skipped, outOfRange, events := s.parseAndExtract(sourceName, ex, body)
 
 	if err := s.buffer.Append(events); err != nil {
 		if errors.Is(err, ingest.ErrBufferFull) {
@@ -452,6 +452,9 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		if skipped > 0 {
 			s.metrics.IngestSkippedLinesTotal.WithLabelValues(sourceName, "parse_error").Add(float64(skipped))
 		}
+		if outOfRange > 0 {
+			s.metrics.IngestTimestampOutOfRangeTotal.WithLabelValues(sourceName).Add(float64(outOfRange))
+		}
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]int{"accepted": accepted, "skipped": skipped})
@@ -468,9 +471,10 @@ func (s *Server) refuseShuttingDown(w http.ResponseWriter) {
 		"logpond is shutting down; retry after backoff", nil)
 }
 
-func (s *Server) parseAndExtract(source string, ex *ingest.Extractor, body []byte) (int, int, []ingest.Event) {
-	events := make([]ingest.Event, 0)
-	accepted, skipped := 0, 0
+// parseAndExtract extracts every line of body. outOfRange counts the
+// accepted events whose numeric timestamp could not be stored (#324).
+func (s *Server) parseAndExtract(source string, ex *ingest.Extractor, body []byte) (accepted, skipped, outOfRange int, events []ingest.Event) {
+	events = make([]ingest.Event, 0)
 
 	for rest := body; len(rest) > 0; {
 		var line []byte
@@ -485,10 +489,13 @@ func (s *Server) parseAndExtract(source string, ex *ingest.Extractor, body []byt
 			s.logger.Warn("ingest line skipped", "source", source, "err", err)
 			continue
 		}
+		if ev.Attributes[ingest.TimestampOutOfRangeAttribute] == true {
+			outOfRange++
+		}
 		events = append(events, ev)
 		accepted++
 	}
-	return accepted, skipped, events
+	return accepted, skipped, outOfRange, events
 }
 
 var (
