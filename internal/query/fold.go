@@ -251,7 +251,7 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 			w += stringSlot // file_row_number
 			match := mb.cap(f)
 			if match > 0 {
-				w += matchRowBytes
+				w += matchScanRowBytes
 			}
 			b := facetScanRows(tryLimit, w)
 			if b < 1 {
@@ -268,8 +268,9 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 				return false, err
 			}
 			if got.rows > b {
+				// No mark: the facets' statement on this segment, which
+				// follows, keeps its matches or marks them over (#332).
 				e.logger.Debug("search and facet statement over its row bound; running them one by one", "segment", seg.ID, "bound", b)
-				mb.over()
 				return false, nil
 			}
 			buf = got

@@ -115,7 +115,7 @@ func TestMatchCache_RemovalDuringTheBuild(t *testing.T) {
 		if over {
 			c.storeOver(key, gen)
 			p.release(600)
-		} else if kept := c.store(key, gen, []int64{1, 2}, []int64{10, 20}, 600); !kept {
+		} else if kept := c.store(key, gen, matchRows{base: 10, pos: []uint32{1, 2}, ms: []int32{0, 10}}, 600); !kept {
 			p.release(600)
 		}
 		c.finish(key, b, nil)

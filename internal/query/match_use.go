@@ -40,8 +40,8 @@ func (e *Executor) matchHistogram(ctx context.Context, s catalog.Segment, w *seg
 	}
 	defer release()
 	got := map[int64]int64{}
-	for _, ms := range m.ms {
-		got[ms/ivMs]++
+	for i := range m.rows.ms {
+		got[m.rows.msAt(i)/ivMs]++
 	}
 	for b, n := range got {
 		add(b, n)
@@ -65,7 +65,7 @@ func (e *Executor) matchCount(ctx context.Context, s catalog.Segment, w *segment
 		return 0, false, err
 	}
 	release()
-	return min(int64(len(m.pos)), limit), true, nil
+	return min(int64(m.rows.len()), limit), true, nil
 }
 
 // matchSearch reads the first limit rows of sealed segment s for a
@@ -182,8 +182,10 @@ func matchCandidates(m *matchEntry, cursor *cursorState, desc bool, limit int) (
 		}
 		return a < b
 	}
+	r := m.rows
 	var at, past []int
-	for i, ms := range m.ms {
+	for i := range r.ms {
+		ms := r.msAt(i)
 		switch {
 		case !hasCursor || before(cms, ms):
 			past = append(past, i)
@@ -193,17 +195,17 @@ func matchCandidates(m *matchEntry, cursor *cursorState, desc bool, limit int) (
 	}
 	slices.SortFunc(past, func(a, b int) int {
 		switch {
-		case before(m.ms[a], m.ms[b]):
+		case before(r.msAt(a), r.msAt(b)):
 			return -1
-		case before(m.ms[b], m.ms[a]):
+		case before(r.msAt(b), r.msAt(a)):
 			return 1
 		}
 		return 0
 	})
 	if len(past) > limit {
-		last := m.ms[past[limit-1]]
+		last := r.msAt(past[limit-1])
 		n := limit
-		for n < len(past) && m.ms[past[n]] == last {
+		for n < len(past) && r.msAt(past[n]) == last {
 			n++
 		}
 		past = past[:n]
@@ -213,10 +215,10 @@ func matchCandidates(m *matchEntry, cursor *cursorState, desc bool, limit int) (
 	}
 	out := make([]int64, 0, len(at)+len(past))
 	for _, i := range at {
-		out = append(out, m.pos[i])
+		out = append(out, int64(r.pos[i]))
 	}
 	for _, i := range past {
-		out = append(out, m.pos[i])
+		out = append(out, int64(r.pos[i]))
 	}
 	return out, true
 }

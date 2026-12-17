@@ -199,6 +199,7 @@ func (e *Executor) SetSealedReads(o SealedReadOptions) error {
 	p := newGrantPool(o.Limit)
 	p.obs = o.Observer
 	e.sealed = &sealedReads{opts: o, pool: p, matches: newMatchCache(p, o.Limit)}
+	e.sealed.matches.log = e.logger
 	return nil
 }
 
