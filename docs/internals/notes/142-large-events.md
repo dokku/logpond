@@ -62,3 +62,37 @@
   Before PR 2 the 256-event queue dropped about three quarters of each batch before the filter, so a client got only the batch's first quarter: every frame came from its first three tenths. After it the queue holds the batch, each client gets about 100 frames a second (the rate cap), and every tenth of the batch is within 6.5-9.7% of the mean with one client and 4.6-5.4% with 20; most of that is the filter matching 13 or 12 events in alternate tenths. The CPU rises because every event now reaches the filter: per event filtered, the free-text match takes about 120µs at 32KB against about 170µs before. A free-text filter at 32KB for 20 clients takes 2.4 cores, more than a 2-CPU host has; the field filter takes 0.3. Delay stays far under §8.1's 2s, before the flusher's up to one second. CPU counts the bench's clients, which only read and decode about 100 frames a second each.
 
   #315's two cases ran too: a word (`needle`, which matches the same events as `needle142`) and a quoted non-ASCII term (`"café"`, which matches nothing, so every body is read to its end). With 20 clients the word took 0.41 cores at 4KB, 0.67 at 8KB and 2.45 at 32KB (0.15, 0.24 and 0.81 before), with a 905ms delay p95 at 32KB on this 10-core machine. The non-ASCII term took 0.88 cores at 4KB, 1.77 at 8KB and 2.53 at 32KB (0.10, 0.20 and 0.72 before, over a quarter of the events): about 126µs an event at 32KB against about 140µs before.
+- **4KB run caveats.** Ingest paused from 22:56 to 23:45 UTC on 16 December: the script that was to restart loadgen when the first 3-hour run ended waited on `pgrep -f` with loadgen's command line, which also matched the ssh session that had started it and was still running the open-hour cases, so it held off until that session ended. The open-hour cases and the ties lookup by time that ran in that window, and the open-hour 1h cases whose window overlapped hour 21 while it was still sealing (it sealed at 22:25), are not representative: they were rerun with ingest at 1,000/s on a window whose previous hour had already sealed, and the figures below come from the reruns. Later continuations wait on the exact PID of the running loadgen.
+- **4KB on `logpond-32kb-a`, with ingest.** The container had 2 CPUs and 3GB, with `expected_load` at 4KB and 1,000/s. Seven hours (08:00-15:00 on 16 December, 3.6M rows and 16.7GB sealed each) were prebuilt with `soakseg`, then loadgen sent 1,000 events/s from `logpond-32kb-b` while querybench ran. Each live hour of 3.6M rows took 1,400-1,940s to seal, from a minute past the hour to about :25-:33, so only about half of each hour is free of a seal. The figures are p95 from runs with ingest on and no seal running; 20 iterations for 1h and 5 for 24h. The 24h cases cover the seven sealed hours, and their estimates scale by 24/7 (§8.6.2's per-row bound, D4).
+
+  | Case | Target | Sealed hour | Open hour |
+  | --- | --- | --- | --- |
+  | `query_1h_core` | 500ms | 3.2s | 54s |
+  | `query_1h_attribute` | 2.5s | 14.2s | 82s |
+  | `query_count_1h` | 100ms | 249ms | 471ms |
+  | `search_suggest_field` | 100ms | 1.2ms | 6.6ms |
+  | `search_suggest_value` | 100ms | 1.2s | 3.2s |
+  | `parse_query` | 5ms | 1.4ms | 1.5ms |
+  | `histogram_1h` | 500ms | 7ms | 441ms |
+  | `query_1h_attr_eq` | 2.5s | 2.5s | 8.2s |
+  | `search_suggest_attr_value` | 100ms | 6.5s | 14.4s |
+  | `query_1h_core_with_histogram` | 500ms | 4.3s | 70s |
+  | `query_1h_page_bytes` / `_full` | 500ms | 4.5s / 4.0s | 3.2s / 3.1s |
+  | `ui_query_1h_page` | 500ms | 3.3s (154KB, against the API's 830KB) | 2.8s |
+  | `query_1h_term` | none | timed out at 120s, 20 of 20 | not rerun |
+  | `event_fetch` | 500ms (D12) | 699ms | 83ms (`event_fetch_open` 77ms) |
+
+  The open hour's core and attribute cases stay at 50-80s with no seal running, so their cost is the open segment's scan. The fetch of 50 events that share one timestamp, by their time ids after their hour sealed, took 870ms p95 (47ms while the hour was open, in the ingest gap). A fetch by place on a sealed 4KB hour misses D12 (573-713ms over three runs): it visits every row group, as M3 showed.
+
+  | 24h case | Target | Measured, 7 hours | Estimated, 24 hours |
+  | --- | --- | --- | --- |
+  | `query_24h_core` | 2s | 19.4s | up to 67s |
+  | `histogram_24h` / `_all` | 2s | 7ms / 2.6ms | up to 25ms / 9ms |
+  | `query_24h_attr_eq` | 10s | 34s | up to 118s |
+  | `query_24h_attr_range` | 10s | 88s | up to 301s |
+  | `query_24h_attr_string` | 10s | 45s | up to 154s |
+  | `query_count_24h_attr` | 500ms | 78s | up to 266s |
+  | `query_24h_core_with_histogram` | 2s | 16.6s | up to 57s |
+  | `query_24h_core_with_histogram_all` | 2s | 12.2s | up to 42s |
+
+  Ingest saw no 429 until 02:41. It then saw 1,161 backpressure 429s, all while the open hour's heavy queries ran (02:41-02:55 and 03:35-03:45), with a p99 under 60ms over the run. Seals were single-threaded throughout, which is still the default after #320 (#141 ships seal threads as opt-in only), so these figures stay representative.
