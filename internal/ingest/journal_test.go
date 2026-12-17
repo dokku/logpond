@@ -453,6 +453,9 @@ func TestJournal_RoundTrip(t *testing.T) {
 	}
 	for i, want := range cases {
 		g := got[i]
+		// Invalid UTF-8 comes back as U+FFFD (#323), as ingest makes it
+		// since; the rest of each string is kept byte for byte.
+		want.Service, want.Raw = validUTF8([]byte(want.Service)), validUTF8([]byte(want.Raw))
 		if !g.Timestamp.Equal(want.Timestamp) {
 			t.Errorf("%d: timestamp %v, want %v", i, g.Timestamp, want.Timestamp)
 		}

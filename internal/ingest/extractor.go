@@ -94,9 +94,13 @@ func (e *Extractor) Extract(line []byte) (Event, error) {
 		attrs[k] = v
 	}
 
+	// The decoder has already replaced invalid UTF-8 in every decoded
+	// string, keys included, with U+FFFD; the raw line gets the same
+	// replacement, or its one bad byte would fail the whole batch it is
+	// stored in (#323).
 	ev := Event{
 		Source: e.Source.Name,
-		Raw:    string(line),
+		Raw:    validUTF8(line),
 	}
 
 	ts, tsPath, tsOK := e.resolveTimestamp(obj)
