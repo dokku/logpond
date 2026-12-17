@@ -37,6 +37,10 @@ import (
 // preparing it, so a field filter's long term on a short field costs
 // only the field's length (#315 review). Above that, containsFold
 // prepares the term on each call; a prepared Search pays it once.
+//
+// A prepared Search also scans bytes for the terms containsFold sends to
+// KMP: a non-ASCII term, and an i or k term on a text holding İ or the
+// Kelvin sign (#316, match_fold_class.go).
 
 // foldBuf is the size of the term the KMP tables are kept on the stack
 // for; longer terms allocate them, on every call of containsFold.
@@ -51,12 +55,13 @@ func containsFold(s, sub string) bool {
 		return false
 	}
 	if isASCII(sub) {
-		t := newASCIITerm(sub)
-		found, from := t.scan(s)
-		if from < 0 {
-			return found
+		if t := newASCIITerm(sub); !t.needsRunes(s) {
+			found, from := t.scan(s)
+			if from < 0 {
+				return found
+			}
+			s = s[from:]
 		}
-		s = s[from:]
 	}
 	var pbuf [foldBuf]rune
 	var fbuf [foldBuf]int32
@@ -128,18 +133,25 @@ func anchorMask(c byte) (or, pat uint64) {
 	return 0, uint64(c) * lsb8
 }
 
-// scan looks for the term in s. When from is 0 or more the scan gave up
-// and the answer is the KMP search of s[from:]: the text holds İ or the
-// Kelvin sign and the term an i or a k, or candidates kept failing.
+// needsRunes reports whether the byte scan cannot answer for s: the term
+// has an i or a k and s holds İ or the Kelvin sign.
+func (t *asciiTerm) needsRunes(s string) bool {
+	return t.hasIK && (strings.Contains(s, "İ") || strings.Contains(s, "K"))
+}
+
+// scan looks for the term in s, for which needsRunes must be false.
+// When from is 0 or more the scan gave up, as candidates kept failing,
+// and the answer is the KMP search of s[from:]. byteScan.find is the
+// same loop for the class scan; this one is kept apart so its verify is
+// inlined (#316 measured about 3% on letters-only terms). Only the class
+// scan stops a verify where the budget runs out, on purpose: an ASCII
+// verify is cheap, and runs at most about 30% over the budget.
 func (t *asciiTerm) scan(s string) (found bool, from int) {
 	sub := t.sub
 	n := len(sub)
 	if n > len(s) {
 		// A match covers at least n bytes of s.
 		return false, -1
-	}
-	if t.hasIK && (strings.Contains(s, "İ") || strings.Contains(s, "K")) {
-		return false, 0
 	}
 	if !t.hasLetter {
 		// No byte of the term has another case.

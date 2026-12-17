@@ -22,11 +22,12 @@ type Search struct {
 type searchTerm struct {
 	term  string
 	ascii *asciiTerm
-	// A non-ASCII term's lowered runes and KMP table.
-	pat  []rune
-	fail []int32
-	// lazy is an ASCII term's KMP table, for when the byte scan gives
-	// up; nil for a term the byte scan always answers.
+	// fold is the class scan (#316): for a non-ASCII term, and for an
+	// ASCII term with an i or a k on a text holding İ or the Kelvin sign.
+	fold *foldTerm
+	// lazy is the KMP table of an ASCII term with a letter and no i or
+	// k, for when the byte scan gives up; nil for a term the byte scan
+	// always answers.
 	lazy *lazyKMP
 	// wild is a wildcard term's automaton; the fields above are unused.
 	wild *wildMatcher
@@ -69,13 +70,15 @@ func prepareTerm(term string) *searchTerm {
 	if isASCII(term) {
 		a := newASCIITerm(term)
 		t.ascii = &a
-		if a.hasLetter {
-			t.lazy = &lazyKMP{}
+		if !a.hasIK {
+			if a.hasLetter {
+				t.lazy = &lazyKMP{}
+			}
+			return t
 		}
-		return t
 	}
-	t.pat = lowerRunes(nil, term)
-	t.fail = kmpTable(nil, t.pat)
+	pat := lowerRunes(nil, term)
+	t.fold = newFoldTerm(term, pat, kmpTable(nil, pat))
 	return t
 }
 
@@ -99,12 +102,15 @@ func (t *searchTerm) in(s string) bool {
 	if t.wild != nil {
 		return t.wild.in(s)
 	}
-	if t.ascii == nil {
-		return kmpFold(s, t.pat, t.fail)
+	if t.ascii == nil || t.fold != nil && t.ascii.needsRunes(s) {
+		return t.fold.in(s)
 	}
 	found, from := t.ascii.scan(s)
 	if from < 0 {
 		return found
+	}
+	if t.fold != nil {
+		return kmpFold(s[from:], t.fold.pat, t.fold.fail)
 	}
 	// Only a term with a letter gives up the byte scan.
 	k := t.lazy

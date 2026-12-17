@@ -134,13 +134,14 @@ All three are hot-reloadable. A reload changes the rate and byte caps for connec
 
 ## Filter cost
 
-Each client's filter runs on every event Logpond takes in, so the CPU live tail uses grows with the number of clients times the bytes coming in. A field filter (`service:api`, `@http.status:500`) reads only its field and is cheap; a wildcard match inside a field (`service:*api*`) costs at most about 30ns a byte of the field on a fast machine, the most when the term is about as long as the field. A free-text term reads the event's message and its raw JSON, about twice the event's size:
+Each client's filter runs on every event Logpond takes in, so the CPU live tail uses grows with the number of clients times the bytes coming in. A field filter (`service:api`, `@http.status:500`) reads only its field and is cheap; a wildcard match inside a field (`service:*api*`) costs at most about 30ns a byte of the field on a fast machine, the most when the term is about as long as the field; a field match with a non-ASCII term (`service:*café*`) is compared character by character. A free-text term reads the event's message and its raw JSON, about twice the event's size:
 
-- A term of plain ASCII (letters, digits, punctuation) is the cheap kind: about 0.2ns a byte of event on a fast machine, so 20 clients each tailing a term over 32KB events at 1,000 a second take about 0.3 cores for the search.
-- A term with a non-ASCII character (an accented or non-Latin letter, such as `"café"` or `"ошибка"`), or a term with `i` or `k` on logs that hold `İ` or the Kelvin sign `K` (Turkish text, for example), is compared character by character: about 6-12 times as much a byte, about 1.8 cores for the search for the same 20 clients. A faster path for these terms is tracked in [#316](https://github.com/dokku/logpond/issues/316).
-- A free-text word with wildcards (`conn*ion`, `err?r`) is matched by a small automaton: about 1.2ns a byte of event on a fast machine, between the two kinds above, and at most about 40ns a byte at the longest word allowed.
+- A term of plain ASCII (letters, digits, punctuation) is cheap: about 0.2ns a byte of event on a fast machine, so 20 clients each tailing a term over 32KB events at 1,000 a second take about 0.3 cores for the search.
+- A term with a non-ASCII character (an accented or non-Latin letter, such as `"café"`, `"ошибка"` or `"エラー"`), or a term with `i` or `k` on logs that hold `İ` or the Kelvin sign `K` (Turkish text, for example), is just as cheap. On mostly ASCII logs a non-ASCII term is the cheapest of all, about 0.02ns a byte; on logs written in the term's own script it costs about what an ASCII term does on English text, 0.2-0.35ns a byte.
+- A term made only of letters whose other forms take a different number of bytes in UTF-8 (`i` and `İ`, `k` and `K`, `ß` and `ẞ`, `å` and `Å`, `ω` and `Ω`, and some rarer Latin letters), such as `"ik"`, is still compared character by character: about 1-9ns a byte.
+- A free-text word with wildcards (`conn*ion`, `err?r`) is matched by a small automaton: about 1.2ns a byte of event on a fast machine, and at most about 40ns a byte at the longest word allowed.
 
-No term, however long or unusual, costs more than a fixed amount a byte of the events it reads. On large events, prefer field filters, or fewer free-text tails with non-ASCII terms.
+No term, however long or unusual, costs more than a fixed amount a byte of the events it reads. On large events, prefer field filters.
 
 ## Slow clients
 
