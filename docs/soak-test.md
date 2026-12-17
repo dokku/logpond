@@ -259,6 +259,16 @@ go run ./cmd/querybench -url https://logpond.example.com -iterations 50
 
 Re-run periodically through the week. A mid-soak regression is worth investigating before it compounds - either the data shape is degrading query performance, or a slow leak in the query path is widening latencies.
 
+Each request is timed until its whole body has been read, and each case line also gives `bytes=`, the mean response size. `-only` runs just the cases named, and `-end <RFC 3339>` makes the 1h and 24h ranges end at that time instead of now, for data prebuilt with `soakseg` that ended earlier.
+
+The cases for large events (#142) measure what the Search view and the API send:
+
+- `query_1h_page_bytes` and `query_1h_page_bytes_full`: a 100-row `/api/query` page at the default `query.result_body_limit` and with `body_limit: 0`, whole bodies.
+- `ui_query_1h_page`: the Search view's page, `/ui/query`.
+- `query_1h_term`: a free-text term (`-term`, default `needle142`), which reads `message` and `raw`. It has no target.
+- `event_fetch`: `GET /api/events/{id}` for the ids of the last hour's 50-row page, which must take under 500ms p95. Each iteration fetches the next id, one at a time, so 20 iterations fetch the first 20 ids, and `bytes=` is the size of one fetch; `ids=` is how many ids the page gave. `event_fetch_open` does the same for the open hour, using the real time even with `-end`.
+- `event_fetch_ties`: the fetch for events that share one timestamp. Ingest a few thousand lines with one timestamp in the open hour, then run `querybench -only event_fetch_ties -ties-at <that timestamp> -save-ids ties.txt`, which fetches their ids while the hour is open and keeps them. After the hour seals, `querybench -only event_fetch_ties -ties-ids ties.txt` fetches the same ids again, now found by their time.
+
 ## Cross-tool Parquet verification
 
 Roughly every 24 hours, pick one freshly-sealed segment and verify it reads in all three target tools (DuckDB, pyarrow, pandas):
@@ -374,6 +384,10 @@ Every accepted event was stored. At 4KB, the throughput, seal time, CPU and disk
 `internal/query/measure173_test.go` times each read of sealed segments (searches, facets, the histogram, the count, exports, type suggestions and whole Search page loads) through the real query executor on generated fixtures, one child process per read, and reports its time and peak resident memory in `M173` lines. It is behind the `measure173` build tag, so `go test ./...` skips it; `go vet -tags measure173 ./internal/query` checks it still builds, and `go test -tags measure173 ./internal/query -run '^TestMeasure173Self$'` checks the sampled fixture and the early stop on a small hour in a few seconds. The `1kb` part writes a full hour of 1KB events (3.6 million rows) and 24 hours of 60,000 1KB events each; the `32kb` part writes hours of 8KB and 32KB events in message and of 32KB attributes, 12 row groups each.
 
 To compare two commits, check both out on the test droplet and run `deploy/soak/measure173.sh` there, for example `deploy/soak/measure173.sh quick 1kb 2 3g /root/m173-out main=/root/main branch=/root/branch`. It writes the fixtures with the first tree, then runs each tree back to back in its own container with the CPUs and memory given, and writes `<label>-<part>.txt`, a `status.txt` and, for each tree after the first, `report-<label>-<part>.md` to the output folder. The report is a table of each case's time and peak memory on main and on the branch, with the gate: the branch passes a case when it finishes ok within 20% of main's time. If the fixtures cannot be written, `status.txt` says `failed` and no tree runs. Copy the harness file into a checkout that predates it, and add `:unbounded` to a tree's path to run it without the sealed-read pool. The script takes no host names or credentials; run it over `ssh` in the background and copy the output folder back when `status.txt` says `done`. Its containers (named `lp173-<label>-<part>`, or with `$PREFIX` in place of `lp173`) are removed when they exit. Record the rows in [the performance history](internals/perf-history.md), then remove the output folder.
+
+The `32kb` part also loads a page with the API's and the Search view's fetch forms (`page_api`, `page_ui`) beside `search_all`, which reads whole rows, and times 20 event fetches by id (`event_fetch`). To run those four over fixture folders built elsewhere, each a `catalog.db` and its sealed files, set `LP173_MEASURE=fixtures` and `LP173_FIXTURES=<name>=<dir>:<event size>,...`.
+
+The live tail has its own bench, `internal/ws/measure142_test.go`, behind the `measure142` build tag: it publishes 1,000 events a second of 4KB, 8KB and 32KB to 1 and 20 clients with a free-text term, a field filter, a word and a quoted non-ASCII term, and reports CPU, peak memory, frames and bytes a second per client, how evenly the frames come from each part of a second's batch, and the delay. Run it with `go test -tags measure142 ./internal/ws -run '^TestMeasure142Tail$' -v -timeout 2h`; `LP142_CASES` picks cases (such as `32kb-20-text`) and `LP142_SECONDS` sets each one's length.
 
 ### Tiers
 

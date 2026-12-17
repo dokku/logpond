@@ -110,6 +110,11 @@ First release candidate. The 16-phase implementation plan has landed in tree; th
 - loadgen's progress lines also give each interval's latency (`win_p50`, `win_p95`, `win_p99`, `win_max`), `-trace-file` writes one CSV line per request, and `-idle-conns` sets the idle connections it keeps.
 - `scripts/soak-latency.py` splits ingest latency during a soak into the wait before Logpond reads a request, the handler and the network, inside and outside seals, from loadgen's trace, a capture and the soak build's request trace (`LOGPOND_SOAK_REQTRACE`); `scripts/soak-monitor.sh` now records CPU throttling, pressure and reclaim.
 
+### Soak tooling for large events (#142)
+
+- querybench gains `-end`, to run the 1h and 24h ranges against data built for an earlier time, `-only`, to run named cases, and the mean response size of every case (`bytes=`). It now times each request until its body has been read, not only to the response headers, so its figures run a little higher than before for the same work. Its new cases time a 100-row API page at the default body limit and with whole bodies, the Search view's page, a free-text term, and the event fetch by id, for sealed events, open ones and events that share one timestamp (`-ties-at`, `-save-ids`, `-ties-ids`).
+- The sealed-read bench (`LP173_MEASURE`) times the API's and the Search view's page fetches and the event fetch, and its `fixtures` part runs them on segment folders built elsewhere. A live tail bench (build tag `measure142`) measures frames, CPU, memory and delay for 1 and 20 clients at 4KB, 8KB and 32KB. `docs/soak-test.md` describes both.
+
 ### Security hardening (Phase 16 task 7)
 
 - `POST /api/import` validates the PAR1 magic header + footer before computing SHA-256, so non-Parquet uploads fail fast with a clear message.

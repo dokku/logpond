@@ -27,6 +27,14 @@ package query_test
 // (30m). Cases main took under 5s are never stopped, and
 // LP173_NO_EARLY_STOP=1 turns the stop off.
 //
+// The 32kb part also loads the API's and the Search view's page
+// (page_api, page_ui: the fetch forms #142 added, against search_all's
+// whole rows) and times the event fetch (event_fetch: GET
+// /api/events/{id} for ids from a page). LP173_MEASURE=fixtures runs
+// those four cases over fixture folders already built, given as
+// LP173_FIXTURES=<name>=<dir>:<event size>,... (#142's M3 on #304's
+// 7,143 and 14,286-row-group files).
+//
 // The run logs "M173 tier=... part=... fixtures=<print>" once its
 // fixtures are ready and "M173 done" at its end.
 //
@@ -63,6 +71,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -121,8 +130,22 @@ func TestMeasure173(t *testing.T) {
 			fixtures = append(fixtures, dir)
 		}
 		for _, s := range shapes {
-			for _, p := range paths {
+			for _, p := range append(append([]string{}, paths...), m142Paths[1:]...) {
 				cases = append(cases, m173Case{Dir: filepath.Join(root, "s0-"+s.name), Shape: s.name, Path: p, Size: int64(s.size)})
+			}
+		}
+	case "fixtures":
+		// Folders built elsewhere: name=dir:size, comma-separated.
+		for _, f := range strings.Split(os.Getenv("LP173_FIXTURES"), ",") {
+			name, rest, ok1 := strings.Cut(f, "=")
+			dir, size, ok2 := strings.Cut(rest, ":")
+			n, err := strconv.Atoi(size)
+			if !ok1 || !ok2 || err != nil {
+				t.Fatalf("LP173_FIXTURES: %q is not name=dir:size", f)
+			}
+			// Not in the fingerprint: these folders have no done file.
+			for _, p := range m142Paths {
+				cases = append(cases, m173Case{Dir: dir, Shape: name, Path: p, Size: int64(n)})
 			}
 		}
 	case "1kb":
@@ -153,7 +176,7 @@ func TestMeasure173(t *testing.T) {
 			}
 		}
 	default:
-		t.Fatalf("LP173_MEASURE must be 1kb or 32kb, not %q", part)
+		t.Fatalf("LP173_MEASURE must be 1kb, 32kb or fixtures, not %q", part)
 	}
 	t.Logf("M173 tier=%s part=%s fixtures=%s", tier, part, m173FixturesPrint(t, fixtures))
 	if os.Getenv("LP173_BUILD_ONLY") != "" {
@@ -345,6 +368,24 @@ func m173Run(t *testing.T, c m173Case) string {
 	if pr, err := parser.Parse("@k:3"); err == nil {
 		attr.Filter = pr.Filter
 	}
+	apiPage, uiPage := all, all
+	apiPage.Form, apiPage.DisplayLimit = query.FormAPI, 4096
+	uiPage.Form, uiPage.DisplayLimit = query.FormUI, 4096
+	// The event fetch's ids come from a Search view page, before the
+	// timer starts.
+	var ids []string
+	if c.Path == "event_fetch" {
+		resp, err := e.Run(ctx, uiPage)
+		if err != nil {
+			return "FAIL minting ids: " + m173OneLine(err.Error(), 160)
+		}
+		for _, ev := range resp.Events {
+			ids = append(ids, ev.ID)
+		}
+		if len(ids) == 0 {
+			return "FAIL minting ids: no events"
+		}
+	}
 	// The parent's early stop counts from this line (m173Child).
 	fmt.Println("M173START")
 	start := time.Now()
@@ -401,6 +442,36 @@ func m173Run(t *testing.T, c m173Case) string {
 		if s.Partial {
 			mode += " partial"
 		}
+	case "page_api", "page_ui":
+		req := map[string]query.Request{"page_api": apiPage, "page_ui": uiPage}[c.Path]
+		resp, err := e.Run(ctx, req)
+		n, runErr = len(resp.Events), err
+		var body int64
+		for _, ev := range resp.Events {
+			body += int64(len(ev.Message.String) + len(ev.Raw) + len(ev.Attributes))
+		}
+		mode += fmt.Sprintf(" body_bytes=%d", body)
+	case "event_fetch":
+		// 20 fetches in turn from the page's rows, spread over it.
+		var durs []time.Duration
+		for i := 0; i < 20; i++ {
+			s := time.Now()
+			_, err := e.Event(ctx, ids[i*len(ids)/20])
+			durs = append(durs, time.Since(s))
+			if err != nil {
+				runErr = err
+				break
+			}
+			n++
+		}
+		if len(durs) > 0 {
+			rest := append([]time.Duration{}, durs[1:]...)
+			sort.Slice(rest, func(i, j int) bool { return rest[i] < rest[j] })
+			mode += fmt.Sprintf(" first=%.3fs", durs[0].Seconds())
+			if len(rest) > 0 {
+				mode += fmt.Sprintf(" p50=%.3fs p95=%.3fs max=%.3fs", rest[len(rest)/2].Seconds(), rest[(len(rest)-1)*95/100].Seconds(), rest[len(rest)-1].Seconds())
+			}
+		}
 	case "page_term", "page_all", "page_attr":
 		req := map[string]query.Request{"page_term": term, "page_all": all, "page_attr": attr}[c.Path]
 		var wg sync.WaitGroup
@@ -431,6 +502,10 @@ func m173Run(t *testing.T, c m173Case) string {
 	}
 	return fmt.Sprintf("ok %s n=%d t=%.2fs", mode, n, el)
 }
+
+// m142Paths are #142's cases, after search_all (whole rows): the API's
+// page, the Search view's page and the event fetch.
+var m142Paths = []string{"search_all", "page_api", "page_ui", "event_fetch"}
 
 // m173Page is one search page load: the search with the four built-in
 // facets, the histogram, the count and two value suggestions, at once.
