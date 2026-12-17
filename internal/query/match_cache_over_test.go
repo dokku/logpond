@@ -72,8 +72,10 @@ func TestMatchCacheOver_KeepsMatches(t *testing.T) {
 			if _, err := e.exec.Run(e.ctx, withFacets); err != nil {
 				t.Fatal(err)
 			}
-			if got := forms.counts()["facet_positions"]; got != 2 {
-				t.Errorf("%s: %d facet_positions, want one a sealed hour", label, got)
+			// The hour the search reads runs fold_positions (#331), the
+			// other the facets' facet_positions.
+			if c := forms.counts(); c["facet_positions"] != 1 || c["fold_positions"] != 1 {
+				t.Errorf("%s: statements %v, want fold_positions on the hour the search read and facet_positions on the other", label, c)
 			}
 			if got, want := e.exec.SealedPoolHeldForTest(), int64(2*(512+8*180)); got != want {
 				t.Errorf("%s: the cache holds %d bytes, want %d (two entries of 180 rows)", label, got, want)
@@ -132,7 +134,7 @@ func TestMatchCacheOver_KeepsNone(t *testing.T) {
 		{"over the cap", func() func() { return query.SetMatchRowsCapForTest(100) }},
 		{"a file of more rows than facet_positions returns matches for", func() func() { return query.SetPositionsMatchMaxRowsForTest(239) }},
 		{"facet_positions out of memory", func() func() {
-			forms.failWith(failForms("facet_positions"))
+			forms.failWith(failForms("facet_positions", "fold_positions"))
 			return func() { forms.failWith(nil) }
 		}},
 		{"facet_scan alone", func() func() { return query.SetFacetPositionsOffForTest(true) }},
@@ -148,8 +150,10 @@ func TestMatchCacheOver_KeepsNone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := forms.counts()["facet_scan"]; got == 0 {
-			t.Errorf("%s: no facet_scan ran", c.name)
+		// The fold over B runs fold_positions (#331) or, where it does
+		// not, the facets' path runs facet_scan.
+		if c2 := forms.counts(); c2["facet_scan"]+c2["fold_positions"] == 0 {
+			t.Errorf("%s: statements %v, want facet_scan or fold_positions", c.name, c2)
 		}
 		if got := e.exec.SealedPoolHeldForTest(); got != 0 {
 			t.Errorf("%s: the cache holds %d bytes, want none", c.name, got)
