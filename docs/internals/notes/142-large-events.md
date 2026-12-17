@@ -96,3 +96,34 @@
   | `query_24h_core_with_histogram_all` | 2s | 12.2s | up to 42s |
 
   Ingest saw no 429 until 02:41. It then saw 1,161 backpressure 429s, all while the open hour's heavy queries ran (02:41-02:55 and 03:35-03:45), with a p99 under 60ms over the run. Seals were single-threaded throughout, which is still the default after #320 (#141 ships seal threads as opt-in only), so these figures stay representative.
+- **8KB on `logpond-32kb-a`, queries only.** The container had 4 CPUs and 6GB, with `expected_load` at 8KB and 1,000/s and no ingest. The plan was eight sealed hours, but seven ran. A prebuilt 8KB hour of 3.6M rows is a 59GB active file and seals to 34.4GB. With seven sealed hours on the volume, the eighth's seal was held back by the free-disk check (§8.3): it needed 208GB, about three times the active file plus the reserve, and 200GB was free. So that hour was dropped and the 24h estimates scale by 24/7, as at 4KB. Hours were built and sealed one at a time; building the next one while the last sealed would not have fitted. With no load, each hour sealed in 1,933-2,359s on one thread, over §8.6.2's 30-minute budget; the model gives 2,016s at `s_b` 0.07ms. Figures are p95 over 20 iterations for 1h (hour 14:00-15:00) and 5 for 24h.
+
+  | Case | Target | 8KB, sealed hour |
+  | --- | --- | --- |
+  | `query_1h_core` | 500ms | 1.44s |
+  | `query_1h_attribute` | 2.5s | 5.9s |
+  | `query_count_1h` | 100ms | 158ms |
+  | `search_suggest_field` | 100ms | 1.1ms |
+  | `search_suggest_value` | 100ms | 634ms |
+  | `parse_query` | 5ms | 1.0ms |
+  | `histogram_1h` | 500ms | 3.5ms |
+  | `query_1h_attr_eq` | 2.5s | 1.2s |
+  | `search_suggest_attr_value` | 100ms | 2.0s |
+  | `query_1h_core_with_histogram` | 500ms | 1.57s |
+  | `query_1h_page_bytes` / `_full` | 500ms | 1.42s (851KB) / 1.52s (1.65MB) |
+  | `ui_query_1h_page` | 500ms | 1.23s (158KB) |
+  | `query_1h_term` | none | 7m39s (3 iterations, 900s timeout) |
+  | `event_fetch` | 500ms (D12) | 347ms |
+
+  | 24h case | Target | Measured, 7 hours | Estimated, 24 hours |
+  | --- | --- | --- | --- |
+  | `query_24h_core` | 2s | 7.9s | up to 27s |
+  | `histogram_24h` / `_all` | 2s | 4.1ms / 2.0ms | up to 14ms / 7ms |
+  | `query_24h_attr_eq` | 10s | 7.5s | up to 26s |
+  | `query_24h_attr_range` | 10s | 7.8s | up to 27s |
+  | `query_24h_attr_string` | 10s | 7.7s | up to 26s |
+  | `query_count_24h_attr` | 500ms | 18.5s | up to 63s |
+  | `query_24h_core_with_histogram` | 2s | 10.8s | up to 37s |
+  | `query_24h_core_with_histogram_all` | 2s | 7.6s | up to 26s |
+
+  These figures have no ingest and twice the 4KB run's CPUs, so they are not comparable with the 4KB figures above: the 4KB sealed-hour cases ran beside ingest at 1,000/s and its seals, on 2 CPUs.
