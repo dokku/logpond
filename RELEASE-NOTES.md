@@ -112,7 +112,7 @@ First release candidate. The 16-phase implementation plan has landed in tree; th
 
 ### Soak tooling for large events (#142)
 
-- querybench gains `-end`, to run the 1h and 24h ranges against data built for an earlier time, `-only`, to run named cases, and the mean response size of every case (`bytes=`). Its new cases time a 100-row API page at the default body limit and with whole bodies, the Search view's page, a free-text term, and the event fetch by id, for sealed events, open ones and events that share one timestamp (`-ties-at`, `-save-ids`, `-ties-ids`).
+- querybench gains `-end`, to run the 1h and 24h ranges against data built for an earlier time, `-only`, to run named cases, and the mean response size of every case (`bytes=`). It now times each request until its body has been read, not only to the response headers, so its figures run a little higher than before for the same work. Its new cases time a 100-row API page at the default body limit and with whole bodies, the Search view's page, a free-text term, and the event fetch by id, for sealed events, open ones and events that share one timestamp (`-ties-at`, `-save-ids`, `-ties-ids`).
 - The sealed-read bench (`LP173_MEASURE`) times the API's and the Search view's page fetches and the event fetch, and its `fixtures` part runs them on segment folders built elsewhere. A live tail bench (build tag `measure142`) measures frames, CPU, memory and delay for 1 and 20 clients at 4KB, 8KB and 32KB. `docs/soak-test.md` describes both.
 
 ### Security hardening (Phase 16 task 7)

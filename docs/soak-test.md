@@ -259,14 +259,14 @@ go run ./cmd/querybench -url https://logpond.example.com -iterations 50
 
 Re-run periodically through the week. A mid-soak regression is worth investigating before it compounds - either the data shape is degrading query performance, or a slow leak in the query path is widening latencies.
 
-Each case line also gives `bytes=`, the mean response size. `-only` runs just the cases named, and `-end <RFC 3339>` makes the 1h and 24h ranges end at that time instead of now, for data prebuilt with `soakseg` that ended earlier.
+Each request is timed until its whole body has been read, and each case line also gives `bytes=`, the mean response size. `-only` runs just the cases named, and `-end <RFC 3339>` makes the 1h and 24h ranges end at that time instead of now, for data prebuilt with `soakseg` that ended earlier.
 
 The cases for large events (#142) measure what the Search view and the API send:
 
 - `query_1h_page_bytes` and `query_1h_page_bytes_full`: a 100-row `/api/query` page at the default `query.result_body_limit` and with `body_limit: 0`, whole bodies.
 - `ui_query_1h_page`: the Search view's page, `/ui/query`.
 - `query_1h_term`: a free-text term (`-term`, default `needle142`), which reads `message` and `raw`. It has no target.
-- `event_fetch`: `GET /api/events/{id}` for the ids of the last hour's page, which must take under 500ms p95. `event_fetch_open` does the same for the open hour, using the real time even with `-end`.
+- `event_fetch`: `GET /api/events/{id}` for the ids of the last hour's 50-row page, which must take under 500ms p95. Each iteration fetches the next id, one at a time, so 20 iterations fetch the first 20 ids, and `bytes=` is the size of one fetch; `ids=` is how many ids the page gave. `event_fetch_open` does the same for the open hour, using the real time even with `-end`.
 - `event_fetch_ties`: the fetch for events that share one timestamp. Ingest a few thousand lines with one timestamp in the open hour, then run `querybench -only event_fetch_ties -ties-at <that timestamp> -save-ids ties.txt`, which fetches their ids while the hour is open and keeps them. After the hour seals, `querybench -only event_fetch_ties -ties-ids ties.txt` fetches the same ids again, now found by their time.
 
 ## Cross-tool Parquet verification

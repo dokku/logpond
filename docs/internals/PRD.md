@@ -1246,38 +1246,40 @@ So the 1-CPU, 2GB host carries 500B and 1KB events at up to 2,000/s and 2KB even
 
 The memory budget for 1KB stays 256MiB, as the user decided, with a ceiling of 280.1MiB during a full-hour seal since #162. The four misses marked predicted have no measurement behind them, so the user decided to measure before deciding: #193's first 1KB soak must record Logpond's CPU outside and during seals, the volume's write rate, and querybench against a full day at 1,000/s, and no fix ticket is filed until it has. At 2,000/s, where no budget was set before, the budget is the estimate plus 25%, so it is looser than at 1,000/s until the misses above are fixed.
 
-**Query latency by size (#142).** Measured on `logpond-32kb-a` (4 vCPUs, 8GB) with querybench from `logpond-32kb-b`, on data `soakseg` built at 1,000 events/s with random letters and sealed on one thread: 4KB beside ingest at 1,000/s on 2 CPUs and 3GB, with no seal running; 8KB and 32KB with no ingest on 4 CPUs and 6GB (the user's decision; the droplets carry neither at 1,000/s, which §8.6.4 puts at 4 and 16 cores). The 1h cases read one sealed hour (six 10-minute windows at 32KB), and at 4KB also the open hour. The 24h cases read what fitted on the volume: seven hours at 4KB and 8KB and 100 minutes at 32KB, so their 24-hour figures are estimated per row (§8.6.2's upper bound: × 24/7 and × 14.4). p95 over 20 iterations for 1h and 5 for 24h. Where §8.1's target is met the budget is the target; where it is missed, the budget is the measured or estimated p95 plus 25%, in bold, and is flagged for the user, who has not accepted any of them yet.
+**Query latency by size (#142).** Measured on `logpond-32kb-a` (4 vCPUs, 8GB) with querybench from `logpond-32kb-b`, on data `soakseg` built at 1,000 events/s with random letters and sealed on one thread: 4KB beside ingest at 1,000/s on 2 CPUs and 3GB, 8KB and 32KB with no ingest on 4 CPUs and 6GB (the user's decision; the droplets carry neither at 1,000/s, which §8.6.4 puts at 4 and 16 cores). The 1h cases read one sealed hour (six 10-minute windows at 32KB), and at 4KB also the open hour. The 24h cases read what was built: seven hours at 4KB and 8KB and 100 minutes at 32KB, so their 24-hour figures are estimated per row (§8.6.2's upper bound: × 24/7 and × 14.4), with the measured p95 in brackets. Each figure is the p95 over 20 iterations for 1h (10 for the 4KB open hour's pages, core with histogram and event fetches) and 5 for 24h. querybench times each request to the last byte of its body. Where §8.1's target is met the budget is the target; where it is missed, the budget is the measured or estimated p95 plus 25%, in bold. These budgets are flagged for the user, who has not accepted any of them yet. Figures marked † probably ran while a seal was running or in a disturbed run, so they get no budget: they are not budgeted and need a clean rerun.
 
 | Case | §8.1 target | 4KB, sealed hour, with ingest | 4KB, open hour, with ingest | 8KB, sealed hour | 32KB, sealed hour |
 | --- | --- | --- | --- | --- | --- |
-| 1h core-column query | 500ms | 3.2s, **4.0s** | 54s, **68s** | 1.44s, **1.8s** | 3.8s, **4.8s** |
-| 1h core with histogram | 500ms | 4.3s, **5.4s** | 70s, **87s** | 1.57s, **2.0s** | 3.6s, **4.5s** |
-| 1h attribute filter | best-effort, 2.5s | 14.2s, **17.8s** | 82s, **103s** | 5.9s, **7.4s** | 9.8s, **12.3s** |
-| 1h attribute equality | best-effort, 2.5s | 2.5s, **3.2s** | 8.2s, **10.3s** | 1.2s | 4.8s, **6.0s** |
-| 1h page, API, 100 rows | 500ms | 4.5s, **5.6s** | 3.2s, **4.0s** | 1.42s, **1.8s** | 2.1s, **2.7s** |
-| 1h page, API, whole bodies | 500ms | 4.0s, **5.0s** | 3.1s, **3.9s** | 1.52s, **1.9s** | 2.1s, **2.7s** |
-| 1h page, Search view | 500ms | 3.3s, **4.1s** | 2.8s, **3.6s** | 1.23s, **1.5s** | 2.5s, **3.1s** |
-| 1h count | 100ms | 249ms, **311ms** | 471ms, **589ms** | 158ms, **198ms** | 115ms, **144ms** |
-| 1h histogram | 500ms | 7ms | 441ms | 3.5ms | 9.4ms |
-| Field suggestion | 100ms | 1.2ms | 6.6ms | 1.1ms | 3.0ms |
-| Value suggestion | 100ms | 1.2s, **1.5s** | 3.2s, **4.0s** | 634ms, **793ms** | 948ms, **1.2s** |
-| Attribute value suggestion | 100ms | 6.5s, **8.1s** | 14.4s, **18.1s** | 2.0s, **2.5s** | 6.6s, **8.3s** |
-| Search-bar parse | 5ms | 1.4ms | 1.5ms | 1.0ms | 6.8ms, **8.5ms** (p50 1.8ms) |
-| Event fetch by id, 50 events | 500ms (D12) | 699ms, **874ms** | 83ms | 347ms | 445ms |
-| Free-text term | none | over 120s | not run | 7m39s | over 15 minutes |
+| 1h core-column query | 500ms | 3.18s, **3.98s** | 53.9s, **67.3s** | 1.44s, **1.81s** | 3.82s, **4.77s** |
+| 1h core with histogram | 500ms | 4.33s, **5.42s** | 69.6s, **87.0s** | 1.57s, **1.96s** | 3.59s, **4.49s** |
+| 1h attribute filter | best-effort, 2.5s | 14.2s, **17.7s** | 81.9s, **102s** | 5.93s, **7.42s** | 9.84s, **12.3s** |
+| 1h attribute equality | best-effort, 2.5s | 2.55s, **3.18s** | 8.18s † | 1.20s | 4.84s, **6.05s** |
+| 1h page, API, 100 rows | 500ms | 4.49s, **5.62s** | 3.20s, **4.00s** | 1.42s, **1.77s** | 2.13s, **2.67s** |
+| 1h page, API, whole bodies | 500ms | 4.01s, **5.01s** | 3.15s, **3.93s** | 1.52s, **1.90s** | 2.13s, **2.66s** |
+| 1h page, Search view | 500ms | 3.30s, **4.13s** | 2.85s, **3.56s** | 1.23s, **1.53s** | 2.50s, **3.13s** |
+| 1h count | 100ms | 249ms, **311ms** | 471ms † | 158ms, **198ms** | 115ms, **143ms** |
+| 1h histogram | 500ms | 6.8ms | 441ms † | 3.5ms | 9.4ms |
+| Field suggestion | 100ms | 1.2ms | 6.6ms † | 1.1ms | 3.0ms |
+| Value suggestion | 100ms | 1.22s, **1.53s** | 3.22s † | 634ms, **792ms** | 948ms, **1.18s** |
+| Attribute value suggestion | 100ms | 6.48s, **8.10s** | 14.4s † | 2.01s, **2.52s** | 6.60s, **8.25s** |
+| Search-bar parse | 5ms | 1.4ms | 1.5ms † | 1.0ms | 6.8ms, **8.4ms** |
+| Event fetch by id, 20 of a page's 50 ids | 500ms (D12) | 699ms, **873ms** | 83.4ms | 347ms | 445ms |
+| Event fetch by time, 50 events at one timestamp, after their hour sealed | 500ms (D12) | 870ms, **1.09s** (762-938ms over three runs; 870ms with ingest and no seal) | not measured | not measured | not measured |
+| Free-text term | none | over 120s (20 of 20 timed out) | not rerun (17 of 20 timed out at 120s in a run in the ingest gap) | 7m39s (3 iterations) | over 15 minutes (3 of 3 timed out) |
 
 | 24h case, estimated | §8.1 target | 4KB, from 7 hours with ingest | 8KB, from 7 hours | 32KB, from 100 minutes |
 | --- | --- | --- | --- | --- |
-| Core-column query | 2s | 67s, **84s** (19.4s measured) | 27s, **34s** (7.9s) | 72s, **90s** (5.0s) |
-| Core with histogram | 2s | 57s, **71s** (16.6s) | 37s, **46s** (10.8s) | 74s, **93s** (5.2s) |
-| Core with histogram, every level | 2s | 42s, **53s** (12.2s) | 26s, **33s** (7.6s) | 38s, **48s** (2.6s) |
-| Histogram / every level | 2s | 25ms / 9ms | 14ms / 7ms | 147ms / 121ms |
-| Attribute equality | best-effort, 10s | 118s, **148s** (34s) | 26s, **33s** (7.5s) | 77s, **96s** (5.4s) |
-| Attribute range | best-effort, 10s | 301s, **376s** (88s) | 27s, **34s** (7.8s) | 48s, **60s** (3.3s) |
-| Attribute string | best-effort, 10s | 154s, **193s** (45s) | 26s, **33s** (7.7s) | 76s, **95s** (5.3s) |
-| Count with an attribute filter | best-effort, 500ms | 266s, **333s** (78s) | 63s, **79s** (18.5s) | 67s, **84s** (4.6s) |
+| Core-column query | 2s | 66.5s, **83.2s** (19.4s) | 27.3s, **34.1s** (7.95s) | 72.0s, **90.0s** (5.00s) |
+| Core with histogram | 2s | 56.9s (16.6s) † | 37.1s, **46.4s** (10.8s) | 74.2s, **92.8s** (5.16s) |
+| Core with histogram, every level | 2s | 41.7s (12.2s) † | 26.0s, **32.5s** (7.59s) | 37.7s, **47.1s** (2.62s) |
+| Histogram | 2s | 24.5ms (7.2ms) † | 14.1ms (4.1ms) | 147ms (10.2ms) |
+| Histogram, every level | 2s | 9.0ms (2.6ms) † | 6.8ms (2.0ms) | 121ms (8.4ms) |
+| Attribute equality | best-effort, 10s | 118s, **148s** (34.4s) | 25.7s, **32.2s** (7.51s) | 77.2s, **96.5s** (5.36s) |
+| Attribute range | best-effort, 10s | 301s (87.8s) † | 26.8s, **33.5s** (7.81s) | 47.6s, **59.6s** (3.31s) |
+| Attribute string | best-effort, 10s | 153s (44.8s) † | 26.3s, **32.9s** (7.68s) | 76.0s, **95.0s** (5.28s) |
+| Count with an attribute filter | best-effort, 500ms | 266s (77.5s) † | 63.3s, **79.2s** (18.5s) | 66.6s, **83.2s** (4.62s) |
 
-The 4KB, 8KB and 32KB columns are not comparable with each other: 4KB ran beside ingest at 1,000/s on half the CPUs. At 4KB a seal took 23-32 minutes of every hour, and cases that overlapped one ran slower (the event fetch at 573-713ms against 699ms without); they were rerun outside the seals. The open hour's searches are slow because they scan the open segment, not because of a seal: they took as long with the hour before already sealed. Heavy open-hour searches also slowed ingest, which returned 1,161 `429`s over the 4KB run, all while they ran. The event fetch by place visits every row group of a sealed file (§13.32), and the fetch by time of 50 events that share one timestamp took 870ms p95 after their 4KB hour sealed, against 47ms while it was open. A page is about the same time with whole bodies as at the default body limit (6.6MB against 851KB at 32KB): the time goes to picking and reading the rows, not to shipping them. The Search view's page is 155-158KB at every size.
+The 4KB, 8KB and 32KB columns are not comparable with each other: 4KB ran beside ingest at 1,000/s on half the CPUs. At 4KB a seal took 22-32 minutes of every hour, and the cases found at the time to have overlapped one were rerun outside the seals; the event fetch by id took 573-713ms over three runs, 699ms in the run with no seal. The 4KB open hour's cases marked † probably ran after hour 02's seal began, and the 4KB 24h cases marked † come from a run whose core-column query took 134s p95 against 19.4s when rerun. The open hour's searches are slow because they scan the open segment, not because of a seal: core and attribute took as long with the hour before already sealed. Heavy open-hour searches also slowed ingest: loadgen got 2,519 `429`s over the 4KB run, all while they ran, and its p99 over each of its three runs was 103ms, 64.8ms and 57.7ms. The event fetch by id reads every row group of a sealed file (§13.32); it fetched 20 of a page's 50 ids, one at a time. A page is about the same time with whole bodies as at the default body limit (6.6MB against 851KB at 32KB): the time goes to picking and reading the rows, not to shipping them. The Search view's page is 154-158KB at every size.
 
 ## 9. Architecture overview
 
