@@ -1172,8 +1172,25 @@ func decodeEvent(p []byte) (Event, error) {
 		}
 		ev.Attributes = m
 	}
+	// A journal written before #324 can hold an event whose numeric
+	// timestamp was read in the wrong unit and lies past what a segment
+	// stores, which would fail its replay batch at every start. Its
+	// ingest time is not recorded, so it takes the replay's time, marked
+	// as a fallback; its raw line keeps the value it was sent with.
+	if !Storable(ev.Timestamp) {
+		ev.Timestamp = journalNow().UTC()
+		if ev.Attributes == nil {
+			ev.Attributes = map[string]any{}
+		}
+		ev.Attributes["logpond_timestamp_fallback"] = true
+		ev.Attributes[TimestampOutOfRangeAttribute] = true
+	}
 	return ev, nil
 }
+
+// journalNow is the replay's clock for events whose timestamp cannot be
+// stored (a variable for tests).
+var journalNow = time.Now
 
 // EncodeAttributes is the attributes column's JSON, used by both the
 // segment write path in internal/storage/duckdb and the held-event

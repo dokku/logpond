@@ -57,7 +57,7 @@ The core fields are:
 
 | Field       | What it means                                                                          |
 | ----------- | -------------------------------------------------------------------------------------- |
-| `timestamp` | When the event happened. Must be RFC 3339 or a Unix-seconds number.                    |
+| `timestamp` | When the event happened. RFC 3339, or a Unix timestamp in s, ms, µs or ns (see [`timestamp`](#timestamp)). |
 | `level`     | One of the four canonical log levels: `debug`, `info`, `warn`, `error`.                |
 | `message`   | The human-readable log line.                                                           |
 | `service`   | What emitted the event - app name, process name, whatever you filter on most often.    |
@@ -94,7 +94,26 @@ sources[0].extract.service[0]: path `label."com.dokku`: unterminated quoted segm
 
 ### `timestamp`
 
-Each candidate that resolves to a string is parsed as RFC 3339; each candidate that resolves to a number is treated as Unix seconds (integer) or Unix seconds with fractional precision (float). The first candidate that produces a valid time wins.
+Each candidate that resolves to a string is parsed as RFC 3339; each candidate that resolves to a number is a Unix timestamp, whose unit Logpond reads from its magnitude (its absolute value, so times before 1970 work the same way):
+
+| Magnitude                | Unit         | Example (2024-05-12 14:32:01 UTC) |
+| ------------------------ | ------------ | --------------------------------- |
+| below 10^12              | seconds      | `1715524321`                      |
+| 10^12 up to below 10^15  | milliseconds | `1715524321123`                   |
+| 10^15 up to below 10^18  | microseconds | `1715524321123456`                |
+| 10^18 and above          | nanoseconds  | `1715524321123456789`             |
+
+This is Logpond's own rule. Because the unit comes from the size of the number, each unit is read right only for some dates:
+
+- Seconds: from about 29,700 BC to the year 33658.
+- Milliseconds and microseconds: from 2001-09-09 to the year 33658, and before 1938-04-24 back to about 29,700 BC.
+- Nanoseconds: from 2001-09-09 to 2262, and from 1677 to 1938-04-24.
+
+A millisecond, microsecond or nanosecond timestamp for a date between 1938-04-24 and 2001-09-09 is smaller than its unit's threshold, so it is read as the next coarser unit and stored at the wrong time: a millisecond timestamp from 1995 is read as seconds, tens of thousands of years ahead. Send older events with RFC 3339 times or Unix seconds.
+
+A fraction is kept to the microsecond, the precision Logpond stores (`1715524321.123` is 123 milliseconds past the second). The first candidate that produces a valid time wins.
+
+A number too large for any unit, such as `1e300` or an integer past a signed 64-bit integer, is out of range: that candidate is skipped like one that is not a timestamp. If no candidate produces a time and at least one was out of range, the event takes the ingest time as below, and also gets `attributes.logpond_timestamp_out_of_range = true`; the value it was sent with stays in `attributes` under its own name, and `logpond_ingest_timestamp_out_of_range_total` counts the event.
 
 If every candidate fails, Logpond falls back to **ingest time** - the wall-clock instant the HTTP handler parsed the event - and sets `attributes.logpond_timestamp_fallback = true` so you can tell apart "this was really at 10:00" from "the source omitted the timestamp."
 

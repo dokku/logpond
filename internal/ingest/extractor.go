@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -103,13 +104,18 @@ func (e *Extractor) Extract(line []byte) (Event, error) {
 		Raw:    validUTF8(line),
 	}
 
-	ts, tsPath, tsOK := e.resolveTimestamp(obj)
+	ts, tsPath, tsOK, tsOutOfRange := e.resolveTimestamp(obj)
 	if tsOK {
 		ev.Timestamp = ts
 		removePath(attrs, tsPath)
 	} else {
+		// The candidates stay in the attributes, so a value out of
+		// range is kept as it was sent (#324).
 		ev.Timestamp = e.now().UTC()
 		attrs["logpond_timestamp_fallback"] = true
+		if tsOutOfRange {
+			attrs[TimestampOutOfRangeAttribute] = true
+		}
 	}
 
 	lvl, lvlPath, lvlOK, lvlOriginal, lvlUnrecognized := e.resolveLevel(obj)
@@ -151,57 +157,168 @@ func (e *Extractor) now() time.Time {
 	return time.Now()
 }
 
-func (e *Extractor) resolveTimestamp(obj map[string]any) (time.Time, fieldpath.Path, bool) {
-	for _, path := range e.candidates("timestamp") {
-		v, ok := lookup(obj, path)
-		if !ok || v == nil {
+// TimestampOutOfRangeAttribute marks an event whose timestamp candidate
+// was a number outside the range a segment can store, so it fell back to
+// the ingest time (#324).
+const TimestampOutOfRangeAttribute = "logpond_timestamp_out_of_range"
+
+// resolveTimestamp returns the first candidate that is a timestamp.
+// outOfRange reports that none was, and at least one was a number
+// outside the range a segment can store.
+func (e *Extractor) resolveTimestamp(obj map[string]any) (t time.Time, path fieldpath.Path, ok, outOfRange bool) {
+	for _, p := range e.candidates("timestamp") {
+		v, found := lookup(obj, p)
+		if !found || v == nil {
 			continue
 		}
-		if t, ok := coerceTimestamp(v); ok {
-			return t, path, true
+		ts, res := coerceTimestamp(v)
+		switch res {
+		case tsOK:
+			return ts, p, true, false
+		case tsOutOfRange:
+			outOfRange = true
 		}
 	}
-	return time.Time{}, nil, false
+	return time.Time{}, nil, false, outOfRange
 }
 
-// coerceTimestamp accepts an RFC 3339 string, a Unix-seconds number, or
-// a Unix-milliseconds number distinguished by magnitude.
-func coerceTimestamp(v any) (time.Time, bool) {
+// tsResult is what coerceTimestamp made of a value.
+type tsResult int
+
+const (
+	tsNotTimestamp tsResult = iota
+	tsOK
+	tsOutOfRange
+)
+
+// coerceTimestamp accepts an RFC 3339 string or a Unix timestamp number
+// in seconds, milliseconds, microseconds or nanoseconds, told apart by
+// magnitude (unixUnit). A number whose time a segment cannot store is
+// tsOutOfRange.
+func coerceTimestamp(v any) (time.Time, tsResult) {
 	switch x := v.(type) {
 	case string:
 		if t, err := time.Parse(time.RFC3339Nano, x); err == nil {
-			return t.UTC(), true
+			return storable(t.UTC())
 		}
 		if t, err := time.Parse(time.RFC3339, x); err == nil {
-			return t.UTC(), true
+			return storable(t.UTC())
 		}
-		return time.Time{}, false
+		return time.Time{}, tsNotTimestamp
 	case json.Number:
 		if i, err := x.Int64(); err == nil {
-			return unixToTime(i), true
+			return storable(unixToTime(i))
 		}
 		if f, err := x.Float64(); err == nil {
-			return unixToTime(int64(f)), true
+			return floatToTime(f)
 		}
-		return time.Time{}, false
+		// Past float64's range: out of range for any unit.
+		return time.Time{}, tsOutOfRange
 	case float64:
-		return unixToTime(int64(x)), true
+		return floatToTime(x)
 	case int64:
-		return unixToTime(x), true
+		return storable(unixToTime(x))
 	case int:
-		return unixToTime(int64(x)), true
+		return storable(unixToTime(int64(x)))
 	}
-	return time.Time{}, false
+	return time.Time{}, tsNotTimestamp
 }
 
-// unixToTime distinguishes seconds vs. milliseconds by magnitude:
-// values larger than 10^12 (i.e., year 33,658+ in seconds) are treated
-// as milliseconds, matching PRD §7.1.
-func unixToTime(n int64) time.Time {
-	if n >= 1_000_000_000_000 {
-		return time.UnixMilli(n).UTC()
+// Numeric timestamps are read by magnitude (#324): below 1e12 they are
+// seconds, below 1e15 milliseconds, below 1e18 microseconds, and from
+// 1e18 nanoseconds, all by absolute value. This is Logpond's own rule.
+// Seconds are read right from about 29,700 BC to 33,658 AD. The finer
+// units are read right only for dates from 2001-09-09 (each threshold)
+// on and from 1938-04-24 back: milliseconds and microseconds up to
+// 33,658 AD and back to about 29,700 BC, nanoseconds up to 2262 and back
+// to 1677. A finer-unit timestamp for a date between 1938-04-24 and
+// 2001-09-09 falls below its threshold and is read as the next coarser
+// unit.
+const (
+	unixMillisFrom = 1e12
+	unixMicrosFrom = 1e15
+	unixNanosFrom  = 1e18
+)
+
+// unixUnit is the unit of a Unix timestamp whose absolute value is a.
+// It compares integers, so a value just under a threshold is never
+// rounded up to it.
+func unixUnit(a uint64) time.Duration {
+	switch {
+	case a < unixMillisFrom:
+		return time.Second
+	case a < unixMicrosFrom:
+		return time.Millisecond
+	case a < unixNanosFrom:
+		return time.Microsecond
 	}
-	return time.Unix(n, 0).UTC()
+	return time.Nanosecond
+}
+
+// unixToTime reads an integer Unix timestamp in the unit its magnitude
+// gives.
+func unixToTime(n int64) time.Time {
+	switch unixUnit(absInt64(n)) {
+	case time.Second:
+		return time.Unix(n, 0).UTC()
+	case time.Millisecond:
+		return time.UnixMilli(n).UTC()
+	case time.Microsecond:
+		return time.UnixMicro(n).UTC()
+	}
+	return time.Unix(0, n).UTC()
+}
+
+// absInt64 is |n|, math.MinInt64 included.
+func absInt64(n int64) uint64 {
+	if n < 0 {
+		return -uint64(n)
+	}
+	return uint64(n)
+}
+
+// floatToTime reads a fractional Unix timestamp in the unit its
+// magnitude gives, keeping the fraction (to float64's precision). A value
+// past int64 is out of range in every unit.
+func floatToTime(f float64) (time.Time, tsResult) {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return time.Time{}, tsOutOfRange
+	}
+	whole, frac := math.Modf(f)
+	if whole >= math.MaxInt64 || whole < math.MinInt64 {
+		return time.Time{}, tsOutOfRange
+	}
+	n := int64(whole)
+	unit := unixUnit(absInt64(n))
+	// The fraction is rounded to the microsecond, the precision a segment
+	// stores: float64 cannot hold most decimal fractions exactly, and
+	// 1715524321.123 would otherwise come out as .122999906 and be stored
+	// as .122999.
+	d := time.Duration(math.Round(frac*float64(unit)/float64(time.Microsecond))) * time.Microsecond
+	t := unixToTime(n).Add(d)
+	return storable(t)
+}
+
+// DuckDB's TIMESTAMP holds years 290308 BC to 294247 AD; an event
+// outside that range fails its whole batch, so it falls back to the
+// ingest time instead (#324). Go counts 1 BC as year 0.
+const (
+	minStorableYear = -290307
+	maxStorableYear = 294246
+)
+
+// Storable reports whether a segment can store t as an event's
+// timestamp.
+func Storable(t time.Time) bool {
+	y := t.Year()
+	return y >= minStorableYear && y <= maxStorableYear
+}
+
+func storable(t time.Time) (time.Time, tsResult) {
+	if !Storable(t) {
+		return time.Time{}, tsOutOfRange
+	}
+	return t, tsOK
 }
 
 func (e *Extractor) resolveLevel(obj map[string]any) (norm string, path fieldpath.Path, ok bool, original, unrecognized string) {
