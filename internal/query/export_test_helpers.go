@@ -330,3 +330,30 @@ func SetFacetPositionsOffForTest(off bool) func() {
 	facetPositionsOff = off
 	return func() { facetPositionsOff = old }
 }
+
+// SetFoldPositionsOffForTest makes the fold, where it gives up, run the
+// search's statement and the facets' path instead of fold_positions
+// (#331), and returns a function that restores it.
+func SetFoldPositionsOffForTest(off bool) func() {
+	old := foldPositionsOff
+	foldPositionsOff = off
+	return func() { foldPositionsOff = old }
+}
+
+// MatchOverForTest is how many match-cache entries are "over" marks
+// (#331).
+func (e *Executor) MatchOverForTest() int {
+	c := e.matchCache()
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, en := range c.entries {
+		if en.over {
+			n++
+		}
+	}
+	return n
+}

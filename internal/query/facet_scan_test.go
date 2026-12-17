@@ -30,6 +30,8 @@ import (
 type facetForms struct {
 	mu   sync.Mutex
 	seen []string
+	// segs is each statement's segment, by seen's index.
+	segs []string
 	// fail, when set, gives a statement's error by form.
 	fail func(form string) error
 }
@@ -37,9 +39,10 @@ type facetForms struct {
 func recordFacetForms(t *testing.T) *facetForms {
 	t.Helper()
 	f := &facetForms{}
-	t.Cleanup(query.SetFacetStmtHookForTest(func(_, form string) error {
+	t.Cleanup(query.SetFacetStmtHookForTest(func(seg, form string) error {
 		f.mu.Lock()
 		f.seen = append(f.seen, form)
+		f.segs = append(f.segs, seg)
 		fail := f.fail
 		f.mu.Unlock()
 		if fail != nil {
@@ -55,7 +58,7 @@ func (f *facetForms) take() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := strings.Join(f.seen, ",")
-	f.seen = nil
+	f.seen, f.segs = nil, nil
 	return s
 }
 
@@ -68,7 +71,20 @@ func (f *facetForms) counts() map[string]int {
 	for _, s := range f.seen {
 		out[s]++
 	}
-	f.seen = nil
+	f.seen, f.segs = nil, nil
+	return out
+}
+
+// bySegment is the forms run since the last take, by segment, which it
+// is.
+func (f *facetForms) bySegment() map[string][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string][]string{}
+	for i, s := range f.seen {
+		out[f.segs[i]] = append(out[f.segs[i]], s)
+	}
+	f.seen, f.segs = nil, nil
 	return out
 }
 

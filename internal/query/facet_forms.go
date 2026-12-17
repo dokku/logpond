@@ -148,6 +148,15 @@ func (e *Executor) finishFacets(ctx context.Context, fr *facetRun, base *segment
 			b.merge(i, exact, approx)
 			continue
 		}
+		if fr.oom[i] {
+			// fold_positions ran out of memory there: today's statements,
+			// under a grant of their own, as after facet_positions does
+			// (#331).
+			if err := e.runFacetQueries(ctx, s, base, e.firstQueries(i, ex, ap, promoted, base)); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if err := e.firstPass(ctx, i, s, base, promoted, ex, ap); err != nil {
 			return nil, err
 		}

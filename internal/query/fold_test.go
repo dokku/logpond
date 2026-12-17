@@ -75,11 +75,20 @@ type walked struct {
 // walk pages through req to its end.
 func walk(t *testing.T, exec *query.Executor, ctx context.Context, req query.Request) walked {
 	t.Helper()
+	return walkEach(t, exec, ctx, req, nil)
+}
+
+// walkEach is walk, calling after (when set) once each page is read.
+func walkEach(t *testing.T, exec *query.Executor, ctx context.Context, req query.Request, after func(page int)) walked {
+	t.Helper()
 	var w walked
 	for n := 0; n < 100; n++ {
 		resp, err := exec.Run(ctx, req)
 		if err != nil {
 			t.Fatalf("page %d: %v", n, err)
+		}
+		if after != nil {
+			after(n)
 		}
 		var msgs []string
 		for _, ev := range resp.Events {
@@ -237,8 +246,14 @@ func TestFold_FallsBack(t *testing.T) {
 			seen := forms.take()
 			restore()
 			sameWalk(t, label, got, want)
-			if c.name == "no spill" && w[0].Hour() == 10 && strings.Contains(seen, "fold") {
-				t.Errorf("%s: statements %s, want no fold", label, seen)
+			if c.name == "no spill" && w[0].Hour() == 10 {
+				// No fold's facet_scan: fold_positions in its place (#331).
+				for _, f := range strings.Split(seen, ",") {
+					if f != "fold_positions" {
+						t.Errorf("%s: statements %s, want fold_positions alone", label, seen)
+						break
+					}
+				}
 			}
 			if c.first != "" && !strings.HasPrefix(seen, c.first) {
 				t.Errorf("%s: statements %s, want %s first", label, seen, c.first)

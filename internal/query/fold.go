@@ -61,6 +61,10 @@ type facetRun struct {
 	out           map[string]FacetResult
 	exact, approx []*facetJob
 	folded        map[int]*facetScanBuf
+	// oom marks the sample indexes where fold_positions ran out of
+	// memory: the facets run today's statements there, under a grant of
+	// their own (#331).
+	oom map[int]bool
 }
 
 // keyWidth is a key column's estimated width a row in m: 16 for the
@@ -138,7 +142,7 @@ func openFoldKeys(sortKeys []SortKey, places Compiled, needed int) *foldKeys {
 // prepareFacets checks the request's facets and makes their jobs over
 // sample.
 func (e *Executor) prepareFacets(sample []catalog.Segment, promoted promote.Snapshot, specs []FacetSpec) (*facetRun, error) {
-	fr := &facetRun{sample: sample, index: make(map[string]int, len(sample)), out: make(map[string]FacetResult, len(specs)), folded: map[int]*facetScanBuf{}}
+	fr := &facetRun{sample: sample, index: make(map[string]int, len(sample)), out: make(map[string]FacetResult, len(specs)), folded: map[int]*facetScanBuf{}, oom: map[int]bool{}}
 	for i, s := range sample {
 		fr.index[s.ID] = i
 	}
@@ -189,7 +193,12 @@ func (e *Executor) foldSegment(ctx context.Context, fr *facetRun, s catalog.Segm
 	}
 	desc := strings.EqualFold(sortKeys[0].Order, "desc")
 	keys := sealedFoldKeys(sortKeys, orderBy+", "+parquetRowOrder(desc), places(rowParquet), needed)
-	return e.sealedFold(ctx, fr, i, s, base, promoted, keys, sortKeys)
+	// The page the cache can serve: fold_positions then leaves its keys
+	// out, and the search reads the page from the entry (#331). Asked
+	// only when fold_positions runs, so a fold under B touches no entry.
+	sortedOnTime := len(sortKeys) == 1 && sortKeys[0].Field == "timestamp" && bound == nil
+	warm := func() bool { return sortedOnTime && e.matchHeld(ctx, s, base) }
+	return e.sealedFold(ctx, fr, i, s, base, promoted, keys, sortKeys, warm)
 }
 
 func (e *Executor) logFoldOOM(id string, err error) {
@@ -198,7 +207,7 @@ func (e *Executor) logFoldOOM(id string, err error) {
 
 // sealedFold runs the fold on a sealed segment under the facets' shared
 // grant, then fetches the page's rows from the file it read.
-func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalog.Segment, base *segmentWhere, promoted promote.Snapshot, keys *foldKeys, sortKeys []SortKey) ([]ResultEvent, int64, bool, error) {
+func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalog.Segment, base *segmentWhere, promoted promote.Snapshot, keys *foldKeys, sortKeys []SortKey, warm func() bool) ([]ResultEvent, int64, bool, error) {
 	qs := e.firstQueries(i, fr.exact, fr.approx, promoted, base)
 	var (
 		buf          *facetScanBuf
@@ -206,6 +215,9 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 		keyFile      string
 		bounded      bool
 		limit, spill int64
+		// oom: fold_positions ran out of memory; noKeys: it ran without
+		// the keys pass (warm).
+		oom, noKeys bool
 	)
 	mb := e.beginMatch(ctx, s, base)
 	defer mb.end()
@@ -226,18 +238,44 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			tryBounded, tryLimit := bounded, limit
 			bounded = false
-			buf = nil
+			buf, oom, noKeys = nil, false, false
 			mb.reset()
 			// The file the positions come from, keyed while the segment
 			// is held, as the keys-first search keys it.
 			keySeg, keyFile = seg, f.key
-			if tryBounded && spill == 0 {
+			// runPositions runs fold_positions in the same grant (#331):
+			// it holds no rows in a CTE, so it needs neither B nor a
+			// spill. A file over its row bound, or fold_positions off,
+			// runs today's statements; out of memory too, the facets'
+			// under a grant of their own.
+			runPositions := func() (bool, error) {
+				if !foldPositionsFits(f.rows) {
+					return false, nil
+				}
+				k := keys
+				if warm() {
+					k, noKeys = nil, true
+				}
+				got, err := e.execFoldPositions(ctx, conn, seg, f, fr, promoted, base, mb, k)
+				switch {
+				case isOOM(err):
+					oom = true
+					e.logFoldPositionsOOM(seg.ID, err)
+					return false, nil
+				case err != nil:
+					return false, err
+				}
+				buf = got
+				mb.found(got)
 				return false, nil
+			}
+			if tryBounded && spill == 0 {
+				return runPositions()
 			}
 			if !tryBounded {
 				l, err := connLimit(ctx, conn)
 				if err != nil {
-					return false, nil
+					return runPositions()
 				}
 				tryLimit = l
 			}
@@ -255,7 +293,7 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 			}
 			b := facetScanRows(tryLimit, w)
 			if b < 1 {
-				return false, nil
+				return runPositions()
 			}
 			got, err := e.execFacetScan(ctx, conn, seg, f, fr.exact, fr.approx, promoted, base, b, keys, match)
 			switch {
@@ -268,10 +306,17 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 				return false, err
 			}
 			if got.rows > b {
-				// No mark: the facets' statement on this segment, which
-				// follows, keeps its matches or marks them over (#332).
-				e.logger.Debug("search and facet statement over its row bound; running them one by one", "segment", seg.ID, "bound", b)
-				return false, nil
+				// fold_positions keeps the matches or marks them over; when
+				// it does not run, the facets' statement on this segment,
+				// which follows, does (#332).
+				e.logger.Debug("search and facet statement over its row bound; reading the matching rows once", "segment", seg.ID, "bound", b)
+				ret, err := runPositions()
+				if oom {
+					// As the facets' path marks it after its own partial
+					// facet_scan, which no longer runs here.
+					mb.over()
+				}
+				return ret, err
 			}
 			buf = got
 			mb.found(got)
@@ -291,7 +336,15 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 		}
 		return nil, 0, false, err
 	}
+	if oom {
+		fr.oom[i] = true
+	}
 	if buf == nil {
+		return nil, 0, false, nil
+	}
+	if noKeys {
+		// The search reads the page from the cache's entry.
+		fr.folded[i] = buf
 		return nil, 0, false, nil
 	}
 	if len(buf.keys) == 0 {
@@ -353,47 +406,38 @@ func (e *Executor) openFold(ctx context.Context, fr *facetRun, i int, s catalog.
 	}
 	w += 2 * stringSlot // the file and the rowid
 	b := facetScanRows(limit, w)
-	if b < 1 {
-		return nil, 0, false, nil
-	}
 	keys := openFoldKeys(sortKeys, places, needed)
-	sqlText, args, err := buildFacetScan(duckdb.KeyedEventsView, nil, fr.exact, fr.approx, promoted, base, b+1, keys, 0)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	if facetStmtHook != nil {
-		if err := facetStmtHook(s.ID, string(formFold)); err != nil {
-			if isOOM(err) {
-				e.logFoldOOM(s.ID, err)
-				return nil, 0, false, nil
-			}
-			return nil, 0, false, err
+	// positions runs fold_positions (#331) where the fold gives up.
+	positions := func() (*facetScanBuf, bool, error) {
+		if !foldPositionsOn() {
+			return nil, true, nil
 		}
+		got, open, plain, err := e.openFoldPositions(ctx, s, fr, promoted, base, keys)
+		if plain {
+			fr.oom[i] = true
+		}
+		return got, open, err
 	}
 	var buf *facetScanBuf
-	open, err = uq.QueryActiveUnordered(ctx, s.ID, func(rows *sql.Rows) error {
-		buf = nil
-		got, err := scanFacetScan(rows, len(fr.exact), len(fr.approx))
-		if err == nil {
-			buf = got
+	if b < 1 {
+		buf, open, err = positions()
+	} else {
+		buf, open, err = e.openFoldScan(ctx, uq, s, fr, promoted, base, keys, b)
+		if err == nil && open && buf != nil && buf.rows > b {
+			e.logger.Debug("search and facet statement over its row bound; reading the matching rows once", "segment", s.ID, "bound", b)
+			buf, open, err = positions()
 		}
-		return err
-	}, sqlText, args...)
+	}
 	if err != nil {
 		if skipUnavailable(ctx, s.ID, err) {
 			return nil, 0, true, nil
-		}
-		if isOOM(err) {
-			e.logFoldOOM(s.ID, err)
-			return nil, 0, false, nil
 		}
 		return nil, 0, false, err
 	}
 	if !open {
 		return nil, 0, true, nil
 	}
-	if buf.rows > b {
-		e.logger.Debug("search and facet statement over its row bound; running them one by one", "segment", s.ID, "bound", b)
+	if buf == nil {
 		return nil, 0, false, nil
 	}
 	kk := make([][]any, len(buf.keys))
@@ -432,4 +476,40 @@ func (e *Executor) openFold(ctx context.Context, fr *facetRun, i int, s catalog.
 	}
 	fr.folded[i] = buf
 	return out, int64(len(out)), true, nil
+}
+
+// openFoldScan runs the fold's facet_scan on the open segment with
+// insertion order off for it alone, m holding at most b + 1 rows. A nil
+// buffer: it ran out of memory, and today's statements run.
+func (e *Executor) openFoldScan(ctx context.Context, uq activeUnorderedQuerier, s catalog.Segment, fr *facetRun, promoted promote.Snapshot, base *segmentWhere, keys *foldKeys, b int64) (*facetScanBuf, bool, error) {
+	sqlText, args, err := buildFacetScan(duckdb.KeyedEventsView, nil, fr.exact, fr.approx, promoted, base, b+1, keys, 0)
+	if err != nil {
+		return nil, true, err
+	}
+	if facetStmtHook != nil {
+		if err := facetStmtHook(s.ID, string(formFold)); err != nil {
+			if isOOM(err) {
+				e.logFoldOOM(s.ID, err)
+				return nil, true, nil
+			}
+			return nil, true, err
+		}
+	}
+	var buf *facetScanBuf
+	open, err := uq.QueryActiveUnordered(ctx, s.ID, func(rows *sql.Rows) error {
+		buf = nil
+		got, err := scanFacetScan(rows, len(fr.exact), len(fr.approx))
+		if err == nil {
+			buf = got
+		}
+		return err
+	}, sqlText, args...)
+	if err != nil {
+		if isOOM(err) && !skipUnavailable(ctx, s.ID, err) {
+			e.logFoldOOM(s.ID, err)
+			return nil, true, nil
+		}
+		return nil, true, err
+	}
+	return buf, open, nil
 }
