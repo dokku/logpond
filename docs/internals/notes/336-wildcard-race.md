@@ -1,0 +1,5 @@
+# #336 test: fix the wildcard time bound under -race
+
+`TestWildcard_TimeBound` (#321) skips its 150ns a byte bound under the race detector, through a build-tagged `raceEnabled` constant in `internal/query`'s tests. The cases still run and still must not match. Under `-race` the automaton cost 134-341ns a byte on the five cases at the limits (Apple M1 Pro), about 8 times its 18-41ns without it, so scaling the bound by 4 as the issue suggested wouldn't have been enough.
+
+#316 replaced its timing test with a count of the runes failed verifies compare (`TestFoldClassBudgetWork`). The wildcard automaton has no such work to count: `in1` and `inK` do a fixed number of word operations a rune, with no inner loop that depends on the text, so a step count would have meant a counter in the production loop. The time bound stays as it was without `-race`. It fails on a super-linear matcher: with `in` temporarily rescanning the text from its start every 1KiB (about 16 times the work on these 32KiB texts), the test failed on every case but the short one.
