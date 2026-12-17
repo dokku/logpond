@@ -88,7 +88,8 @@ func (e lexErr) Error() string { return fmt.Sprintf("at col %d: %s", e.Col, e.Ms
 
 // tokenize splits input into tokens. Whitespace is skipped between
 // tokens. An identifier is a run of ASCII letters, digits and
-// `_.-*?/+` (isIdentByte) and non-ASCII word runes (wordRuneKind); any
+// `_.-*?/+` (isIdentByte), the escapes `\*`, `\?` and `\\` (kept as
+// written in the token), and non-ASCII word runes (wordRuneKind); any
 // other character outside a quoted string is either punctuation or an
 // error.
 func tokenize(input string) ([]token, error) {
@@ -187,6 +188,9 @@ func tokenize(input string) ([]token, error) {
 			if !closed {
 				return nil, lexErr{Col: start + 1, Msg: "unclosed quoted string"}
 			}
+			if !utf8.ValidString(input[start:i]) {
+				return nil, lexErr{Col: start + 1, Msg: "invalid UTF-8"}
+			}
 			toks = append(toks, token{kind: tkString, text: sb.String(), col: start + 1})
 			continue
 		}
@@ -199,6 +203,17 @@ func tokenize(input string) ([]token, error) {
 	word:
 		for i < len(input) {
 			if c := input[i]; c < utf8.RuneSelf {
+				if c == '\\' {
+					// `\*`, `\?` and `\\` are a literal `*`, `?` and `\`
+					// (#321); the token keeps them as written, for the
+					// parser to tell a wildcard from a literal.
+					if i+1 < len(input) && (input[i+1] == '*' || input[i+1] == '?' || input[i+1] == '\\') {
+						afterBase = false
+						i += 2
+						continue
+					}
+					return nil, lexErr{Col: i + 1, Msg: `a backslash outside quotes must be followed by *, ? or \`}
+				}
 				if !isIdentByte(c) {
 					break
 				}

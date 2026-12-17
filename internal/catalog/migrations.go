@@ -123,6 +123,7 @@ func CoreMigrations() []Migration {
 		builtinFacetCapsMigration(),   // v8, #155 (builtin_facet_caps.go)
 		segmentWindowMigration(),      // v9, #231 (segment_window.go)
 		segmentCountsMigration(),      // v10, #130 (segment_counts.go)
+		freeTextCheckMigration(),      // v11, #321 (free_text_check.go)
 	}
 }
 

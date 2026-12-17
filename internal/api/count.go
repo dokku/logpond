@@ -69,13 +69,7 @@ func (s *Server) handleQueryCount(w http.ResponseWriter, r *http.Request) {
 		if pres.Filter != nil {
 			root = pres.Filter
 		}
-		if pres.Search != "" {
-			if search != "" {
-				search = search + " " + pres.Search
-			} else {
-				search = pres.Search
-			}
-		}
+		search = query.JoinSearch(search, pres.Search)
 	} else if len(req.Filter) > 0 {
 		n, err := query.UnmarshalNode(req.Filter)
 		if err != nil {
@@ -94,6 +88,9 @@ func (s *Server) handleQueryCount(w http.ResponseWriter, r *http.Request) {
 			nodes = append(nodes, n)
 		}
 		root = query.Group{Op: query.OpAnd, Children: nodes}
+	}
+	if !checkSearches(w, search, root) {
+		return
 	}
 
 	if s.executor == nil {

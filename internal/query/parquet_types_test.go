@@ -161,7 +161,7 @@ func readerResults(t *testing.T, exec *query.Executor) map[string]any {
 	})
 	run("ts-range-offset", leaf("timestamp", query.OpGte, "2026-05-12T15:20:00+02:00"))
 	run("ts-range-naive", leaf("timestamp", query.OpLt, "2026-05-12 13:25:00"))
-	run("search", func(r *query.Request) { r.Search = "msg 3" })
+	run("search", func(r *query.Request) { r.Search = `"msg 3"` })
 	run("sort-level", func(r *query.Request) {
 		r.Sort = []query.SortKey{{Field: "level", Order: "asc"}, {Field: "timestamp", Order: "desc"}}
 	})

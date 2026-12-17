@@ -94,6 +94,9 @@ func nodeReads(n Node, promoted promote.Snapshot, layout Layout) readSet {
 		}
 	case Leaf:
 		switch {
+		case x.Op == OpSearch:
+			// A search leaf reads both, as the top-level search does.
+			r = r.add(colMessage, readFilter).add(colRaw, readFilter)
 		case x.Field == colMessage || x.Field == colRaw:
 			r = r.add(x.Field, readFilter)
 		case strings.HasPrefix(x.Field, AttributePrefix):

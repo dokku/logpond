@@ -1,20 +1,25 @@
 package query
 
 import (
-	"strings"
 	"sync"
 
 	"github.com/dokku/logpond/internal/ingest"
 )
 
-// Search is a free-text term prepared once for matching many events, as
-// a live tail subscription does (#315): MatchSearch's answers, with the
-// term's setup paid once rather than for every event and field.
+// Search is a free-text search prepared once for matching many events,
+// as a live tail subscription does (#315): MatchSearch's answers, with
+// each term's setup paid once rather than for every event and field.
 //
-// A Search is not changed by Match except for its ASCII term's KMP
+// A Search is not changed by Match except for an ASCII term's KMP
 // table, built once behind a sync.Once the first time the byte scan
 // gives up, so it is safe for concurrent use.
 type Search struct {
+	terms []searchTerm
+}
+
+// searchTerm is one prepared term (#321): a plain term, or a wildcard
+// term's automaton.
+type searchTerm struct {
 	term  string
 	ascii *asciiTerm
 	// A non-ASCII term's lowered runes and KMP table.
@@ -23,6 +28,8 @@ type Search struct {
 	// lazy is an ASCII term's KMP table, for when the byte scan gives
 	// up; nil for a term the byte scan always answers.
 	lazy *lazyKMP
+	// wild is a wildcard term's automaton; the fields above are unused.
+	wild *wildMatcher
 }
 
 // lazyKMP is a KMP table built the first time it is needed.
@@ -32,47 +39,111 @@ type lazyKMP struct {
 	fail []int32
 }
 
-// PrepareSearch prepares search for Match. An empty or blank search
-// matches every event.
+// PrepareSearch prepares search for Match. A search with no terms
+// (SearchTerms) matches every event.
 func PrepareSearch(search string) *Search {
-	q := &Search{term: strings.TrimSpace(search)}
-	switch {
-	case q.term == "":
-	case isASCII(q.term):
-		t := newASCIITerm(q.term)
-		q.ascii = &t
-		if t.hasLetter {
-			q.lazy = &lazyKMP{}
-		}
-	default:
-		q.pat = lowerRunes(nil, q.term)
-		q.fail = kmpTable(nil, q.pat)
+	terms := SearchTerms(search)
+	q := &Search{terms: make([]searchTerm, len(terms))}
+	for i, t := range terms {
+		q.terms[i] = *prepareSearchTerm(t)
 	}
 	return q
 }
 
-// Match reports whether ev's message or raw holds the term, ignoring
-// case, as MatchSearch does.
-func (q *Search) Match(ev ingest.Event) bool {
-	if q.term == "" {
-		return true
+// prepareSearchTerm prepares a term. A wildcard word CheckWildcard
+// refuses, which ValidateSearch keeps out but a stored search may still
+// hold, is matched as the literal text of its word, as SQL matches it.
+func prepareSearchTerm(t SearchTerm) *searchTerm {
+	if !t.Wildcard {
+		return prepareTerm(t.Text)
 	}
-	return q.in(ev.Message) || q.in(ev.Raw)
+	if CheckWildcard(t.Text) != nil {
+		return prepareTerm(unescapeWord(t.Text))
+	}
+	return &searchTerm{term: t.Text, wild: newWildMatcher(parseWildcard(t.Text))}
 }
 
-func (q *Search) in(s string) bool {
-	if q.ascii == nil {
-		return kmpFold(s, q.pat, q.fail)
+// prepareTerm prepares one non-empty plain term.
+func prepareTerm(term string) *searchTerm {
+	t := &searchTerm{term: term}
+	if isASCII(term) {
+		a := newASCIITerm(term)
+		t.ascii = &a
+		if a.hasLetter {
+			t.lazy = &lazyKMP{}
+		}
+		return t
 	}
-	found, from := q.ascii.scan(s)
+	t.pat = lowerRunes(nil, term)
+	t.fail = kmpTable(nil, t.pat)
+	return t
+}
+
+// Empty reports whether the search has no terms, so it matches every
+// event.
+func (q *Search) Empty() bool { return len(q.terms) == 0 }
+
+// Match reports whether every term is in ev's message or raw, ignoring
+// case, as MatchSearch does. It stops at the first term in neither.
+func (q *Search) Match(ev ingest.Event) bool {
+	for i := range q.terms {
+		t := &q.terms[i]
+		if !t.in(ev.Message) && !t.in(ev.Raw) {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *searchTerm) in(s string) bool {
+	if t.wild != nil {
+		return t.wild.in(s)
+	}
+	if t.ascii == nil {
+		return kmpFold(s, t.pat, t.fail)
+	}
+	found, from := t.ascii.scan(s)
 	if from < 0 {
 		return found
 	}
 	// Only a term with a letter gives up the byte scan.
-	k := q.lazy
+	k := t.lazy
 	k.once.Do(func() {
-		k.pat = lowerRunes(nil, q.term)
+		k.pat = lowerRunes(nil, t.term)
 		k.fail = kmpTable(nil, k.pat)
 	})
 	return kmpFold(s[from:], k.pat, k.fail)
+}
+
+// preparedSearch is a search leaf prepared by PrepareSearchLeaves.
+type preparedSearch struct{ q *Search }
+
+func (preparedSearch) isNode() {}
+
+// PrepareSearchLeaves returns n with each search leaf prepared once
+// (PrepareSearch), for a live tail subscription to match many events
+// with MatchWith (#321). The result is for matching only, not for
+// compiling or encoding; promoted fields are still read per call.
+func PrepareSearchLeaves(n Node) Node {
+	switch x := n.(type) {
+	case Group:
+		out := Group{Op: x.Op, Not: x.Not, Children: make([]Node, len(x.Children))}
+		for i, c := range x.Children {
+			out.Children[i] = PrepareSearchLeaves(c)
+		}
+		return out
+	case Leaf:
+		if x.Op == OpSearch {
+			s, _ := x.Value.(string)
+			return preparedSearch{q: PrepareSearch(s)}
+		}
+	}
+	return n
+}
+
+// TermMatcher returns a function reporting whether t is in a string,
+// ignoring case, as the live tail matches it: for the audit log's
+// wildcard terms (#321).
+func TermMatcher(t SearchTerm) func(string) bool {
+	return prepareSearchTerm(t).in
 }

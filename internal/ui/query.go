@@ -309,6 +309,8 @@ func (s *Server) renderQueryError(w http.ResponseWriter, err error) {
 		s.renderError(w, http.StatusBadRequest, "bad_request", err.Error())
 	case query.IsFilterTooDeep(err):
 		s.renderError(w, http.StatusBadRequest, "filter_too_deep", err.Error())
+	case errors.Is(err, query.ErrInvalidSearch):
+		s.renderError(w, http.StatusBadRequest, "invalid_query_syntax", err.Error())
 	case errors.Is(err, query.ErrInvalidFilter):
 		s.renderError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 	case errors.Is(err, segments.ErrSegmentReopening):

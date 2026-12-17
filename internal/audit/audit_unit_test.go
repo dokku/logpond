@@ -121,6 +121,18 @@ func TestSearch_Fields(t *testing.T) {
 		"result:success who:system":    "retention.run",
 		"vera":                         "user.update",
 		"target:\"100% errors_today\"": "saved_query.create",
+		// Each free-text word matches on its own, in any field (#321).
+		"vera admin":     "user.update",
+		"vera robot":     "",
+		"\"vera admin\"": "",
+		"-vera":          "retention.run,saved_query.create",
+		"vera OR robot":  "saved_query.create,user.update",
+		"v?ra":           "user.update",
+		"RET*ON":         "retention.run",
+		"errors_*":       "saved_query.create",
+		"東*":             "user.update",
+		"CAFÉ":           "user.update", // non-ASCII letters fold as in log search
+		"v?ra -ret*":     "user.update",
 	}
 	for q, want := range cases {
 		if got := strings.Join(auditNames(t, rec.Catalog, q), ","); got != want {

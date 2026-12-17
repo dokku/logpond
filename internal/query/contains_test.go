@@ -107,7 +107,13 @@ func TestContains_MatchesLike(t *testing.T) {
 	matched := 0
 	for _, needle := range containsNeedles {
 		if s := query.CompileSearch(needle); s.SQL != "" {
-			pattern := strings.ToLower("%" + likeEscape(strings.TrimSpace(needle)) + "%")
+			// The search reads the needle in the search syntax, where `\\`
+			// is one backslash (#321).
+			terms := query.SearchTerms(needle)
+			if len(terms) != 1 || terms[0].Wildcard {
+				t.Fatalf("search %q: terms %+v, want one plain term", needle, terms)
+			}
+			pattern := strings.ToLower("%" + likeEscape(terms[0].Text) + "%")
 			got := matchingIDs(t, c, s.SQL, s.Args)
 			want := matchingIDs(t, c, `(LOWER(message) LIKE ? ESCAPE '\' OR LOWER(raw) LIKE ? ESCAPE '\')`, []any{pattern, pattern})
 			if !reflect.DeepEqual(got, want) {

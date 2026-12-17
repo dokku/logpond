@@ -32,7 +32,13 @@ func MatchWith(n Node, ev ingest.Event, promoted promote.Snapshot) bool {
 	switch x := n.(type) {
 	case Group:
 		return matchGroup(x, ev, promoted)
+	case preparedSearch:
+		return x.q.Match(ev)
 	case Leaf:
+		if x.Op == OpSearch {
+			s, _ := x.Value.(string)
+			return MatchSearch(s, ev)
+		}
 		// neq and not_in are the complement of eq and in, as the
 		// compiler has them: a row without the field matches.
 		if pos, ok := positiveOp(x.Op); ok {
@@ -49,14 +55,27 @@ func MatchWith(n Node, ev ingest.Event, promoted promote.Snapshot) bool {
 }
 
 // MatchSearch implements the free-text predicate (PRD §7.3.2 top-level
-// search): case-insensitive substring across `message` and `raw`.
-// Empty search matches everything.
+// search, #321): every term of search (SearchTerms) is in `message` or
+// `raw`, case-insensitively. A search with no terms matches everything.
+// It reads plain terms in place, so it allocates nothing unless a term
+// holds an escape or a wildcard; a live tail prepares the search once
+// instead (PrepareSearch).
 func MatchSearch(search string, ev ingest.Event) bool {
-	search = strings.TrimSpace(search)
-	if search == "" {
-		return true
+	for i := 0; ; {
+		t, next, ok := nextSearchTerm(search, i)
+		if !ok {
+			return true
+		}
+		if t.Wildcard {
+			p := prepareSearchTerm(t)
+			if !p.in(ev.Message) && !p.in(ev.Raw) {
+				return false
+			}
+		} else if !containsFold(ev.Message, t.Text) && !containsFold(ev.Raw, t.Text) {
+			return false
+		}
+		i = next
 	}
-	return containsFold(ev.Message, search) || containsFold(ev.Raw, search)
 }
 
 func matchGroup(g Group, ev ingest.Event, promoted promote.Snapshot) bool {

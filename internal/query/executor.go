@@ -382,13 +382,8 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 		return Response{}, ErrTimeRangeTooLarge
 	}
 
-	if req.Filter != nil {
-		if err := Validate(req.Filter); err != nil {
-			if IsFilterTooDeep(err) {
-				return Response{}, err
-			}
-			return Response{}, fmt.Errorf("%w: %v", ErrInvalidFilter, err)
-		}
+	if err := validateRequest(req); err != nil {
+		return Response{}, err
 	}
 
 	sortKeys := req.Sort
@@ -566,13 +561,8 @@ func (e *Executor) Count(ctx context.Context, req Request, limitGuard int) (int6
 	if req.MaxTimeRange > 0 && req.To.Sub(req.From) > req.MaxTimeRange {
 		return 0, false, 0, 0, ErrTimeRangeTooLarge
 	}
-	if req.Filter != nil {
-		if err := Validate(req.Filter); err != nil {
-			if IsFilterTooDeep(err) {
-				return 0, false, 0, 0, err
-			}
-			return 0, false, 0, 0, fmt.Errorf("%w: %v", ErrInvalidFilter, err)
-		}
+	if err := validateRequest(req); err != nil {
+		return 0, false, 0, 0, err
 	}
 
 	timeC := timeSpan(req.From.UTC(), req.To.UTC())

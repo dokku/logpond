@@ -11,7 +11,7 @@ A saved query can carry an alert: Logpond counts the query's matches over a rece
 5. Click **Send test** to check the delivery before saving. The result shows next to the button.
 6. Click **Save**. The saved query and its alert are stored together; if the alert has a problem (for example, the script does not exist) nothing is saved and the dialog shows why.
 
-The alert counts the saved query's search text over its own window, ending at the time of each check. The saved query's time range is only used when you open it from the **Saved** picker.
+The alert counts the saved query's search text over its own window, ending at the time of each check. The saved query's time range is only used when you open it from the **Saved** picker. Free text in it matches as in search, each word on its own; alerts saved before that change are listed in a startup warning (see [Troubleshooting](troubleshooting.md#saved-query-free-text-may-match-differently-since-this-upgrade-at-startup)).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/alert-dialog-dark.webp">

@@ -17,7 +17,7 @@
       x-on:keydown="onPopKey($event)">
       <div class="ft38-form" x-show="pop && pop.mode === 'leaf'">
         <div class="ft38-inputs">
-          <input type="text" class="ft38-field" x-ref="field" x-model="fField" list="ft38-fields"
+          <input type="text" class="ft38-field" x-ref="field" x-model="fField" list="ft38-fields" x-show="fOp !== 'search'"
             aria-label="Field" placeholder="field" autocomplete="off" spellcheck="false">
           <select x-model="fOp" aria-label="Operator">
             <option value="eq">=</option>
@@ -29,9 +29,10 @@
             <option value="lt">&lt;</option>
             <option value="lte">&lt;=</option>
             <option value="exists">exists</option>
+            <option value="search">free text</option>
           </select>
           <input type="text" class="ft38-value" x-model="fValue" x-show="fOp !== 'exists'"
-            :placeholder="fOp === 'in' ? 'a, b, c' : 'value'"
+            :placeholder="fOp === 'in' ? 'a, b, c' : fOp === 'search' ? 'word or &quot;phrase&quot;' : 'value'"
             aria-label="Value" autocomplete="off" spellcheck="false">
         </div>
         <label class="ft38-check"><input type="checkbox" x-model="fNot"> <span>Exclude (NOT)</span></label>

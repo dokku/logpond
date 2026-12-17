@@ -236,13 +236,7 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 		if pres.Filter != nil {
 			root = pres.Filter
 		}
-		if pres.Search != "" {
-			if search != "" {
-				search = search + " " + pres.Search
-			} else {
-				search = pres.Search
-			}
-		}
+		search = query.JoinSearch(search, pres.Search)
 	} else if len(req.Filter) > 0 {
 		n, err := query.UnmarshalNode(req.Filter)
 		if err != nil {
@@ -261,6 +255,9 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 			nodes = append(nodes, n)
 		}
 		root = query.Group{Op: query.OpAnd, Children: nodes}
+	}
+	if !checkSearches(w, search, root) {
+		return
 	}
 
 	if s.executor == nil {
@@ -393,6 +390,17 @@ func toFacetDTO(fr query.FacetResult) facetDTO {
 	return dto
 }
 
+// checkSearches refuses a request's raw search or search leaf that holds
+// a wildcard word over the limits with 400 invalid_query_syntax (#321).
+// The executor runs such a word as literal text, for stored queries.
+func checkSearches(w http.ResponseWriter, search string, root query.Node) bool {
+	if err := query.ValidateSearches(search, root); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_query_syntax", err.Error(), nil)
+		return false
+	}
+	return true
+}
+
 func (s *Server) writeQueryError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, query.ErrInvalidTimeRange):
@@ -403,6 +411,8 @@ func (s *Server) writeQueryError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusGone, "cursor_invalidated", err.Error(), nil)
 	case query.IsFilterTooDeep(err):
 		writeError(w, http.StatusBadRequest, "filter_too_deep", err.Error(), nil)
+	case errors.Is(err, query.ErrInvalidSearch):
+		writeError(w, http.StatusBadRequest, "invalid_query_syntax", err.Error(), nil)
 	case errors.Is(err, query.ErrInvalidFilter):
 		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error(), nil)
 	case errors.Is(err, query.ErrInvalidSort):

@@ -50,7 +50,7 @@ func (s *Server) handleQueryHistogram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	root, search, ok := histogramFilter(w, req)
-	if !ok {
+	if !ok || !checkSearches(w, search, root) {
 		return
 	}
 	if s.executor == nil {
@@ -110,13 +110,7 @@ func histogramFilter(w http.ResponseWriter, req queryRequest) (query.Node, strin
 			}
 			return nil, "", false
 		}
-		if pres.Search != "" {
-			if search != "" {
-				search += " "
-			}
-			search += pres.Search
-		}
-		return pres.Filter, search, true
+		return pres.Filter, query.JoinSearch(search, pres.Search), true
 	case len(req.Filter) > 0:
 		n, err := query.UnmarshalNode(req.Filter)
 		if err != nil {

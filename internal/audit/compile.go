@@ -94,8 +94,10 @@ func CompileQuery(q string) (Compiled, error) {
 		}
 		parts = append(parts, s)
 	}
-	if t := strings.TrimSpace(res.Search); t != "" {
-		parts = append(parts, c.freeText(t))
+	// Each free-text term must match on its own (#321), as in the log
+	// search.
+	if s := c.search(res.Search); s != "1" {
+		parts = append(parts, s)
 	}
 	return Compiled{Where: strings.Join(parts, " AND "), Args: c.args}, nil
 }
@@ -138,6 +140,10 @@ func colOf(src, field string) int {
 }
 
 func (c *compiler) leaf(l query.Leaf, src string) (string, error) {
+	if l.Op == query.OpSearch {
+		s, _ := l.Value.(string)
+		return c.search(s), nil
+	}
 	if l.Field == "message" {
 		v := textValue(l.Value)
 		return c.freeText(v), nil
@@ -251,6 +257,34 @@ func (c *compiler) compare(l query.Leaf, expr string, kind fieldKind, isJSON boo
 		return expr + ops[l.Op], nil
 	}
 	return "", QueryError{Col: 1, Msg: fmt.Sprintf("unsupported operator %q", l.Op)}
+}
+
+// search matches every term of a search (#321), each with freeText or
+// wildcardText; "1" (true) when it has no terms.
+func (c *compiler) search(s string) string {
+	var parts []string
+	for _, t := range query.SearchTerms(s) {
+		parts = append(parts, c.termText(t))
+	}
+	if len(parts) == 0 {
+		return "1"
+	}
+	return strings.Join(parts, " AND ")
+}
+
+// termText matches a free-text term against the action, who, target and
+// details through termFunc, so every term, plain or wildcard, folds case
+// as the log search and live tail do (#321).
+func (c *compiler) termText(t query.SearchTerm) string {
+	wild := int64(0)
+	if t.Wildcard {
+		wild = 1
+	}
+	for range 4 {
+		c.args = append(c.args, t.Text, wild)
+	}
+	f := termFunc
+	return "(" + f + "(?, ?, action) OR " + f + "(?, ?, actor_name) OR " + f + "(?, ?, COALESCE(target_name, '')) OR " + f + "(?, ?, COALESCE(details_json, '')))"
 }
 
 // freeText matches the action, who, target and details.

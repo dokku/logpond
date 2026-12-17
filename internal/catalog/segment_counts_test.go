@@ -234,7 +234,7 @@ func TestSegmentCounts_Downgrade(t *testing.T) {
 	}
 	_ = c.Close()
 	core := CoreMigrations()
-	old, err := Open(ctx, path, core[:len(core)-1])
+	old, err := Open(ctx, path, migrationsBefore(core, 10))
 	if err != nil {
 		t.Fatalf("v9 Logpond on a v10 catalog: %v", err)
 	}
@@ -254,7 +254,7 @@ func TestSegmentCounts_UpgradeInPlace(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "catalog.db")
 	core := CoreMigrations()
-	old, err := Open(ctx, path, core[:len(core)-1])
+	old, err := Open(ctx, path, migrationsBefore(core, 10))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,4 +322,15 @@ func TestDecodeSegmentCounts_ClaimedEntriesPastLength(t *testing.T) {
 	if _, err := DecodeSegmentCounts(bad); err == nil {
 		t.Fatal("decoded a blob claiming more entries than it holds")
 	}
+}
+
+// migrationsBefore returns the migrations older than version v.
+func migrationsBefore(all []Migration, v int) []Migration {
+	var out []Migration
+	for _, m := range all {
+		if m.Version < v {
+			out = append(out, m)
+		}
+	}
+	return out
 }
