@@ -194,6 +194,57 @@ func (f *footer) need(r readSet) int64 {
 	return n + vectors
 }
 
+// peak is a statement's one-thread peak at a row-group boundary, when it
+// is over the statement's need and the statement reads a column only as
+// a filter (k = 1); 0 otherwise (#359). DuckDB decodes a page into a
+// buffer of the next power of two over its size and its PLAIN strings
+// point into that buffer, and the previous row group's pages are still
+// held when the next group's are decoded, so at the boundary a thread
+// holds two pages of each filter column, plus the compressed buffer of
+// the page it reads. A sealed chunk is one page up to 100MiB, so
+// pow2(u) is the page buffer; over that, and for dictionary-encoded
+// columns, peak is an upper bound. Columns read for output (k = 2) or as
+// JSON (k = 4) already count two pages or more, and keep need's terms.
+// On the one-thread 32KB hour (63-71MB chunks) the count ran out at
+// 528.5MiB with four 128MiB pages live and read at 560.5MiB, where need
+// is 464MiB.
+func (f *footer) peak(r readSet) int64 {
+	p := needBase
+	var z int64
+	filter := false
+	for c, k := range r {
+		ch := f.chunks[c]
+		if k == readFilter {
+			filter = true
+			p += 2 * pow2(ch[0])
+			z = max(z, pow2(ch[1]))
+		} else {
+			p += int64(k) * (pow2(ch[0]) + pow2(ch[1]))
+		}
+	}
+	p += z
+	if !filter || p <= f.need(r) {
+		return 0
+	}
+	return p
+}
+
+// vectorRoom is the memory_limit of a statement of need n with reads r
+// on one thread with the whole pool, limit: limit less its string
+// vectors, which DuckDB allocates outside memory_limit, when that still
+// leaves more than the need with the footer, else limit. It applies to a
+// retry and to a first try whose peak the pool clamped (#359), but only
+// where the vectors are smaller than the gap between the need and the
+// pool: a vector is a whole chunk when a row group has at most 2,048
+// rows, so on the 8KB and 32KB files measured (t1, d4c) a clamped first
+// try still runs at the whole pool.
+func (f *footer) vectorRoom(limit int64, r readSet, n int64) int64 {
+	if l := limit - f.vectors(r); l > f.readNeed(n) {
+		return l
+	}
+	return limit
+}
+
 // vectors is about what one thread's string vectors hold for reads r,
 // every column read: DuckDB allocates a vector's string heap outside its
 // memory_limit, which is what took a whole-pool retry's peak RSS past

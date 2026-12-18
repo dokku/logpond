@@ -102,7 +102,7 @@ func TestGrantPool_NoWaitThreads(t *testing.T) {
 	if err != nil || got != 7 || avail != 70*mib {
 		t.Fatalf("same threads: got %d threads, avail %d, %v; want 7, 70MiB", got, avail, err)
 	}
-	p.release(grantBytes(shape.one, shape.first, shape.step, got))
+	p.release(shape.bytes(got))
 
 	// 7 threads now, 9 after dropping 30MiB to add a 10MiB parse.
 	shape.threads, drop = 10, poolShape{one: 20 * mib, first: 20 * mib, step: 10 * mib, threads: 10}
@@ -323,7 +323,7 @@ func TestGrantPool_ReservationsUnderLoad(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				b := grantBytes(shape.one, shape.first, shape.step, got)
+				b := shape.bytes(got)
 				granted.Add(b)
 				// The statement's parsed footer is kept as production keeps
 				// it: reserved from free bytes beside the grant, when nothing

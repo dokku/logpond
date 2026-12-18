@@ -415,7 +415,38 @@ func TestGrantPool_MultiThreadNotUnderOne(t *testing.T) {
 	if err != nil || got != 4 || p.inUse() != 656*mib {
 		t.Fatalf("%d threads, %dMiB in use, %v; want 4 threads on 656MiB", got, p.inUse()>>20, err)
 	}
-	if b := grantBytes(656*mib, 300*mib, 100*mib, 2); b != 656*mib {
+	if b := (poolShape{one: 656 * mib, first: 300 * mib, step: 100 * mib}).bytes(2); b != 656*mib {
 		t.Errorf("2 threads: %dMiB, want the one-thread 656MiB", b>>20)
+	}
+}
+
+// #359: a shape with a peak takes and gives back its peaked bytes, on
+// the threads the peak leaves room for, under the package's strict
+// pool check.
+func TestGrantPool_PeakShape(t *testing.T) {
+	s := poolShape{one: 464 * mib, first: 464 * mib, step: 464 * mib, threads: 2, peak: 560 * mib}
+	if b := s.bytes(1); b != 560*mib {
+		t.Fatalf("1 thread: %dMiB, want the 560MiB peak", b>>20)
+	}
+	if b := s.bytes(2); b != 1008*mib {
+		t.Fatalf("2 threads: %dMiB, want 560 + 448MiB", b>>20)
+	}
+	// 1,000MiB free: one thread at the peak, not two at 928MiB.
+	if got := fitThreads(s, 1000*mib); got != 1 {
+		t.Errorf("1,000MiB free: %d threads, want 1", got)
+	}
+	// Under the peak: none, though n fits.
+	if got := fitThreads(s, 500*mib); got != 0 {
+		t.Errorf("500MiB free: %d threads, want 0", got)
+	}
+	p := newGrantPool(1024 * mib)
+	q := &poolQueue{}
+	got, _, err := p.acquireWith(context.Background(), q, s, acquireOpts{})
+	if err != nil || got != 2 || p.inUse() != 1008*mib {
+		t.Fatalf("%d threads, %dMiB in use, %v; want 2 threads on 1,008MiB", got, p.inUse()>>20, err)
+	}
+	p.release(s.bytes(got))
+	if p.inUse() != 0 {
+		t.Errorf("%dMiB in use after release", p.inUse()>>20)
 	}
 }

@@ -58,6 +58,15 @@ func SetSealedStmtHookForTest(fn func(StmtRecord) error) func() {
 	return func() { sealedStmtHook = nil }
 }
 
+// SetSealedStmtDoneHookForTest sets the function that sees every sealed
+// statement after it ran, and each shared facet query (#359): its form,
+// threads, memory_limit, try, time and error. It returns a function
+// that removes it.
+func SetSealedStmtDoneHookForTest(fn func(StmtDone)) func() {
+	sealedStmtDoneHook = fn
+	return func() { sealedStmtDoneHook = nil }
+}
+
 // SetFacetStmtHookForTest sets the function run before every facet
 // statement, open or sealed, with the segment and the form ("facet",
 // "facet_approx", "facet_candidates"); an error it returns is the
