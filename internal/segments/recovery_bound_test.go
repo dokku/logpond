@@ -210,11 +210,61 @@ func TestRecover_InspectReaderFloorWithoutPool(t *testing.T) {
 	}
 }
 
-// starve lowers the instance's memory_limit below what the statements
-// need, so DuckDB really runs out of memory.
+// starveStmt needs far more memory than any grant in these tests (at
+// most 200MB): a hash table of a billion distinct values. With spill off
+// DuckDB runs out of memory on it, so the attempt fails as one whose
+// statements ran out of memory, while the instance's memory_limit stays
+// at the attempt's grant and a retry can still raise it (#351).
+//
+// starve used to lower memory_limit to 1KiB instead. Whenever that lower
+// limit took, the retry's own SET memory_limit could not allocate under
+// it, so the retry failed before its statements and
+// TestRecover_InspectOutOfMemoryKeepsTheFile saw one attempt. No KiB
+// threshold is safe: on go-duckdb v2.4.3 (bindings v0.1.21) a SET still
+// ran at 32KiB on macOS, but on linux it failed at "0 bytes/32.0 KiB
+// used" in 146 of 300 runs after an attempt on 3 threads, as DuckDB
+// counts memory in per-CPU caches of about 32KiB each.
+// TestStarveRunsOutOfMemory checks both halves.
+const starveStmt = "SELECT count(*) FROM (SELECT DISTINCT i FROM range(1000000000) t(i))"
+
+// starve turns spill off, as inspectSettings already has, so starveStmt
+// can never become a slow query spilling to disk, and returns its error.
 func starve(ctx context.Context, conn *sql.Conn) error {
-	_, err := conn.ExecContext(ctx, "SET memory_limit = '1KiB'")
-	return err
+	if _, err := conn.ExecContext(ctx, "SET temp_directory = ''"); err != nil {
+		return err
+	}
+	var n int64
+	if err := conn.QueryRowContext(ctx, starveStmt).Scan(&n); err != nil {
+		return err
+	}
+	return fmt.Errorf("starve: %d distinct values fit, want out of memory", n)
+}
+
+// At the largest grant these tests give, on one thread and on several,
+// starve runs out of memory and the retry's settings still run (#351).
+func TestStarveRunsOutOfMemory(t *testing.T) {
+	ctx := context.Background()
+	for _, threads := range []int{1, 3} {
+		c, err := duckdb.OpenWith(ctx, "", duckdb.OpenOptions{MemoryLimit: "62500KiB"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn := c.Conn()
+		for _, s := range []string{"SET memory_limit = '195313KiB'", fmt.Sprintf("SET threads = %d", threads)} {
+			if _, err := conn.ExecContext(ctx, s); err != nil {
+				t.Fatalf("%s: %v", s, err)
+			}
+		}
+		if err := starve(ctx, conn); !duckdb.IsOutOfMemory(err) {
+			t.Errorf("starve on %d threads at 200MB: %v, want out of memory", threads, err)
+		}
+		for _, s := range []string{"SET memory_limit = '195313KiB'", "SET threads = 1", "SET temp_directory = ''"} {
+			if _, err := conn.ExecContext(ctx, s); err != nil {
+				t.Errorf("%s after starve on %d threads: %v", s, threads, err)
+			}
+		}
+		_ = c.Close()
+	}
 }
 
 // A first attempt that runs out of memory is retried once on one thread
@@ -272,7 +322,7 @@ func TestRecover_InspectOutOfMemoryKeepsTheFile(t *testing.T) {
 		}
 	}
 	if attempts != 2 {
-		t.Errorf("attempts = %d, want 2", attempts)
+		t.Errorf("attempts = %d, want 2; err = %v", attempts, err)
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Errorf("the Parquet left sealed/: %v", err)
