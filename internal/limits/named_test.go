@@ -52,7 +52,7 @@ func TestNamed_Sources(t *testing.T) {
 	o := Overrides{Inflight: 64 << 20}
 	// A host too small for the derived ring buffer at 1KB and 10,000/s,
 	// with one CPU where the open limit holds 7 reader threads.
-	r := Derive(Load{kb, 10000}, o, GoMem{}, Host{MemoryBytes: 1 << 30, CPUs: 1}, Stopgap)
+	r := Derive(Load{kb, 10000}, o, GoMem{}, Host{MemoryBytes: 1 << 30, CPUs: 1}, PRD86)
 	got := map[string]Named{}
 	for _, n := range r.Named() {
 		if _, dup := got[n.Name]; dup {
@@ -84,7 +84,7 @@ func TestNamed_Sources(t *testing.T) {
 
 func TestNamed_ThreadsDerivedWhenCPUsSuffice(t *testing.T) {
 	// 1KB at the defaults: 128MB holds 7 reader threads of 16MiB.
-	r := Derive(Load{kb, 1000}, Overrides{}, GoMem{}, Host{CPUs: 16}, Stopgap)
+	r := Derive(Load{kb, 1000}, Overrides{}, GoMem{}, Host{CPUs: 16}, PRD86)
 	for _, n := range r.Named() {
 		if n.Name == "duckdb.open_threads" {
 			if n.Value != 7 || n.Source != Derived {
@@ -97,7 +97,7 @@ func TestNamed_ThreadsDerivedWhenCPUsSuffice(t *testing.T) {
 }
 
 func TestNamed_GoMemOff(t *testing.T) {
-	r := Derive(Load{kb, 1000}, Overrides{}, GoMem{Mode: GoMemOff}, Host{}, Stopgap)
+	r := Derive(Load{kb, 1000}, Overrides{}, GoMem{Mode: GoMemOff}, Host{}, PRD86)
 	for _, n := range r.Named() {
 		if n.Name == "GOMEMLIMIT" {
 			if n.Value != 0 || n.Source != Explicit || n.Setting != "off" {

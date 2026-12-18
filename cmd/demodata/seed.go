@@ -129,7 +129,7 @@ func runSeed(ctx context.Context, opts seedOptions) (seedResult, error) {
 		Now:       clock.Now,
 		Promoted:  promote.NewSet(cfg.Promoted()),
 	}
-	segOpts.ApplyLimits(limits.Derive(load, overrides, limits.GoMem{}, limits.Host{}, limits.Stopgap))
+	segOpts.ApplyLimits(limits.Derive(load, overrides, limits.GoMem{}, limits.Host{}, limits.PRD86))
 	mgr, err := segments.New(segOpts)
 	if err != nil {
 		return res, fmt.Errorf("starting segment manager: %w", err)

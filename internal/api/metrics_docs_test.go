@@ -56,7 +56,7 @@ func exposedLogpondMetrics(t *testing.T) map[string]string {
 	m.SealedReadOutOfMemoryTotal.WithLabelValues("true")
 	m.FacetUnavailableTotal.WithLabelValues("out_of_memory")
 	// #192: the limits and the host, set at startup.
-	m.SetLimits(limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{}, limits.GoMem{}, limits.Host{MemoryBytes: 2 << 30, CPUs: 1}, limits.Stopgap))
+	m.SetLimits(limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{}, limits.GoMem{}, limits.Host{MemoryBytes: 2 << 30, CPUs: 1}, limits.PRD86))
 
 	rr := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))

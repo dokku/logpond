@@ -100,7 +100,7 @@ func TestAdminConfig_LimitSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	load.Rate = 10000
-	lim := limits.Derive(load, o, limits.GoMem{}, limits.Host{MemoryBytes: 1 << 30, CPUs: 1}, limits.Stopgap)
+	lim := limits.Derive(load, o, limits.GoMem{}, limits.Host{MemoryBytes: 1 << 30, CPUs: 1}, limits.PRD86)
 	srv := newConfigServer(t, cfg, &lim)
 	code, raw := getAdminConfig(t, srv)
 	if code != http.StatusOK {
@@ -149,7 +149,7 @@ func TestAdminConfig_LimitSources(t *testing.T) {
 }
 
 func TestAdminConfig_UnknownHostIsNull(t *testing.T) {
-	lim := limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{}, limits.GoMem{Mode: limits.GoMemOff}, limits.Host{}, limits.Stopgap)
+	lim := limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{}, limits.GoMem{Mode: limits.GoMemOff}, limits.Host{}, limits.PRD86)
 	srv := newConfigServer(t, config.Defaults(), &lim)
 	_, raw := getAdminConfig(t, srv)
 	for _, s := range []string{`"host":{"memory_bytes":null,"cpus":null}`, `"GOMEMLIMIT":{"value":0,"unit":"bytes","source":"explicit","setting":"off"}`} {

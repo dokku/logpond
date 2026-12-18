@@ -2,6 +2,7 @@ package limits
 
 import (
 	"math"
+	"time"
 )
 
 // The memory and CPU model behind the host cap and the needs Logpond
@@ -13,8 +14,12 @@ import (
 // changes these, and nothing else.
 type FitTerms struct {
 	// N is resident memory outside DuckDB's and Go's accounting, in MiB:
-	// max(NFloor, NConst + NSlope × B), with B the incoming MB/s.
-	NConst, NSlope, NFloor float64
+	// NConst + k(S) × E_w, with E_w a segment window's event bytes in GB
+	// (10^9) and k(S) from NPerGB (§8.6.2, #205).
+	NConst float64
+	// NPerGB is k, N's MiB per GB of a window's event bytes, by event
+	// size, interpolated on log size between points like Alpha.
+	NPerGB []KPoint
 	// SealFactor is how many times its limit a sealing database uses
 	// (§8.6.2, #161, #171).
 	SealFactor float64
@@ -41,11 +46,19 @@ type AlphaPoint struct {
 	Alpha float64
 }
 
-// PRD86 are the fit terms as PRD §8.6.2 prints them. Tests use them to
-// tie this code to §8.6.4's table.
+// KPoint is one k anchor of §8.6.2's N term.
+type KPoint struct {
+	Size     float64 // bytes
+	MiBPerGB float64
+}
+
+// PRD86 are the fit terms as PRD §8.6.2 prints them, which Logpond
+// uses. Tests use them to tie this code to §8.6.4's table. N's terms
+// are #205's refit on the default glibc allocator, so a host that sets
+// MALLOC_ARENA_MAX lower is over-estimated, never under.
 var PRD86 = FitTerms{
-	NConst:             43,
-	NSlope:             34,
+	NConst:             113,
+	NPerGB:             []KPoint{{1024, 14.6}, {2048, 18.2}, {4096, 8.9}},
 	SealFactor:         1.75,
 	IngestPerEventMs:   0.055,
 	IngestPerKiBMs:     0.18,
@@ -56,17 +69,6 @@ var PRD86 = FitTerms{
 		{500, 1.5}, {1024, 1.5}, {2048, 1.6}, {4096, 1.73}, {8192, 1.9}, {32768, 2.4},
 	},
 }
-
-// Stopgap are the fit terms Logpond uses until #205 refits the memory
-// model: §8.6.2's terms with N at least 230MiB. #170 measured N at
-// 224-236MiB at 2KB, about what #171 measured at 4KB, while §8.6.2's
-// line gives 112MiB there. The floor keeps N at or above the PRD's
-// line, so Logpond never warns less than the PRD's model (#192).
-var Stopgap = func() FitTerms {
-	t := PRD86
-	t.NFloor = 230
-	return t
-}()
 
 // Policy (PRD §8.6.3, §8.6.4). These are decisions, not fits.
 const (
@@ -88,10 +90,18 @@ const (
 	ReferenceHostMiB = 2048
 )
 
+// DefaultWindow is the segment window N assumes when none is given.
+const DefaultWindow = time.Hour
+
 // N returns the memory outside DuckDB's and Go's accounting, in MiB,
-// at incoming MB/s b.
-func (t FitTerms) N(b float64) float64 {
-	return math.Max(t.NFloor, t.NConst+t.NSlope*b)
+// for load with segments of window (0 is DefaultWindow).
+func (t FitTerms) N(load Load, window time.Duration) float64 {
+	if window <= 0 {
+		window = DefaultWindow
+	}
+	gb := incomingMB(load) * window.Seconds() / 1000
+	k := interpLog(len(t.NPerGB), func(i int) (float64, float64) { return t.NPerGB[i].Size, t.NPerGB[i].MiBPerGB }, float64(load.EventSize))
+	return t.NConst + k*gb
 }
 
 // ActiveBytesPerByte is α at event size size: the active file's bytes
@@ -101,21 +111,28 @@ func (t FitTerms) ActiveBytesPerByte(size float64) float64 { return t.alpha(size
 
 // alpha interpolates α on log size, held flat outside the points.
 func (t FitTerms) alpha(size float64) float64 {
-	pts := t.Alpha
-	if len(pts) == 0 {
+	return interpLog(len(t.Alpha), func(i int) (float64, float64) { return t.Alpha[i].Size, t.Alpha[i].Alpha }, size)
+}
+
+// interpLog interpolates n points, given by pt in increasing size, on
+// log size at size, held flat outside them; 0 with no points.
+func interpLog(n int, pt func(int) (float64, float64), size float64) float64 {
+	if n == 0 {
 		return 0
 	}
-	if size <= pts[0].Size {
-		return pts[0].Alpha
+	s0, v0 := pt(0)
+	if size <= s0 {
+		return v0
 	}
-	for i := 1; i < len(pts); i++ {
-		if size <= pts[i].Size {
-			a, b := pts[i-1], pts[i]
-			f := (math.Log(size) - math.Log(a.Size)) / (math.Log(b.Size) - math.Log(a.Size))
-			return a.Alpha + f*(b.Alpha-a.Alpha)
+	for i := 1; i < n; i++ {
+		s1, v1 := pt(i)
+		if size <= s1 {
+			f := (math.Log(size) - math.Log(s0)) / (math.Log(s1) - math.Log(s0))
+			return v0 + f*(v1-v0)
 		}
+		s0, v0 = s1, v1
 	}
-	return pts[len(pts)-1].Alpha
+	return v0
 }
 
 // mib converts bytes to MiB.
@@ -148,8 +165,8 @@ func (t FitTerms) NeedCPUs(load Load) float64 {
 // WorstMiB is the model's worst case, every limit full at once:
 // N + L_open + SealFactor × L_seal + L_read + the Go term, all in MiB
 // (§8.6.2; L_read is the sealed-read pool, #173).
-func (t FitTerms) WorstMiB(load Load, openBytes, sealBytes, readBytes int64, goMiB float64) float64 {
-	return t.N(incomingMB(load)) + mib(openBytes) + t.SealFactor*mib(sealBytes) + mib(readBytes) + goMiB
+func (t FitTerms) WorstMiB(load Load, window time.Duration, openBytes, sealBytes, readBytes int64, goMiB float64) float64 {
+	return t.N(load, window) + mib(openBytes) + t.SealFactor*mib(sealBytes) + mib(readBytes) + goMiB
 }
 
 // DiskDayBytes is a day of sealed segments plus the data directory's

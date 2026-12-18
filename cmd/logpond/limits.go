@@ -44,7 +44,7 @@ func deriveLimits(cfg *config.Config, gm limits.GoMem, host limits.Host) (limits
 	if err != nil {
 		return limits.Result{}, err
 	}
-	return limits.Derive(load, o, gm, host, limits.Stopgap), nil
+	return limits.Derive(load, o, gm, host, limits.PRD86), nil
 }
 
 // runtimeLimits is what run() builds from the derived limits.
