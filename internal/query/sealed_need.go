@@ -350,6 +350,10 @@ const footerReaderLimit int64 = 16_000_000
 // limit was raised for a read, before the read.
 var footerRaisedHook func()
 
+// footerReadHook, when set by a test, runs just before each footer read
+// on the footer reader.
+var footerReadHook func()
+
 // footerCache holds footers by path|sha256 (path|size|mtime without a
 // hash), with the segment id each came from so a removal can drop it.
 type footerCache struct {
@@ -409,16 +413,34 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 		return nil, err
 	}
 	c.dbMu.Lock()
+	// Requests that missed together wait here for one read: the first
+	// puts the footer in the cache before it unlocks, so the rest find
+	// it (#355).
+	c.mu.Lock()
+	ent, ok = c.entries[key]
+	c.mu.Unlock()
+	if ok {
+		c.dbMu.Unlock()
+		return ent.f, nil
+	}
 	if c.db == nil {
 		db, err := duckdb.Open(ctx, "", duckdbBytes(footerReaderLimit))
 		if err != nil {
 			c.dbMu.Unlock()
 			return nil, fmt.Errorf("opening footer reader: %w", err)
 		}
-		if _, err := db.DB().ExecContext(ctx, "SET threads = 1"); err != nil {
-			_ = db.Close()
-			c.dbMu.Unlock()
-			return nil, err
+		// DuckDB's external file cache keeps a file's footer after a read
+		// (once the file is 10 seconds old), and a later read of the same
+		// file pins that buffer while it allocates its own: about twice
+		// the footer, which failed at 16MB for footers from about 7.6MiB
+		// and at the raised limit for footers over 16MiB (#355). Off, the
+		// reader holds nothing between reads.
+		for _, stmt := range []string{"SET threads = 1", "SET GLOBAL enable_external_file_cache = false"} {
+			if _, err := db.DB().ExecContext(ctx, stmt); err != nil {
+				_ = db.Close()
+				c.dbMu.Unlock()
+				return nil, err
+			}
 		}
 		c.db = db
 	}
@@ -446,6 +468,9 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 			footerRaisedHook()
 		}
 	}
+	if footerReadHook != nil {
+		footerReadHook()
+	}
 	f, err := readFooter(ctx, c.db.DB(), s.LocalPath.String)
 	if raised {
 		// Lowered even when the request was cancelled: a reader left at
@@ -455,12 +480,13 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 			c.closeReaderLocked()
 		}
 	}
-	c.dbMu.Unlock()
 	if err != nil {
+		c.dbMu.Unlock()
 		return nil, err
 	}
 	f.footerBytes = fb
 	f.key = key
+	defer c.dbMu.Unlock()
 	c.mu.Lock()
 	if c.entries == nil {
 		c.entries = map[string]footerEntry{}
