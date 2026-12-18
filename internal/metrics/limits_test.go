@@ -36,7 +36,7 @@ func series(t *testing.T, m *Metrics) []string {
 
 func TestSetLimits(t *testing.T) {
 	m := New(Options{})
-	r := limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{RingBuffer: 10 << 20}, limits.GoMem{}, limits.Host{MemoryBytes: 4 << 30, CPUs: 2}, limits.Stopgap)
+	r := limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{RingBuffer: 10 << 20}, limits.GoMem{}, limits.Host{MemoryBytes: 4 << 30, CPUs: 2}, limits.PRD86)
 	m.SetLimits(r)
 	want := []string{
 		`logpond_active_row_group_rows{source="derived"} 16384`,
@@ -56,7 +56,7 @@ func TestSetLimits(t *testing.T) {
 	}
 
 	// Unknown host and GOMEMLIMIT=off: those series are absent.
-	r = limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{}, limits.GoMem{Mode: limits.GoMemOff}, limits.Host{}, limits.Stopgap)
+	r = limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{}, limits.GoMem{Mode: limits.GoMemOff}, limits.Host{}, limits.PRD86)
 	m.SetLimits(r)
 	for _, s := range series(t, m) {
 		if strings.HasPrefix(s, "logpond_host_") || strings.Contains(s, "go_memory") {

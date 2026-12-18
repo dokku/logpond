@@ -39,12 +39,12 @@ func clockManager(t *testing.T, now *time.Time, mu *sync.Mutex, apply func(*Opti
 // whatever limit the seal runs under (#141), 1 when it is not set, and
 // none without limits.
 func TestSealExportOptions(t *testing.T) {
-	r := limits.Derive(limits.Load{EventSize: 32768, Rate: 100}, limits.Overrides{}, limits.GoMem{}, limits.Host{CPUs: 4}, limits.Stopgap)
+	r := limits.Derive(limits.Load{EventSize: 32768, Rate: 100}, limits.Overrides{}, limits.GoMem{}, limits.Host{CPUs: 4}, limits.PRD86)
 	m, _ := limitsTestManager(t, r)
 	if got := m.sealExportOptions().CopyThreads; got != 1 {
 		t.Errorf("derived: %d threads, want 1", got)
 	}
-	r = limits.Derive(limits.Load{EventSize: 32768, Rate: 100}, limits.Overrides{SealThreads: 3}, limits.GoMem{}, limits.Host{CPUs: 4}, limits.Stopgap)
+	r = limits.Derive(limits.Load{EventSize: 32768, Rate: 100}, limits.Overrides{SealThreads: 3}, limits.GoMem{}, limits.Host{CPUs: 4}, limits.PRD86)
 	m, _ = limitsTestManager(t, r)
 	if got := m.sealExportOptions().CopyThreads; got != 3 {
 		t.Errorf("set to 3: %d threads, want 3", got)

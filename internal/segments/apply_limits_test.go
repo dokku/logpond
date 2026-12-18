@@ -41,7 +41,7 @@ func limitsTestManager(t *testing.T, r limits.Result) (*Manager, *activeSegment)
 // TestApplyLimitsDefaults: the default expected load gives the same
 // manager as before #192.
 func TestApplyLimitsDefaults(t *testing.T) {
-	r := limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{}, limits.GoMem{}, limits.Host{}, limits.Stopgap)
+	r := limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{}, limits.GoMem{}, limits.Host{}, limits.PRD86)
 	m, seg := limitsTestManager(t, r)
 	if m.memoryLimit != "128MB" || m.sealLimitFor() != duckdb.SealMemoryLimit || m.capLimit() != duckdb.SealMemoryLimit {
 		t.Errorf("limits = %q, seal %q, cap %q", m.memoryLimit, m.sealLimitFor(), m.capLimit())
@@ -78,7 +78,7 @@ func TestApplyLimitsDefaults(t *testing.T) {
 // open limit, so the open segments keep their own limit during a seal
 // and a seal that runs out of memory is not retried lower.
 func TestApplyLimits4KB(t *testing.T) {
-	r := limits.Derive(limits.Load{EventSize: 4096, Rate: 1000}, limits.Overrides{}, limits.GoMem{}, limits.Host{}, limits.Stopgap)
+	r := limits.Derive(limits.Load{EventSize: 4096, Rate: 1000}, limits.Overrides{}, limits.GoMem{}, limits.Host{}, limits.PRD86)
 	m, seg := limitsTestManager(t, r)
 	if m.memoryLimit != "128MB" || m.sealLimitFor() != "134218KB" || m.capLimit() != "128MB" {
 		t.Errorf("limits = %q, seal %q, cap %q", m.memoryLimit, m.sealLimitFor(), m.capLimit())
@@ -140,7 +140,7 @@ func TestApplyLimits4KB(t *testing.T) {
 // TestApplyLimitsSmallExplicitOpen: an explicit open limit under the
 // seal limit is the cap during a seal.
 func TestApplyLimitsSmallExplicitOpen(t *testing.T) {
-	r := limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{OpenLimit: "48MB", SealLimit: "64MB"}, limits.GoMem{}, limits.Host{}, limits.Stopgap)
+	r := limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{OpenLimit: "48MB", SealLimit: "64MB"}, limits.GoMem{}, limits.Host{}, limits.PRD86)
 	m, _ := limitsTestManager(t, r)
 	if m.capLimit() != "48MB" || m.sealLimitFor() != "64MB" || m.retryAtOpenLimit("64MB") {
 		t.Errorf("cap %q seal %q", m.capLimit(), m.sealLimitFor())

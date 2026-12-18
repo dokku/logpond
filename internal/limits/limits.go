@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/dokku/logpond/internal/config"
 )
@@ -91,6 +92,9 @@ type Overrides struct {
 	SealCheckpoint  int64  // storage.seal_checkpoint_threshold
 	RowGroupRows    int    // storage.active_row_group_rows
 	SealThreads     int    // duckdb.seal_threads (#141)
+	// SegmentWindow is segment_window, read at startup only; 0 is
+	// DefaultWindow. N grows with a window's bytes (§8.6.2, #205).
+	SegmentWindow time.Duration
 }
 
 // Host is the memory and CPUs available to the process. Zero means
@@ -220,6 +224,12 @@ func FromConfig(cfg *config.Config) (Load, Overrides, error) {
 		}
 		*f.dst = n
 	}
+	if cfg.SegmentWindow != "" {
+		o.SegmentWindow, err = config.ParseDuration(cfg.SegmentWindow)
+		if err != nil {
+			return load, o, fmt.Errorf("segment_window: %w", err)
+		}
+	}
 	o.RowGroupRows = cfg.Storage.ActiveRowGroupRows
 	o.SealThreads = cfg.DuckDB.SealThreads
 	return load, o, nil
@@ -259,7 +269,7 @@ func goNeed(ring, inflight int64) int64 {
 
 // Derive computes every limit for load, applying the overrides and,
 // when the host's memory is known, the host cap. terms are the model's
-// fit terms (Stopgap in production).
+// fit terms (PRD86 in production).
 func Derive(load Load, o Overrides, gm GoMem, host Host, terms FitTerms) Result {
 	s, rate := load.EventSize, load.Rate
 	r := Result{Load: load, Overrides: o, GoMem: gm, Host: host, Terms: terms}
@@ -330,7 +340,7 @@ func Derive(load Load, o Overrides, gm GoMem, host Host, terms FitTerms) Result 
 	// The uncapped worst case decides what the load needs, with the
 	// GOMEMLIMIT the load needs whatever the environment sets.
 	uncappedGo := float64(goFormula(uncappedRing, uncappedInflight))
-	r.Needs = terms.needs(load, terms.WorstMiB(load, r.Open.Bytes, r.Seal.Bytes, r.SealedReads.Bytes, uncappedGo/float64(mi)))
+	r.Needs = terms.needs(load, terms.WorstMiB(load, o.SegmentWindow, r.Open.Bytes, r.Seal.Bytes, r.SealedReads.Bytes, uncappedGo/float64(mi)))
 
 	r.capMemory(terms)
 	r.checkCPU(terms)
@@ -342,7 +352,7 @@ func Derive(load Load, o Overrides, gm GoMem, host Host, terms FitTerms) Result 
 // capMemory applies the host cap and the GOMEMLIMIT rules (PRD §8.6.3).
 func (r *Result) capMemory(terms FitTerms) {
 	load := r.Load
-	fixed := terms.N(incomingMB(load)) + mib(r.Open.Bytes) + terms.SealFactor*mib(r.Seal.Bytes) + mib(r.SealedReads.Bytes)
+	fixed := terms.N(load, r.Overrides.SegmentWindow) + mib(r.Open.Bytes) + terms.SealFactor*mib(r.Seal.Bytes) + mib(r.SealedReads.Bytes)
 	avail := mib(r.Host.MemoryBytes)
 
 	switch r.GoMem.Mode {
@@ -462,7 +472,7 @@ func (r *Result) compose() {
 
 	if r.doesNotFit() {
 		var b strings.Builder
-		fmt.Fprintf(&b, "expected load does not fit this host: %s events at %s/s need about %s, %s of memory and %sGB of disk for a day of sealed segments (PRD §8.6, with the stopgap memory term until #205); this host has %s and %s.",
+		fmt.Fprintf(&b, "expected load does not fit this host: %s events at %s/s need about %s, %s of memory and %sGB of disk for a day of sealed segments (PRD §8.6); this host has %s and %s.",
 			FormatEventSize(load.EventSize), FormatCount(load.Rate),
 			formatCPUs(r.Needs.CPUs), FormatBytes(r.Needs.MemoryBytes),
 			FormatCount(int64(math.Round(float64(r.Needs.DiskDay)/1e9))),

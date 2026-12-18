@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dokku/logpond/internal/config"
 )
@@ -14,7 +15,7 @@ const kb = 1024
 var noHost = Host{}
 
 func derive(size, rate int64) Result {
-	return Derive(Load{size, rate}, Overrides{}, GoMem{}, noHost, Stopgap)
+	return Derive(Load{size, rate}, Overrides{}, GoMem{}, noHost, PRD86)
 }
 
 // TestFormulas checks every limit at the 24 sizes and rates of PRD
@@ -70,7 +71,7 @@ func TestDefaultsReproduceToday(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := Derive(load, o, GoMem{}, noHost, Stopgap)
+	r := Derive(load, o, GoMem{}, noHost, PRD86)
 	if r.OpenLimit != "128MB" || r.SealLimit != "64MB" {
 		t.Errorf("DuckDB limits = %q, %q; want 128MB, 64MB", r.OpenLimit, r.SealLimit)
 	}
@@ -109,7 +110,7 @@ func TestOverridesWin(t *testing.T) {
 		OpenLimit: "128MB", SealLimit: "256MB", RingBuffer: 10 << 20, Inflight: 8 << 20,
 		Checkpoint: 20 << 20, SealCheckpoint: 24 << 20, RowGroupRows: 4096,
 	}
-	r := Derive(Load{32 * kb, 1000}, o, GoMem{}, noHost, Stopgap)
+	r := Derive(Load{32 * kb, 1000}, o, GoMem{}, noHost, PRD86)
 	if r.OpenLimit != "128MB" || r.Open.Bytes != 128e6 || r.Open.Source != Explicit {
 		t.Errorf("open = %q %+v", r.OpenLimit, r.Open)
 	}
@@ -132,7 +133,7 @@ func TestOverridesWin(t *testing.T) {
 // TestEffectiveRowsDrive checks that an explicit row count feeds the
 // open limit and the checkpoint caps.
 func TestEffectiveRowsDrive(t *testing.T) {
-	r := Derive(Load{4 * kb, 1000}, Overrides{RowGroupRows: 65536}, GoMem{}, noHost, Stopgap)
+	r := Derive(Load{4 * kb, 1000}, Overrides{RowGroupRows: 65536}, GoMem{}, noHost, PRD86)
 	if r.Open.Bytes != 2*65536*2*4096 || r.OpenLimit != "1073742KB" {
 		t.Errorf("open = %d %q", r.Open.Bytes, r.OpenLimit)
 	}
@@ -145,14 +146,14 @@ func TestEffectiveRowsDrive(t *testing.T) {
 // TestSealFloorFollowsSmallOpenLimit keeps today's rule: an open limit
 // under 64MB lowers the seal floor.
 func TestSealFloorFollowsSmallOpenLimit(t *testing.T) {
-	r := Derive(Load{1 * kb, 1000}, Overrides{OpenLimit: "32MB"}, GoMem{}, noHost, Stopgap)
+	r := Derive(Load{1 * kb, 1000}, Overrides{OpenLimit: "32MB"}, GoMem{}, noHost, PRD86)
 	if r.Seal.Bytes != 32768*1024 {
 		t.Errorf("seal = %d, want %d", r.Seal.Bytes, 32768*1024)
 	}
 	if r.Checkpoint.Bytes != 16<<20 {
 		t.Errorf("checkpoint = %d, want 16MiB (floored cap)", r.Checkpoint.Bytes)
 	}
-	r = Derive(Load{500, 1000}, Overrides{OpenLimit: "32MB"}, GoMem{}, noHost, Stopgap)
+	r = Derive(Load{500, 1000}, Overrides{OpenLimit: "32MB"}, GoMem{}, noHost, PRD86)
 	if r.SealLimit != "32MB" {
 		t.Errorf("seal = %q, want 32MB", r.SealLimit)
 	}
@@ -169,7 +170,8 @@ func TestFormatDuckDB(t *testing.T) {
 // table86 is PRD §8.6.4's table: the 1-CPU, 2GB verdict and the Needs
 // column (CPUs, GiB, GB of disk) where it prints one. The worst case
 // includes the sealed-read pool (#173), which flips RAM to "no" at 2KB
-// and 10,000/s, 4KB and 5,000/s, and 8KB and 2,000/s.
+// and 10,000/s, 4KB and 5,000/s, and 8KB and 2,000/s. #205's refit of
+// N raised the RAM needed at 2KB and 5,000/s and 8KB and 1,000/s to 4GB.
 var table86 = []struct {
 	size, rate      int64
 	cpuOK, ramOK    bool
@@ -185,13 +187,13 @@ var table86 = []struct {
 	{1024, 10000, false, true, 4, 2, 769},
 	{2048, 1000, true, true, 0, 0, 0}, // "fits on CPU, but 429s during seals": the 429s are #204
 	{2048, 2000, false, true, 2, 2, 313},
-	{2048, 5000, false, true, 4, 2, 782},
+	{2048, 5000, false, true, 4, 4, 782},
 	{2048, 10000, false, false, 8, 4, 1563},
 	{4096, 1000, false, true, 2, 2, 319},
 	{4096, 2000, false, true, 4, 2, 639},
 	{4096, 5000, false, false, 8, 4, 1597},
 	{4096, 10000, false, false, 16, 8, 3193},
-	{8192, 1000, false, true, 4, 2, 656},
+	{8192, 1000, false, true, 4, 4, 656},
 	{8192, 2000, false, false, 8, 4, 1312},
 	{8192, 5000, false, false, 16, 8, 3281},
 	{8192, 10000, false, false, 32, 16, 6562},
@@ -214,7 +216,7 @@ func TestTable86(t *testing.T) {
 		if cpuOK != c.cpuOK {
 			t.Errorf("%dB at %d/s: CPU fits = %v, table says %v (u_i %.2f)", c.size, c.rate, cpuOK, c.cpuOK, u)
 		}
-		uncapped := PRD86.WorstMiB(load, r.Open.Bytes, r.Seal.Bytes, r.SealedReads.Bytes, mib(r.GoMemory.Bytes))
+		uncapped := PRD86.WorstMiB(load, 0, r.Open.Bytes, r.Seal.Bytes, r.SealedReads.Bytes, mib(r.GoMemory.Bytes))
 		if ramOK := uncapped <= ReferenceHostMiB; ramOK != c.ramOK {
 			t.Errorf("%dB at %d/s: RAM fits = %v (worst %.0fMiB), table says %v", c.size, c.rate, ramOK, uncapped, c.ramOK)
 		}
@@ -239,17 +241,19 @@ func TestTable86(t *testing.T) {
 // "lowered" lowers them with no warning; "ok" is neither. The RAM
 // column has no headroom and the cap budgets host / 1.25, so the two
 // can disagree for a row between 1,638 and 2,048MiB: such a row is
-// listed in gap (#173).
+// listed in gap (#173). Since #205's refit no row is in the gap: 2KB at
+// 10,000/s, the gap row before, is short.
 func TestCapAt2GiBMatchesTable(t *testing.T) {
 	outcome := map[[2]int64]string{
-		{2048, 10000}: "lowered",
-		{4096, 5000}:  "short", {4096, 10000}: "short",
+		{2048, 5000}: "lowered", {2048, 10000}: "short",
+		{4096, 5000}: "short", {4096, 10000}: "short",
+		{8192, 1000}: "lowered",
 		{8192, 2000}: "short", {8192, 5000}: "short", {8192, 10000}: "short",
 		{32768, 1000}: "short", {32768, 2000}: "short", {32768, 5000}: "short", {32768, 10000}: "short",
 	}
 	// gap: RAM does not fit by the column, yet the cap lowers the
 	// buffers enough to start without a warning.
-	gap := map[[2]int64]bool{{2048, 10000}: true}
+	gap := map[[2]int64]bool{}
 	for _, c := range table86 {
 		key := [2]int64{c.size, c.rate}
 		r := Derive(Load{c.size, c.rate}, Overrides{}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, PRD86)
@@ -279,41 +283,81 @@ func TestCapAt2GiBMatchesTable(t *testing.T) {
 	}
 }
 
-func TestStopgapN(t *testing.T) {
-	if n := Stopgap.N(1.024); n != 230 {
-		t.Errorf("N at 1MB/s = %v, want 230", n)
+// TestN checks N = 113 + k(S) × E_w against hand-computed values
+// (§8.6.2, #205): k is 14.6MiB per GB at 1KB, 18.2 at 2KB and 8.9 at
+// 4KB, interpolated on log size and flat outside, and E_w the window's
+// event bytes in GB, with 0 meaning a 1h window.
+func TestN(t *testing.T) {
+	for _, c := range []struct {
+		load   Load
+		window time.Duration
+		want   float64
+	}{
+		{Load{1 * kb, 1000}, 0, 113 + 14.6*3.6864},                              // 166.8
+		{Load{1 * kb, 1000}, time.Hour, 113 + 14.6*3.6864},                      // 0 is 1h
+		{Load{1 * kb, 1000}, 5 * time.Minute, 113 + 14.6*3.6864/12},             // 117.5
+		{Load{1 * kb, 1000}, 24 * time.Hour, 113 + 14.6*3.6864*24},              // 1,404.7
+		{Load{2 * kb, 1000}, 0, 113 + 18.2*7.3728},                              // 247.2
+		{Load{4 * kb, 1000}, 0, 113 + 8.9*14.7456},                              // 244.2
+		{Load{500, 1000}, 0, 113 + 14.6*1.8},                                    // flat below 1KB
+		{Load{32 * kb, 1000}, 0, 113 + 8.9*117.9648},                            // flat above 4KB
+		{Load{3 * kb, 1000}, 0, 113 + (18.2+(8.9-18.2)*math.Log2(1.5))*11.0592}, // between 2KB and 4KB
+	} {
+		if got := PRD86.N(c.load, c.window); math.Abs(got-c.want) > 1e-6 {
+			t.Errorf("N(%dB at %d/s, %v) = %.3f, want %.3f", c.load.EventSize, c.load.Rate, c.window, got, c.want)
+		}
 	}
-	b := 32.768 // 32KB at 1,000/s
-	if n, want := Stopgap.N(b), 43+34*b; n != want {
-		t.Errorf("N at %vMB/s = %v, want the PRD's %v", b, n, want)
+}
+
+// TestSegmentWindowFromConfig: segment_window reaches the model through
+// FromConfig, and a longer window raises the worst case by N's growth.
+func TestSegmentWindowFromConfig(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.SegmentWindow = "24h"
+	load, o, err := FromConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.SegmentWindow != 24*time.Hour {
+		t.Fatalf("SegmentWindow = %v", o.SegmentWindow)
+	}
+	day := Derive(load, o, GoMem{}, noHost, PRD86)
+	hour := Derive(load, Overrides{}, GoMem{}, noHost, PRD86)
+	if d, want := day.WorstMiB-hour.WorstMiB, PRD86.N(load, 24*time.Hour)-PRD86.N(load, 0); math.Abs(d-want) > 1e-6 {
+		t.Errorf("24h window adds %.1fMiB, want %.1f", d, want)
+	}
+	// A reload keeps the window the limits were derived with.
+	if next := Derive(day.Load, day.Overrides, day.GoMem, Host{MemoryBytes: 2 << 30, CPUs: 2}, day.Terms); next.Overrides.SegmentWindow != 24*time.Hour {
+		t.Errorf("rederived window = %v", next.Overrides.SegmentWindow)
 	}
 }
 
 // TestHostCapExamples are the plan's examples on a 2GiB host, with the
-// stopgap terms.
+// PRD's terms.
 func TestHostCapExamples(t *testing.T) {
 	host := Host{MemoryBytes: 2 << 30, CPUs: 1}
 
-	r := Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{}, host, Stopgap)
+	r := Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{}, host, PRD86)
 	if len(r.Lowered) != 0 || len(r.Short) != 0 || len(r.Warnings) != 0 || len(r.Infos) != 0 {
 		t.Errorf("1KB at 1,000/s on 2GiB: %+v %v %v %v", r.Lowered, r.Short, r.Warnings, r.Infos)
 	}
-	// 698.9MiB before the sealed-read pool, plus its 104MiB (#173).
-	if math.Abs(r.WorstMiB-802.9) > 0.1 {
-		t.Errorf("1KB worst = %.1f, want 802.9", r.WorstMiB)
+	// N 166.8MiB (#205's refit), the DuckDB limits, the sealed-read
+	// pool's 104MiB (#173) and GOMEMLIMIT 240MiB.
+	if math.Abs(r.WorstMiB-739.7) > 0.1 {
+		t.Errorf("1KB worst = %.1f, want 739.7", r.WorstMiB)
 	}
 
-	// 2KB at 10,000/s: the cap lowers the ring buffer to fit, with no
-	// memory warning (4KB at 5,000/s did this before #173's pool).
-	r = Derive(Load{2 * kb, 10000}, Overrides{}, GoMem{}, host, Stopgap)
+	// 2KB at 5,000/s: the cap lowers the ring buffer to fit, with no
+	// memory warning (2KB at 10,000/s did this before #205's refit).
+	r = Derive(Load{2 * kb, 5000}, Overrides{}, GoMem{}, host, PRD86)
 	if hasShort(r.Short, ShortMemory) {
-		t.Errorf("2KB at 10,000/s: memory short")
+		t.Errorf("2KB at 5,000/s: memory short")
 	}
 	if len(r.Lowered) != 1 || r.Lowered[0].Name != "memory_limits.ring_buffer" {
-		t.Fatalf("2KB at 10,000/s lowered %+v", r.Lowered)
+		t.Fatalf("2KB at 5,000/s lowered %+v", r.Lowered)
 	}
-	if got := mib(r.RingBuffer.Bytes); math.Abs(got-177.5) > 0.5 || r.RingBuffer.Source != Capped {
-		t.Errorf("2KB ring = %.1fMiB %s, want about 177.5 capped", got, r.RingBuffer.Source)
+	if got := mib(r.RingBuffer.Bytes); math.Abs(got-155.2) > 0.5 || r.RingBuffer.Source != Capped {
+		t.Errorf("2KB ring = %.1fMiB %s, want about 155.2 capped", got, r.RingBuffer.Source)
 	}
 	if r.Inflight.Bytes != 32<<20 {
 		t.Errorf("2KB inflight = %d", r.Inflight.Bytes)
@@ -333,7 +377,7 @@ func TestHostCapExamples(t *testing.T) {
 		}
 	}
 
-	r = Derive(Load{32 * kb, 1000}, Overrides{}, GoMem{}, host, Stopgap)
+	r = Derive(Load{32 * kb, 1000}, Overrides{}, GoMem{}, host, PRD86)
 	if !hasShort(r.Short, ShortMemory) {
 		t.Errorf("32KB at 1,000/s: memory not short")
 	}
@@ -349,8 +393,8 @@ func TestSmallHostsAtDefaults(t *testing.T) {
 	for _, c := range []struct {
 		mib  int64
 		warn bool
-	}{{512, true}, {1000, true}, {1004, false}, {1024, false}} {
-		r := Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{}, Host{MemoryBytes: c.mib << 20, CPUs: 2}, Stopgap)
+	}{{512, true}, {924, true}, {925, false}, {1024, false}} {
+		r := Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{}, Host{MemoryBytes: c.mib << 20, CPUs: 2}, PRD86)
 		if got := hasShort(r.Short, ShortMemory); got != c.warn {
 			t.Errorf("%dMiB: memory short = %v, want %v", c.mib, got, c.warn)
 		}
@@ -358,7 +402,7 @@ func TestSmallHostsAtDefaults(t *testing.T) {
 			t.Errorf("%dMiB: lowered %+v at the defaults", c.mib, r.Lowered)
 		}
 	}
-	r := Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{}, Host{MemoryBytes: 256 << 20, CPUs: 1}, Stopgap)
+	r := Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{}, Host{MemoryBytes: 256 << 20, CPUs: 1}, PRD86)
 	hostBytes := int64(256 << 20)
 	if want := int64(GoMemoryShare * float64(hostBytes)); r.GoMemory.Bytes != want || r.GoMemory.Source != Capped {
 		t.Errorf("256MiB host: GOMEMLIMIT = %+v, want %d", r.GoMemory, want)
@@ -366,7 +410,7 @@ func TestSmallHostsAtDefaults(t *testing.T) {
 }
 
 func TestUnknownHostNoCap(t *testing.T) {
-	r := Derive(Load{32 * kb, 1000}, Overrides{}, GoMem{}, noHost, Stopgap)
+	r := Derive(Load{32 * kb, 1000}, Overrides{}, GoMem{}, noHost, PRD86)
 	if len(r.Lowered) != 0 || hasShort(r.Short, ShortMemory) {
 		t.Errorf("capped without a host: %+v %v", r.Lowered, r.Short)
 	}
@@ -376,7 +420,7 @@ func TestUnknownHostNoCap(t *testing.T) {
 }
 
 func TestExplicitRingNotLowered(t *testing.T) {
-	r := Derive(Load{4 * kb, 5000}, Overrides{RingBuffer: 400 << 20}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, Stopgap)
+	r := Derive(Load{4 * kb, 5000}, Overrides{RingBuffer: 400 << 20}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, PRD86)
 	if r.RingBuffer.Bytes != 400<<20 || r.RingBuffer.Source != Explicit {
 		t.Errorf("explicit ring changed: %+v", r.RingBuffer)
 	}
@@ -386,7 +430,7 @@ func TestExplicitGoMemLimit(t *testing.T) {
 	host := Host{MemoryBytes: 2 << 30, CPUs: 8}
 
 	// Below what 4KB at 5,000/s needs: the ring buffer shrinks to fit.
-	r := Derive(Load{4 * kb, 5000}, Overrides{}, GoMem{GoMemExplicit, 240 << 20}, host, Stopgap)
+	r := Derive(Load{4 * kb, 5000}, Overrides{}, GoMem{GoMemExplicit, 240 << 20}, host, PRD86)
 	if r.GoMemory.Bytes != 240<<20 || r.GoMemory.Source != Explicit {
 		t.Errorf("GOMEMLIMIT = %+v", r.GoMemory)
 	}
@@ -398,20 +442,20 @@ func TestExplicitGoMemLimit(t *testing.T) {
 	}
 
 	// 200MiB: even the floors don't fit.
-	r = Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{GoMemExplicit, 200 << 20}, host, Stopgap)
+	r = Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{GoMemExplicit, 200 << 20}, host, PRD86)
 	if !containsAny(r.Warnings, "neither can be lowered") {
 		t.Errorf("warnings = %v", r.Warnings)
 	}
 
 	// Over 90% of the host.
-	r = Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{GoMemExplicit, 1900 << 20}, host, Stopgap)
+	r = Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{GoMemExplicit, 1900 << 20}, host, PRD86)
 	if !hasShort(r.Short, ShortGoMemory) || !containsAny(r.Warnings, "over 90%") {
 		t.Errorf("over 90%%: %v %v", r.Short, r.Warnings)
 	}
 }
 
 func TestGoMemOff(t *testing.T) {
-	r := Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{GoMemOff, math.MaxInt64}, Host{MemoryBytes: 2 << 30, CPUs: 2}, Stopgap)
+	r := Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{GoMemOff, math.MaxInt64}, Host{MemoryBytes: 2 << 30, CPUs: 2}, PRD86)
 	if r.GoMemory.Bytes != 0 {
 		t.Errorf("GOMEMLIMIT = %d, want 0 (off)", r.GoMemory.Bytes)
 	}
@@ -425,18 +469,18 @@ func TestGoMemOff(t *testing.T) {
 
 func TestWarnings(t *testing.T) {
 	// CPU and writer, memory fine.
-	r := Derive(Load{4 * kb, 1000}, Overrides{}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, Stopgap)
+	r := Derive(Load{4 * kb, 1000}, Overrides{}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, PRD86)
 	if !hasShort(r.Short, ShortCPU) || !hasShort(r.Short, ShortWriter) || hasShort(r.Short, ShortMemory) {
 		t.Errorf("4KB short = %v", r.Short)
 	}
 	// Writer only: enough CPUs, but ingest over 0.7 of a core.
-	r = Derive(Load{1 * kb, 5000}, Overrides{}, GoMem{}, Host{MemoryBytes: 8 << 30, CPUs: 4}, Stopgap)
+	r = Derive(Load{1 * kb, 5000}, Overrides{}, GoMem{}, Host{MemoryBytes: 8 << 30, CPUs: 4}, PRD86)
 	if len(r.Short) != 1 || r.Short[0] != ShortWriter || !containsAny(r.Warnings, "today's writer uses about one (#200)") {
 		t.Errorf("writer only: %v %v", r.Short, r.Warnings)
 	}
 	// Everything, with the full text.
-	r = Derive(Load{32 * kb, 1000}, Overrides{}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, Stopgap)
-	want := "expected load does not fit this host: 32KB events at 1,000/s need about 16 CPUs, 8GiB of memory and 2,831GB of disk for a day of sealed segments (PRD §8.6, with the stopgap memory term until #205); this host has 1 CPU and 2GiB. Ingest alone needs about 5.81 cores, and today's writer uses about one (#200). Even with the ring buffer at 50MiB and in-flight requests at 32MiB, the DuckDB limits exceed the memory, so Logpond may be killed for memory. Expect 429s when the writer stalls."
+	r = Derive(Load{32 * kb, 1000}, Overrides{}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, PRD86)
+	want := "expected load does not fit this host: 32KB events at 1,000/s need about 16 CPUs, 8GiB of memory and 2,831GB of disk for a day of sealed segments (PRD §8.6); this host has 1 CPU and 2GiB. Ingest alone needs about 5.81 cores, and today's writer uses about one (#200). Even with the ring buffer at 50MiB and in-flight requests at 32MiB, the DuckDB limits exceed the memory, so Logpond may be killed for memory. Expect 429s when the writer stalls."
 	if len(r.Warnings) != 1 || r.Warnings[0] != want {
 		t.Errorf("warning =\n%q\nwant\n%q", r.Warnings, want)
 	}
@@ -449,7 +493,7 @@ func TestWarnings(t *testing.T) {
 
 func TestRecheck(t *testing.T) {
 	big := Host{MemoryBytes: 8 << 30, CPUs: 8}
-	prev := Derive(Load{4 * kb, 5000}, Overrides{}, GoMem{}, big, Stopgap)
+	prev := Derive(Load{4 * kb, 5000}, Overrides{}, GoMem{}, big, PRD86)
 
 	// The host shrank: memory is short now, and the buffers would be
 	// lowered, so restart to apply is a warning.
@@ -462,7 +506,7 @@ func TestRecheck(t *testing.T) {
 	// and an info line to restart. Every load that the cap lowers on a
 	// 2GiB host also needs more than one writer core, so these terms
 	// make ingest free to leave nothing short.
-	free := Stopgap
+	free := PRD86
 	free.IngestPerEventMs, free.IngestPerKiBMs, free.SealPerKiBMs = 0, 0, 0
 	small := Host{MemoryBytes: 2 << 30, CPUs: 8}
 	prev = Derive(Load{4 * kb, 5000}, Overrides{}, GoMem{}, small, free)
@@ -480,7 +524,7 @@ func TestRecheck(t *testing.T) {
 	}
 
 	// GOMEMLIMIT=off repeats on reload.
-	prev = Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{GoMemOff, 0}, big, Stopgap)
+	prev = Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{GoMemOff, 0}, big, PRD86)
 	if w, _ := Recheck(prev, big); !containsAny(w, "watchdog is off") {
 		t.Errorf("off not repeated on reload: %v", w)
 	}
@@ -518,18 +562,18 @@ func containsAny(list []string, sub string) bool {
 // needs don't grow with it, and explicit buffers are not "limited".
 func TestExplicitGoMemLimitWording(t *testing.T) {
 	host := Host{MemoryBytes: 2 << 30, CPUs: 8}
-	r := Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{GoMemExplicit, 1900 << 20}, host, Stopgap)
+	r := Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{GoMemExplicit, 1900 << 20}, host, PRD86)
 	if !hasShort(r.Short, ShortMemory) {
 		t.Fatalf("short = %v", r.Short)
 	}
 	if !containsAny(r.Warnings, "The DuckDB limits and GOMEMLIMIT=1.9GiB exceed the memory") || containsAny(r.Warnings, "Even with the ring buffer") {
 		t.Errorf("warnings = %v", r.Warnings)
 	}
-	if d := Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{}, host, Stopgap); r.Needs != d.Needs {
+	if d := Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{}, host, PRD86); r.Needs != d.Needs {
 		t.Errorf("needs with GOMEMLIMIT %+v, without %+v", r.Needs, d.Needs)
 	}
 
-	r = Derive(Load{4 * kb, 5000}, Overrides{RingBuffer: 400 << 20, Inflight: 64 << 20}, GoMem{GoMemExplicit, 300 << 20}, host, Stopgap)
+	r = Derive(Load{4 * kb, 5000}, Overrides{RingBuffer: 400 << 20, Inflight: 64 << 20}, GoMem{GoMemExplicit, 300 << 20}, host, PRD86)
 	if len(r.Lowered) != 0 || !containsAny(r.Warnings, "the ring buffer (400MiB) and in-flight requests (64MiB) need, and neither can be lowered") || containsAny(r.Warnings, "limited to") {
 		t.Errorf("explicit buffers: lowered %v warnings %v", r.Lowered, r.Warnings)
 	}
@@ -538,7 +582,7 @@ func TestExplicitGoMemLimitWording(t *testing.T) {
 // TestRecheckRestartOnlyWarnsWhenShort: with GOMEMLIMIT=off nothing
 // fits-related is short, so a grown host's "restart to apply" is info.
 func TestRecheckRestartOnlyWarnsWhenShort(t *testing.T) {
-	free := Stopgap
+	free := PRD86
 	free.IngestPerEventMs, free.IngestPerKiBMs, free.SealPerKiBMs = 0, 0, 0
 	prev := Derive(Load{4 * kb, 5000}, Overrides{}, GoMem{GoMemOff, 0}, Host{MemoryBytes: 2 << 30, CPUs: 8}, free)
 	if len(prev.Lowered) == 0 {
