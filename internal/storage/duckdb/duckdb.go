@@ -299,6 +299,16 @@ var keyedEventsViewSQL = fmt.Sprintf(`CREATE OR REPLACE VIEW memory.main.%s AS S
 // an in-memory database's opens one fewer, having no checkpointer.
 const maxConns = 5
 
+// instanceDSN opens every instance in memory with DuckDB's external file
+// cache off (#356). The cache keeps an aged file's footer under
+// memory_limit, and on an instance without parquet_metadata_cache a
+// read after parquet_kv_metadata or a grouped parquet_metadata of the
+// same file needs about twice the footer (#355). Logpond reads only
+// local files through DuckDB, so the cache held nothing but footers
+// the page cache already has. go-duckdb rejects an unknown option, so
+// a renamed setting fails every open.
+const instanceDSN = "?enable_external_file_cache=false"
+
 func openDB(ctx context.Context, path string, set *settings, rowGroupSize int) (handles, error) {
 	if path != "" {
 		if err := checkReplaySpace(path, set.Limit()); err != nil {
@@ -310,7 +320,7 @@ func openDB(ctx context.Context, path string, set *settings, rowGroupSize int) (
 	// also opened long after Open returns, so they do not use its ctx.
 	var attachOnce sync.Once
 	var attachErr error
-	connector, err := duckdbdriver.NewConnector("", func(execer driver.ExecerContext) error {
+	connector, err := duckdbdriver.NewConnector(instanceDSN, func(execer driver.ExecerContext) error {
 		ctx := context.Background()
 		exec := func(ctx context.Context, stmt string) error {
 			_, err := execer.ExecContext(ctx, stmt, nil)
