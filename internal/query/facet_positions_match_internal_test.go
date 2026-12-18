@@ -50,7 +50,7 @@ func TestFacetPositionsSQL_Match(t *testing.T) {
 			branch := strings.TrimPrefix(strings.Replace(sqlText, t0, "", 1), base)
 			if branch == sqlText || !strings.HasPrefix(branch, " UNION ALL SELECT 6, 1, string_agg(") ||
 				!strings.Contains(branch, " UNION ALL SELECT 7, 0, to_base64(lp_b::BLOB), lp_n, bit_length(lp_b)") ||
-				strings.Count(branch, "lp_bm.lp_n <= 131072") != 2 || strings.Contains(branch, "?") {
+				!strings.Contains(branch, "WHERE (SELECT lp_n FROM lp_bm) <= 131072)") || !strings.Contains(branch, "FROM lp_bm WHERE lp_n <= 131072") || strings.Contains(branch, "?") {
 				t.Errorf("%s: t 6 branch %q", label, branch)
 			}
 		}

@@ -68,15 +68,6 @@ var facetPositionsOff bool
 // more (max - min of at most 999,999,999).
 const positionsMaxRows = 1_000_000_000
 
-// positionsMatchMaxRows is the most rows a file has for facet_positions
-// to return its matching rows (#332). Its pass over the file's times, like
-// each of its passes over the bitmap, costs more than the rows alone
-// account for: on one thread it took 16-19% of what the histogram it
-// saves takes at 1,900,000 and 3,660,000 rows, 31% at 4,290,000 and 150%
-// at 6,520,000. At most 4,194,304 rows also keeps the bitmap it returns
-// at 512KiB, 700KB in base64 (a variable for tests).
-var positionsMatchMaxRows int64 = 32 * (1 << 17)
-
 // positionsBitmap reports whether facet_positions uses the bitmap on a
 // file of rows rows, for a clause that reads clause and facets that
 // read facets.
@@ -101,6 +92,18 @@ func jobsReads(jobs []*facetJob, promoted promote.Snapshot, layout Layout) readS
 	return r
 }
 
+// positionsRows is the rows of src that lp_bm marks, for a FROM clause
+// (src must read file_row_number). A SEMI JOIN, not a cross join with a
+// WHERE: DuckDB plans the cross join as a nested loop join that, when
+// few rows match a chunk, copies the one-row side, bitmap and all, once
+// a matching row, which made a sparse match on a large file cost the
+// matching rows times the bitmap's size (#340). A SEMI JOIN returns only
+// src's columns, so the bitmap is never copied. file_row_number fits an
+// INTEGER: the bitmap is for at most positionsMaxRows rows.
+func positionsRows(src string) string {
+	return src + " SEMI JOIN lp_bm ON get_bit(lp_bm.lp_b, file_row_number::INTEGER) = 1"
+}
+
 // facetPositionsSQL is facet_positions over src for the clause where
 // (" WHERE ..." or "") with arguments whereArgs: with bitmap, over the
 // rows lp_bm marks in a bitmap of rows bits (src must read
@@ -121,7 +124,7 @@ func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, rows int
 	// from is a pass's FROM clause over the matching rows.
 	from := func() string {
 		if bitmap {
-			return " FROM " + src + ", lp_bm WHERE get_bit(lp_bm.lp_b, file_row_number::INTEGER) = 1"
+			return " FROM " + positionsRows(src)
 		}
 		args = append(args, whereArgs...)
 		return " FROM " + src + where
@@ -201,10 +204,12 @@ func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, rows int
 			i, maxDistinct, i, len(exact)+i)
 	}
 	if bitmap && match > 0 {
-		gate := "lp_bm.lp_n <= " + strconv.FormatInt(match, 10)
-		b.WriteString(` UNION ALL SELECT 6, 1, string_agg((epoch_ms("timestamp") - lp_bm.lp_t0)::VARCHAR, ',' ORDER BY file_row_number), COUNT(*), ANY_VALUE(lp_bm.lp_t0), NULL FROM ` +
-			src + ", lp_bm WHERE " + gate + " AND get_bit(lp_bm.lp_b, file_row_number::INTEGER) = 1")
-		b.WriteString(" UNION ALL SELECT 7, 0, to_base64(lp_b::BLOB), lp_n, bit_length(lp_b), NULL FROM lp_bm WHERE " + gate)
+		n := strconv.FormatInt(match, 10)
+		// The first time and the count are scalar subqueries, as the
+		// SEMI JOIN returns none of lp_bm's columns.
+		b.WriteString(` UNION ALL SELECT 6, 1, string_agg((lp_ms - lp_t0)::VARCHAR, ',' ORDER BY lp_frn), COUNT(*), ANY_VALUE(lp_t0), NULL FROM (SELECT epoch_ms("timestamp") AS lp_ms, file_row_number AS lp_frn, (SELECT lp_t0 FROM lp_bm) AS lp_t0 FROM ` +
+			positionsRows(src) + " WHERE (SELECT lp_n FROM lp_bm) <= " + n + ")")
+		b.WriteString(" UNION ALL SELECT 7, 0, to_base64(lp_b::BLOB), lp_n, bit_length(lp_b), NULL FROM lp_bm WHERE lp_n <= " + n)
 	}
 	return b.String(), args
 }
@@ -236,9 +241,8 @@ func (e *Executor) logPositionsOOM(id string, err error) {
 // statement connection. preserve_insertion_order is left on, unlike
 // facet_scan's: its passes are aggregates with no LIMIT, so the setting
 // changes neither its plan nor its memory (measured within noise). In
-// the bitmap form, on a file of at most positionsMatchMaxRows rows, it
-// asks mb for the matching rows (#332): the buffer's matched is set when
-// they all came back.
+// the bitmap form it asks mb for the matching rows (#332): the buffer's
+// matched is set when they all came back.
 func (e *Executor) execFacetPositions(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, mb *matchBuilder) (*facetScanBuf, error) {
 	jobs := append(append([]*facetJob{}, exact...), approx...)
 	bitmap := positionsBitmap(base.reads(f.layout), jobsReads(jobs, promoted, f.layout), f.rows)
@@ -246,9 +250,7 @@ func (e *Executor) execFacetPositions(ctx context.Context, conn *sql.Conn, seg c
 	var match int64
 	if bitmap {
 		src = parquetSource(seg.LocalPath.String)
-		if f.rows <= positionsMatchMaxRows {
-			match = mb.cap(f)
-		}
+		match = mb.cap(f)
 	}
 	sqlText, args, err := buildFacetPositions(src, f.layout, bitmap, f.rows, exact, approx, promoted, base, match)
 	if err != nil {

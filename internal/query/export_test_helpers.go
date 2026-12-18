@@ -152,14 +152,6 @@ func SetMatchRowsCapForTest(n int64) func() {
 	return func() { matchRowsCap = old }
 }
 
-// SetPositionsMatchMaxRowsForTest sets the most rows a file has for
-// facet_positions to return its matching rows (#332).
-func SetPositionsMatchMaxRowsForTest(n int64) func() {
-	old := positionsMatchMaxRows
-	positionsMatchMaxRows = n
-	return func() { positionsMatchMaxRows = old }
-}
-
 // MatchWaitingForTest is the requests waiting on another's match-cache
 // build now.
 func (e *Executor) MatchWaitingForTest() int64 {

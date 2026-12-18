@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/query"
 )
 
@@ -94,6 +95,55 @@ func TestMatchCacheOver_KeepsMatches(t *testing.T) {
 	}
 }
 
+// #340: two sealed hours of 10,000 rows, every 33rd matching, so every
+// chunk the passes read has a few matching rows (the case a cross join
+// with the bitmap made slow): facet_positions on one hour and
+// fold_positions on the other give the facets of the statements apart,
+// keep both hours' matches, and the histogram, the count and the pages
+// are today's.
+func TestMatchCacheOver_SparseSpread(t *testing.T) {
+	t.Cleanup(query.SetFacetScanRowsForTest(func(int64) int64 { return 5 }))
+	e := newSealedEnv(t)
+	sparse := func(i int) ingest.Event {
+		word := "plain"
+		if i%33 == 0 {
+			word = "needle"
+		}
+		return ingest.Event{
+			Service: []string{"api", "web", "db"}[i%3], Level: []string{"info", "warn"}[i%2], Host: fmt.Sprintf("h%d", i%4),
+			Source: "default", Message: fmt.Sprintf("m%05d %s", i, word),
+			Attributes: map[string]any{"k": fmt.Sprintf("v%d", i%6), "i": i},
+		}
+	}
+	e.hour(10, 10_000, 0, sparse)
+	e.hour(11, 10_000, 0, sparse)
+	e.pool(256_000_000, 1)
+	forms := recordFacetForms(t)
+	req := sealedReq(t, "needle", hm(10, 0), hm(12, 0))
+	req.Limit = 40
+	want := wantsOf(t, e, req)
+	if want.count != 2*304 {
+		t.Fatalf("count %d, want %d", want.count, 2*304)
+	}
+	withFacets := req
+	withFacets.Facets = foldFacets
+	wantFacets := separately(t, e.exec, withFacets)
+	e.exec.Close() // no entries
+	forms.take()
+	resp, err := e.exec.Run(e.ctx, withFacets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := forms.counts(); c["facet_positions"] != 1 || c["fold_positions"] != 1 {
+		t.Errorf("statements %v, want fold_positions on the hour the search read and facet_positions on the other", c)
+	}
+	allAvailable(t, "sparse", resp.Facets)
+	sameFacets(t, "sparse", resp.Facets, wantFacets)
+	if hc, _ := sameAsWants(t, "sparse", e, req, want); hc != "" {
+		t.Errorf("the histogram and the count ran %s, want nothing", hc)
+	}
+}
+
 // A JSON clause whose facets read attributes takes facet_positions'
 // clause form, which returns no matches: the hour is marked over, as
 // before, and the histogram reads it, with today's results.
@@ -132,7 +182,6 @@ func TestMatchCacheOver_KeepsNone(t *testing.T) {
 		set  func() func()
 	}{
 		{"over the cap", func() func() { return query.SetMatchRowsCapForTest(100) }},
-		{"a file of more rows than facet_positions returns matches for", func() func() { return query.SetPositionsMatchMaxRowsForTest(239) }},
 		{"facet_positions out of memory", func() func() {
 			forms.failWith(failForms("facet_positions", "fold_positions"))
 			return func() { forms.failWith(nil) }

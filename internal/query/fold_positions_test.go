@@ -170,12 +170,11 @@ func forms0(recs []query.StmtRecord) []string {
 }
 
 // Where fold_positions does not run, today's fallback does, with the
-// same pages and facets: facet_positions off, a file over
-// positionsMatchMaxRows, and fold_positions out of memory (the facets
-// then run today's statements under a grant of their own, with no
-// facet_scan or facet_positions). Over the cache's cap fold_positions
-// still runs and keeps no matches. In every case the sealed hour is
-// marked over in the cache, as today.
+// same pages and facets: facet_positions off, and fold_positions out of
+// memory (the facets then run today's statements under a grant of their
+// own, with no facet_scan or facet_positions). Over the cache's cap
+// fold_positions still runs and keeps no matches. In every case the
+// sealed hour is marked over in the cache, as today.
 func TestFoldPositions_Today(t *testing.T) {
 	t.Cleanup(query.SetFacetScanRowsForTest(func(int64) int64 { return 1 }))
 	e := newSealedEnv(t)
@@ -191,7 +190,6 @@ func TestFoldPositions_Today(t *testing.T) {
 		positions, neither, over bool
 	}{
 		{"facet_positions off", func() func() { return query.SetFacetPositionsOffForTest(true) }, false, false, true},
-		{"a file over the row bound", func() func() { return query.SetPositionsMatchMaxRowsForTest(239) }, false, false, true},
 		{"out of memory", func() func() {
 			forms.failWith(failForms("fold_positions"))
 			return func() { forms.failWith(nil) }
