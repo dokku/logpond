@@ -434,7 +434,9 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 		// file pins that buffer while it allocates its own: about twice
 		// the footer, which failed at 16MB for footers from about 7.6MiB
 		// and at the raised limit for footers over 16MiB (#355). Off, the
-		// reader holds nothing between reads.
+		// reader holds nothing between reads. duckdb.Open already opens
+		// every instance with it off (#356); the SET keeps this reader's
+		// guarantee next to the code that depends on it.
 		for _, stmt := range []string{"SET threads = 1", "SET GLOBAL enable_external_file_cache = false"} {
 			if _, err := db.DB().ExecContext(ctx, stmt); err != nil {
 				_ = db.Close()
