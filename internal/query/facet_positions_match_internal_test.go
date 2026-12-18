@@ -3,7 +3,6 @@ package query
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -18,13 +17,13 @@ import (
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
-// #332: facet_positions in the bitmap form returns the matching rows for
-// the match cache: a t 6 row of times in position order and a t 7 row
-// holding the bitmap.
+// #332, #349: facet_positions in the bitmap form returns the matching
+// rows for the match cache: one t 6 row of "position:time" pairs in
+// position order.
 
 // With match positive, the bitmap form adds the first time to lp_bm and
-// a t 6 and a t 7 branch, gated on the matching rows' count, and no
-// arguments; the clause form adds nothing.
+// a t 6 branch, gated on the matching rows' count, and no arguments; the
+// clause form adds nothing. No branch returns the bitmap itself (#349).
 func TestFacetPositionsSQL_Match(t *testing.T) {
 	where := " WHERE a = ? AND b = ?"
 	wargs := []any{"x", 2}
@@ -48,90 +47,57 @@ func TestFacetPositionsSQL_Match(t *testing.T) {
 				t.Errorf("%s: lp_bm has no first time:\n%s", label, sqlText)
 			}
 			branch := strings.TrimPrefix(strings.Replace(sqlText, t0, "", 1), base)
-			if branch == sqlText || !strings.HasPrefix(branch, " UNION ALL SELECT 6, 1, string_agg(") ||
-				!strings.Contains(branch, " UNION ALL SELECT 7, 0, to_base64(lp_b::BLOB), lp_n, bit_length(lp_b)") ||
-				!strings.Contains(branch, "WHERE (SELECT lp_n FROM lp_bm) <= 131072)") || !strings.Contains(branch, "FROM lp_bm WHERE lp_n <= 131072") || strings.Contains(branch, "?") {
+			if branch == sqlText || !strings.HasPrefix(branch, " UNION ALL SELECT 6, 1, string_agg(lp_frn::VARCHAR || ':' || (lp_ms - lp_t0)::VARCHAR, ',' ORDER BY lp_frn), COUNT(*)") ||
+				!strings.HasSuffix(branch, "WHERE (SELECT lp_n FROM lp_bm) <= 131072)") || strings.Contains(branch, "SELECT 7") ||
+				strings.Contains(branch, "to_base64") || strings.Contains(branch, "?") {
 				t.Errorf("%s: t 6 branch %q", label, branch)
 			}
 		}
 	}
 }
 
-// The bitmap and the times parse into exactly as many rows as counted;
-// anything else keeps nothing, and never panics.
+// The pairs parse into exactly as many rows as counted, in strictly
+// increasing positions; anything else keeps nothing, and never panics.
 func TestParseMatches(t *testing.T) {
 	ns := func(s string) sql.NullString { return sql.NullString{String: s, Valid: true} }
-	// enc is bitmap text such as "0101" as DuckDB sends it: base64 of its
-	// bytes, padded with leading zero bits to whole bytes.
-	enc := func(bits string) (sql.NullString, int64) {
-		if bits == "" {
-			return sql.NullString{}, 0
-		}
-		pad := (8 - len(bits)%8) % 8
-		full := strings.Repeat("0", pad) + bits
-		raw := make([]byte, len(full)/8)
-		for i, c := range full {
-			if c == '1' {
-				raw[i/8] |= 0x80 >> (i % 8)
-			}
-		}
-		return ns(base64.StdEncoding.EncodeToString(raw)), int64(len(bits))
-	}
 	for _, c := range []struct {
 		name    string
-		bits    string
-		offsets sql.NullString
+		pairs   sql.NullString
 		n       int64
 		ok      bool
 		pos, ms []int64
 	}{
-		{"rows", "0101001", ns("5,0,12"), 3, true, []int64{1, 3, 6}, []int64{1005, 1000, 1012}},
-		{"rows past a byte", "0000000001000000001", ns("7,3"), 2, true, []int64{9, 18}, []int64{1007, 1003}},
-		{"whole bytes", "1000000000000001", ns("1,2"), 2, true, []int64{0, 15}, []int64{1001, 1002}},
-		{"none", "", sql.NullString{}, 0, true, nil, nil},
-		{"none, a zero bitmap", "0000", sql.NullString{}, 0, true, nil, nil},
-		{"none counted but one marked", "0100", sql.NullString{}, 0, false, nil, nil},
-		{"none counted but one marked and timed", "0100", ns("1"), 0, false, nil, nil},
-		{"NULL times but counted", "011", sql.NullString{}, 2, false, nil, nil},
-		{"no bitmap but counted", "", ns("1"), 1, false, nil, nil},
-		{"fewer times than marked rows (a row with no time)", "0111", ns("1,2"), 3, false, nil, nil},
-		{"more times than marked rows", "0110", ns("1,2,3"), 2, false, nil, nil},
-		{"more marked rows than counted", "0111", ns("1,2,3"), 2, false, nil, nil},
-		{"fewer marked rows than counted", "0100", ns("1"), 2, false, nil, nil},
-		{"not a number", "01", ns("x"), 1, false, nil, nil},
-		{"empty time", "011", ns("1,"), 2, false, nil, nil},
-		{"negative count", "01", ns("1"), -1, false, nil, nil},
-		{"an offset past int32", "011", ns("1,2147483648"), 2, false, nil, nil},
-		{"the largest int32 offset", "011", ns("1,2147483647"), 2, true, []int64{1, 2}, []int64{1001, 1000 + 2147483647}},
-		{"a negative offset", "01", ns("-1"), 1, false, nil, nil},
+		{"rows", ns("1:5,3:0,6:12"), 3, true, []int64{1, 3, 6}, []int64{1005, 1000, 1012}},
+		{"one row", ns("0:0"), 1, true, []int64{0}, []int64{1000}},
+		{"none", sql.NullString{}, 0, true, nil, nil},
+		{"none, empty text", ns(""), 0, true, nil, nil},
+		{"none counted but one pair", ns("1:1"), 0, false, nil, nil},
+		{"NULL pairs but counted (a row with no time)", sql.NullString{}, 2, false, nil, nil},
+		{"fewer pairs than counted (a row with no time)", ns("1:1,2:2"), 3, false, nil, nil},
+		{"more pairs than counted", ns("1:1,2:2,3:3"), 2, false, nil, nil},
+		{"a position out of order", ns("3:1,1:2"), 2, false, nil, nil},
+		{"a repeated position", ns("3:1,3:2"), 2, false, nil, nil},
+		{"the largest position", ns("4294967295:1"), 1, true, []int64{math.MaxUint32}, []int64{1001}},
+		{"a position past uint32", ns("4294967296:1"), 1, false, nil, nil},
+		{"a negative position", ns("-1:1"), 1, false, nil, nil},
+		{"no time", ns("1"), 1, false, nil, nil},
+		{"an empty time", ns("1:"), 1, false, nil, nil},
+		{"an empty position", ns(":1"), 1, false, nil, nil},
+		{"an empty pair", ns("1:1,"), 2, false, nil, nil},
+		{"not a number", ns("1:x"), 1, false, nil, nil},
+		{"negative count", ns("1:1"), -1, false, nil, nil},
+		{"an offset past int32", ns("1:1,2:2147483648"), 2, false, nil, nil},
+		{"the largest int32 offset", ns("1:1,2:2147483647"), 2, true, []int64{1, 2}, []int64{1001, 1000 + 2147483647}},
+		{"a negative offset", ns("1:-1"), 1, false, nil, nil},
 	} {
-		bits, blen := enc(c.bits)
 		b := newFacetScanBuf(0, 0)
-		ok := b.parseMatches(bits, blen, c.offsets, 1000, c.n)
+		ok := b.parseMatches(c.pairs, 1000, c.n)
 		pos, ms := b.m.unpack()
 		if ok != c.ok || !reflect.DeepEqual(pos, c.pos) || !reflect.DeepEqual(ms, c.ms) {
 			t.Errorf("%s: ok %v pos %v ms %v, want %v %v %v", c.name, ok, pos, ms, c.ok, c.pos, c.ms)
 		}
 		if ok && c.n > 0 && (int64(cap(b.m.pos)) != c.n || int64(cap(b.m.ms)) != c.n) {
 			t.Errorf("%s: capacity %d/%d, want %d", c.name, cap(b.m.pos), cap(b.m.ms), c.n)
-		}
-	}
-	// A malformed bitmap keeps nothing: not base64, the wrong number of
-	// bytes for its length, a padding bit set, a negative length.
-	for _, c := range []struct {
-		name string
-		bits sql.NullString
-		blen int64
-	}{
-		{"not base64", ns("!!"), 3},
-		{"too few bytes", ns(base64.StdEncoding.EncodeToString([]byte{0x05})), 9},
-		{"too many bytes", ns(base64.StdEncoding.EncodeToString([]byte{0x00, 0x05})), 4},
-		{"a padding bit set", ns(base64.StdEncoding.EncodeToString([]byte{0x85})), 4},
-		{"a negative length", ns(base64.StdEncoding.EncodeToString([]byte{0x05})), -4},
-	} {
-		b := newFacetScanBuf(0, 0)
-		if b.parseMatches(c.bits, c.blen, ns("1,2"), 1000, 2) || b.m.len() != 0 {
-			t.Errorf("%s: kept %d rows, want none", c.name, b.m.len())
 		}
 	}
 }
@@ -203,7 +169,7 @@ func TestFacetPositions_MatchesSameAsFacetScan(t *testing.T) {
 		}
 		return run(sqlText, args)
 	}
-	// 3,003 rows leave the bitmap's first byte 5 bits of padding.
+	// Two file sizes, one not a whole number of bitmap bytes.
 	files := []struct {
 		path string
 		n    int64
