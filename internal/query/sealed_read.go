@@ -510,12 +510,47 @@ type StmtRecord struct {
 	// The shape the grant was asked for: the first thread's bytes, each
 	// further thread's, one thread's, and the most threads (#304).
 	First, Step, One int64
-	MaxThreads       int
+	// Peak is the shape's one-thread boundary peak with the footer, 0
+	// when it has none (#359).
+	Peak       int64
+	MaxThreads int
 }
 
 // sealedStmtHook, when set, sees every sealed statement before it runs.
 // Tests use it to record grants and force failures.
 var sealedStmtHook func(StmtRecord) error
+
+// grantPeaks turns the boundary peak in grants on (#359); tests turn it
+// off for the shapes from before it.
+var grantPeaks = true
+
+// StmtDone is what the statement-done hook sees (tests and the
+// measurement harness): a sealed statement's form, threads, DuckDB
+// memory_limit, try, time and error, after it ran. A request's shared
+// facet queries are each reported with the form of the query (#359).
+type StmtDone struct {
+	Segment, Form string
+	Threads       int
+	Limit         int64
+	Attempt       int
+	Duration      time.Duration
+	Err           error
+}
+
+// sealedStmtDoneHook, when set, sees every sealed statement after it
+// ran, before its grant is released; a shared facet query is reported
+// as it ends, with Threads and Limit 0.
+var sealedStmtDoneHook func(StmtDone)
+
+// oomLine is the first line of a DuckDB out-of-memory error, without its
+// list of possible solutions, for the warnings.
+func oomLine(err error) string {
+	msg := err.Error()
+	if i := strings.IndexByte(msg, '\n'); i >= 0 {
+		msg = msg[:i]
+	}
+	return msg
+}
 
 // errForcedOOM is what a test hook returns to make a statement run out
 // of memory.
@@ -607,7 +642,7 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 			return err
 		}
 		sess.granted.Store(true)
-		grant := grantBytes(shape.one, shape.first, shape.step, t)
+		grant := shape.bytes(t)
 		res := e.attemptSealed(ctx, sess, st, seg, f, grant, t, n, attempt, grantInfo{avail: avail, shape: shape})
 		switch {
 		case res.rewait:
@@ -626,7 +661,7 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 				o.SealedReadOutOfMemory(true)
 			}
 			e.logger.Warn("sealed read ran out of memory; retrying on one thread with the whole pool",
-				"segment", cur.ID, "memory_limit", grant, "threads", t, "need", n, "retry_memory_limit", L)
+				"segment", cur.ID, "memory_limit", grant, "threads", t, "need", n, "retry_memory_limit", L, "error", oomLine(res.err))
 			attempt++
 			retry = true
 			seg = cur
@@ -638,7 +673,8 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 			o.SealedReadOutOfMemory(false)
 		}
 		e.logger.Warn("sealed read ran out of memory", "segment", cur.ID, "memory_limit", grant,
-			"threads", t, "need", n, "message", f.chunks[colMessage], "raw", f.chunks[colRaw], "attributes", f.chunks[colAttributes])
+			"threads", t, "need", n, "message", f.chunks[colMessage], "raw", f.chunks[colRaw], "attributes", f.chunks[colAttributes],
+			"error", oomLine(res.err))
 		if res.emitted {
 			return fmt.Errorf("segment %s: %w", cur.ID, &OutOfMemoryError{Segment: cur.ID, Limit: L, DiskFull: !e.spillAllowed()})
 		}
@@ -683,7 +719,19 @@ func (e *Executor) sealedShape(st sealedStmt, f *footer, reads readSet, n int64,
 	// One thread is granted at least n and the footer (more than first
 	// only for a full-row search).
 	one := min(L, max(first, n+F))
-	return poolShape{one: one, first: first, step: step, threads: threads}
+	s := poolShape{one: one, first: first, step: step, threads: threads}
+	// A filter statement whose boundary peak is over n is granted that
+	// peak on one thread and the peak plus each further thread's need
+	// less the base on more (#359). A full-row search's further threads
+	// read message and raw only as filters (stepReads) but are left
+	// without it: none ran out of memory in #322's or #359's runs.
+	if p := f.peak(reads); p > 0 && grantPeaks {
+		s.peak = min(L, p+F)
+		for s.threads > 1 && s.bytes(s.threads) > L {
+			s.threads--
+		}
+	}
+	return s
 }
 
 // grantInfo is what the pool had for a grant and the shape it was
@@ -818,7 +866,7 @@ func (e *Executor) refooter(ctx context.Context, st sealedStmt, cur catalog.Segm
 		return nil, 0, true, nil
 	}
 	retry := attempt > 0 && t == 1 && grant == L
-	if s := e.sealedShape(st, nf, reads, nn, retry); grantBytes(s.one, s.first, s.step, t) > grant {
+	if s := e.sealedShape(st, nf, reads, nn, retry); s.bytes(t) > grant {
 		return nil, 0, true, nil
 	}
 	return nf, nn, false, nil
@@ -850,10 +898,11 @@ func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt
 		spill = 0
 	}
 	limit := grant
-	// A retry with the whole pool leaves its string vectors, which DuckDB
-	// allocates outside memory_limit, room within the pool.
-	// Only when that still leaves more than the first try's need.
-	if attempt > 0 && threads == 1 && grant == sr.opts.Limit {
+	// A statement on one thread with the whole pool (a retry, or a first
+	// try whose peak the pool clamped, #359) leaves its string vectors,
+	// which DuckDB allocates outside memory_limit, room within the pool.
+	// Only when that still leaves more than the statement's need.
+	if threads == 1 && grant == sr.opts.Limit {
 		if l := limit - f.vectors(st.reads(f.layout)); l > f.readNeed(n) {
 			limit = l
 		}
@@ -874,7 +923,7 @@ func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt
 	gen := sess.gen
 	if sealedStmtHook != nil {
 		rec := StmtRecord{Segment: seg.ID, Form: string(st.form), MemoryLimit: grant, Limit: limit, Threads: threads, Need: n, Attempt: attempt, Spill: spill,
-			Footer: f.footerBytes, Avail: gi.avail, First: gi.shape.first, Step: gi.shape.step, One: gi.shape.one, MaxThreads: gi.shape.threads}
+			Footer: f.footerBytes, Avail: gi.avail, First: gi.shape.first, Step: gi.shape.step, One: gi.shape.one, Peak: gi.shape.peak, MaxThreads: gi.shape.threads}
 		if !parsed {
 			rec.FooterState = "first"
 		}
@@ -883,8 +932,12 @@ func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt
 			return st.started != nil && st.started(), err
 		}
 	}
+	start := time.Now()
 	sess.runLocked(func() { emitted, err = st.run(ctx, conn, seg, f) })
 	sess.afterRunLocked(ctx, path, f, parsed, true, !st.noKeep, err, gen)
+	if sealedStmtDoneHook != nil {
+		sealedStmtDoneHook(StmtDone{Segment: seg.ID, Form: string(st.form), Threads: threads, Limit: limit, Attempt: attempt, Duration: time.Since(start), Err: err})
+	}
 	return emitted, err
 }
 

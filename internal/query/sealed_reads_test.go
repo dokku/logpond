@@ -1,9 +1,11 @@
 package query_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -218,6 +220,102 @@ func TestSealedReads_LargeEventsWithinLimit(t *testing.T) {
 	}
 }
 
+// #359: a term's count on a file of 32KB events, whose chunks are tens
+// of MB, is granted its row-group boundary peak on its first try, not
+// its need; in a pool between the two the first try takes the whole
+// pool on one thread, with its string vectors' room under it where that
+// still leaves its need (not on this file, whose vectors are more than
+// the gap between the need and the peak).
+func TestSealedReads_BoundaryPeak(t *testing.T) {
+	if testing.Short() {
+		t.Skip("32KB fixture")
+	}
+	e := newSealedEnv(t)
+	e.hour(10, 2100, 32<<10, nil)
+	e.pool(1_073_741_824, 4)
+	rec := recordStmts(t)
+	req := sealedReq(t, "needle", hm(10, 0), hm(11, 0))
+	if n, _, _, _, err := e.exec.Count(e.ctx, req, 0); err != nil || n != 2100 {
+		t.Fatalf("count %d, %v", n, err)
+	}
+	var count query.StmtRecord
+	for _, r := range rec.take() {
+		if r.Form == "count" {
+			count = r
+		}
+	}
+	if count.Peak <= count.Need+count.Footer || count.MemoryLimit < count.Peak || count.Attempt != 0 {
+		t.Fatalf("count %+v: want a first try granted its peak, over its need", count)
+	}
+
+	// A pool between the need and the peak: the first try gets it all.
+	L := (count.Need + count.Footer + count.Peak) / 2
+	e.pool(L, 4)
+	if n, _, _, _, err := e.exec.Count(e.ctx, req, 0); err != nil || n != 2100 {
+		t.Fatalf("count in a %d-byte pool: %d, %v", L, n, err)
+	}
+	for _, r := range rec.take() {
+		if r.Form != "count" {
+			continue
+		}
+		if r.Attempt != 0 || r.Threads != 1 || r.MemoryLimit != L || r.Limit > L || r.Limit < r.Need+r.Footer {
+			t.Errorf("count in a %d-byte pool: %+v; want one first try on the whole pool, memory_limit between its need and the pool", L, r)
+		}
+	}
+}
+
+// #359: a statement whose file changes after its grant to one with a
+// larger boundary peak waits again and runs on the new file's peak.
+func TestSealedReads_BoundaryPeakRefooter(t *testing.T) {
+	if testing.Short() {
+		t.Skip("32KB fixture")
+	}
+	e := newSealedEnv(t)
+	e.hour(10, 2100, 32<<10, nil)
+	e.hour(11, 300, 1024, nil)
+	e.pool(1_073_741_824, 4)
+	const big, small = "202605121000", "202605121100"
+	seg, err := e.cat.GetSegment(e.ctx, big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(e.dir, "other.parquet")
+	copyFile(t, seg.LocalPath.String, other)
+	swapped := false
+	defer query.SetGrantedHookForTest(func(id string) {
+		if id != small || swapped {
+			return
+		}
+		swapped = true
+		if err := e.cat.MarkSegmentRehydrated(e.ctx, id, catalog.RehydrateUpdate{LocalPath: other, ParquetSHA256: "another"}); err != nil {
+			t.Error(err)
+		}
+	})()
+	rec := recordStmts(t)
+	if _, _, _, _, err := e.exec.Count(e.ctx, sealedReq(t, "needle", hm(10, 0), hm(12, 0)), 0); err != nil {
+		t.Fatal(err)
+	}
+	if !swapped {
+		t.Fatal("no statement was granted on hour 11")
+	}
+	ran := false
+	for _, r := range rec.take() {
+		if r.Segment != small || r.Form != "count" {
+			continue
+		}
+		ran = true
+		if r.Peak <= r.Need+r.Footer || r.MemoryLimit < r.Peak || r.Attempt != 0 {
+			t.Errorf("count on the swapped file %+v: want its peak granted on the first try", r)
+		}
+	}
+	if !ran {
+		t.Error("no count ran on hour 11")
+	}
+	if inUse, held := e.exec.SealedPoolInUseForTest(), e.exec.SealedPoolHeldForTest(); inUse != held {
+		t.Errorf("pool in use after the reads: %d, of which the match cache holds %d", inUse, held)
+	}
+}
+
 // Test 5: a 32KB segment at a 128MB pool is skipped and named for
 // search, histogram and count, fails before its first byte for an
 // export (sorted by time and the legacy path), and leaves a partial
@@ -349,6 +447,15 @@ func TestSealedReads_OutOfMemory(t *testing.T) {
 		}
 		return nil
 	})
+	// The done hook sees each statement that ran: the retries, on one
+	// thread at the whole pool (#359).
+	var done []query.StmtDone
+	restoreDone := query.SetSealedStmtDoneHookForTest(func(d query.StmtDone) {
+		mu.Lock()
+		done = append(done, d)
+		mu.Unlock()
+	})
+	defer restoreDone()
 	h, err := e.exec.Histogram(e.ctx, sealedReq(t, "", from, to))
 	if err != nil || h.Total != 300 {
 		t.Fatalf("histogram after a retry: %d, %v", h.Total, err)
@@ -367,13 +474,57 @@ func TestSealedReads_OutOfMemory(t *testing.T) {
 			t.Errorf("retry %+v not on one thread", r)
 		}
 	}
+	if len(done) == 0 {
+		t.Error("the done hook saw no statement")
+	}
+	for _, d := range done {
+		if d.Attempt != 1 || d.Threads != 1 || d.Limit == 0 || d.Err != nil || d.Form == "" {
+			t.Errorf("done %+v: want a retry on one thread with its limit, without an error", d)
+		}
+	}
 	mu.Unlock()
 	restore()
+	restoreDone()
 
+	// Both warnings carry the first line of DuckDB's error, without its
+	// list of possible solutions (#359).
+	var logs syncBuffer
+	e.exec = query.NewExecutor(e.cat, e.mgr, slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(e.exec.Close)
+	e.pool(256_000_000, 2)
 	t.Cleanup(query.SetSealedStmtHookForTest(func(query.StmtRecord) error { return query.ForcedOOM }))
 	if _, err := e.exec.Run(e.ctx, sealedReq(t, "needle", from, to)); !errors.Is(err, query.ErrSealedReadOutOfMemory) {
 		t.Fatalf("second failure: %v, want query_out_of_memory", err)
 	}
+	out := logs.String()
+	for _, msg := range []string{"sealed read ran out of memory; retrying on one thread with the whole pool", "sealed read ran out of memory\""} {
+		i := strings.Index(out, msg)
+		if i < 0 {
+			t.Fatalf("no %q warning in %s", msg, out)
+		}
+		line, _, _ := strings.Cut(out[i:], "\n")
+		if !strings.Contains(line, `error="Out of Memory Error: forced by a test"`) {
+			t.Errorf("warning without DuckDB's error: %s", line)
+		}
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for a logger's concurrent writes.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // Test 4: a request's first statement that waits past its cap keeps

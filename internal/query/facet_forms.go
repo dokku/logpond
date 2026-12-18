@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/promote"
@@ -562,7 +563,12 @@ func queriesReads(qs []*facetQuery) func(Layout) readSet {
 func (e *Executor) runSharedQueries(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer, qs []*facetQuery) error {
 	for _, q := range qs {
 		q.failed = false
-		if err := e.execFacetQuery(ctx, conn, seg, f, q); err != nil {
+		start := time.Now()
+		err := e.execFacetQuery(ctx, conn, seg, f, q)
+		if sealedStmtDoneHook != nil {
+			sealedStmtDoneHook(StmtDone{Segment: seg.ID, Form: string(q.form), Duration: time.Since(start), Err: err})
+		}
+		if err != nil {
 			if isOOM(err) {
 				q.failed = true
 				continue

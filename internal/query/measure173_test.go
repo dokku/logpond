@@ -389,6 +389,11 @@ func m173Run(t *testing.T, c m173Case) string {
 	// The footer counters (#322) count the timed read only.
 	fc := &m173FooterCount{closes: map[string]int{}}
 	defer query.SetSealedStmtHookForTest(fc.stmt)()
+	// With LP173_STMT_LOG, each statement's end too (#359): its time
+	// and, for a failure, DuckDB's error.
+	if os.Getenv("LP173_STMT_LOG") != "" {
+		defer query.SetSealedStmtDoneHookForTest(m173Done)()
+	}
 	defer query.SetFooterCloseHookForTest(fc.close)()
 	// The parent's early stop counts from this line (m173Child).
 	fmt.Println("M173START")
@@ -597,8 +602,8 @@ func (f *m173FooterCount) stmt(r query.StmtRecord) error {
 	// LP173_STMT_LOG=1 prints every statement's grant (#322), to tell
 	// where a read's memory goes and which statement was retried.
 	if os.Getenv("LP173_STMT_LOG") != "" {
-		fmt.Printf("M173STMT n=%d form=%s threads=%d grant=%d limit=%d need=%d first=%d step=%d one=%d max_threads=%d avail=%d attempt=%d footer=%d footer_state=%s spill=%d\n",
-			f.stmts, r.Form, r.Threads, r.MemoryLimit, r.Limit, r.Need, r.First, r.Step, r.One, r.MaxThreads, r.Avail, r.Attempt, r.Footer, r.FooterState, r.Spill)
+		fmt.Printf("M173STMT n=%d form=%s threads=%d grant=%d limit=%d need=%d first=%d step=%d one=%d peak=%d max_threads=%d avail=%d attempt=%d footer=%d footer_state=%s spill=%d\n",
+			f.stmts, r.Form, r.Threads, r.MemoryLimit, r.Limit, r.Need, r.First, r.Step, r.One, r.Peak, r.MaxThreads, r.Avail, r.Attempt, r.Footer, r.FooterState, r.Spill)
 	}
 	if r.FooterState == "first" {
 		f.first++
@@ -1080,4 +1085,13 @@ func TestMeasure173Self(t *testing.T) {
 	if _, r, _ := m173ParseLine(m173Child(t, m173Case{Dir: hour, Shape: "1kb-hour", Path: "search_term", Size: 1024}, nil)); !r.OK {
 		t.Fatalf("search failed: %+v", r)
 	}
+}
+
+// m173Done prints a statement's end (#359).
+func m173Done(d query.StmtDone) {
+	msg := ""
+	if d.Err != nil {
+		msg = strings.SplitN(d.Err.Error(), "\n", 2)[0]
+	}
+	fmt.Printf("M173DONE form=%s threads=%d limit=%d attempt=%d secs=%.1f err=%q\n", d.Form, d.Threads, d.Limit, d.Attempt, d.Duration.Seconds(), msg)
 }

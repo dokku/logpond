@@ -19,7 +19,9 @@ import (
 // A statement on t threads is granted first + (t-1) × step bytes: the
 // first thread's need, then what each further thread adds; on one
 // thread it is granted one, which is more than first for a full-row
-// search.
+// search. A shape with a peak (#359) is granted at least peak + (t-1) ×
+// (step - 16MiB) as well: one thread at its row-group boundary peak and
+// the others at their usual need.
 
 // grantPool is the pool.
 type grantPool struct {
@@ -91,10 +93,7 @@ type poolQueue struct {
 // poolWaiter is a statement waiting for a grant: the first thread's
 // bytes, each further thread's, and the most threads it would use.
 type poolWaiter struct {
-	one     int64
-	first   int64
-	step    int64
-	threads int
+	poolShape
 	granted int // threads granted; 0 while waiting
 	ready   chan struct{}
 	// self is the waiting request's reservation, never reclaimed for
@@ -118,6 +117,25 @@ type poolWaiter struct {
 type poolShape struct {
 	one, first, step int64
 	threads          int
+	// peak, when set, is a filter statement's one-thread peak with the
+	// footer, at most the pool (#359): at a row-group boundary each
+	// filter column holds its previous page while it decodes the next.
+	peak int64
+}
+
+// bytes is the grant of t threads: one on one thread, first + (t-1) ×
+// step on more, never less than one; with a peak, never less than peak
+// + (t-1) × (step - needBase) either, the instance's base counted once.
+func (s poolShape) bytes(t int) int64 {
+	t = max(t, 1)
+	b := s.one
+	if t > 1 {
+		b = max(b, s.first+int64(t-1)*s.step)
+	}
+	if s.peak > 0 {
+		b = max(b, s.peak+int64(t-1)*max(0, s.step-needBase))
+	}
+	return b
 }
 
 // fitThreads is the threads a shape is granted from avail by the pool's
@@ -127,36 +145,24 @@ func fitThreads(s poolShape, avail int64) int {
 	t := 0
 	switch {
 	case s.step == 0:
-		if grantBytes(s.one, s.first, s.step, s.threads) <= avail {
+		if s.bytes(s.threads) <= avail {
 			t = s.threads
 		}
-	case s.threads > 1 && grantBytes(s.one, s.first, s.step, 2) <= avail:
+	case s.threads > 1 && s.bytes(2) <= avail:
+		// first and step alone give an upper bound; the loop brings it
+		// down to what the shape's bytes allow.
 		t = min(1+int((avail-s.first)/s.step), s.threads)
-		for t > 2 && grantBytes(s.one, s.first, s.step, t) > avail {
+		for t > 2 && s.bytes(t) > avail {
 			t--
 		}
 	}
-	if t == 0 && s.one <= avail {
+	if t == 0 && s.bytes(1) <= avail {
 		t = 1
 	}
 	return t
 }
 
-func (w *poolWaiter) shape() poolShape {
-	return poolShape{one: w.one, first: w.first, step: w.step, threads: w.threads}
-}
-
-// bytes is the grant of t threads.
-func (w *poolWaiter) bytes(t int) int64 { return grantBytes(w.one, w.first, w.step, t) }
-
-// grantBytes is one on one thread, and first + (t-1) × step on more,
-// never less than one.
-func grantBytes(one, first, step int64, t int) int64 {
-	if t <= 1 {
-		return one
-	}
-	return max(one, first+int64(t-1)*step)
-}
+func (w *poolWaiter) shape() poolShape { return w.poolShape }
 
 // busyQueueAhead is how many other requests may be served before a first
 // statement that has waited its cap, and the statement still keep
@@ -239,7 +245,7 @@ func (p *grantPool) acquireWith(ctx context.Context, q *poolQueue, s poolShape, 
 		o.drop.threads = 1
 	}
 	maxWait := o.maxWait
-	w := &poolWaiter{one: s.one, first: s.first, step: s.step, threads: s.threads, ready: make(chan struct{}),
+	w := &poolWaiter{poolShape: s, ready: make(chan struct{}),
 		self: o.self, noWait: o.noWait, drop: o.drop}
 	start := time.Now()
 	p.mu.Lock()
