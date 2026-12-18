@@ -229,6 +229,22 @@ func (f *footer) peak(r readSet) int64 {
 	return p
 }
 
+// vectorRoom is the memory_limit of a statement of need n with reads r
+// on one thread with the whole pool, limit: limit less its string
+// vectors, which DuckDB allocates outside memory_limit, when that still
+// leaves more than the need with the footer, else limit. It applies to a
+// retry and to a first try whose peak the pool clamped (#359), but only
+// where the vectors are smaller than the gap between the need and the
+// pool: a vector is a whole chunk when a row group has at most 2,048
+// rows, so on the 8KB and 32KB files measured (t1, d4c) a clamped first
+// try still runs at the whole pool.
+func (f *footer) vectorRoom(limit int64, r readSet, n int64) int64 {
+	if l := limit - f.vectors(r); l > f.readNeed(n) {
+		return l
+	}
+	return limit
+}
+
 // vectors is about what one thread's string vectors hold for reads r,
 // every column read: DuckDB allocates a vector's string heap outside its
 // memory_limit, which is what took a whole-pool retry's peak RSS past

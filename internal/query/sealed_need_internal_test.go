@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -513,5 +514,52 @@ func TestSealedReadPeak_NoFewerThreads(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// #359 review: the vector room on a one-thread whole-pool read. On t1
+// and d4c, whose row groups have at most 2,048 rows, a vector is a whole
+// chunk, more than the gap between the need and the peak, so a first
+// try clamped to a pool in that gap runs at the whole pool. On a footer
+// of 8,192-row groups the vectors are a quarter of a chunk and the room
+// applies.
+func TestSealedReadVectorRoom(t *testing.T) {
+	const mib = int64(1) << 20
+	big := needFooter{colMessage: {40, 4}, colRaw: {40, 4}, colAttributes: {0.1, 0.01}, "groups": {12, 8192}}.footer()
+	for _, c := range []struct {
+		name string
+		f    *footer
+		room bool
+	}{{"32kb-t1", needFooters["32kb-t1"].footer(), false}, {"32kb-d4c", needFooters["32kb-d4c"].footer(), false}, {"8192-row groups", big, true}} {
+		n, p := c.f.need(termFilter), c.f.peak(termFilter)
+		if p <= n {
+			t.Fatalf("%s: peak %d not over need %d", c.name, p, n)
+		}
+		// A pool halfway between the need and the peak clamps the
+		// count's first try to it.
+		L := (n + p) / 2
+		s := testShape(c.f, needShapes["count_term"], L, 4, true)
+		if s.threads != 1 || s.bytes(1) != L {
+			t.Fatalf("%s in a %dMiB pool: %d threads at %d, want one at the pool", c.name, L/mib, s.threads, s.bytes(1))
+		}
+		got := c.f.vectorRoom(L, termFilter, n)
+		switch {
+		case c.room && (got != L-c.f.vectors(termFilter) || got <= n):
+			t.Errorf("%s: memory_limit %d, want the pool less the vectors (%d), over the need %d", c.name, got, L-c.f.vectors(termFilter), n)
+		case !c.room && got != L:
+			t.Errorf("%s: memory_limit %d, want the pool %d (vectors %dMiB over the gap %dMiB)", c.name, got, L, c.f.vectors(termFilter)/mib, (L-n)/mib)
+		}
+	}
+}
+
+// #359 review: both out-of-memory warnings keep only the first line of
+// DuckDB's error, without its list of possible solutions.
+func TestOOMLine(t *testing.T) {
+	err := errors.New("Out of Memory Error: failed to allocate data of size 32.0 MiB (448.2 MiB/464.5 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)")
+	if got, want := oomLine(err), "Out of Memory Error: failed to allocate data of size 32.0 MiB (448.2 MiB/464.5 MiB used)"; got != want {
+		t.Errorf("oomLine: %q, want %q", got, want)
+	}
+	if got := oomLine(errors.New("one line")); got != "one line" {
+		t.Errorf("oomLine of one line: %q", got)
 	}
 }

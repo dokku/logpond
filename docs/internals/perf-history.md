@@ -222,7 +222,7 @@ In the PR that changes the speed of a read action, run the measurement harness (
 | 32KB in attributes, 12 row groups | 2026-12-14 08:48-08:54 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 2.21 | 768 | ok |
 | 600,000 events of 2KB, search with four facets | not recorded (note committed 2026-12-10) | not recorded | #217 (follow-up measurement) | host not stated | 4.8 | not recorded | ok |
 | 32KB full hour, sealed on one thread | 2026-12-18 22:15-22:57 | 28bb852 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 8g, sealed-read pool 1073MB, cold, one run a container, 3 retries | 592.34 | 741 | ok |
-| 32KB full hour, sealed on one thread | 2026-12-18 21:41-22:14 | 1afce62 | #359 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 8g, sealed-read pool 1073MB, cold, one run a container, median of 3 (63.15-216.62), no retry | 74.21 | 608 | ok |
+| 32KB full hour, sealed on one thread | 2026-12-18 21:41-22:14 | 1afce62 | #359 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 8g, sealed-read pool 1073MB, cold, one run a container, time and RSS medians of 3 taken separately (63.15-216.62), no retry | 74.21 | 608 | ok |
 | 32KB full hour, sealed in slices of `L_s / 16` | 2026-12-18 21:41-22:14 | 1afce62 | #359 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 8g, sealed-read pool 1073MB, cold, one run a container, no retry | 45.12 | 558 | ok |
 
 ### High-cardinality facet (request_id)
@@ -297,7 +297,7 @@ In the PR that changes the speed of a read action, run the measurement harness (
 | 32KB in attributes, 12 row groups | 2026-12-14 08:42-08:48 | a3f8676 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 7.44 | 521 | ok |
 | 32KB in attributes, 12 row groups | 2026-12-14 08:48-08:54 | 5f5849c | #269 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 7g, sealed-read pool 1073MB, quick tier, main and the branch back to back on one droplet | 1.95 | 746 | ok |
 | 32KB full hour, sealed on one thread | 2026-12-18 22:15-22:57 | 28bb852 | main baseline | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 8g, sealed-read pool 1073MB, cold, one run a container, 1 retry | 157.56 | 762 | ok |
-| 32KB full hour, sealed on one thread | 2026-12-18 21:41-22:14 | 1afce62 | #359 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 8g, sealed-read pool 1073MB, cold, one run a container, median of 3 (56.55-72.86), no retry | 62.41 | 778 | ok |
+| 32KB full hour, sealed on one thread | 2026-12-18 21:41-22:14 | 1afce62 | #359 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 8g, sealed-read pool 1073MB, cold, one run a container, time and RSS medians of 3 taken separately (56.55-72.86), no retry | 62.41 | 778 | ok |
 | 32KB full hour, sealed in slices of `L_s / 16` | 2026-12-18 21:41-22:14 | 1afce62 | #359 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 8g, sealed-read pool 1073MB, cold, one run a container, no retry | 44.85 | 755 | ok |
 | 32KB full hour, four-thread seal fallen back to one thread | 2026-12-18 21:41-22:14 | 1afce62 | #359 | logpond-32kb-a (s-4vcpu-8gb), container 4 CPUs, 8g, sealed-read pool 1073MB, cold, one run a container, one thread, no retry | 125.51 | 611 | ok |
 

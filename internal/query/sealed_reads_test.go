@@ -492,7 +492,10 @@ func TestSealedReads_OutOfMemory(t *testing.T) {
 	e.exec = query.NewExecutor(e.cat, e.mgr, slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(e.exec.Close)
 	e.pool(256_000_000, 2)
-	t.Cleanup(query.SetSealedStmtHookForTest(func(query.StmtRecord) error { return query.ForcedOOM }))
+	// A forced error shaped like DuckDB's: a first line, then its list
+	// of possible solutions.
+	multi := errors.New("Out of Memory Error: forced by a test\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)")
+	t.Cleanup(query.SetSealedStmtHookForTest(func(query.StmtRecord) error { return multi }))
 	if _, err := e.exec.Run(e.ctx, sealedReq(t, "needle", from, to)); !errors.Is(err, query.ErrSealedReadOutOfMemory) {
 		t.Fatalf("second failure: %v, want query_out_of_memory", err)
 	}
@@ -503,8 +506,8 @@ func TestSealedReads_OutOfMemory(t *testing.T) {
 			t.Fatalf("no %q warning in %s", msg, out)
 		}
 		line, _, _ := strings.Cut(out[i:], "\n")
-		if !strings.Contains(line, `error="Out of Memory Error: forced by a test"`) {
-			t.Errorf("warning without DuckDB's error: %s", line)
+		if !strings.Contains(line, `error="Out of Memory Error: forced by a test"`) || strings.Contains(line, "Possible solutions") {
+			t.Errorf("warning without the first line of DuckDB's error alone: %s", line)
 		}
 	}
 }

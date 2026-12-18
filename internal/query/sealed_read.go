@@ -898,14 +898,8 @@ func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt
 		spill = 0
 	}
 	limit := grant
-	// A statement on one thread with the whole pool (a retry, or a first
-	// try whose peak the pool clamped, #359) leaves its string vectors,
-	// which DuckDB allocates outside memory_limit, room within the pool.
-	// Only when that still leaves more than the statement's need.
 	if threads == 1 && grant == sr.opts.Limit {
-		if l := limit - f.vectors(st.reads(f.layout)); l > f.readNeed(n) {
-			limit = l
-		}
+		limit = f.vectorRoom(limit, st.reads(f.layout), n)
 	}
 	for _, q := range []string{
 		"SET memory_limit = '" + duckdbBytes(limit) + "'",
