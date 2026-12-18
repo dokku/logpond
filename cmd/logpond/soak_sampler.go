@@ -76,10 +76,13 @@ func startSoakSampler(ctx context.Context, mgr *segments.Manager, logger *slog.L
 			var ms runtime.MemStats
 			runtime.ReadMemStats(&ms)
 			duck, tags := mgr.MemorySample(ctx)
-			logger.Info("soak sample",
+			fields := []any{
 				"rss_kib", st["VmRSS"], "rss_hwm_kib", st["VmHWM"], "rss_anon_kib", st["RssAnon"], "rss_file_kib", st["RssFile"], "threads", st["Threads"],
 				"duckdb_active_bytes", duck, "duckdb_tags", tags,
-				"go_heap_inuse", ms.HeapInuse, "go_sys", ms.Sys, "go_heap_released", ms.HeapReleased)
+				"go_heap_inuse", ms.HeapInuse, "go_sys", ms.Sys, "go_heap_released", ms.HeapReleased}
+			fields = append(fields, soakAllocFields()...)
+			fields = append(fields, soakTrimIfAsked()...)
+			logger.Info("soak sample", fields...)
 			if rt != nil {
 				logger.Info("soak runtime", rt.sample()...)
 			}
