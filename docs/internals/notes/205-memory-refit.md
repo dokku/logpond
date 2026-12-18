@@ -18,7 +18,7 @@ Each arm accepted 11,159,900 events (4KB 11,160,000, with one request that error
 
 `N = 113 + k(S) × E_w`, with `E_w` a window's event bytes in GB (`3.6 × B` for 1h). The plan was to fit `N_0` and `k` on each arm's growth within the first window, but the 2KB default arm's line had an R² of 0.55 (1KB 0.79, 4KB 0.98), under the 0.8 the plan set, so `N_0` used the plan's fallback: the file-backed 57MiB plus the 56MiB of anonymous memory at the start of the first 2KB part of #205 (before this soak, on the same code). Each `k` then passes through its arm's steady `N` (the second full hour outside seals): 14.6MiB per GB at 1KB, 18.2 at 2KB and 8.9 at 4KB. They are not within 15% of their mean, so `k` is by size, interpolated on log `S` as `α` is and held flat outside. The growth within the first window (5-7MiB per GB) is less than `k`, since part of `N` comes with the seal beside the next window.
 
-`D = 0.79 × L_open`: 94, 98 and 97MiB at 1KB, 2KB and 4KB under the 128MB limit, against the old 0.55. `G = 14 + 3.3 × B`, a least-squares line through 18, 20 and 28MiB; the old `26 + 8 × B` was 47-53% over. The p95 factor stays at 1.15 (1.13-1.19 measured). The seal term stays at `1.75 × L_seal`: it overstates the seal peaks by 13-15% at 2KB and 4KB and 28-36% at 1KB, past the plan's "change it if over 25% off" at 1KB, but any smaller factor that fits 1KB under-predicts the 4KB peak, and over-stating is the safe direction for the host cap.
+`D = 0.79 × L_open`: 94, 98 and 97MiB at 1KB, 2KB and 4KB under the 128MB limit, against the old 0.55. `G = 14 + 3.3 × B`, a least-squares line through 18, 20 and 28MiB; the old `26 + 8 × B` was 47-53% over. The p95 factor stays at 1.15 (1.13-1.19 measured). The seal term stays at `1.75 × L_seal`: it overstates the seal peaks by 13-19% at 2KB and 4KB and 28-36% at 1KB, past the plan's "change it if over 25% off" at 1KB, but any smaller factor that fits 1KB under-predicts the 4KB peak, and over-stating is the safe direction for the host cap.
 
 Checked against the older soaks, all of them overstated: 139MiB at ~480B against #116's 57MiB, about 145MiB at #145's 1KB active bytes against 66MiB (about 91MiB with the droplets' file-backed share), about 222MiB at #171's accepted 4KB rate against 150-200MiB, and about 283MiB at #138's 32KB against about 200MiB.
 
@@ -50,4 +50,34 @@ Run 1 (23:23-02:29 UTC) had the arena on `logpond-2kb-a`, run 2 (04:17-07:32 UTC
 
 Every CPU and latency figure changed sign with the swap, so by the rule none is a cost: most of run 1's difference was the droplet, `logpond-2kb-a` being the slower one whichever arm it ran. Memory is the one effect both runs agree on. Paired by droplet instead of by run, one figure is worse with the arena on both droplets: the per-minute p99 during seals, +9% on `logpond-2kb-a` (68.7 against 62.8ms) and +57% on `logpond-2kb-b` (62.1 against 39.6ms), and with it loadgen's cumulative p99 (+11% and +57%); those pairs compare different times of night, so the rule does not count them. Querybench's `query_24h_attr_facets` errored in every iteration on every arm of both runs, so it adds nothing to either sum.
 
-The decision to set `MALLOC_ARENA_MAX=2` in the image goes back to the user with these figures. Until then the image is unchanged and §8.6.2's terms are for glibc's default.
+The user asked for the p99 during seals to be measured again before deciding.
+
+### Run 3: both settings at the same time
+
+Run 3 (load 09:10-18:25 UTC on 2026-12-18) ran both droplets at once, always one arena and one control, swapping by recreating the container at :25 each hour in ABBA order: `logpond-2kb-a` ran arena, control, control, arena, arena, control, control, arena, and `logpond-2kb-b` the opposite. Every counted seal is the first full-hour seal of a process 36 minutes old; the first window's seal was warm-up. Each restart logged the process's own environment, and every period alternated as planned. Both droplets accepted and stored every event (33,261,800 and 33,267,500); loadgen's 760 and 644 errors are the restarts, which took 1.0-6.2s to stop and 0.6-1.0s to be ready.
+
+The decision rule was fixed before the run. With l_h the log of arena over control in period h, E is the geometric mean of the ratios, exp(mean l_h) - 1, which cancels the droplet; c_j averages the two periods of each swap unit (1-2, 3-4, 5-6, 7-8), which cancels the droplet in each; D is each droplet's arena median over its control median. A cost needed E over +10%, all 4 c_j positive and both D positive; no cost was E at most +10% or 2 or fewer c_j positive.
+
+Per seal, the median of loadgen's per-minute p99 during the seal (ms), noisy minutes dropped:
+
+| Period | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `logpond-2kb-a` | A 46.9 | C 66.8 | C 62.8 | A 54.5 | A 61.2 | C 63.3 | C 66.1 | A 65.6 |
+| `logpond-2kb-b` | C 31.6 | A 57.3 | A 59.7 | C 40.1 | C 28.6 | A 39.2 | A 55.6 | C 61.3 |
+
+| Metric | E | c_j | D_a / D_b | Verdict |
+| --- | --- | --- | --- | --- |
+| p99 during seals | +8.8% | +12.1, +12.9, +14.1, -5.3% (3 of 4) | -10.6% / +57.6% | no cost |
+| Server-side p99 during seals | +8.3% | 3 of 4 | -14.3% / +55.8% | no cost |
+| p99 outside seals | -15.4% | 1 of 4 | -5.2% / -17.4% | no cost |
+| CPU median outside seals | -7.5% | 0 of 3 | -5.9% / -6.7% | no cost |
+| Throttled ms/s during seals | -0.5% | 2 of 3 | +15.6% / -6.7% | no cost |
+| Full-hour seal time | -1.5% | 1 of 4 | -2.0% / -5.4% | no cost |
+
+By the rule, the arena costs nothing on the seal p99: E is +8.8%, under the +10% threshold, and with every minute kept it is +4.9% (2 of 4 units positive). The server-side cross-check (time from the request written to the first byte back, failed requests skipped; it still includes the network round trip) agrees. Two things sit under the verdict. Three of the four swap units point the arena's way at +12-14%, so an effect near the threshold is not ruled out. And the effect differs by droplet: on `logpond-2kb-b`, the faster one, arena seals had a 56ms median p99 against 36ms (+58%, as in runs 1 and 2), while on `logpond-2kb-a`, whose control seals sat at 63-67ms, arena seals had a 58ms median against 65ms (-11%).
+
+`logpond-2kb-a`'s host monitor stopped at 16:25 (the old container's cgroup went away mid-read at a restart), so its periods 7 and 8 have no CPU or throttling figures, and their noise flags come from loadgen-a's monitor alone. Those two secondaries use the first three swap units. Each counted seal ran before `N` reached its steady level, so a steady-state seal may differ either way.
+
+The decision goes back to the user with these figures. Until then the image is unchanged and §8.6.2's terms are for glibc's default.
+
+The 1KB arm's 266MiB median and 336MiB peak are over §8.2's 256MiB budget; the user kept the budget, and #362 is the fix.
