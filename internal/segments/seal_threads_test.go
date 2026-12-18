@@ -9,6 +9,7 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/limits"
+	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
 // clockManager is a manager whose clock the test moves, with a one
@@ -35,21 +36,27 @@ func clockManager(t *testing.T, now *time.Time, mu *sync.Mutex, apply func(*Opti
 	return m
 }
 
-// TestSealExportOptions: a seal's copy threads are duckdb.seal_threads
-// whatever limit the seal runs under (#141), 1 when it is not set, and
-// none without limits.
+// TestSealExportOptions: a seal's copy threads are t_s whatever limit
+// the seal runs under (#141): derived as 2 at 32KB and 100/s on 4 CPUs,
+// with slices of L_s / 16 (#322), duckdb.seal_threads with 8MB slices
+// when it is set, 1 at 8KB, and none without limits.
 func TestSealExportOptions(t *testing.T) {
 	r := limits.Derive(limits.Load{EventSize: 32768, Rate: 100}, limits.Overrides{}, limits.GoMem{}, limits.Host{CPUs: 4}, limits.PRD86)
 	m, _ := limitsTestManager(t, r)
-	if got := m.sealExportOptions().CopyThreads; got != 1 {
-		t.Errorf("derived: %d threads, want 1", got)
+	if got := m.sealExportOptions(); got != (duckdb.SealExportOptions{CopyThreads: 2, ThreadedSliceBytes: r.Seal.Bytes / 16}) {
+		t.Errorf("derived at 32KB: %+v, want 2 threads and slices of %d", got, r.Seal.Bytes/16)
+	}
+	r = limits.Derive(limits.Load{EventSize: 8192, Rate: 1000}, limits.Overrides{}, limits.GoMem{}, limits.Host{CPUs: 4}, limits.PRD86)
+	m, _ = limitsTestManager(t, r)
+	if got := m.sealExportOptions(); got != (duckdb.SealExportOptions{CopyThreads: 1}) {
+		t.Errorf("derived at 8KB: %+v, want 1 thread", got)
 	}
 	r = limits.Derive(limits.Load{EventSize: 32768, Rate: 100}, limits.Overrides{SealThreads: 3}, limits.GoMem{}, limits.Host{CPUs: 4}, limits.PRD86)
 	m, _ = limitsTestManager(t, r)
-	if got := m.sealExportOptions().CopyThreads; got != 3 {
-		t.Errorf("set to 3: %d threads, want 3", got)
+	if got := m.sealExportOptions(); got != (duckdb.SealExportOptions{CopyThreads: 3}) {
+		t.Errorf("set to 3: %+v, want 3 threads and 8MB slices", got)
 	}
-	m.sealThreads = 0
+	m.sealThreads, m.sealSliceBytes = 0, 0
 	if got := m.sealExportOptions().CopyThreads; got != 0 {
 		t.Errorf("no limits: %d threads, want 0", got)
 	}

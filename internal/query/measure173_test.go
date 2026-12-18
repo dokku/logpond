@@ -386,6 +386,10 @@ func m173Run(t *testing.T, c m173Case) string {
 			return "FAIL minting ids: no events"
 		}
 	}
+	// The footer counters (#322) count the timed read only.
+	fc := &m173FooterCount{closes: map[string]int{}}
+	defer query.SetSealedStmtHookForTest(fc.stmt)()
+	defer query.SetFooterCloseHookForTest(fc.close)()
 	// The parent's early stop counts from this line (m173Child).
 	fmt.Println("M173START")
 	start := time.Now()
@@ -497,6 +501,7 @@ func m173Run(t *testing.T, c m173Case) string {
 		mode += " pages=" + strings.Join(parts, ",")
 	}
 	el := time.Since(start).Seconds()
+	mode += fc.String()
 	if runErr != nil {
 		return fmt.Sprintf("FAIL %s %s t=%.2fs", mode, m173OneLine(runErr.Error(), 160), el)
 	}
@@ -568,6 +573,64 @@ func measureSetup(e *query.Executor, size int64, tmp string) string {
 		return "setup failed: " + err.Error()
 	}
 	return fmt.Sprintf("pool=%dMB cpus=%d", lim/1_000_000, cpus)
+}
+
+// m173FooterCount counts a read's sealed statements and what became of
+// their footers (#322): footer_first is the statements that parsed their
+// file's footer in their request's instance, footer_hits those that
+// reused one parsed before (#304's cache is per request, so these are
+// the production figures), retries the statements run again after
+// running out of memory, footer_bytes the largest footer seen, and
+// closes the instance's closes by reason. Statements without a pool
+// have no footer state and count as hits; every harness case has one.
+type m173FooterCount struct {
+	mu                          sync.Mutex
+	stmts, first, hits, retries int
+	footer                      int64
+	closes                      map[string]int
+}
+
+func (f *m173FooterCount) stmt(r query.StmtRecord) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stmts++
+	// LP173_STMT_LOG=1 prints every statement's grant (#322), to tell
+	// where a read's memory goes and which statement was retried.
+	if os.Getenv("LP173_STMT_LOG") != "" {
+		fmt.Printf("M173STMT n=%d form=%s threads=%d grant=%d limit=%d need=%d first=%d step=%d one=%d max_threads=%d avail=%d attempt=%d footer=%d footer_state=%s spill=%d\n",
+			f.stmts, r.Form, r.Threads, r.MemoryLimit, r.Limit, r.Need, r.First, r.Step, r.One, r.MaxThreads, r.Avail, r.Attempt, r.Footer, r.FooterState, r.Spill)
+	}
+	if r.FooterState == "first" {
+		f.first++
+	} else {
+		f.hits++
+	}
+	if r.Attempt > 0 {
+		f.retries++
+	}
+	f.footer = max(f.footer, r.Footer)
+	return nil
+}
+
+func (f *m173FooterCount) close(reason string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closes[reason]++
+}
+
+func (f *m173FooterCount) String() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var cl []string
+	for r, n := range f.closes {
+		cl = append(cl, fmt.Sprintf("%s:%d", r, n))
+	}
+	sort.Strings(cl)
+	if len(cl) == 0 {
+		cl = []string{"none"}
+	}
+	return fmt.Sprintf(" stmts=%d footer_first=%d footer_hits=%d retries=%d footer_bytes=%d closes=%s",
+		f.stmts, f.first, f.hits, f.retries, f.footer, strings.Join(cl, ","))
 }
 
 func m173RespNotes(resp query.Response) string {

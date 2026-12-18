@@ -288,5 +288,8 @@ func SetSealCopyHook(fn func(threads int) error) func() {
 }
 
 // SealSliceBytesFor is sliceBytes for a seal under limit bytes whose
-// copy runs on copyThreads.
-func SealSliceBytesFor(limit int64, copyThreads int) int64 { return sliceBytes(limit, copyThreads) }
+// copy runs on copyThreads, with threaded as
+// SealExportOptions.ThreadedSliceBytes.
+func SealSliceBytesFor(limit int64, copyThreads int, threaded int64) int64 {
+	return sliceBytes(limit, copyThreads, threaded)
+}

@@ -90,6 +90,10 @@ type Options struct {
 	// every seal's final copy runs on, window and late seals alike. 0
 	// copies on one thread.
 	SealThreads int
+	// SealSliceBytes is the event text a seal slice holds when its copy
+	// runs on several threads (#322, limits.Result.SealSliceBytes); 0
+	// keeps the 8MB slices.
+	SealSliceBytes int64
 	// SealCopyObserver, when set, is told the threads each seal's final
 	// copy finished on and whether it fell back to one (#141).
 	SealCopyObserver SealCopyObserver
@@ -145,6 +149,7 @@ type Manager struct {
 	promoted        *promote.Set
 	sealObs         SealObserver
 	sealThreads     int
+	sealSliceBytes  int64
 	sealCopyObs     SealCopyObserver
 	ckptObs         duckdb.CheckpointObserver
 	clockObs        ClockObserver
@@ -345,6 +350,7 @@ func New(opts Options) (*Manager, error) {
 		maxThreads:      opts.MaxThreads,
 		sealedReadLimit: opts.SealedReadLimit,
 		sealThreads:     opts.SealThreads,
+		sealSliceBytes:  opts.SealSliceBytes,
 		sealCopyObs:     opts.SealCopyObserver,
 	}
 	if opts.SealCheckpointBytes > 0 {

@@ -62,6 +62,8 @@ On a host Logpond sees as one CPU, such as #228's `--cpus 1 --cpuset-cpus 0,1` c
 
 ## Follow-up: derive seal threads at 32KB after a full-hour read check
 
+Filed as #322 and run there: on a full 32KB hour 8MB slices failed the gate, and slices of `L_s / 16` passed it under the gate rules the user settled, so `t_s` is now derived as 2, with those slices, where it was measured. See [322-seal-threads-32kb.md](322-seal-threads-32kb.md).
+
 Issue text for the lead to file (part of #137, after #141):
 
 > **perf: derive seal threads at 32KB after a full-hour read check**

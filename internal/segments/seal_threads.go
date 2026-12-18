@@ -6,9 +6,10 @@ import (
 
 // sealExportOptions are the options a seal exports with (#141): its
 // final copy runs on Options.SealThreads, whatever memory limit the seal
-// runs under.
+// runs under, cutting slices of Options.SealSliceBytes when it is set
+// (#322).
 func (m *Manager) sealExportOptions() duckdb.SealExportOptions {
-	return duckdb.SealExportOptions{CopyThreads: m.sealThreads}
+	return duckdb.SealExportOptions{CopyThreads: m.sealThreads, ThreadedSliceBytes: m.sealSliceBytes}
 }
 
 // observeSealCopy logs a copy that fell back to one thread and tells

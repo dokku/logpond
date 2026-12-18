@@ -15,4 +15,5 @@ func (o *Options) ApplyLimits(r limits.Result) {
 	o.MaxThreads = limits.MaxThreads(r.Host.CPUs)
 	o.SealedReadLimit = r.SealedReads.Bytes
 	o.SealThreads = r.SealThreads
+	o.SealSliceBytes = r.SealSliceBytes
 }
