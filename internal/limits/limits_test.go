@@ -323,12 +323,28 @@ func TestSegmentWindowFromConfig(t *testing.T) {
 	}
 	day := Derive(load, o, GoMem{}, noHost, PRD86)
 	hour := Derive(load, Overrides{}, GoMem{}, noHost, PRD86)
-	if d, want := day.WorstMiB-hour.WorstMiB, PRD86.N(load, 24*time.Hour)-PRD86.N(load, 0); math.Abs(d-want) > 1e-6 {
+	// 1KB at 1,000/s: 3.6864GB a window, 23 more hours at 14.6MiB per GB.
+	if d, want := day.WorstMiB-hour.WorstMiB, 14.6*3.6864*23; math.Abs(d-want) > 1e-6 {
 		t.Errorf("24h window adds %.1fMiB, want %.1f", d, want)
 	}
-	// A reload keeps the window the limits were derived with.
-	if next := Derive(day.Load, day.Overrides, day.GoMem, Host{MemoryBytes: 2 << 30, CPUs: 2}, day.Terms); next.Overrides.SegmentWindow != 24*time.Hour {
-		t.Errorf("rederived window = %v", next.Overrides.SegmentWindow)
+	// A reload rechecks the host with the window the limits were derived
+	// with: on 2GiB, 24h windows need more memory than the host has
+	// (1,977.6MiB, 2,472MiB with headroom) and 1h windows don't.
+	host := Host{MemoryBytes: 2 << 30, CPUs: 2}
+	fits := func(r Result) bool {
+		warnings, _ := Recheck(r, host)
+		for _, w := range warnings {
+			if strings.Contains(w, "does not fit this host") {
+				return false
+			}
+		}
+		return true
+	}
+	if fits(day) {
+		t.Errorf("reload with 24h windows on 2GiB: no memory warning")
+	}
+	if !fits(hour) {
+		t.Errorf("reload with 1h windows on 2GiB: memory warning")
 	}
 }
 
