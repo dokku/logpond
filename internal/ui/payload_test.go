@@ -2,7 +2,6 @@ package ui
 
 import (
 	"bytes"
-	"compress/gzip"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/klauspost/compress/gzip"
 )
 
 // payloadBudget is the most the /static/ assets one page loads may
@@ -28,19 +28,22 @@ import (
 // bytes, and from 72 KiB when #321's free-text editor and search-term
 // reader brought it to 74,367 bytes. That raise went to 76 KiB, by the
 // user's choice, to leave room for the next few UI changes rather than
-// raising it on each one. A change that adds more weight still has to
-// raise it on purpose (see docs/internals/ui-layout.md).
+// raising it on each one. Those figures, 57,862 to 74,367 bytes, were
+// measured with Go 1.26's compress/gzip encoder and are not comparable
+// with the numbers since #343, which measures with klauspost/compress
+// (see gzippedSize): the same assets then came to 76,888 bytes, and the
+// budget went to 100 KiB, by the user's choice. A change that adds more
+// weight still has to raise it on purpose (see docs/internals/ui-layout.md).
 // The IBM Plex Mono files are not counted: the head template does not
 // link them, and the browser fetches a weight only when a page uses it.
-const payloadBudget = 76 * 1024
+const payloadBudget = 100 * 1024
 
 // staticRefPattern finds the /static/ assets the head template loads.
 var staticRefPattern = regexp.MustCompile(`(?:href|src)="/static/([^"]+)"`)
 
 // TestStaticPayload_UnderBudget serves every asset the head template
-// links, the way a browser loads a page, gzips each body at the default
-// level (the level most proxies use) and fails when the sum is over
-// payloadBudget.
+// links, the way a browser loads a page, gzips each body with
+// gzippedSize and fails when the sum is over payloadBudget.
 //
 // The vendored files are gitignored and fetched by scripts/vendor.sh, so
 // a fresh checkout has none. Without them the total would be meaningless,
@@ -88,10 +91,25 @@ func TestStaticPayload_UnderBudget(t *testing.T) {
 	}
 }
 
+// gzippedSize returns the size of data gzipped at level 6, the standard
+// library's default level, with github.com/klauspost/compress/gzip
+// rather than compress/gzip. Go 1.27 replaced compress/flate's encoder
+// with klauspost/compress's, so the standard library gives different
+// sizes on Go 1.26 and Go 1.27 for the same assets; klauspost/compress,
+// pinned in go.mod, gives the same sizes on every Go toolchain (the same
+// sizes Go 1.27 gives). Its flate and gzip packages have no assembly, and
+// its GOARCH-dependent internal/le and internal/regmask paths change how
+// bytes are loaded, not the output. A klauspost/compress bump, such as a
+// grouped Dependabot "go" pull request, that fails this test means the
+// compressor changed, not the UI. Level 6 is spelled out because the
+// package's NewWriter and DefaultCompression mean level 5.
 func gzippedSize(t *testing.T, data []byte) int {
 	t.Helper()
 	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
+	zw, err := gzip.NewWriterLevel(&buf, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := zw.Write(data); err != nil {
 		t.Fatal(err)
 	}
