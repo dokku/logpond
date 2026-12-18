@@ -322,7 +322,11 @@ type Flusher struct {
 	deadLetter   *DeadLetter
 	onDeadLetter func(reason string, n int)
 	onQuarantine func(n int)
+	onRepeat     func(n int)
 	suspects     []*suspect
+	// repeats remembers the messages of unknown rows set aside by the
+	// evidence rule, per segment (#330, repeat.go).
+	repeats      repeatMessages
 	suspectBytes int64
 	// heldNeedsEvidence is set when the held events are a single row
 	// that failed alone for a reason not recognised, with nothing stored
@@ -392,6 +396,11 @@ func (f *Flusher) OnDeadLetter(fn func(reason string, n int)) { f.onDeadLetter =
 // OnQuarantine sets the function told the quarantine's size when it
 // changes.
 func (f *Flusher) OnQuarantine(fn func(n int)) { f.onQuarantine = fn }
+
+// OnRepeatSetAside sets the function told how many unknown events were
+// set aside at once because their message matched one already set aside
+// in the same segment (#330); they are also counted by OnDeadLetter.
+func (f *Flusher) OnRepeatSetAside(fn func(n int)) { f.onRepeat = fn }
 
 // Wake makes Run retry held events now instead of at the end of their
 // backoff, for when the cause of the failure has gone, such as free

@@ -672,6 +672,9 @@ func newIngestFlusher(buf *ingest.Buffer, mgr segmentFlusher, fanout *ingest.Fan
 	flusher.OnQuarantine(func(n int) {
 		m.IngestQuarantinedEvents.Set(float64(n))
 	})
+	flusher.OnRepeatSetAside(func(n int) {
+		m.IngestEventsDeadletteredRepeatsTotal.Add(float64(n))
+	})
 	return flusher
 }
 
