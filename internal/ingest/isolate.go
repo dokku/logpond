@@ -196,6 +196,16 @@ func (f *Flusher) isolate(ctx context.Context, stack [][]Event, prog bisectProgr
 			res.held, res.err = append(append([]Event(nil), unstored...), rest()...), err
 			break
 		}
+		if len(unstored) == 1 && f.repeats.match(pe) {
+			// A row failing alone with a message already set aside as
+			// unknown in this segment goes at once (#330). It resets the
+			// failed-flush count like a stored write, or a batch of only
+			// such rows would end its bisection and be held; it shows
+			// nothing about the store working, so storedAny stays.
+			res.dead = append(res.dead, deadEvent{ev: unstored[0], reason: "unknown", err: err, repeat: true})
+			fails = 0
+			continue
+		}
 		if !pe.Known {
 			if fails++; fails > budget {
 				res.held, res.err = append(append([]Event(nil), unstored...), rest()...), err
@@ -373,6 +383,12 @@ func (f *Flusher) retrySuspects(ctx context.Context) {
 			f.removeSuspect(s)
 			f.setAside([]deadEvent{{ev: s.ev, reason: pe.Reason, err: err}})
 			f.finishJournal(s.ev)
+		case f.repeats.match(pe):
+			// The same message was set aside as unknown in this segment:
+			// no evidence needed (#330).
+			f.removeSuspect(s)
+			f.setAside([]deadEvent{{ev: s.ev, reason: "unknown", err: err, repeat: true}})
+			f.finishJournal(s.ev)
 		default:
 			if s.primed && pe.Segment == s.segment && pe.SegmentStores > s.baseline {
 				s.counted++
@@ -384,6 +400,10 @@ func (f *Flusher) retrySuspects(ctx context.Context) {
 				f.removeSuspect(s)
 				f.setAside([]deadEvent{{ev: s.ev, reason: "unknown", err: err}})
 				f.finishJournal(s.ev)
+				if f.repeats.remember(pe) {
+					f.logger.Warn("rows failing alone with this error in this segment will be set aside at once",
+						"segment", pe.Segment, "err", pe.Err)
+				}
 				continue
 			}
 			f.reschedule(s, now)
@@ -435,6 +455,17 @@ func (f *Flusher) setAside(dead []deadEvent) {
 		}
 		for _, r := range order {
 			f.onDeadLetter(r, counts[r])
+		}
+	}
+	if f.onRepeat != nil {
+		n := 0
+		for _, d := range dead {
+			if d.repeat {
+				n++
+			}
+		}
+		if n > 0 {
+			f.onRepeat(n)
 		}
 	}
 	if written > 0 {

@@ -97,6 +97,9 @@ type deadEvent struct {
 	ev     Event
 	reason string
 	err    error
+	// repeat is set for an unknown row set aside at once because its
+	// message matched one set aside before in the same segment (#330).
+	repeat bool
 }
 
 type deadLetterRecord struct {

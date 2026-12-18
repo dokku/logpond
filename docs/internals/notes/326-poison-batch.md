@@ -47,7 +47,7 @@ The 64-run cap adds up to n/128 pieces on the failure path (about 156 for 20,000
 
 ## Known limits
 
-A sender that keeps sending the same unrecognised bad row drains at about 16 rows a minute (16 suspects, a minute each). Setting such a row aside at once when its message matches one already set aside (review R2-S4) was not done, by the user's decision; the lead files a follow-up. A SIGKILL or out-of-memory kill loses suspects not yet journalled, with the ring buffer.
+A sender that keeps sending the same unrecognised bad row drains at about 16 rows a minute (16 suspects, a minute each). Setting such a row aside at once when its message matches one already set aside (review R2-S4) was not done, by the user's decision; the lead files a follow-up. #330 later did it, for the same message in the same segment (see `330-repeat-unknown-rows.md`). A SIGKILL or out-of-memory kill loses suspects not yet journalled, with the ring buffer.
 
 ## Tests changed
 

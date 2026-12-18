@@ -21,7 +21,9 @@ import (
 // refuses it whole, like one segment's transaction: a batch holding an
 // event whose message starts with K (known refusal), U (unknown) or R
 // (retained) fails with that kind of PoisonError; down makes every call
-// fail with a kind ("transient" is a plain error).
+// fail with a kind ("transient" is a plain error). Every U row fails with
+// the same message; a V row fails as unknown with a message of its own
+// (#330), and text, when set, is every failure's message.
 type poisonStore struct {
 	mu      sync.Mutex
 	stored  []string
@@ -33,13 +35,14 @@ type poisonStore struct {
 	failAfter int
 	// cured messages store whatever their mark.
 	cured map[string]bool
+	text  string
 }
 
 func kindOf(ev Event) string {
 	switch {
 	case strings.HasPrefix(ev.Message, "K"):
 		return "known"
-	case strings.HasPrefix(ev.Message, "U"):
+	case strings.HasPrefix(ev.Message, "U"), strings.HasPrefix(ev.Message, "V"):
 		return "unknown"
 	case strings.HasPrefix(ev.Message, "R"):
 		return "retained"
@@ -55,10 +58,14 @@ func (s *poisonStore) flush(_ context.Context, batch []Event) ([]Event, error) {
 	if s.failAfter > 0 && s.calls > s.failAfter {
 		kind = "transient"
 	}
+	own := ""
 	if kind == "" {
 		for _, ev := range batch {
 			if k := kindOf(ev); k != "" && !s.cured[ev.Message] {
 				kind = k
+				if strings.HasPrefix(ev.Message, "V") {
+					own = ev.Message
+				}
 				break
 			}
 		}
@@ -75,6 +82,12 @@ func (s *poisonStore) flush(_ context.Context, batch []Event) ([]Event, error) {
 		seg = "seg"
 	}
 	base := fmt.Errorf("refused (%s)", kind)
+	switch {
+	case s.text != "":
+		base = errors.New(s.text)
+	case own != "":
+		base = fmt.Errorf("refused (unknown %s)", own)
+	}
 	switch kind {
 	case "known":
 		return batch, fmt.Errorf("writing: %w", &PoisonError{Reason: "conversion", Known: true, Segment: seg, SegmentStores: s.stores, Err: base})
