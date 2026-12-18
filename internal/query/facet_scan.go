@@ -3,11 +3,9 @@ package query
 import (
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
-	mbits "math/bits"
 	"sort"
 	"strconv"
 	"strings"
@@ -227,9 +225,9 @@ func scanFacetScan(rows *sql.Rows, nExact, nApprox int) (*facetScanBuf, error) {
 	// pos and ms are facet_scan's t 6 rows, packed into b.m after the scan.
 	var pos, ms []int64
 	var (
-		offsets, bits                  sql.NullString
-		offsetsN, bitsN, bitsLen, base int64
-		haveOffsets, haveBits          bool
+		pairs        sql.NullString
+		pairsN, base int64
+		havePairs    bool
 	)
 	for rows.Next() {
 		var t, f int64
@@ -267,11 +265,8 @@ func scanFacetScan(rows *sql.Rows, nExact, nApprox int) (*facetScanBuf, error) {
 		case t == 5:
 			b.keys = append(b.keys, foldRow{k: f, pos: c.Int64, file: e.Int64})
 		case t == 6 && f == 1:
-			// facet_positions' times (#332).
-			offsets, offsetsN, base, haveOffsets = r, c.Int64, e.Int64, true
-		case t == 7:
-			// facet_positions' bitmap (#332).
-			bits, bitsN, bitsLen, haveBits = r, c.Int64, e.Int64, true
+			// facet_positions' positions and times (#332, #349).
+			pairs, pairsN, base, havePairs = r, c.Int64, e.Int64, true
 		case t == 6:
 			ms = append(ms, c.Int64)
 			pos = append(pos, e.Int64)
@@ -280,8 +275,8 @@ func scanFacetScan(rows *sql.Rows, nExact, nApprox int) (*facetScanBuf, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if haveOffsets {
-		b.packed = haveBits && bitsN == offsetsN && b.parseMatches(bits, bitsLen, offsets, base, offsetsN)
+	if havePairs {
+		b.packed = pairsN == b.rows && b.parseMatches(pairs, base, pairsN)
 	} else {
 		b.m, b.packed = packMatches(pos, ms)
 	}
@@ -289,60 +284,56 @@ func scanFacetScan(rows *sql.Rows, nExact, nApprox int) (*facetScanBuf, error) {
 	return b, nil
 }
 
-// parseMatches reads facet_positions' matches (#332) into b.m: bits,
-// the file's bitmap of bitsLen bits as base64 of its bytes, the first
-// (8 - bitsLen%8) % 8 bits padding, so that bit i after them marks
-// position i; and offsets, each marked row's time in epoch milliseconds
-// less base, in position order joined with ",". ok is false, and nothing
-// is kept, unless the bitmap marks exactly n rows, its padding none, the
-// offsets are n numbers that fit an int32, and every position fits a
-// uint32. No bitmap with n 0 is none marked.
-func (b *facetScanBuf) parseMatches(bits sql.NullString, bitsLen int64, offsets sql.NullString, base, n int64) (ok bool) {
+// parseMatches reads facet_positions' matches (#332, #349) into b.m:
+// pairs, each matching row's position and its time in epoch
+// milliseconds less base, as "position:time" in position order joined
+// with ",". ok is false, and nothing is kept, unless pairs holds exactly
+// n pairs, the positions strictly increase and fit a uint32, and the
+// times are at least 0 and fit an int32. No text with n 0 is none
+// matching.
+func (b *facetScanBuf) parseMatches(pairs sql.NullString, base, n int64) (ok bool) {
 	b.m = matchRows{}
-	if n < 0 || bitsLen < 0 || bitsLen-1 > math.MaxUint32 {
+	if n < 0 {
 		return false
 	}
-	if !bits.Valid {
-		return n == 0 && (!offsets.Valid || offsets.String == "")
+	if !pairs.Valid || pairs.String == "" {
+		return n == 0
 	}
-	raw, err := base64.StdEncoding.DecodeString(bits.String)
-	if err != nil || int64(len(raw)) != (bitsLen+7)/8 {
+	if n == 0 {
 		return false
 	}
-	pad := (8 - bitsLen%8) % 8
 	// Exactly n, so an entry's 8 bytes a row are its slices' size.
 	pos, ms := make([]uint32, 0, n), make([]int32, 0, n)
-	s := ""
-	if offsets.Valid {
-		s = offsets.String
-	}
-	for k, by := range raw {
-		for by != 0 {
-			j := mbits.LeadingZeros8(by)
-			by &^= 0x80 >> j
-			i := int64(k)*8 + int64(j) - pad
-			if i < 0 || int64(len(pos)) == n || s == "" {
-				return false
-			}
-			v := s
-			if c := strings.IndexByte(s, ','); c >= 0 {
-				v, s = s[:c], s[c+1:]
-			} else {
-				s = ""
-			}
-			d, err := strconv.ParseInt(v, 10, 32)
-			if err != nil || d < 0 {
-				return false
-			}
-			pos, ms = append(pos, uint32(i)), append(ms, int32(d))
+	for s := pairs.String; ; {
+		if int64(len(pos)) == n {
+			return false
+		}
+		v := s
+		c := strings.IndexByte(s, ',')
+		if c >= 0 {
+			v, s = s[:c], s[c+1:]
+		}
+		p, d, found := strings.Cut(v, ":")
+		if !found {
+			return false
+		}
+		i, err := strconv.ParseUint(p, 10, 32)
+		if err != nil || (len(pos) > 0 && uint32(i) <= pos[len(pos)-1]) {
+			return false
+		}
+		m, err := strconv.ParseInt(d, 10, 32)
+		if err != nil || m < 0 {
+			return false
+		}
+		pos, ms = append(pos, uint32(i)), append(ms, int32(m))
+		if c < 0 {
+			break
 		}
 	}
-	if int64(len(pos)) != n || s != "" {
+	if int64(len(pos)) != n {
 		return false
 	}
-	if n > 0 {
-		b.m = matchRows{base: base, pos: pos, ms: ms}
-	}
+	b.m = matchRows{base: base, pos: pos, ms: ms}
 	return true
 }
 

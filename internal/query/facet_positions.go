@@ -44,17 +44,20 @@ import (
 // Measurements in docs/internals/notes/329-facet-fallback-once.md.
 //
 // For the match cache (#332), facet_positions in the bitmap form also
-// returns the matching rows when at most match rows match: a t 6 row
-// whose r holds each row's time in epoch milliseconds less the first
-// (e), in position order joined with ",", and a t 7 row whose r holds
-// the bitmap's bytes in base64. Two rows rather than one a match, as
-// facet_scan returns them: handing a row to Go costs about 400ns, which
-// over 600,000 matches made the statement 0.24s slower to save the
-// histogram's 0.16s. The times grow with the matches and the bitmap with
-// the file's rows, an eighth of a byte each. The clause form returns
-// none: its pass would evaluate the clause again, costing about what the
-// histogram it saves costs. Measurements in
-// docs/internals/notes/332-cache-over-bound.md.
+// returns the matching rows when at most match rows match: one t 6 row
+// whose r holds each row's position and its time in epoch milliseconds
+// less the first (e), as "position:time" in position order joined with
+// ",". One row rather than one a match, as facet_scan returns them:
+// handing a row to Go costs about 400ns, which over 600,000 matches made
+// the statement 0.24s slower to save the histogram's 0.16s. The text
+// grows with the matches alone, at most match of them; until #349 the
+// positions came back as the bitmap in base64, which grew with the
+// file's rows and cost about 25MB in Go a request on a 36M-row hour (the
+// driver copies every value twice). The clause form returns none: its
+// pass would evaluate the clause again, costing about what the histogram
+// it saves costs. Measurements in
+// docs/internals/notes/332-cache-over-bound.md and
+// docs/internals/notes/349-matches-36m.md.
 
 // formFacetPositions is the statement's form, for the hooks.
 const formFacetPositions stmtForm = "facet_positions"
@@ -114,11 +117,10 @@ func positionsRows(src string) string {
 // an approximate facet's first pass, t 3 its every value's count when
 // its estimate is at most facetExactMaxDistinct, else t 4 its top
 // list's counts. With the bitmap and match positive, and at most match
-// rows matching, t 6 is the matching rows' times less the first (r, in
-// position order), their number (c) and the first (e), and t 7 the
-// bitmap in base64 (r), the matching rows' count (c) and its length in
-// bits (e); with more matching neither comes back. The clause form has
-// neither.
+// rows matching, t 6 is the matching rows' positions and times less the
+// first (r, "position:time" in position order), their number (c) and the
+// first (e); with more matching it does not come back. The clause form
+// has no t 6.
 func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, rows int64, exact, approx []scanCol, match int64) (string, []any) {
 	var args []any
 	// from is a pass's FROM clause over the matching rows.
@@ -207,9 +209,11 @@ func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, rows int
 		n := strconv.FormatInt(match, 10)
 		// The first time and the count are scalar subqueries, as the
 		// SEMI JOIN returns none of lp_bm's columns.
-		b.WriteString(` UNION ALL SELECT 6, 1, string_agg((lp_ms - lp_t0)::VARCHAR, ',' ORDER BY lp_frn), COUNT(*), ANY_VALUE(lp_t0), NULL FROM (SELECT epoch_ms("timestamp") AS lp_ms, file_row_number AS lp_frn, (SELECT lp_t0 FROM lp_bm) AS lp_t0 FROM ` +
+		// A row with no time makes its pair NULL, which string_agg skips,
+		// so the pairs fall short of the count and parseMatches keeps
+		// none.
+		b.WriteString(` UNION ALL SELECT 6, 1, string_agg(lp_frn::VARCHAR || ':' || (lp_ms - lp_t0)::VARCHAR, ',' ORDER BY lp_frn), COUNT(*), ANY_VALUE(lp_t0), NULL FROM (SELECT epoch_ms("timestamp") AS lp_ms, file_row_number AS lp_frn, (SELECT lp_t0 FROM lp_bm) AS lp_t0 FROM ` +
 			positionsRows(src) + " WHERE (SELECT lp_n FROM lp_bm) <= " + n + ")")
-		b.WriteString(" UNION ALL SELECT 7, 0, to_base64(lp_b::BLOB), lp_n, bit_length(lp_b), NULL FROM lp_bm WHERE lp_n <= " + n)
 	}
 	return b.String(), args
 }
