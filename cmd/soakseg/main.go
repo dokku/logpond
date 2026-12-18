@@ -68,7 +68,11 @@ type options struct {
 	RowGroupRows int
 	Method       string
 	Threads      int
-	Logger       *slog.Logger
+	// Attrs "m173" adds the read harness's fields (#322): attributes k
+	// (row % 8) and request_id ("r-<row>"), and " needle173 " in 1% of
+	// messages, as measure173's own fixtures have. -method sql only.
+	Attrs  string
+	Logger *slog.Logger
 }
 
 // fillSQL writes the rows with INSERT ... SELECT over range(), which
@@ -103,15 +107,23 @@ func fillSQL(ctx context.Context, conn *duckdb.Connection, opts options, ws time
 	}
 	total := int64(span.Seconds() * opts.Rate)
 	stepUS := int64(1e6 / opts.Rate)
+	// extra is the m173 attributes, in both the attributes and the raw
+	// line; needle puts needle173 in 1% of messages.
+	extra, needle := `''`, `''`
+	if opts.Attrs == "m173" {
+		extra = `',"k":' || (r.i % 8) || ',"request_id":"r-' || r.i || '"'`
+		needle = `CASE WHEN hash(r.i, 6) % 100 = 0 THEN 'needle173 ' ELSE '' END`
+	}
 	q := `INSERT INTO ` + duckdb.CatalogA + `.events
-SELECT ts, svc, lvl, msg, 'soakseg', ?, '{"duration_ms":' || dur || ',"user_id":' || uid || '}',
+SELECT ts, svc, lvl, msg, 'soakseg', ?, '{"duration_ms":' || dur || ',"user_id":' || uid || extra || '}',
   '{"timestamp":"' || strftime(ts, '%Y-%m-%dT%H:%M:%S.%fZ') || '","service":"' || svc || '","level":"' || lvl ||
-  '","host":"soakseg","message":"' || msg || '","user_id":' || uid || ',"duration_ms":' || dur || '}'
+  '","host":"soakseg","message":"' || msg || '","user_id":' || uid || ',"duration_ms":' || dur || extra || '}'
 FROM (
   SELECT r.i, ?::TIMESTAMP + to_microseconds(r.i * ?) AS ts,
     'svc-' || lpad((hash(r.i, 1) % ?)::VARCHAR, 2, '0') AS svc,
     ['info','info','info','warn','error','debug'][1 + (hash(r.i, 2) % 6)::INTEGER] AS lvl,
-    'loadgen seq=' || (r.i + 1) || ' filler=' || f.f AS msg,
+    'loadgen seq=' || (r.i + 1) || ' ' || ` + needle + ` || 'filler=' || f.f AS msg,
+    ` + extra + ` AS extra,
     hash(r.i, 3) % 10000 AS uid, hash(r.i, 4) % 5000 AS dur
   FROM range(?, ?) r(i) JOIN temp.fillers f ON f.k = hash(r.i, 5) % ?
 )`
@@ -150,6 +162,7 @@ func main() {
 	flag.IntVar(&opts.RowGroupRows, "row-group-rows", 0, "rows per row group (0: what Logpond derives for lines of this size)")
 	flag.StringVar(&opts.Method, "method", "sql", "sql: INSERT ... SELECT, a few times faster; appender: every line through the ingest Extractor and appender")
 	flag.IntVar(&opts.Threads, "threads", 0, "DuckDB threads for -method sql (0: all cores)")
+	flag.StringVar(&opts.Attrs, "attrs", "", "m173: add the sealed-read harness's attributes k and request_id and needle173 in 1% of messages (-method sql only)")
 	flag.Parse()
 
 	opts.Logger = slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -196,6 +209,12 @@ func run(ctx context.Context, opts options) (string, int64, error) {
 	case "sql", "appender":
 	default:
 		return "", 0, fmt.Errorf("method must be sql or appender, not %q", opts.Method)
+	}
+	switch {
+	case opts.Attrs != "" && opts.Attrs != "m173":
+		return "", 0, fmt.Errorf("attrs must be m173 or empty, not %q", opts.Attrs)
+	case opts.Attrs != "" && opts.Method != "sql":
+		return "", 0, errors.New("-attrs m173 needs -method sql")
 	}
 
 	ws := segments.WindowStart(opts.Start, opts.Window)

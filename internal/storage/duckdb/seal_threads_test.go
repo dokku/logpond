@@ -86,6 +86,33 @@ func TestExportParquetWith_CopyThreads(t *testing.T) {
 	}
 }
 
+// ThreadedSliceBytes cuts a seal whose copy runs on several threads
+// into larger slices (#322): a quarter of the parts, so a quarter of
+// the row groups, with every row kept in order. On one thread it does
+// nothing.
+func TestExportParquetWith_ThreadedSliceBytes(t *testing.T) {
+	seal := func(o duckdb.SealExportOptions) (parts int, groups int64) {
+		t.Helper()
+		c := wideThreadsSegment(t)
+		defer duckdb.SetSealPartHook(func(string) { parts++ })()
+		out := filepath.Join(t.TempDir(), "out.parquet")
+		if _, err := c.ExportParquetWith(context.Background(), out, o); err != nil {
+			t.Fatal(err)
+		}
+		checkSealedRows(t, c, out)
+		_, groups, _ = parquetLayout(t, out)
+		return parts, groups
+	}
+	small, _ := seal(duckdb.SealExportOptions{CopyThreads: 2})
+	large, groups := seal(duckdb.SealExportOptions{CopyThreads: 2, ThreadedSliceBytes: 4 << 20})
+	if small < 8 || large > small/3 || groups != int64(large) {
+		t.Errorf("4MiB slices: %d parts and %d row groups, against %d parts at 1MiB; want about a quarter, one group a part", large, groups, small)
+	}
+	if one, _ := seal(duckdb.SealExportOptions{ThreadedSliceBytes: 4 << 20}); one != small {
+		t.Errorf("one thread: %d parts, want %d (ThreadedSliceBytes unused)", one, small)
+	}
+}
+
 // One thread, the default, writes row groups of sealCopyRowGroupRows
 // as before: fewer than the parts.
 func TestExportParquetWith_OneThread(t *testing.T) {
@@ -181,11 +208,19 @@ func TestExportParquetWith_CancelClearsThreads(t *testing.T) {
 }
 
 // Slices stay sealSliceBytes outside a soak build whatever the copy's
-// threads.
+// threads, unless ThreadedSliceBytes is set and the copy runs on
+// several threads (#322).
 func TestSealSliceBytes(t *testing.T) {
 	for _, threads := range []int{0, 1, 2, 4} {
-		if got := duckdb.SealSliceBytesFor(268_435_456, threads); got != 8<<20 {
+		if got := duckdb.SealSliceBytesFor(268_435_456, threads, 0); got != 8<<20 {
 			t.Errorf("threads %d: slice %d, want 8MiB", threads, got)
+		}
+		want := int64(8 << 20)
+		if threads > 1 {
+			want = 67_108_875
+		}
+		if got := duckdb.SealSliceBytesFor(1_073_742_000, threads, 67_108_875); got != want {
+			t.Errorf("threads %d with threaded slices: slice %d, want %d", threads, got, want)
 		}
 	}
 }

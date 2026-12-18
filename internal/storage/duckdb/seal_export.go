@@ -58,20 +58,24 @@ func IsOutOfMemory(err error) bool {
 // 64MB. A variable so tests can make small slices.
 var sealSliceBytes int64 = 8 << 20
 
-// sliceBytes is sealSliceBytes, or an eighth of the seal limit a soak
-// build was given (LOGPOND_SOAK_SEAL_LIMIT, #162), the ratio of 8MB to
-// the 64MB limit, so a lower limit is not measured with slices sized for
-// 64MB. A soak build given LOGPOND_SOAK_SEAL_SLICE_DIV cuts a seal whose
-// copy runs on several threads into slices of limit / that divisor
-// instead (#141), limit being the memory limit the seal runs under: on
-// several threads the sealed file gets one row group a part, so larger
-// slices mean fewer row groups.
-func sliceBytes(limit int64, copyThreads int) int64 {
+// sliceBytes is sealSliceBytes, or threaded when the copy runs on
+// several threads and it is set (SealExportOptions.ThreadedSliceBytes,
+// #322): on several threads the sealed file gets one row group a part,
+// so larger slices mean fewer row groups. A soak build given
+// LOGPOND_SOAK_SEAL_LIMIT (#162) uses an eighth of that limit instead,
+// the ratio of 8MB to the 64MB limit, so a lower limit is not measured
+// with slices sized for 64MB; one given LOGPOND_SOAK_SEAL_SLICE_DIV cuts
+// a seal whose copy runs on several threads into slices of limit / that
+// divisor (#141), limit being the memory limit the seal runs under.
+func sliceBytes(limit int64, copyThreads int, threaded int64) int64 {
 	if d := soakSealSliceDiv(); d > 0 && copyThreads > 1 && limit > 0 {
 		return max(limit/d, 1)
 	}
 	if n := soakSealLimitBytes(); n > 0 {
 		return n / 8
+	}
+	if threaded > 0 && copyThreads > 1 {
+		return threaded
 	}
 	return sealSliceBytes
 }
@@ -157,6 +161,11 @@ type SealExportOptions struct {
 	// sealed file has one row group a slice. The parts are always
 	// sorted on one thread.
 	CopyThreads int
+	// ThreadedSliceBytes, when set, is the event text a slice holds when
+	// CopyThreads is more than one, in place of sealSliceBytes (#322):
+	// larger slices give the sealed file fewer row groups. A copy that
+	// falls back to one thread keeps the parts it was given.
+	ThreadedSliceBytes int64
 }
 
 // SealExportResult is how ExportParquetWith's final copy ran.
@@ -259,7 +268,7 @@ func (c *Connection) ExportParquetWith(ctx context.Context, outPath string, o Se
 	if err := exec("SET preserve_insertion_order=true"); err != nil {
 		return fail(err)
 	}
-	plan, err := c.planSeal(ctx, conn, tr, sliceBytes(limitBytes, o.CopyThreads))
+	plan, err := c.planSeal(ctx, conn, tr, sliceBytes(limitBytes, o.CopyThreads, o.ThreadedSliceBytes))
 	if err != nil {
 		return fail(err)
 	}

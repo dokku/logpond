@@ -167,9 +167,12 @@ type Result struct {
 	// GoMemory is the GOMEMLIMIT in effect; Bytes is 0 with GoMemOff.
 	GoMemory Limit
 	// SealThreads is t_s (#141): the threads every seal's final copy
-	// runs on, duckdb.seal_threads clamped, or 1 when it is not set.
+	// runs on, duckdb.seal_threads clamped, or derived (#322).
 	SealThreads       int
 	SealThreadsSource Source
+	// SealSliceBytes is the event text a seal slice holds when its copy
+	// runs on derived threads (#322); 0 keeps the 8MB slices.
+	SealSliceBytes int64
 
 	// WorstMiB is the model's worst case with the limits in effect, and
 	// Needs what the load needs (uncapped limits).
