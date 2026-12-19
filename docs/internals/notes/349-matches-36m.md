@@ -88,4 +88,4 @@ So returning the bitmap was behind the steady growth outside Go, and the pairs r
 
 The sealed 36M-row Parquet is kept on `logpond-4kb-a` at `/mnt/logpond-4kb-a-data/lp349/data/segments/sealed/segment-202612180100.parquet` for #360.
 
-#360 replaced the semi join behind these figures with block bitmaps; on this hour the search now takes 72-110s and t 6 3.6-3.9s (see `360-fold-linear.md`).
+#360 replaced the semi join behind these figures with block bitmaps; on this hour the search now takes 72-105s and t 6 3.6-3.9s (see `360-fold-linear.md`).
