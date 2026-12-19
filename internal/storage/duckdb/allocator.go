@@ -40,15 +40,18 @@ const MmapThresholdEnv = "MALLOC_MMAP_THRESHOLD_"
 // segment objects, statistics, std:: containers and buffers), the C
 // libraries DuckDB vendors, and go-duckdb's copies of appended strings.
 // At 1KB and 1,000 events a second about 23 of those allocations a
-// second are 128KB to 10MB (about 15MB/s), sized by the data. glibc
+// second are 128KB to 10MB (about 15MB/s): the buffers a checkpoint's
+// FSST string compression uses (FSSTStorage's analyze and compress
+// steps and the vendored fsst library's encoder), sized by the data. glibc
 // starts with a 128KiB threshold but raises it to the size of every
 // mmapped block that is freed, up to 32MiB, so after the first
 // multi-megabyte block it serves all of them from its per-thread
 // arenas, where, freed between longer-lived small blocks, they leave
-// free space glibc returns to the kernel only from an arena's top. On
-// the reference droplet that held 38-40MiB more resident memory at
-// every point of a 1KB soak, and the full-hour seal's peak went from
-// 316MiB to 280MiB with the threshold fixed. Fixing it with mallopt
+// free space glibc returns to the kernel only from an arena's top. In
+// pairs on the reference droplets, fixing the threshold took 27-29MiB
+// off resident memory at 1KB, 49MiB at 2KB and 35MiB at 4KB (medians
+// outside seals), and a 3-hour 1KB soak met its budget: a 223MiB median
+// and full-hour seal peaks of 256 and 265MiB (#362). Fixing it with mallopt
 // also stops glibc raising its trim threshold, which stays at 128KiB.
 // The fix bounds the arenas' growth from large blocks rather than
 // removing it: a large block still reuses a free arena chunk that fits.
