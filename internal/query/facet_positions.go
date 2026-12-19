@@ -29,9 +29,10 @@ import (
 // merge facet_scan's. The matching rows are given to each pass in one
 // of two ways:
 //
-//   - the bitmap: lp_bm evaluates the clause once and marks the matching
-//     rows' positions in a bitmap of the file's rows (bitstring_agg over
-//     file_row_number), and each pass reads the rows whose bit is set.
+//   - the bitmap: lp_k evaluates the clause once and marks the matching
+//     rows' positions in one bitmap a block of 2^positionsBlockShift rows
+//     (bitstring_agg over file_row_number, one row a block that holds a
+//     match), and each pass reads the rows whose bit is set (#360).
 //     It saves decoding the clause's columns in each pass, at the cost
 //     of decoding them once more in lp_bm, so it is used when the clause
 //     reads any of message, raw or attributes as JSON that no facet
@@ -66,10 +67,18 @@ const formFacetPositions stmtForm = "facet_positions"
 // place (tests).
 var facetPositionsOff bool
 
-// positionsMaxRows is the most rows a file may have for the bitmap:
-// DuckDB 1.4.1's bitstring_agg refuses a range of 1,000,000,000 bits or
-// more (max - min of at most 999,999,999).
+// positionsMaxRows is the most rows a file may have for the bitmap. It
+// was bitstring_agg's limit when one bitmap covered the file; with blocks
+// (#360) it stands for the match cache's 32-bit positions. What limits
+// the form now is memory: its hash tables hold every matched block's
+// bitmap, about 0.9 bytes a row of the file at 36M rows, so a file of an
+// estimated 55M rows or more runs out of a 63MB grant and falls back to
+// the separate statements.
 const positionsMaxRows = 1_000_000_000
+
+// positionsBlockShift is log2 of the rows a block bitmap covers: 2^17
+// rows, a 16KB bitmap (#360). A var so tests can use small blocks.
+var positionsBlockShift = 17
 
 // positionsBitmap reports whether facet_positions uses the bitmap on a
 // file of rows rows, for a clause that reads clause and facets that
@@ -95,22 +104,31 @@ func jobsReads(jobs []*facetJob, promoted promote.Snapshot, layout Layout) readS
 	return r
 }
 
-// positionsRows is the rows of src that lp_bm marks, for a FROM clause
-// (src must read file_row_number). A SEMI JOIN, not a cross join with a
-// WHERE: DuckDB plans the cross join as a nested loop join that, when
-// few rows match a chunk, copies the one-row side, bitmap and all, once
-// a matching row, which made a sparse match on a large file cost the
-// matching rows times the bitmap's size (#340). A SEMI JOIN returns only
-// src's columns, so the bitmap is never copied. file_row_number fits an
-// INTEGER: the bitmap is for at most positionsMaxRows rows.
+// positionsRows is the rows of src that lp_k marks, for a FROM clause
+// (src must read file_row_number); it ends in a WHERE.
 func positionsRows(src string) string {
-	return src + " SEMI JOIN lp_bm ON get_bit(lp_bm.lp_b, file_row_number::INTEGER) = 1"
+	return positionsJoin(src, "lp_k")
+}
+
+// positionsJoin is the rows of src that the block bitmaps of k (lp_k or
+// a derived table of its rows named lp_k) mark. An equality join on the
+// block, which DuckDB plans as a hash join: each row meets its own
+// block's bitmap by reference. Until #360 the rows were a SEMI JOIN on
+// get_bit over one bitmap of the file's rows, and before #340 a cross
+// join; DuckDB plans both as nested loop joins that copy the bitmap side
+// into every chunk, so a pass cost the file's rows times the bitmap's
+// size. get_bit goes in the WHERE: in a SEMI JOIN's ON next to the
+// equality, DuckDB plans a blockwise nested loop join again; in this inner
+// join's ON it would be lifted to a filter, but the WHERE says so plainly.
+func positionsJoin(src, k string) string {
+	mask := int64(1)<<positionsBlockShift - 1
+	return fmt.Sprintf("%s JOIN %s ON lp_k.lp_k = file_row_number >> %d WHERE get_bit(lp_k.lp_b, (file_row_number & %d)::INTEGER) = 1",
+		src, k, positionsBlockShift, mask)
 }
 
 // facetPositionsSQL is facet_positions over src for the clause where
 // (" WHERE ..." or "") with arguments whereArgs: with bitmap, over the
-// rows lp_bm marks in a bitmap of rows bits (src must read
-// file_row_number). Its arguments are whereArgs once with the bitmap,
+// rows lp_k marks in its block bitmaps (src must read file_row_number). Its arguments are whereArgs once with the bitmap,
 // else once a pass that reads the rows (ag when there is an approximate
 // facet, then gs). Every row is (t, f, r, c, e, top) as facet_scan's: t
 // 0 the matching rows' count, t 1 an exact facet's value and count, t 2
@@ -119,9 +137,11 @@ func positionsRows(src string) string {
 // list's counts. With the bitmap and match positive, and at most match
 // rows matching, t 6 is the matching rows' positions and times less the
 // first (r, "position:time" in position order), their number (c) and the
-// first (e); with more matching it does not come back. The clause form
-// has no t 6.
-func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, rows int64, exact, approx []scanCol, match int64) (string, []any) {
+// first (e); with more matching its r is NULL and its c 0. With an
+// approximate facet ag computes t 6 as it reads the matching rows;
+// without one t 6 is a pass of its own, whose join reads no block when
+// more than match rows match. The clause form has no t 6.
+func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, exact, approx []scanCol, match int64) (string, []any) {
 	var args []any
 	// from is a pass's FROM clause over the matching rows.
 	from := func() string {
@@ -132,18 +152,25 @@ func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, rows int
 		return " FROM " + src + where
 	}
 	maxDistinct := strconv.FormatInt(facetExactMaxDistinct, 10)
+	n := strconv.FormatInt(match, 10)
+	matches := bitmap && match > 0
 	var ctes []string
 	if bitmap {
-		t0 := ""
+		// lp_k: one row a block of 2^positionsBlockShift rows that holds a
+		// match, its bitmap and count; lp_bm: the count (a BIGINT, as SUM
+		// gives a HUGEINT) and, with match, the first time.
+		kt0, t0 := "", ""
 		if match > 0 {
-			t0 = `, MIN(epoch_ms("timestamp")) AS lp_t0`
+			kt0, t0 = `, MIN(epoch_ms("timestamp")) AS lp_kt0`, ", MIN(lp_kt0) AS lp_t0"
 		}
-		ctes = append(ctes, "lp_bm AS MATERIALIZED (SELECT bitstring_agg(file_row_number, 0, "+strconv.FormatInt(rows-1, 10)+
-			") AS lp_b, COUNT(*) AS lp_n"+t0+" FROM "+src+where+")")
+		mask := strconv.FormatInt(int64(1)<<positionsBlockShift-1, 10)
+		ctes = append(ctes, "lp_k AS MATERIALIZED (SELECT file_row_number >> "+strconv.Itoa(positionsBlockShift)+" AS lp_k, bitstring_agg(file_row_number & "+mask+", 0, "+mask+
+			") AS lp_b, COUNT(*) AS lp_kn"+kt0+" FROM "+src+where+" GROUP BY lp_k)",
+			"lp_bm AS MATERIALIZED (SELECT COALESCE(SUM(lp_kn), 0)::BIGINT AS lp_n"+t0+" FROM lp_k)")
 		args = append(args, whereArgs...)
 	}
 	if len(approx) > 0 {
-		vals := make([]string, 0, len(approx))
+		vals := make([]string, 0, len(approx)+2)
 		aggs := []string{"COUNT(*) AS lp_n"}
 		for i, c := range approx {
 			p := fmt.Sprintf("p%d", i)
@@ -151,9 +178,20 @@ func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, rows int
 			aggs = append(aggs, fmt.Sprintf("COUNT(%[1]s) AS n%[2]d, approx_count_distinct(%[1]s) AS e%[2]d, approx_top_k(%[3]s, %[4]d) FILTER (WHERE %[1]s IS NOT NULL) AS top%[2]d",
 				p, i, c.render(p), c.k))
 		}
+		g := ""
+		if matches {
+			// t 6 in ag, one pass fewer and one hash table fewer (#360):
+			// lp_g is lp_bm's one row. Over match rows the FILTER keeps
+			// none, as t 6's own pass returns none.
+			vals = append(vals, `epoch_ms("timestamp") AS lp_ms`, "file_row_number AS lp_frn")
+			keep := " FILTER (WHERE lp_gn <= " + n + ")"
+			aggs = append(aggs, "string_agg(lp_frn::VARCHAR || ':' || (lp_ms - lp_gt0)::VARCHAR, ',' ORDER BY lp_frn)"+keep+" AS lp_r6",
+				"COUNT(*)"+keep+" AS lp_c6", "ANY_VALUE(lp_gt0)"+keep+" AS lp_t6")
+			g = ", (SELECT lp_n AS lp_gn, lp_t0 AS lp_gt0 FROM lp_bm) lp_g"
+		}
 		// Concatenated rather than formatted: the clause can hold a
 		// literal %.
-		ctes = append(ctes, "ag AS MATERIALIZED (SELECT "+strings.Join(aggs, ", ")+" FROM (SELECT "+strings.Join(vals, ", ")+from()+"))")
+		ctes = append(ctes, "ag AS MATERIALIZED (SELECT "+strings.Join(aggs, ", ")+" FROM (SELECT "+strings.Join(vals, ", ")+from()+")"+g+")")
 	}
 	// gs: one grouping set an exact facet (x<i>) and an approximate one
 	// (y<i>); f is i for an exact facet and len(exact) + i for an
@@ -205,22 +243,24 @@ func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, rows int
 		fmt.Fprintf(&b, " UNION ALL SELECT CASE WHEN (SELECT e%d FROM ag) <= %s THEN 3 ELSE 4 END, %d, r, c, NULL, NULL FROM gs WHERE f = %d AND r IS NOT NULL",
 			i, maxDistinct, i, len(exact)+i)
 	}
-	if bitmap && match > 0 {
-		n := strconv.FormatInt(match, 10)
-		// The first time and the count are scalar subqueries, as the
-		// SEMI JOIN returns none of lp_bm's columns.
-		// A row with no time makes its pair NULL, which string_agg skips,
-		// so the pairs fall short of the count and parseMatches keeps
-		// none.
+	// A row with no time makes its pair NULL, which string_agg skips, so
+	// the pairs fall short of the count and parseMatches keeps none.
+	switch {
+	case matches && len(approx) > 0:
+		b.WriteString(" UNION ALL SELECT 6, 1, lp_r6, lp_c6, lp_t6, NULL FROM ag")
+	case matches:
+		// Its own pass: the first time is a scalar subquery, and over
+		// match rows the join's build side is empty, so DuckDB skips the
+		// scan and builds no table.
 		b.WriteString(` UNION ALL SELECT 6, 1, string_agg(lp_frn::VARCHAR || ':' || (lp_ms - lp_t0)::VARCHAR, ',' ORDER BY lp_frn), COUNT(*), ANY_VALUE(lp_t0), NULL FROM (SELECT epoch_ms("timestamp") AS lp_ms, file_row_number AS lp_frn, (SELECT lp_t0 FROM lp_bm) AS lp_t0 FROM ` +
-			positionsRows(src) + " WHERE (SELECT lp_n FROM lp_bm) <= " + n + ")")
+			positionsJoin(src, "(SELECT lp_k, lp_b FROM lp_k WHERE (SELECT lp_n FROM lp_bm) <= "+n+") lp_k") + ")")
 	}
 	return b.String(), args
 }
 
 // buildFacetPositions is facet_positions over src for layout, and its
 // arguments.
-func buildFacetPositions(src string, layout Layout, bitmap bool, rows int64, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, match int64) (string, []any, error) {
+func buildFacetPositions(src string, layout Layout, bitmap bool, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, match int64) (string, []any, error) {
 	ex, err := scanCols(exact, promoted, layout)
 	if err != nil {
 		return "", nil, err
@@ -233,7 +273,7 @@ func buildFacetPositions(src string, layout Layout, bitmap bool, rows int64, exa
 	if err != nil {
 		return "", nil, err
 	}
-	sqlText, all := facetPositionsSQL(src, where, args, bitmap, rows, ex, ap, match)
+	sqlText, all := facetPositionsSQL(src, where, args, bitmap, ex, ap, match)
 	return sqlText, all, nil
 }
 
@@ -256,7 +296,7 @@ func (e *Executor) execFacetPositions(ctx context.Context, conn *sql.Conn, seg c
 		src = parquetSource(seg.LocalPath.String)
 		match = mb.cap(f)
 	}
-	sqlText, args, err := buildFacetPositions(src, f.layout, bitmap, f.rows, exact, approx, promoted, base, match)
+	sqlText, args, err := buildFacetPositions(src, f.layout, bitmap, exact, approx, promoted, base, match)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +339,7 @@ func (e *Executor) openFacetPositions(ctx context.Context, i int, s catalog.Segm
 	if facetPositionsOff {
 		return true, nil
 	}
-	sqlText, args, err := buildFacetPositions("events", nil, false, 0, exact, approx, promoted, base, 0)
+	sqlText, args, err := buildFacetPositions("events", nil, false, exact, approx, promoted, base, 0)
 	if err != nil {
 		return false, err
 	}

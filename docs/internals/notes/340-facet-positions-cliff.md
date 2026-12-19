@@ -44,3 +44,5 @@ The first 10.9M runs on a loaded host gave 15.1-18.6s against 12.6-14.6s, so the
 Memory: the process peak (VmHWM) for `declined` at 10.9M was 159MB with the matches and 163MB without; the Go heap after the request was 7.5-10MB with the entry held and 2.5-3.9MB without. At statement level the statement peaked at 166MB with t 6 and t 7 and 139MB without, against 1.1-1.9GB for the plain join. The container's peak is not a fair measure here: it counts the file's page cache, which the first container to read the file pays (310MB for whichever ran first, about 105-120MB for the next).
 
 Small hours: #332's page (search, histogram, count, Load more) over #329's 12 seeded hours of about 50,000 1KB events, main+#345 against the branch, 5 runs after a warm-up: the same responses, every step within 1%, and `facet_positions` on a segment 101/102ms for `-deadline`, 70/69ms for `-@http.status_code:200` and 63/63ms for `level:info`.
+
+#360 later found that the semi join on the bitmap grew with the square of the rows at 36M rows, and replaced it with block bitmaps (see `360-fold-linear.md`).

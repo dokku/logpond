@@ -19,7 +19,7 @@ import (
 // clause again. fold_positions is facet_positions (#329) for the
 // request's facets with one more branch, the search's keys pass: the
 // page's rows in the fold's order, as the fold's t 5 rows. In the bitmap
-// form the pass reads the rows lp_bm marks; otherwise it evaluates the
+// form the pass reads the rows lp_k marks; otherwise it evaluates the
 // clause, as facet_positions' own passes do. The fold then fetches the
 // page by position and folds the facet rows, as under B.
 //
@@ -46,20 +46,17 @@ func foldPositionsOn() bool {
 // foldKeysSQL is fold_positions' keys branch, appended to facet_positions'
 // text: the first keys.needed rows of the matching rows that keys.places
 // keeps, in keys.order, as t 5 rows (k the rank, c the position, e the
-// file or NULL). With bitmap, the matching rows are those lp_bm marks
+// file or NULL). With bitmap, the matching rows are those lp_k marks
 // over src; otherwise those of clause over src. Its arguments follow
 // facet_positions' in text order: clause's in the clause form, then the
 // places'.
 func foldKeysSQL(src string, clause Compiled, bitmap bool, keys *foldKeys) (string, []any) {
-	// The bitmap form's rows end in the SEMI JOIN's ON, so its places
-	// open a WHERE; the other forms' rows end in a WHERE, so they AND.
+	// Every form's rows end in a WHERE, so the places AND onto it.
 	var rows string
 	var args []any
-	join := " AND ("
 	switch {
 	case bitmap:
 		rows = positionsRows(src)
-		join = " WHERE ("
 	case clause.SQL != "":
 		rows = src + " WHERE (" + clause.SQL + ")"
 		args = append(args, clause.Args...)
@@ -67,7 +64,7 @@ func foldKeysSQL(src string, clause Compiled, bitmap bool, keys *foldKeys) (stri
 		rows = src + " WHERE true"
 	}
 	if keys.places.SQL != "" {
-		rows += join + keys.places.SQL + ")"
+		rows += " AND (" + keys.places.SQL + ")"
 		args = append(args, keys.places.Args...)
 	}
 	sel, file := keys.pos, "NULL"
@@ -82,8 +79,8 @@ func foldKeysSQL(src string, clause Compiled, bitmap bool, keys *foldKeys) (stri
 
 // buildFoldPositions is fold_positions over src for layout and its
 // arguments: facet_positions, with the keys branch when keys is set.
-func buildFoldPositions(src string, layout Layout, bitmap bool, rows int64, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, match int64, keys *foldKeys) (string, []any, error) {
-	sqlText, args, err := buildFacetPositions(src, layout, bitmap, rows, exact, approx, promoted, base, match)
+func buildFoldPositions(src string, layout Layout, bitmap bool, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, match int64, keys *foldKeys) (string, []any, error) {
+	sqlText, args, err := buildFacetPositions(src, layout, bitmap, exact, approx, promoted, base, match)
 	if err != nil || keys == nil {
 		return sqlText, args, err
 	}
@@ -125,7 +122,7 @@ func (e *Executor) execFoldPositions(ctx context.Context, conn *sql.Conn, seg ca
 	if bitmap {
 		match = mb.cap(f)
 	}
-	sqlText, args, err := buildFoldPositions(src, f.layout, bitmap, f.rows, fr.exact, fr.approx, promoted, base, match, keys)
+	sqlText, args, err := buildFoldPositions(src, f.layout, bitmap, fr.exact, fr.approx, promoted, base, match, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +161,7 @@ func (e *Executor) execFoldPositions(ctx context.Context, conn *sql.Conn, seg ca
 // reports that it ran out of memory; open false that the segment is no
 // longer open.
 func (e *Executor) openFoldPositions(ctx context.Context, s catalog.Segment, fr *facetRun, promoted promote.Snapshot, base *segmentWhere, keys *foldKeys) (buf *facetScanBuf, open, plain bool, err error) {
-	sqlText, args, err := buildFoldPositions(duckdb.KeyedEventsView, nil, false, 0, fr.exact, fr.approx, promoted, base, 0, keys)
+	sqlText, args, err := buildFoldPositions(duckdb.KeyedEventsView, nil, false, fr.exact, fr.approx, promoted, base, 0, keys)
 	if err != nil {
 		return nil, true, false, err
 	}
