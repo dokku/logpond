@@ -87,3 +87,5 @@ So returning the bitmap was behind the steady growth outside Go, and the pairs r
 **Footers at the model's sizes.** The 36M-row hour of 300-byte lines has 1,353 row groups (26,624 rows each) and a 2.31MB footer, so `P = 3.4 × R` is about 7.9MB, outside the pool while its statement runs (§8.2, #304). §8.6.2 leaves a statement's own footer parse out, and it is part of the out-of-pool figures above. A sealed row group holds about 8MB of rows (`sealCopyRowGroupRows`): about 8,192 rows at 500B and 4,096 at 1KB. So the same hour holds about 4,400 groups at 500B and about 8,800 at 1KB. If the footer grows with the groups, R would be about 7.5MB and 15MB and P about 26MB and 51MB. That is an estimate from the row groups, not measured, and context only: it is a cost of the statement's footer parse, not of the matches.
 
 The sealed 36M-row Parquet is kept on `logpond-4kb-a` at `/mnt/logpond-4kb-a-data/lp349/data/segments/sealed/segment-202612180100.parquet` for #360.
+
+#360 replaced the semi join behind these figures with block bitmaps; on this hour the search now takes 72-110s and t 6 3.6-3.9s (see `360-fold-linear.md`).
