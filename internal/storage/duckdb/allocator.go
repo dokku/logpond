@@ -51,7 +51,7 @@ const MmapThresholdEnv = "MALLOC_MMAP_THRESHOLD_"
 // pairs on the reference droplets, fixing the threshold took 27-29MiB
 // off resident memory at 1KB, 49MiB at 2KB and 35MiB at 4KB (medians
 // outside seals), and a 3-hour 1KB soak met its budget: a 223MiB median
-// and full-hour seal peaks of 256 and 265MiB (#362). Fixing it with mallopt
+// and full-hour seal peaks of 272 and 278MiB (#362). Fixing it with mallopt
 // also stops glibc raising its trim threshold, which stays at 128KiB.
 // The fix bounds the arenas' growth from large blocks rather than
 // removing it: a large block still reuses a free arena chunk that fits.

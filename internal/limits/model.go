@@ -57,7 +57,10 @@ type KPoint struct {
 // are #205's refit on the default glibc allocator, with k at 1KB and
 // 2KB lowered by what #362's fixed mmap threshold took off N in pairs
 // run side by side (4KB keeps #205's 8.9 as an upper bound), so a host
-// that sets MALLOC_ARENA_MAX lower is over-estimated, never under.
+// that sets MALLOC_ARENA_MAX lower is over-estimated. A larger
+// MALLOC_MMAP_THRESHOLD_ (or glibc.malloc.mmap_threshold) set by the
+// operator, or a C library other than glibc, can use more and is
+// under-estimated.
 var PRD86 = FitTerms{
 	NConst:             113,
 	NPerGB:             []KPoint{{1024, 6.9}, {2048, 9.9}, {4096, 8.9}},

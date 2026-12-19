@@ -42,17 +42,17 @@ On `logpond-1kb-a`, the branch image (with the `soaksample` tag) ran in the stan
 | | Result | Done line |
 | --- | --- | --- |
 | Median outside seals | 222.7MiB (p95 257.9) | 256MiB |
-| Full-hour seal at 23:00 (3,599,950 rows, 319s) | peak 255.9MiB | 280.1MiB |
-| Full-hour seal at 00:00 (3,600,000 rows, 343s) | peak 265.2MiB | 280.1MiB |
+| Full-hour seal at 23:00 (3,599,950 rows, 319s) | peak 271.9MiB (255.9MiB in 1s samples) | 280.1MiB |
+| Full-hour seal at 00:00 (3,600,000 rows, 343s) | peak 277.6MiB (265.2MiB in 1s samples) | 280.1MiB |
 | `429`s | 0 | 0 |
 | Stored after a graceful restart | 10,919,950 | accepted 10,919,900 |
 
-The 22:00 seal sealed a 28-minute window and peaked at 235.1MiB. VmHWM did not rise during either full-hour seal. The 50 extra stored events are loadgen's last request: it was cut off at the run's end and counted as an error, but Logpond stored it. Ingest p99 at loadgen was 56.4ms during the full-hour seals and 19.0ms outside them.
+A seal's peak here is the highest of the 1s samples and the sampler's VmHWM, which it resets after each sample, so it catches spikes between samples, as #162's 280.1MiB ceiling is defined; the 1s samples alone are given in brackets. The full-hour seals pass by 8.2 and 2.5MiB. The 22:00 seal sealed a 28-minute window and peaked at 241.5MiB (235.1MiB). The 50 extra stored events are loadgen's last request: it was cut off at the run's end and counted as an error, but Logpond stored it. Ingest p99 at loadgen was 56.4ms during the full-hour seals and 19.0ms outside them.
 
 Two caveats:
 
 1. **N still ratchets.** N was about 92MiB after the first seal, 117-126MiB after the second and 129-131MiB after the third. Outside seals, 6.3% of the samples were over 256MiB, all late in the run. The highest 1s sample was 281.9MiB (00:15:34), and VmHWM reached 293.8MiB after the third seal. The 280.1MiB ceiling covers only full-hour seals, so this is outside the done line, but it is over §8.2's peak of about 256MiB.
-2. **The margin is thin.** The same image ran at the same time on `logpond-4kb-a`, pinned to one CPU beside the arena arm below (`t1k`). There the full-hour seals peaked at 284.8 and 306.3MiB.
+2. **The margin is thin.** The same image ran at the same time on `logpond-4kb-a`, pinned to one CPU beside the arena arm below (`t1k`). There the full-hour seals peaked at 312.2 and 326.7MiB (284.8 and 306.3MiB in 1s samples), over the ceiling.
 
 ### The 1KB arena pair
 
@@ -63,7 +63,7 @@ On `logpond-4kb-a`, two arms ran at the same time as the soak above, each `--mem
 | Median / p95 outside seals | 212.3 / 244.7MiB | 223.0 / 256.0MiB |
 | Highest sample outside seals | 271.4MiB | 277.1MiB |
 | Samples outside seals over 256MiB | 0.5% | 5.0% |
-| Full-hour seal peaks | 266.6, 278.5MiB | 284.8, 306.3MiB |
+| Full-hour seal peaks, with VmHWM (1s samples) | 288.5, 298.0MiB (266.6, 278.5) | 312.2, 326.7MiB (284.8, 306.3) |
 | Ingest p99 during full-hour seals | 43.3ms | 49.0ms |
 | Ingest p99 outside seals | 15.6ms | 19.5ms |
 | Stored after a graceful restart | = accepted (10,919,850) | = accepted (10,919,700) |
@@ -80,7 +80,8 @@ Each pair ran on one `s-2vcpu-4gb` droplet: `T` is the branch image, `N` the con
 | Median / p95 RSS outside seals (MiB) | 213.0 / 242.0 | 240.0 / 269.4 | 243.5 / 290.0 | 292.0 / 344.4 | 274.2 / 353.8 | 309.2 / 365.4 |
 | Median `N` outside seals (MiB) | 93.5 | 123.4 | 126.5 | 169.9 | 151.1 | 190.7 |
 | `N`, second full hour (MiB) | 102.7 | 131.4 | 131.6 | 192.7 | 205.2 | 222.1 |
-| Full-hour seal peaks (MiB) | 251.0 | 282.1 | 333.6, 326.8 | 347.1, 383.9 | 476.3 | 507.4 |
+| Full-hour seal peaks with VmHWM (MiB) | 270.3 | 306.0 | 351.8, 349.2 | 358.6, 387.4 | 504.7 | 529.0 |
+| Full-hour seal peaks in 1s samples (MiB) | 251.0 | 282.1 | 333.6, 326.8 | 347.1, 383.9 | 476.3 | 507.4 |
 | Full-hour seal times | 362s | 356s | 980s, 1,038s | 926s, 987s | 1,557s | 1,521s |
 | CPU outside seals, mean (cores) | 0.210 | 0.202 | 0.342 | 0.318 | 0.301 | 0.292 |
 | CPU during seals, mean (cores) | 0.866 | 0.862 | 0.877 | 0.867 | 0.872 | 0.866 |
@@ -105,7 +106,7 @@ The controls here read lower than #205's soaks: 131 against 167MiB at 1KB, and 1
 
 The 4KB pair is not comparable. It ran 2h15m through one full-hour seal, its second full hour holds most of a 26-minute seal, and its control read 191MiB over the run against #205's 245MiB. So 4KB keeps #205's 8.9 as an upper bound, as the user decided for that case, and a 3-hour 4KB soak is left for #367.
 
-With the new `k`, the model gives 253MiB at 1KB against the 3-hour soak's 234MiB in the second full hour, and 303MiB at 2KB against the pair's 257MiB. Both still overstate.
+With the new `k`, the model gives 253MiB at 1KB against the 3-hour soak's 234MiB in the second full hour, and 303MiB at 2KB against the pair's 257MiB. Both still overstate. The model's 2KB `N` is 186.0MiB; the arena period's threshold-only arm `t2ka`, a second 2KB run on the same code, had 168.0MiB in its second full hour and 174.9MiB in its last, so the 2KB term stays above both 2KB runs, by 11-18MiB on `t2ka`.
 
 The refit changes no verdict in §8.6.4:
 
@@ -121,19 +122,19 @@ On `logpond-2kb-a`, after the 2KB pair, two branch-image arms ran 3h02m from 03:
 | --- | --- | --- |
 | Median / p95 RSS outside seals | 247.8 / 291.4MiB | 266.8 / 312.3MiB |
 | `N`, second full hour | 148.3MiB | 168.0MiB |
-| Full-hour seal peaks | 297.1, 307.4MiB | 318.4, 330.7MiB |
+| Full-hour seal peaks, with VmHWM (1s samples) | 307.9, 320.7MiB (297.1, 307.4) | 331.7, 338.3MiB (318.4, 330.7) |
 | Full-hour seal times | 1,004s, 1,048s | 1,031s, 1,060s |
 | CPU outside / during seals | 0.331 / 0.868 | 0.339 / 0.870 |
 | Ingest p99 at loadgen, full-hour seals / outside | 130.1 / 43.7ms | 93.3 / 32.7ms |
 
-The arena setting took 19MiB off the median and 21-23MiB off the seal peaks. Its ingest p99 was 39% higher during full-hour seals and 34% higher outside them. That is over #205's 10%, but the arms were not swapped: in all three pinned runs, the arm on CPU 1 had the higher p99. The 2KB pair's control on CPU 1 had 131ms against 112ms, and the 1KB arena pair, where the arena arm was on CPU 0, had 43ms for the arena arm against 49ms. One 3-hour run with the CPUs swapped would settle it.
+The arena setting took 19MiB off the median and 18-24MiB off the seal peaks. Its ingest p99 was 39% higher during full-hour seals and 34% higher outside them. That is over #205's 10%, but the arms were not swapped: in all three pinned runs, the arm on CPU 1 had the higher p99. The 2KB pair's control on CPU 1 had 131ms against 112ms, and the 1KB arena pair, where the arena arm was on CPU 0, had 43ms for the arena arm against 49ms. One 3-hour run with the CPUs swapped would settle it.
 
 The user chose to ship #362 with the threshold and the refit, and to defer `MALLOC_ARENA_MAX=2` and its swapped run to a follow-up issue. The figures that follow-up starts from:
 
-| Size | Median RSS | Full-hour seal peaks | p99 during seals |
+| Size | Median RSS | Full-hour seal peaks with VmHWM (1s samples) | p99 during seals |
 | --- | --- | --- | --- |
-| 1KB | 212.3MiB against 223.0MiB | 266.6 and 278.5MiB against 284.8 and 306.3MiB | 43.3ms against 49.0ms |
-| 2KB | 247.8MiB against 266.8MiB | 297.1 and 307.4MiB against 318.4 and 330.7MiB | 130.1ms against 93.3ms |
+| 1KB | 212.3MiB against 223.0MiB | 288.5 and 298.0MiB against 312.2 and 326.7MiB (266.6 and 278.5 against 284.8 and 306.3) | 43.3ms against 49.0ms |
+| 2KB | 247.8MiB against 266.8MiB | 307.9 and 320.7MiB against 331.7 and 338.3MiB (297.1 and 307.4 against 318.4 and 330.7) | 130.1ms against 93.3ms |
 
 Each pair is the arena arm against the threshold alone. The p99 column is confounded with the CPU each arm was pinned to: the arena arm ran on CPU 0 at 1KB and on CPU 1 at 2KB.
 
