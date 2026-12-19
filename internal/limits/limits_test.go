@@ -187,7 +187,7 @@ var table86 = []struct {
 	{1024, 10000, false, true, 4, 2, 769},
 	{2048, 1000, true, true, 0, 0, 0}, // "fits on CPU, but 429s during seals": the 429s are #204
 	{2048, 2000, false, true, 2, 2, 313},
-	{2048, 5000, false, true, 4, 4, 782},
+	{2048, 5000, false, true, 4, 2, 782},
 	{2048, 10000, false, false, 8, 4, 1563},
 	{4096, 1000, false, true, 2, 2, 319},
 	{4096, 2000, false, true, 4, 2, 639},
@@ -241,19 +241,21 @@ func TestTable86(t *testing.T) {
 // "lowered" lowers them with no warning; "ok" is neither. The RAM
 // column has no headroom and the cap budgets host / 1.25, so the two
 // can disagree for a row between 1,638 and 2,048MiB: such a row is
-// listed in gap (#173). Since #205's refit no row is in the gap: 2KB at
-// 10,000/s, the gap row before, is short.
+// listed in gap (#173). #205's refit took 2KB at 10,000/s out of the
+// gap; #362's lower k puts it back (its worst case is 2,168MiB, and a
+// lowered ring buffer fits it in 1,638MiB), and 2KB at 5,000/s now
+// fits as derived.
 func TestCapAt2GiBMatchesTable(t *testing.T) {
 	outcome := map[[2]int64]string{
-		{2048, 5000}: "lowered", {2048, 10000}: "short",
-		{4096, 5000}: "short", {4096, 10000}: "short",
+		{2048, 10000}: "lowered",
+		{4096, 5000}:  "short", {4096, 10000}: "short",
 		{8192, 1000}: "lowered",
 		{8192, 2000}: "short", {8192, 5000}: "short", {8192, 10000}: "short",
 		{32768, 1000}: "short", {32768, 2000}: "short", {32768, 5000}: "short", {32768, 10000}: "short",
 	}
 	// gap: RAM does not fit by the column, yet the cap lowers the
 	// buffers enough to start without a warning.
-	gap := map[[2]int64]bool{}
+	gap := map[[2]int64]bool{{2048, 10000}: true}
 	for _, c := range table86 {
 		key := [2]int64{c.size, c.rate}
 		r := Derive(Load{c.size, c.rate}, Overrides{}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, PRD86)
@@ -284,24 +286,24 @@ func TestCapAt2GiBMatchesTable(t *testing.T) {
 }
 
 // TestN checks N = 113 + k(S) × E_w against hand-computed values
-// (§8.6.2, #205): k is 14.6MiB per GB at 1KB, 18.2 at 2KB and 8.9 at
-// 4KB, interpolated on log size and flat outside, and E_w the window's
-// event bytes in GB, with 0 meaning a 1h window.
+// (§8.6.2, #205, #362): k is 6.9MiB per GB at 1KB, 9.9 at 2KB and 8.9
+// at 4KB, interpolated on log size and flat outside, and E_w the
+// window's event bytes in GB, with 0 meaning a 1h window.
 func TestN(t *testing.T) {
 	for _, c := range []struct {
 		load   Load
 		window time.Duration
 		want   float64
 	}{
-		{Load{1 * kb, 1000}, 0, 113 + 14.6*3.6864},                              // 166.8
-		{Load{1 * kb, 1000}, time.Hour, 113 + 14.6*3.6864},                      // 0 is 1h
-		{Load{1 * kb, 1000}, 5 * time.Minute, 113 + 14.6*3.6864/12},             // 117.5
-		{Load{1 * kb, 1000}, 24 * time.Hour, 113 + 14.6*3.6864*24},              // 1,404.7
-		{Load{2 * kb, 1000}, 0, 113 + 18.2*7.3728},                              // 247.2
-		{Load{4 * kb, 1000}, 0, 113 + 8.9*14.7456},                              // 244.2
-		{Load{500, 1000}, 0, 113 + 14.6*1.8},                                    // flat below 1KB
-		{Load{32 * kb, 1000}, 0, 113 + 8.9*117.9648},                            // flat above 4KB
-		{Load{3 * kb, 1000}, 0, 113 + (18.2+(8.9-18.2)*math.Log2(1.5))*11.0592}, // between 2KB and 4KB
+		{Load{1 * kb, 1000}, 0, 113 + 6.9*3.6864},                             // 138.4
+		{Load{1 * kb, 1000}, time.Hour, 113 + 6.9*3.6864},                     // 0 is 1h
+		{Load{1 * kb, 1000}, 5 * time.Minute, 113 + 6.9*3.6864/12},            // 115.1
+		{Load{1 * kb, 1000}, 24 * time.Hour, 113 + 6.9*3.6864*24},             // 723.5
+		{Load{2 * kb, 1000}, 0, 113 + 9.9*7.3728},                             // 186.0
+		{Load{4 * kb, 1000}, 0, 113 + 8.9*14.7456},                            // 244.2
+		{Load{500, 1000}, 0, 113 + 6.9*1.8},                                   // flat below 1KB
+		{Load{32 * kb, 1000}, 0, 113 + 8.9*117.9648},                          // flat above 4KB
+		{Load{3 * kb, 1000}, 0, 113 + (9.9+(8.9-9.9)*math.Log2(1.5))*11.0592}, // between 2KB and 4KB
 	} {
 		if got := PRD86.N(c.load, c.window); math.Abs(got-c.want) > 1e-6 {
 			t.Errorf("N(%dB at %d/s, %v) = %.3f, want %.3f", c.load.EventSize, c.load.Rate, c.window, got, c.want)
@@ -323,14 +325,14 @@ func TestSegmentWindowFromConfig(t *testing.T) {
 	}
 	day := Derive(load, o, GoMem{}, noHost, PRD86)
 	hour := Derive(load, Overrides{}, GoMem{}, noHost, PRD86)
-	// 1KB at 1,000/s: 3.6864GB a window, 23 more hours at 14.6MiB per GB.
-	if d, want := day.WorstMiB-hour.WorstMiB, 14.6*3.6864*23; math.Abs(d-want) > 1e-6 {
+	// 1KB at 1,000/s: 3.6864GB a window, 23 more hours at 6.9MiB per GB.
+	if d, want := day.WorstMiB-hour.WorstMiB, 6.9*3.6864*23; math.Abs(d-want) > 1e-6 {
 		t.Errorf("24h window adds %.1fMiB, want %.1f", d, want)
 	}
 	// A reload rechecks the host with the window the limits were derived
-	// with: on 2GiB, 24h windows need more memory than the host has
-	// (1,977.6MiB, 2,472MiB with headroom) and 1h windows don't.
-	host := Host{MemoryBytes: 2 << 30, CPUs: 2}
+	// with: on 1.5GiB, 24h windows need more memory than the host has
+	// (1,296.3MiB, 1,620.4MiB with headroom) and 1h windows don't.
+	host := Host{MemoryBytes: 1536 << 20, CPUs: 2}
 	fits := func(r Result) bool {
 		warnings, _ := Recheck(r, host)
 		for _, w := range warnings {
@@ -341,10 +343,10 @@ func TestSegmentWindowFromConfig(t *testing.T) {
 		return true
 	}
 	if fits(day) {
-		t.Errorf("reload with 24h windows on 2GiB: no memory warning")
+		t.Errorf("reload with 24h windows on 1.5GiB: no memory warning")
 	}
 	if !fits(hour) {
-		t.Errorf("reload with 1h windows on 2GiB: memory warning")
+		t.Errorf("reload with 1h windows on 1.5GiB: memory warning")
 	}
 }
 
@@ -357,23 +359,24 @@ func TestHostCapExamples(t *testing.T) {
 	if len(r.Lowered) != 0 || len(r.Short) != 0 || len(r.Warnings) != 0 || len(r.Infos) != 0 {
 		t.Errorf("1KB at 1,000/s on 2GiB: %+v %v %v %v", r.Lowered, r.Short, r.Warnings, r.Infos)
 	}
-	// N 166.8MiB (#205's refit), the DuckDB limits, the sealed-read
-	// pool's 104MiB (#173) and GOMEMLIMIT 240MiB.
-	if math.Abs(r.WorstMiB-739.7) > 0.1 {
-		t.Errorf("1KB worst = %.1f, want 739.7", r.WorstMiB)
+	// N 138.4MiB (#205's refit with #362's k), the DuckDB limits, the
+	// sealed-read pool's 104MiB (#173) and GOMEMLIMIT 240MiB.
+	if math.Abs(r.WorstMiB-711.3) > 0.1 {
+		t.Errorf("1KB worst = %.1f, want 711.3", r.WorstMiB)
 	}
 
-	// 2KB at 5,000/s: the cap lowers the ring buffer to fit, with no
-	// memory warning (2KB at 10,000/s did this before #205's refit).
-	r = Derive(Load{2 * kb, 5000}, Overrides{}, GoMem{}, host, PRD86)
+	// 2KB at 10,000/s: the cap lowers the ring buffer to fit, with no
+	// memory warning (2KB at 5,000/s did this between #205's refit and
+	// #362's).
+	r = Derive(Load{2 * kb, 10000}, Overrides{}, GoMem{}, host, PRD86)
 	if hasShort(r.Short, ShortMemory) {
-		t.Errorf("2KB at 5,000/s: memory short")
+		t.Errorf("2KB at 10,000/s: memory short")
 	}
 	if len(r.Lowered) != 1 || r.Lowered[0].Name != "memory_limits.ring_buffer" {
-		t.Fatalf("2KB at 5,000/s lowered %+v", r.Lowered)
+		t.Fatalf("2KB at 10,000/s lowered %+v", r.Lowered)
 	}
-	if got := mib(r.RingBuffer.Bytes); math.Abs(got-155.2) > 0.5 || r.RingBuffer.Source != Capped {
-		t.Errorf("2KB ring = %.1fMiB %s, want about 155.2 capped", got, r.RingBuffer.Source)
+	if got := mib(r.RingBuffer.Bytes); math.Abs(got-125.7) > 0.5 || r.RingBuffer.Source != Capped {
+		t.Errorf("2KB ring = %.1fMiB %s, want about 125.7 capped", got, r.RingBuffer.Source)
 	}
 	if r.Inflight.Bytes != 32<<20 {
 		t.Errorf("2KB inflight = %d", r.Inflight.Bytes)
@@ -409,7 +412,7 @@ func TestSmallHostsAtDefaults(t *testing.T) {
 	for _, c := range []struct {
 		mib  int64
 		warn bool
-	}{{512, true}, {924, true}, {925, false}, {1024, false}} {
+	}{{512, true}, {889, true}, {890, false}, {1024, false}} {
 		r := Derive(Load{1 * kb, 1000}, Overrides{}, GoMem{}, Host{MemoryBytes: c.mib << 20, CPUs: 2}, PRD86)
 		if got := hasShort(r.Short, ShortMemory); got != c.warn {
 			t.Errorf("%dMiB: memory short = %v, want %v", c.mib, got, c.warn)

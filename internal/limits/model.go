@@ -54,11 +54,13 @@ type KPoint struct {
 
 // PRD86 are the fit terms as PRD §8.6.2 prints them, which Logpond
 // uses. Tests use them to tie this code to §8.6.4's table. N's terms
-// are #205's refit on the default glibc allocator, so a host that sets
-// MALLOC_ARENA_MAX lower is over-estimated, never under.
+// are #205's refit on the default glibc allocator, with k at 1KB and
+// 2KB lowered by what #362's fixed mmap threshold took off N in pairs
+// run side by side (4KB keeps #205's 8.9 as an upper bound), so a host
+// that sets MALLOC_ARENA_MAX lower is over-estimated, never under.
 var PRD86 = FitTerms{
 	NConst:             113,
-	NPerGB:             []KPoint{{1024, 14.6}, {2048, 18.2}, {4096, 8.9}},
+	NPerGB:             []KPoint{{1024, 6.9}, {2048, 9.9}, {4096, 8.9}},
 	SealFactor:         1.75,
 	IngestPerEventMs:   0.055,
 	IngestPerKiBMs:     0.18,
