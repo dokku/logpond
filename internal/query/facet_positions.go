@@ -117,8 +117,9 @@ func positionsRows(src string) string {
 // get_bit over one bitmap of the file's rows, and before #340 a cross
 // join; DuckDB plans both as nested loop joins that copy the bitmap side
 // into every chunk, so a pass cost the file's rows times the bitmap's
-// size. get_bit stays out of the ON: next to the equality there, DuckDB
-// plans a nested loop join again.
+// size. get_bit goes in the WHERE: in a SEMI JOIN's ON next to the
+// equality, DuckDB plans a blockwise nested loop join again; in this inner
+// join's ON it would be lifted to a filter, but the WHERE says so plainly.
 func positionsJoin(src, k string) string {
 	mask := int64(1)<<positionsBlockShift - 1
 	return fmt.Sprintf("%s JOIN %s ON lp_k.lp_k = file_row_number >> %d WHERE get_bit(lp_k.lp_b, (file_row_number & %d)::INTEGER) = 1",

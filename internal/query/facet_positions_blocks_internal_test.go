@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -184,7 +185,6 @@ func TestFacetPositions_Blocks(t *testing.T) {
 // neither the file nor lp_k, only lp_bm or the aggregates' CTEs (ag's one
 // row, gs's groups).
 func TestPositionsPlan_HashJoin(t *testing.T) {
-	ctx := context.Background()
 	db := blockDB(t)
 	seg, _ := blockFiles(t, db, 203)
 	setBlockShift(t, 3)
@@ -202,80 +202,134 @@ func TestPositionsPlan_HashJoin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var plan string
-		var kind string
-		if err := db.QueryRowContext(ctx, "EXPLAIN (FORMAT json) "+sqlText, args...).Scan(&kind, &plan); err != nil {
-			t.Fatal(err)
+		got := blockPlan(t, db, sqlText, args)
+		for _, k := range got.loops {
+			t.Errorf("%s: a %s:\n%s", label, k, got.plan)
 		}
-		var roots []planNode
-		if err := json.Unmarshal([]byte(plan), &roots); err != nil {
-			t.Fatalf("%s: %v\n%s", label, err, plan)
+		if got.badCross {
+			t.Errorf("%s: a cross product with the file or lp_k on both sides:\n%s", label, got.plan)
 		}
-		// The CTEs' indexes, by name.
-		cte := map[string]string{}
-		var names func(planNode)
-		names = func(p planNode) {
-			if strings.TrimSpace(p.Name) == "CTE" {
-				cte[fmt.Sprint(p.Extra["CTE Name"])] = fmt.Sprint(p.Extra["Table Index"])
-			}
-			for _, c := range p.Children {
-				names(c)
-			}
-		}
-		for _, r := range roots {
-			names(r)
-		}
-		if cte["lp_k"] == "" || cte["lp_bm"] == "" {
-			t.Fatalf("%s: no lp_k or lp_bm CTE in %v", label, cte)
-		}
-		// small reports whether p reads neither the file nor lp_k.
-		var small func(planNode) bool
-		small = func(p planNode) bool {
-			switch strings.TrimSpace(p.Name) {
-			case "READ_PARQUET", "TABLE_SCAN", "SEQ_SCAN":
-				return false
-			case "CTE_SCAN":
-				if fmt.Sprint(p.Extra["CTE Index"]) == cte["lp_k"] {
-					return false
-				}
-			}
-			for _, c := range p.Children {
-				if !small(c) {
-					return false
-				}
-			}
-			return true
-		}
-		cond := fmt.Sprintf("(file_row_number >> %d) = lp_k", positionsBlockShift)
-		joins := 0
-		var walk func(planNode)
-		walk = func(p planNode) {
-			switch name := strings.TrimSpace(p.Name); name {
-			case "NESTED_LOOP_JOIN", "BLOCKWISE_NL_JOIN", "PIECEWISE_MERGE_JOIN", "IE_JOIN":
-				t.Errorf("%s: a %s:\n%s", label, name, plan)
-			case "HASH_JOIN":
-				if fmt.Sprint(p.Extra["Conditions"]) == cond {
-					joins++
-				}
-			case "CROSS_PRODUCT":
-				ok := false
-				for _, c := range p.Children {
-					ok = ok || small(c)
-				}
-				if !ok {
-					t.Errorf("%s: a cross product with the file or lp_k on both sides:\n%s", label, plan)
-				}
-			}
-			for _, c := range p.Children {
-				walk(c)
-			}
-		}
-		for _, r := range roots {
-			walk(r)
+		if got.badBuild {
+			t.Errorf("%s: a block hash join whose build side does not read lp_k:\n%s", label, got.plan)
 		}
 		// gs, the keys, and ag (t 6 in it) or t 6's own pass.
-		if joins != 3 {
-			t.Errorf("%s: %d block hash joins, want 3:\n%s", label, joins, plan)
+		if got.joins != 3 {
+			t.Errorf("%s: %d block hash joins, want 3:\n%s", label, got.joins, got.plan)
+		}
+		// Negative control: the semi join with get_bit in its ON, the shape
+		// that cost 43s at 8M rows, must show up as a blockwise join.
+		on := fmt.Sprintf("ON lp_k.lp_k = file_row_number >> %d ", positionsBlockShift)
+		semi := strings.ReplaceAll(sqlText, " JOIN lp_k "+on, " SEMI JOIN lp_k "+on)
+		semi = strings.ReplaceAll(semi, on+"WHERE get_bit(", on+"AND get_bit(")
+		if !strings.Contains(semi, " SEMI JOIN lp_k ") {
+			t.Fatalf("%s: the control did not rewrite the SQL:\n%s", label, sqlText)
+		}
+		bad := blockPlan(t, db, semi, args)
+		if !slices.Contains(bad.loops, "BLOCKWISE_NL_JOIN") || bad.joins >= 3 {
+			t.Errorf("%s: control: loops %v, %d block hash joins; want a BLOCKWISE_NL_JOIN and fewer than 3:\n%s", label, bad.loops, bad.joins, bad.plan)
 		}
 	}
+}
+
+// blockPlanSummary is what TestPositionsPlan_HashJoin checks in a plan.
+type blockPlanSummary struct {
+	plan     string
+	loops    []string // nested loop join kinds, in walk order
+	joins    int      // hash joins on the block
+	badCross bool     // a cross product reading the file or lp_k on both sides
+	badBuild bool     // a block hash join whose build side does not read lp_k
+}
+
+func blockPlan(t *testing.T, db *sql.Conn, sqlText string, args []any) blockPlanSummary {
+	t.Helper()
+	var out blockPlanSummary
+	var kind string
+	if err := db.QueryRowContext(context.Background(), "EXPLAIN (FORMAT json) "+sqlText, args...).Scan(&kind, &out.plan); err != nil {
+		t.Fatal(err)
+	}
+	var roots []planNode
+	if err := json.Unmarshal([]byte(out.plan), &roots); err != nil {
+		t.Fatalf("%v\n%s", err, out.plan)
+	}
+	// The CTEs' indexes, by name.
+	cte := map[string]string{}
+	var names func(planNode)
+	names = func(p planNode) {
+		if strings.TrimSpace(p.Name) == "CTE" {
+			cte[fmt.Sprint(p.Extra["CTE Name"])] = fmt.Sprint(p.Extra["Table Index"])
+		}
+		for _, c := range p.Children {
+			names(c)
+		}
+	}
+	for _, r := range roots {
+		names(r)
+	}
+	if cte["lp_k"] == "" || cte["lp_bm"] == "" {
+		t.Fatalf("no lp_k or lp_bm CTE in %v", cte)
+	}
+	isLpK := func(p planNode) bool {
+		return strings.TrimSpace(p.Name) == "CTE_SCAN" && fmt.Sprint(p.Extra["CTE Index"]) == cte["lp_k"]
+	}
+	// small reports whether p reads neither the file nor lp_k.
+	var small func(planNode) bool
+	small = func(p planNode) bool {
+		switch strings.TrimSpace(p.Name) {
+		case "READ_PARQUET", "TABLE_SCAN", "SEQ_SCAN":
+			return false
+		}
+		if isLpK(p) {
+			return false
+		}
+		for _, c := range p.Children {
+			if !small(c) {
+				return false
+			}
+		}
+		return true
+	}
+	// readsLpK reports whether p reads lp_k anywhere below it.
+	var readsLpK func(planNode) bool
+	readsLpK = func(p planNode) bool {
+		if isLpK(p) {
+			return true
+		}
+		for _, c := range p.Children {
+			if readsLpK(c) {
+				return true
+			}
+		}
+		return false
+	}
+	cond := fmt.Sprintf("(file_row_number >> %d) = lp_k", positionsBlockShift)
+	var walk func(planNode)
+	walk = func(p planNode) {
+		switch name := strings.TrimSpace(p.Name); name {
+		case "NESTED_LOOP_JOIN", "BLOCKWISE_NL_JOIN", "PIECEWISE_MERGE_JOIN", "IE_JOIN":
+			out.loops = append(out.loops, name)
+		case "HASH_JOIN":
+			if fmt.Sprint(p.Extra["Conditions"]) == cond {
+				out.joins++
+				// The build side is the right child.
+				if len(p.Children) != 2 || !readsLpK(p.Children[1]) {
+					out.badBuild = true
+				}
+			}
+		case "CROSS_PRODUCT":
+			ok := false
+			for _, c := range p.Children {
+				ok = ok || small(c)
+			}
+			if !ok {
+				out.badCross = true
+			}
+		}
+		for _, c := range p.Children {
+			walk(c)
+		}
+	}
+	for _, r := range roots {
+		walk(r)
+	}
+	return out
 }
