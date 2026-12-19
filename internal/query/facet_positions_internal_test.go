@@ -65,7 +65,7 @@ func TestFacetPositionsSQL_Args(t *testing.T) {
 		{"clause, approximate only", false, nil, approx, []any{"x", 2, "x", 2}, 2},
 		{"clause, exact only", false, exact, nil, wargs, 1},
 	} {
-		sqlText, args := facetPositionsSQL("src", where, wargs, c.bitmap, 100, c.exact, c.approx, 0)
+		sqlText, args := facetPositionsSQL("src", where, wargs, c.bitmap, c.exact, c.approx, 0)
 		if !reflect.DeepEqual(args, c.want) {
 			t.Errorf("%s: args %v, want %v", c.name, args, c.want)
 		}
@@ -75,8 +75,9 @@ func TestFacetPositionsSQL_Args(t *testing.T) {
 		if n := strings.Count(sqlText, where); n != c.clauses {
 			t.Errorf("%s: the clause %d times, want %d", c.name, n, c.clauses)
 		}
-		if got := strings.Contains(sqlText, "bitstring_agg(file_row_number, 0, 99)"); got != c.bitmap {
-			t.Errorf("%s: bitmap in the statement %v, want %v", c.name, got, c.bitmap)
+		// The bitmap form's clause is lp_k's, one block bitmap a block.
+		if got := strings.Contains(sqlText, "lp_k AS MATERIALIZED (SELECT file_row_number >> 17 AS lp_k, bitstring_agg(file_row_number & 131071, 0, 131071) AS lp_b, COUNT(*) AS lp_kn FROM src"+where+" GROUP BY lp_k)"); got != c.bitmap {
+			t.Errorf("%s: block bitmaps in the statement %v, want %v:\n%s", c.name, got, c.bitmap, sqlText)
 		}
 	}
 }
@@ -165,7 +166,7 @@ func TestFacetPositions_SameAsFacetScan(t *testing.T) {
 				want := run(sqlText, args, len(s.exact), len(s.approx))
 				for _, bitmap := range []bool{true, false} {
 					label := fmt.Sprintf("max %d, %s clause, %s, bitmap %v", exactMax, c.name, s.name, bitmap)
-					sqlText, args, err := buildFacetPositions(parquetSource(path), nil, bitmap, 20000, s.exact, s.approx, promote.Snapshot{}, w, 0)
+					sqlText, args, err := buildFacetPositions(parquetSource(path), nil, bitmap, s.exact, s.approx, promote.Snapshot{}, w, 0)
 					if err != nil {
 						t.Fatal(err)
 					}

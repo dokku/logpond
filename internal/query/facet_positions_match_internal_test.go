@@ -21,17 +21,19 @@ import (
 // rows for the match cache: one t 6 row of "position:time" pairs in
 // position order.
 
-// With match positive, the bitmap form adds the first time to lp_bm and
-// a t 6 branch, gated on the matching rows' count, and no arguments; the
-// clause form adds nothing. No branch returns the bitmap itself (#349).
+// With match positive, the bitmap form adds the first time to lp_k and
+// lp_bm and t 6, gated on the matching rows' count, and no arguments:
+// in ag with an approximate facet, else a pass of its own whose join's
+// build side is gated (#360). The clause form adds nothing. No branch
+// returns a bitmap (#349).
 func TestFacetPositionsSQL_Match(t *testing.T) {
 	where := " WHERE a = ? AND b = ?"
 	wargs := []any{"x", 2}
 	col := func(v string) scanCol { return scanCol{value: v, render: func(s string) string { return s }, k: 7} }
 	for _, bitmap := range []bool{true, false} {
 		for _, approx := range [][]scanCol{{col("host")}, nil} {
-			base, baseArgs := facetPositionsSQL("src", where, wargs, bitmap, 100, []scanCol{col("service")}, approx, 0)
-			sqlText, args := facetPositionsSQL("src", where, wargs, bitmap, 100, []scanCol{col("service")}, approx, 131072)
+			base, baseArgs := facetPositionsSQL("src", where, wargs, bitmap, []scanCol{col("service")}, approx, 0)
+			sqlText, args := facetPositionsSQL("src", where, wargs, bitmap, []scanCol{col("service")}, approx, 131072)
 			label := fmt.Sprintf("bitmap %v, %d approximate", bitmap, len(approx))
 			if !reflect.DeepEqual(args, baseArgs) {
 				t.Errorf("%s: args %v, want %v", label, args, baseArgs)
@@ -42,14 +44,35 @@ func TestFacetPositionsSQL_Match(t *testing.T) {
 				}
 				continue
 			}
-			t0 := `, MIN(epoch_ms("timestamp")) AS lp_t0`
-			if !strings.Contains(sqlText, "COUNT(*) AS lp_n"+t0+" FROM src WHERE") {
-				t.Errorf("%s: lp_bm has no first time:\n%s", label, sqlText)
+			for _, want := range []string{`COUNT(*) AS lp_kn, MIN(epoch_ms("timestamp")) AS lp_kt0 FROM src WHERE`,
+				"lp_bm AS MATERIALIZED (SELECT COALESCE(SUM(lp_kn), 0)::BIGINT AS lp_n, MIN(lp_kt0) AS lp_t0 FROM lp_k)"} {
+				if !strings.Contains(sqlText, want) {
+					t.Errorf("%s: no %q:\n%s", label, want, sqlText)
+				}
 			}
-			branch := strings.TrimPrefix(strings.Replace(sqlText, t0, "", 1), base)
-			if branch == sqlText || !strings.HasPrefix(branch, " UNION ALL SELECT 6, 1, string_agg(lp_frn::VARCHAR || ':' || (lp_ms - lp_t0)::VARCHAR, ',' ORDER BY lp_frn), COUNT(*)") ||
-				!strings.HasSuffix(branch, "WHERE (SELECT lp_n FROM lp_bm) <= 131072)") || strings.Contains(branch, "SELECT 7") ||
-				strings.Contains(branch, "to_base64") || strings.Contains(branch, "?") {
+			for _, none := range []string{"lp_kt0", "lp_t0", "lp_r6", "lp_g", "SELECT 6"} {
+				if strings.Contains(base, none) {
+					t.Errorf("%s: match 0 holds %q:\n%s", label, none, base)
+				}
+			}
+			i := strings.Index(sqlText, " UNION ALL SELECT 6, 1, ")
+			if i < 0 {
+				t.Fatalf("%s: no t 6:\n%s", label, sqlText)
+			}
+			branch := sqlText[i:]
+			if strings.Contains(branch, "SELECT 7") || strings.Contains(branch, "to_base64") || strings.Contains(branch, "?") || strings.Contains(sqlText, "bitstring_agg(file_row_number,") {
+				t.Errorf("%s: t 6 branch %q", label, branch)
+			}
+			if len(approx) > 0 {
+				if branch != " UNION ALL SELECT 6, 1, lp_r6, lp_c6, lp_t6, NULL FROM ag" ||
+					!strings.Contains(sqlText, "string_agg(lp_frn::VARCHAR || ':' || (lp_ms - lp_gt0)::VARCHAR, ',' ORDER BY lp_frn) FILTER (WHERE lp_gn <= 131072) AS lp_r6, COUNT(*) FILTER (WHERE lp_gn <= 131072) AS lp_c6, ANY_VALUE(lp_gt0) FILTER (WHERE lp_gn <= 131072) AS lp_t6 FROM (") ||
+					!strings.Contains(sqlText, ") lp_g), gs AS") {
+					t.Errorf("%s: t 6 not in ag:\n%s", label, sqlText)
+				}
+				continue
+			}
+			if !strings.HasPrefix(branch, " UNION ALL SELECT 6, 1, string_agg(lp_frn::VARCHAR || ':' || (lp_ms - lp_t0)::VARCHAR, ',' ORDER BY lp_frn), COUNT(*)") ||
+				!strings.HasSuffix(branch, " FROM src JOIN (SELECT lp_k, lp_b FROM lp_k WHERE (SELECT lp_n FROM lp_bm) <= 131072) lp_k ON lp_k.lp_k = file_row_number >> 17 WHERE get_bit(lp_k.lp_b, (file_row_number & 131071)::INTEGER) = 1)") {
 				t.Errorf("%s: t 6 branch %q", label, branch)
 			}
 		}
@@ -161,9 +184,9 @@ func TestFacetPositions_MatchesSameAsFacetScan(t *testing.T) {
 		}
 		return w
 	}
-	positions := func(file string, n int64, w *segmentWhere, match int64) *facetScanBuf {
+	positions := func(file string, w *segmentWhere, match int64) *facetScanBuf {
 		t.Helper()
-		sqlText, args, err := buildFacetPositions(parquetSource(file), nil, true, n, []*facetJob{svc}, []*facetJob{host}, promote.Snapshot{}, w, match)
+		sqlText, args, err := buildFacetPositions(parquetSource(file), nil, true, []*facetJob{svc}, []*facetJob{host}, promote.Snapshot{}, w, match)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -193,7 +216,7 @@ func TestFacetPositions_MatchesSameAsFacetScan(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := run(sqlText, args)
-			got := positions(path, file.n, c.w, matchRowsCap)
+			got := positions(path, c.w, matchRowsCap)
 			if !want.packed || !got.packed || int64(got.m.len()) != got.rows || !reflect.DeepEqual(pairs(got), pairs(want)) {
 				t.Errorf("%s: matches %v (packed %v, %d rows), want %v (packed %v)", name, pairs(got), got.packed, got.rows, pairs(want), want.packed)
 			}
@@ -203,19 +226,19 @@ func TestFacetPositions_MatchesSameAsFacetScan(t *testing.T) {
 			if got.m.len() == 0 {
 				t.Errorf("%s: no rows matched", name)
 			}
-			if short := positions(path, file.n, c.w, got.rows-1); short.m.len() != 0 || short.rows != got.rows {
+			if short := positions(path, c.w, got.rows-1); short.m.len() != 0 || short.rows != got.rows {
 				t.Errorf("%s: asked for fewer than match, got %d pairs of %d rows", name, short.m.len(), short.rows)
 			}
 		}
 	}
 	nulls := mk("nulls", "CASE WHEN i = 3 THEN NULL ELSE TIMESTAMP '2026-05-12 10:00:00' + to_milliseconds(i) END", 3000)
-	if got := positions(nulls, 3000, where(nil, "needle"), matchRowsCap); got.packed || got.m.len() != 0 {
+	if got := positions(nulls, where(nil, "needle"), matchRowsCap); got.packed || got.m.len() != 0 {
 		t.Errorf("a row with no time: packed %v, %d pairs of %d rows; want none", got.packed, got.m.len(), got.rows)
 	}
 	// Times more than int32 milliseconds (24.8 days) apart, here 34.7 days,
 	// do not pack, in either statement: the segment keeps no matches.
 	wide := mk("wide", "TIMESTAMP '2026-05-12 10:00:00' + to_milliseconds(i * 1000000)", 3000)
-	if got := positions(wide, 3000, where(nil, "needle"), matchRowsCap); got.packed || got.m.len() != 0 || got.rows != 1000 {
+	if got := positions(wide, where(nil, "needle"), matchRowsCap); got.packed || got.m.len() != 0 || got.rows != 1000 {
 		t.Errorf("facet_positions over a wide span: packed %v, %d pairs of %d rows; want none of 1000", got.packed, got.m.len(), got.rows)
 	}
 	sqlText, args, err := buildFacetScan(parquetSource(wide), nil, []*facetJob{svc}, []*facetJob{host}, promote.Snapshot{}, where(nil, "needle"), 1_000_000, nil, matchRowsCap)

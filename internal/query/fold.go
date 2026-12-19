@@ -244,9 +244,11 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 			// is held, as the keys-first search keys it.
 			keySeg, keyFile = seg, f.key
 			// runPositions runs fold_positions in the same grant (#331):
-			// it holds no rows in a CTE, so it needs neither B nor a
-			// spill. fold_positions off runs today's statements; out of
-			// memory too, the facets' under a grant of their own.
+			// it holds no rows in a CTE (lp_k is one row a block), so it
+			// needs neither B nor a spill, though its hash tables grow
+			// with the file's rows, about 0.9 bytes a row (#360).
+			// fold_positions off runs today's statements; out of memory
+			// too, the facets' under a grant of their own.
 			runPositions := func() (bool, error) {
 				if !foldPositionsOn() {
 					return false, nil
