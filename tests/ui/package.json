@@ -9,7 +9,7 @@
     "screenshots": "playwright test --project screenshots"
   },
   "devDependencies": {
-    "@playwright/test": "1.66.0",
+    "@playwright/test": "1.66.1",
     "happy-dom": "21.0.4",
     "vitest": "5.1.2"
   }
