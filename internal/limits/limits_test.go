@@ -244,18 +244,19 @@ func TestTable86(t *testing.T) {
 // listed in gap (#173). #205's refit took 2KB at 10,000/s out of the
 // gap; #362's lower k puts it back (its worst case is 2,168MiB, and a
 // lowered ring buffer fits it in 1,638MiB), and 2KB at 5,000/s now
-// fits as derived.
+// fits as derived. #367's lower k at 4KB puts 4KB at 5,000/s in the gap
+// too (its worst case is 2,285MiB).
 func TestCapAt2GiBMatchesTable(t *testing.T) {
 	outcome := map[[2]int64]string{
 		{2048, 10000}: "lowered",
-		{4096, 5000}:  "short", {4096, 10000}: "short",
+		{4096, 5000}:  "lowered", {4096, 10000}: "short",
 		{8192, 1000}: "lowered",
 		{8192, 2000}: "short", {8192, 5000}: "short", {8192, 10000}: "short",
 		{32768, 1000}: "short", {32768, 2000}: "short", {32768, 5000}: "short", {32768, 10000}: "short",
 	}
 	// gap: RAM does not fit by the column, yet the cap lowers the
 	// buffers enough to start without a warning.
-	gap := map[[2]int64]bool{{2048, 10000}: true}
+	gap := map[[2]int64]bool{{2048, 10000}: true, {4096, 5000}: true}
 	for _, c := range table86 {
 		key := [2]int64{c.size, c.rate}
 		r := Derive(Load{c.size, c.rate}, Overrides{}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, PRD86)
@@ -286,9 +287,10 @@ func TestCapAt2GiBMatchesTable(t *testing.T) {
 }
 
 // TestN checks N = 113 + k(S) × E_w against hand-computed values
-// (§8.6.2, #205, #362): k is 6.9MiB per GB at 1KB, 9.9 at 2KB and 8.9
-// at 4KB, interpolated on log size and flat outside, and E_w the
-// window's event bytes in GB, with 0 meaning a 1h window.
+// (§8.6.2, #205, #362, #367): k is 6.9MiB per GB at 1KB, 9.9 at 2KB,
+// 7.8 at 4KB and 8.9 at 8KB, interpolated on log size and flat outside,
+// so 8KB and up keep #205's 8.9; E_w is the window's event bytes in GB,
+// with 0 meaning a 1h window.
 func TestN(t *testing.T) {
 	for _, c := range []struct {
 		load   Load
@@ -300,10 +302,12 @@ func TestN(t *testing.T) {
 		{Load{1 * kb, 1000}, 5 * time.Minute, 113 + 6.9*3.6864/12},            // 115.1
 		{Load{1 * kb, 1000}, 24 * time.Hour, 113 + 6.9*3.6864*24},             // 723.5
 		{Load{2 * kb, 1000}, 0, 113 + 9.9*7.3728},                             // 186.0
-		{Load{4 * kb, 1000}, 0, 113 + 8.9*14.7456},                            // 244.2
+		{Load{4 * kb, 1000}, 0, 113 + 7.8*14.7456},                            // 228.0
+		{Load{8 * kb, 1000}, 0, 113 + 8.9*29.4912},                            // 375.5
 		{Load{500, 1000}, 0, 113 + 6.9*1.8},                                   // flat below 1KB
-		{Load{32 * kb, 1000}, 0, 113 + 8.9*117.9648},                          // flat above 4KB
-		{Load{3 * kb, 1000}, 0, 113 + (9.9+(8.9-9.9)*math.Log2(1.5))*11.0592}, // between 2KB and 4KB
+		{Load{32 * kb, 1000}, 0, 113 + 8.9*117.9648},                          // flat above 8KB
+		{Load{3 * kb, 1000}, 0, 113 + (9.9+(7.8-9.9)*math.Log2(1.5))*11.0592}, // between 2KB and 4KB
+		{Load{6 * kb, 1000}, 0, 113 + (7.8+(8.9-7.8)*math.Log2(1.5))*22.1184}, // between 4KB and 8KB
 	} {
 		if got := PRD86.N(c.load, c.window); math.Abs(got-c.want) > 1e-6 {
 			t.Errorf("N(%dB at %d/s, %v) = %.3f, want %.3f", c.load.EventSize, c.load.Rate, c.window, got, c.want)
