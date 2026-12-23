@@ -169,9 +169,10 @@ func TestFormatDuckDB(t *testing.T) {
 
 // table86 is PRD §8.6.4's table: the 1-CPU, 2GB verdict and the Needs
 // column (CPUs, GiB, GB of disk) where it prints one. The worst case
-// includes the sealed-read pool (#173), which flips RAM to "no" at 2KB
-// and 10,000/s, 4KB and 5,000/s, and 8KB and 2,000/s. #205's refit of
-// N raised the RAM needed at 2KB and 5,000/s and 8KB and 1,000/s to 4GB.
+// includes the sealed-read pool (#173), which flips RAM to "no" at 4KB
+// and 5,000/s and 8KB and 2,000/s (and did at 2KB and 10,000/s until
+// #370's k). #205's refit of N raised the RAM needed at 2KB and 5,000/s
+// and 8KB and 1,000/s to 4GB.
 var table86 = []struct {
 	size, rate      int64
 	cpuOK, ramOK    bool
@@ -188,7 +189,7 @@ var table86 = []struct {
 	{2048, 1000, true, true, 0, 0, 0}, // "fits on CPU, but 429s during seals": the 429s are #204
 	{2048, 2000, false, true, 2, 2, 313},
 	{2048, 5000, false, true, 4, 2, 782},
-	{2048, 10000, false, false, 8, 4, 1563},
+	{2048, 10000, false, true, 8, 4, 1563},
 	{4096, 1000, false, true, 2, 2, 319},
 	{4096, 2000, false, true, 4, 2, 639},
 	{4096, 5000, false, false, 8, 4, 1597},
@@ -242,10 +243,12 @@ func TestTable86(t *testing.T) {
 // column has no headroom and the cap budgets host / 1.25, so the two
 // can disagree for a row between 1,638 and 2,048MiB: such a row is
 // listed in gap (#173). #205's refit took 2KB at 10,000/s out of the
-// gap; #362's lower k puts it back (its worst case is 2,168MiB, and a
-// lowered ring buffer fits it in 1,638MiB), and 2KB at 5,000/s now
-// fits as derived. #367's lower k at 4KB puts 4KB at 5,000/s in the gap
-// too (its worst case is 2,285MiB).
+// gap; #362's lower k put it back (its worst case was 2,168MiB, and a
+// lowered ring buffer fit it in 1,638MiB), and 2KB at 5,000/s now fits
+// as derived. #367's lower k at 4KB puts 4KB at 5,000/s in the gap (its
+// worst case is 2,285MiB). #370's lower k at 2KB takes 2KB at 10,000/s
+// out of it again: its worst case, 1,962MiB, fits the RAM column, and
+// it still starts on a lowered ring buffer.
 func TestCapAt2GiBMatchesTable(t *testing.T) {
 	outcome := map[[2]int64]string{
 		{2048, 10000}: "lowered",
@@ -256,7 +259,7 @@ func TestCapAt2GiBMatchesTable(t *testing.T) {
 	}
 	// gap: RAM does not fit by the column, yet the cap lowers the
 	// buffers enough to start without a warning.
-	gap := map[[2]int64]bool{{2048, 10000}: true, {4096, 5000}: true}
+	gap := map[[2]int64]bool{{4096, 5000}: true}
 	for _, c := range table86 {
 		key := [2]int64{c.size, c.rate}
 		r := Derive(Load{c.size, c.rate}, Overrides{}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, PRD86)
@@ -287,7 +290,7 @@ func TestCapAt2GiBMatchesTable(t *testing.T) {
 }
 
 // TestN checks N = 113 + k(S) × E_w against hand-computed values
-// (§8.6.2, #205, #362, #367): k is 6.9MiB per GB at 1KB, 9.9 at 2KB,
+// (§8.6.2, #205, #362, #367, #370): k is 6.9MiB per GB at 1KB, 7.1 at 2KB,
 // 7.8 at 4KB and 8.9 at 8KB, interpolated on log size and flat outside,
 // so 8KB and up keep #205's 8.9; E_w is the window's event bytes in GB,
 // with 0 meaning a 1h window.
@@ -301,12 +304,12 @@ func TestN(t *testing.T) {
 		{Load{1 * kb, 1000}, time.Hour, 113 + 6.9*3.6864},                     // 0 is 1h
 		{Load{1 * kb, 1000}, 5 * time.Minute, 113 + 6.9*3.6864/12},            // 115.1
 		{Load{1 * kb, 1000}, 24 * time.Hour, 113 + 6.9*3.6864*24},             // 723.5
-		{Load{2 * kb, 1000}, 0, 113 + 9.9*7.3728},                             // 186.0
+		{Load{2 * kb, 1000}, 0, 113 + 7.1*7.3728},                             // 165.3
 		{Load{4 * kb, 1000}, 0, 113 + 7.8*14.7456},                            // 228.0
 		{Load{8 * kb, 1000}, 0, 113 + 8.9*29.4912},                            // 375.5
 		{Load{500, 1000}, 0, 113 + 6.9*1.8},                                   // flat below 1KB
 		{Load{32 * kb, 1000}, 0, 113 + 8.9*117.9648},                          // flat above 8KB
-		{Load{3 * kb, 1000}, 0, 113 + (9.9+(7.8-9.9)*math.Log2(1.5))*11.0592}, // between 2KB and 4KB
+		{Load{3 * kb, 1000}, 0, 113 + (7.1+(7.8-7.1)*math.Log2(1.5))*11.0592}, // between 2KB and 4KB
 		{Load{6 * kb, 1000}, 0, 113 + (7.8+(8.9-7.8)*math.Log2(1.5))*22.1184}, // between 4KB and 8KB
 	} {
 		if got := PRD86.N(c.load, c.window); math.Abs(got-c.want) > 1e-6 {
@@ -371,7 +374,8 @@ func TestHostCapExamples(t *testing.T) {
 
 	// 2KB at 10,000/s: the cap lowers the ring buffer to fit, with no
 	// memory warning (2KB at 5,000/s did this between #205's refit and
-	// #362's).
+	// #362's). Since #370's k its uncapped worst case (1,962MiB) fits
+	// 2GiB, but not with the headroom.
 	r = Derive(Load{2 * kb, 10000}, Overrides{}, GoMem{}, host, PRD86)
 	if hasShort(r.Short, ShortMemory) {
 		t.Errorf("2KB at 10,000/s: memory short")
@@ -379,8 +383,8 @@ func TestHostCapExamples(t *testing.T) {
 	if len(r.Lowered) != 1 || r.Lowered[0].Name != "memory_limits.ring_buffer" {
 		t.Fatalf("2KB at 10,000/s lowered %+v", r.Lowered)
 	}
-	if got := mib(r.RingBuffer.Bytes); math.Abs(got-125.7) > 0.5 || r.RingBuffer.Source != Capped {
-		t.Errorf("2KB ring = %.1fMiB %s, want about 125.7 capped", got, r.RingBuffer.Source)
+	if got := mib(r.RingBuffer.Bytes); math.Abs(got-228.9) > 0.5 || r.RingBuffer.Source != Capped {
+		t.Errorf("2KB ring = %.1fMiB %s, want about 228.9 capped", got, r.RingBuffer.Source)
 	}
 	if r.Inflight.Bytes != 32<<20 {
 		t.Errorf("2KB inflight = %d", r.Inflight.Bytes)
