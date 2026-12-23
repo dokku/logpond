@@ -178,14 +178,14 @@ func TestWriterMeasure200(t *testing.T) {
 	t.Logf("checkpoints=%d total=%s waits=%d waited=%s", obs.n.Load(), time.Duration(obs.total.Load()).Round(time.Millisecond),
 		obs.waits.Load(), time.Duration(obs.waitd.Load()).Round(time.Millisecond))
 	if *m200Mode != "real" {
-		t.Logf("phases: prep=%s append=%s close=%s commit=%s lockwait=%s", ph.prep.Round(time.Millisecond), ph.append.Round(time.Millisecond),
-			ph.close.Round(time.Millisecond), ph.commit.Round(time.Millisecond), ph.lock.Round(time.Millisecond))
+		t.Logf("phases: prep=%s append=%s close=%s commit=%s commit_cpu=%s lockwait=%s", ph.prep.Round(time.Millisecond), ph.append.Round(time.Millisecond),
+			ph.close.Round(time.Millisecond), ph.commit.Round(time.Millisecond), ph.commitCPU.Round(time.Millisecond), ph.lock.Round(time.Millisecond))
 	}
-	_ = runtime.NumCPU
 }
 
 type phaseTimes struct {
 	prep, append, close, commit, lock time.Duration
+	commitCPU                         time.Duration
 }
 
 type prepped struct {
@@ -235,7 +235,12 @@ func (c *Connection) insertPhased(ctx context.Context, events []ingest.Event, ph
 	}
 	t4 := time.Now()
 	ph.close += t4.Sub(t3)
-	if _, err := c.conn.ExecContext(ctx, "COMMIT"); err != nil {
+	runtime.LockOSThread()
+	cpu0 := threadCPU()
+	_, err = c.conn.ExecContext(ctx, "COMMIT")
+	ph.commitCPU += threadCPU() - cpu0
+	runtime.UnlockOSThread()
+	if err != nil {
 		return err
 	}
 	ph.commit += time.Since(t4)
@@ -311,6 +316,11 @@ func (c *Connection) insertPar(ctx context.Context, events []ingest.Event, conns
 	ph.append += t1.Sub(t0)
 	for i := 0; i < k; i++ {
 		if errs[i] != nil {
+			for j := i; j < k; j++ {
+				if j*per < len(events) {
+					_, _ = conns[j].conn.ExecContext(context.Background(), "ROLLBACK")
+				}
+			}
 			return errs[i]
 		}
 		if i*per >= len(events) {
