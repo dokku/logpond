@@ -295,38 +295,99 @@ func TestTwoFiles_WriteDuringCheckpoint(t *testing.T) {
 
 // TestTwoFiles_LongCheckpointDoesNotBlockWrites is the planner's
 // experiment 3 as a test: a real checkpoint of tens of megabytes in A,
-// and inserts into B that commit before it ends.
+// and inserts into B that commit while DuckDB's CHECKPOINT statement
+// runs. When the statement runs longer than stallMargin and no insert
+// into b commits before it returns, DuckDB stalled writes to b and the
+// test fails. A shorter statement proves nothing about DuckDB, so a's
+// checkpoint is also held open after the statement returns until an
+// insert into b that began while it ran has committed, or until a
+// timeout fails the test (#376). The hold only proves that the
+// checkpointer itself does not block writes, which
+// TestTwoFiles_WriteDuringCheckpoint also covers; it keeps the test from
+// depending on how long the checkpoint takes.
 func TestTwoFiles_LongCheckpointDoesNotBlockWrites(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes about 70MB")
 	}
+	const (
+		holdTimeout = 30 * time.Second
+		stallMargin = time.Second
+	)
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "seg.duckdb")
 	rec := &ckptRecorder{}
-	var done atomic.Bool
+	base := time.Now()
+	since := func() int64 { return int64(time.Since(base)) + 1 }
+	var (
+		startedAt  atomic.Int64 // when a's checkpoint began, 0 before
+		stmtDoneAt atomic.Int64 // when a's CHECKPOINT statement returned, 0 before
+		done       atomic.Bool  // a's checkpoint is over, hold included
+		held       atomic.Bool  // the hold has run once
+		timedOut   atomic.Bool  // the hold gave up waiting for b
+		during     atomic.Int32 // inserts into b begun and committed during a's checkpoint
+		duringSt   atomic.Int32 // of those, the ones committed before the statement returned
+	)
+	committed := make(chan struct{})
+	var commitOnce sync.Once
+	stop := make(chan struct{})
 	c, err := duckdb.OpenWith(ctx, path, duckdb.OpenOptions{MemoryLimit: "128MB", CheckpointBytes: 64 << 20, Observer: rec})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	duckdb.SetCheckpointTestHooks(c, nil, func(string) { done.Store(true) })
+	// Runs before c.Close, so a test that stops early never leaves the
+	// hold waiting.
+	defer close(stop)
+	// The hooks belong to c alone; no other connection runs them.
+	duckdb.SetCheckpointTestHooks(c, func(f string) error {
+		if f == duckdb.CatalogA {
+			startedAt.CompareAndSwap(0, since())
+		}
+		return nil
+	}, func(f string) {
+		if f != duckdb.CatalogA || !held.CompareAndSwap(false, true) {
+			return
+		}
+		stmtDoneAt.Store(since())
+		select {
+		case <-committed:
+		case <-stop:
+		case <-time.After(holdTimeout):
+			timedOut.Store(true)
+		}
+		done.Store(true)
+	})
 	for i := 0; i < 32; i++ {
 		mustInsert(t, c, wide(fmt.Sprintf("a%d", i), 1100, time.Duration(i)*time.Second))
 	}
 	if duckdb.WriteFile(c) != duckdb.CatalogB {
 		t.Fatal("writes did not switch to b")
 	}
-	committed := 0
-	for !done.Load() {
-		mustInsert(t, c, wide(fmt.Sprintf("b%d", committed), 10, time.Hour))
-		if !done.Load() {
-			committed++
+	deadline := time.Now().Add(2 * holdTimeout)
+	for n := 0; !done.Load(); n++ {
+		if time.Now().After(deadline) {
+			t.Fatal("a's checkpoint did not start or finish")
+		}
+		// Counted only when it began after a's checkpoint did and
+		// committed before it ended.
+		began := startedAt.Load() != 0
+		mustInsert(t, c, wide(fmt.Sprintf("b%d", n), 10, time.Hour))
+		if began && !done.Load() {
+			if stmtDoneAt.Load() == 0 {
+				duringSt.Add(1)
+			}
+			during.Add(1)
+			commitOnce.Do(func() { close(committed) })
 		}
 	}
-	if committed == 0 {
-		t.Error("no insert into b committed while a's checkpoint ran")
+	stmt := time.Duration(stmtDoneAt.Load() - startedAt.Load()).Round(time.Millisecond)
+	if stmt > stallMargin && duringSt.Load() == 0 {
+		t.Errorf("inserts into b stalled for the whole CHECKPOINT statement (%s)", stmt)
 	}
-	t.Logf("%d inserts into b committed during a's checkpoint", committed)
+	if timedOut.Load() || during.Load() == 0 {
+		t.Errorf("no insert into b committed while a's checkpoint ran (held %s)", holdTimeout)
+	}
+	t.Logf("CHECKPOINT statement ran %s; %d inserts into b committed during a's checkpoint, %d before the statement returned", stmt, during.Load(), duringSt.Load())
 }
 
 // Every reopen and Close waits for a running checkpoint before the old
