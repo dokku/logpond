@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -296,22 +297,41 @@ func TestTwoFiles_WriteDuringCheckpoint(t *testing.T) {
 // TestTwoFiles_LongCheckpointDoesNotBlockWrites is the planner's
 // experiment 3 as a test: a real checkpoint of tens of megabytes in A,
 // and inserts into B that commit while DuckDB's CHECKPOINT statement
-// runs. When the statement runs longer than stallMargin and no insert
-// into b commits before it returns, DuckDB stalled writes to b and the
-// test fails. A shorter statement proves nothing about DuckDB, so a's
-// checkpoint is also held open after the statement returns until an
-// insert into b that began while it ran has committed, or until a
-// timeout fails the test (#376). The hold only proves that the
-// checkpointer itself does not block writes, which
-// TestTwoFiles_WriteDuringCheckpoint also covers; it keeps the test from
-// depending on how long the checkpoint takes.
+// runs. When the statement runs longer than the stall margin and no
+// insert into b commits before it returns, DuckDB stalled writes to b
+// and the test fails. The margin is the larger of stallFloor and
+// stallFactor times the median latency of the run's inserts into b, so
+// it arms on fast machines and grows on slow ones (#379). The statement
+// starts only after the last of the large inserts has committed, so
+// none of them can be in flight while it runs. A shorter statement
+// proves nothing about DuckDB, so a's checkpoint is also held open
+// after the statement returns until an insert into b that began while
+// it ran has committed, or until a timeout fails the test (#376). The
+// hold only proves that the checkpointer itself does not block writes,
+// which TestTwoFiles_WriteDuringCheckpoint also covers; it keeps the
+// test from depending on how long the checkpoint takes.
 func TestTwoFiles_LongCheckpointDoesNotBlockWrites(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes about 70MB")
 	}
+	// A passing run needs an insert into b that begins after the
+	// statement does to commit before it returns. stallFactor lets an
+	// insert during the checkpoint run 20 times longer than the median,
+	// which covers the slow container of #376, where passing runs
+	// committed only 2-21 inserts over the whole checkpoint, and a
+	// container capped at half a CPU, whose median insert reached 53ms.
+	// stallFloor keeps a single scheduler or GC pause from failing a run
+	// whose median insert takes under a millisecond, and is low enough
+	// that the 60-300ms statements of a fast machine still arm the check.
+	// A stalled run has one insert that spans the whole statement, so at
+	// least calibrationInserts latencies are taken, extra inserts after
+	// the checkpoint making up the count, to keep that one from moving
+	// the median.
 	const (
-		holdTimeout = 30 * time.Second
-		stallMargin = time.Second
+		holdTimeout        = 30 * time.Second
+		stallFloor         = 50 * time.Millisecond
+		stallFactor        = 20
+		calibrationInserts = 21
 	)
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "seg.duckdb")
@@ -329,6 +349,7 @@ func TestTwoFiles_LongCheckpointDoesNotBlockWrites(t *testing.T) {
 	)
 	committed := make(chan struct{})
 	var commitOnce sync.Once
+	loaded := make(chan struct{}) // closed once the large inserts have committed
 	stop := make(chan struct{})
 	c, err := duckdb.OpenWith(ctx, path, duckdb.OpenOptions{MemoryLimit: "128MB", CheckpointBytes: 64 << 20, Observer: rec})
 	if err != nil {
@@ -336,11 +357,15 @@ func TestTwoFiles_LongCheckpointDoesNotBlockWrites(t *testing.T) {
 	}
 	defer c.Close()
 	// Runs before c.Close, so a test that stops early never leaves the
-	// hold waiting.
+	// checkpoint waiting for loaded or in the hold.
 	defer close(stop)
 	// The hooks belong to c alone; no other connection runs them.
 	duckdb.SetCheckpointTestHooks(c, func(f string) error {
 		if f == duckdb.CatalogA {
+			select {
+			case <-loaded:
+			case <-stop:
+			}
 			startedAt.CompareAndSwap(0, since())
 		}
 		return nil
@@ -357,21 +382,35 @@ func TestTwoFiles_LongCheckpointDoesNotBlockWrites(t *testing.T) {
 		}
 		done.Store(true)
 	})
+	// b's first write creates its WAL file, which takes up to 100ms and
+	// is not a stall, so it happens before a's checkpoint.
+	if _, err := c.DB().ExecContext(ctx, "CREATE TABLE "+duckdb.CatalogB+".warm (x INTEGER); DROP TABLE "+duckdb.CatalogB+".warm"); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 32; i++ {
 		mustInsert(t, c, wide(fmt.Sprintf("a%d", i), 1100, time.Duration(i)*time.Second))
 	}
 	if duckdb.WriteFile(c) != duckdb.CatalogB {
 		t.Fatal("writes did not switch to b")
 	}
+	close(loaded)
+	var latencies []time.Duration
+	insertB := func(n int) {
+		t.Helper()
+		begin := time.Now()
+		mustInsert(t, c, wide(fmt.Sprintf("b%d", n), 10, time.Hour))
+		latencies = append(latencies, time.Since(begin))
+	}
 	deadline := time.Now().Add(2 * holdTimeout)
-	for n := 0; !done.Load(); n++ {
+	n := 0
+	for ; !done.Load(); n++ {
 		if time.Now().After(deadline) {
 			t.Fatal("a's checkpoint did not start or finish")
 		}
 		// Counted only when it began after a's checkpoint did and
 		// committed before it ended.
 		began := startedAt.Load() != 0
-		mustInsert(t, c, wide(fmt.Sprintf("b%d", n), 10, time.Hour))
+		insertB(n)
 		if began && !done.Load() {
 			if stmtDoneAt.Load() == 0 {
 				duringSt.Add(1)
@@ -380,14 +419,23 @@ func TestTwoFiles_LongCheckpointDoesNotBlockWrites(t *testing.T) {
 			commitOnce.Do(func() { close(committed) })
 		}
 	}
-	stmt := time.Duration(stmtDoneAt.Load() - startedAt.Load()).Round(time.Millisecond)
-	if stmt > stallMargin && duringSt.Load() == 0 {
-		t.Errorf("inserts into b stalled for the whole CHECKPOINT statement (%s)", stmt)
+	for ; len(latencies) < calibrationInserts; n++ {
+		insertB(n)
+	}
+	sorted := slices.Clone(latencies)
+	slices.Sort(sorted)
+	median := sorted[len(sorted)/2]
+	margin := max(stallFloor, stallFactor*median)
+	stmt := time.Duration(stmtDoneAt.Load() - startedAt.Load())
+	armed := stmt > margin
+	if armed && duringSt.Load() == 0 {
+		t.Errorf("inserts into b stalled for the whole CHECKPOINT statement (%s, margin %s)", stmt.Round(time.Millisecond), margin.Round(time.Millisecond))
 	}
 	if timedOut.Load() || during.Load() == 0 {
 		t.Errorf("no insert into b committed while a's checkpoint ran (held %s)", holdTimeout)
 	}
-	t.Logf("CHECKPOINT statement ran %s; %d inserts into b committed during a's checkpoint, %d before the statement returned", stmt, during.Load(), duringSt.Load())
+	t.Logf("CHECKPOINT statement ran %s against a margin of %s (median insert %s over %d, stall check armed: %t); %d inserts into b committed during a's checkpoint, %d before the statement returned",
+		stmt.Round(time.Millisecond), margin.Round(time.Millisecond), median.Round(10*time.Microsecond), len(latencies), armed, during.Load(), duringSt.Load())
 }
 
 // Every reopen and Close waits for a running checkpoint before the old
