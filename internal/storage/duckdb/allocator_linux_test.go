@@ -27,6 +27,16 @@ const allocatorConfChildEnv = "LOGPOND_TEST_ALLOCATOR_CONF_CHILD"
 // 4MiB block was freed, then exit.
 const mmapThresholdChildEnv = "LOGPOND_TEST_MMAP_THRESHOLD_CHILD"
 
+// arenaMaxChildEnv makes the test binary, run as a child process,
+// print whether the constructor capped glibc's arenas and how many
+// arenas glibc has while arenaProbeThreads threads that each allocated
+// are alive, then exit.
+const arenaMaxChildEnv = "LOGPOND_TEST_ARENA_MAX_CHILD"
+
+// arenaProbeThreads is more than DefaultArenaMax and, with the main
+// arena, fewer than 8, so a cap of 8 does not bind.
+const arenaProbeThreads = 6
+
 // mmapProbeBytes is well above anything glibc keeps free in an arena's
 // top chunk at startup, so it is mmapped whenever the threshold is
 // under it.
@@ -48,6 +58,10 @@ func TestMain(m *testing.M) {
 		os.Stdout.WriteString(strings.Join([]string{
 			boolString(MmapThresholdDefaulted()), strconv.Itoa(before), strconv.Itoa(after),
 		}, "|") + "\n")
+		os.Exit(0)
+	}
+	if os.Getenv(arenaMaxChildEnv) == "1" {
+		os.Stdout.WriteString(boolString(ArenaMaxDefaulted()) + "|" + strconv.Itoa(cCountArenas(arenaProbeThreads)) + "\n")
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -129,11 +143,11 @@ func runMmapThresholdChild(t *testing.T, env []string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// environWithoutMalloc is the environment without either way to set
-// glibc's mmap threshold.
-func environWithoutMalloc() []string {
+// environWithoutGlibc is the environment without name and without
+// GLIBC_TUNABLES, so neither way to set that glibc malloc option.
+func environWithoutGlibc(name string) []string {
 	var out []string
-	for _, kv := range environWithout(MmapThresholdEnv) {
+	for _, kv := range environWithout(name) {
 		if !strings.HasPrefix(kv, "GLIBC_TUNABLES=") {
 			out = append(out, kv)
 		}
@@ -157,7 +171,7 @@ func TestMmapThreshold_SetAtStartWhenUnset(t *testing.T) {
 		// The name inside another tunable's text is not a setting.
 		"GLIBC_TUNABLES=glibc.malloc.arena_max=8:xglibc.malloc.mmap_threshold=5",
 	} {
-		env := environWithoutMalloc()
+		env := environWithoutGlibc(MmapThresholdEnv)
 		if extra != "" {
 			env = append(env, extra)
 		}
@@ -175,7 +189,7 @@ func TestMmapThreshold_KeepsOperatorValue(t *testing.T) {
 		"GLIBC_TUNABLES=glibc.malloc.mmap_threshold=8388608",
 		"GLIBC_TUNABLES=glibc.malloc.arena_max=2:glibc.malloc.mmap_threshold=8388608",
 	} {
-		if got, want := runMmapThresholdChild(t, append(environWithoutMalloc(), kv)), "false|0|0"; got != want {
+		if got, want := runMmapThresholdChild(t, append(environWithoutGlibc(MmapThresholdEnv), kv)), "false|0|0"; got != want {
 			t.Errorf("%s: defaulted|mmapped|mmapped after 4MiB = %q, want %q", kv, got, want)
 		}
 	}
@@ -186,7 +200,7 @@ func TestMmapThreshold_KeepsOperatorValue(t *testing.T) {
 // the configuration guide describes: a fixed threshold of 0, so every
 // block is mmapped.
 func TestMmapThreshold_KeepsEmptyValue(t *testing.T) {
-	if got, want := runMmapThresholdChild(t, append(environWithoutMalloc(), MmapThresholdEnv+"=")), "false|1|1"; got != want {
+	if got, want := runMmapThresholdChild(t, append(environWithoutGlibc(MmapThresholdEnv), MmapThresholdEnv+"=")), "false|1|1"; got != want {
 		t.Fatalf("defaulted|mmapped|mmapped after 4MiB = %q, want %q", got, want)
 	}
 }
@@ -202,6 +216,103 @@ func TestTunablesSetMmapThreshold(t *testing.T) {
 		"glibc.malloc.mmap_threshold_x=1":                         false,
 	} {
 		if got := cTunablesSetMmapThreshold(s); got != want {
+			t.Errorf("%q: %v, want %v", s, got, want)
+		}
+	}
+}
+
+func TestDefaultArenaMax_MatchesConstructor(t *testing.T) {
+	if got := cDefaultArenaMax(); got != DefaultArenaMax {
+		t.Fatalf("constructor sets %d, DefaultArenaMax is %d", got, DefaultArenaMax)
+	}
+}
+
+// runArenaMaxChild returns whether the child's constructor set the cap
+// and how many arenas it had with arenaProbeThreads threads alive.
+func runArenaMaxChild(t *testing.T, env []string) (bool, int) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	cmd.Env = append(env, arenaMaxChildEnv+"=1")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("child: %v", err)
+	}
+	parts := strings.Split(strings.TrimSpace(string(out)), "|")
+	if len(parts) != 2 {
+		t.Fatalf("child printed %q", out)
+	}
+	n, err := strconv.Atoi(parts[1])
+	if err != nil {
+		t.Fatalf("child printed %q", out)
+	}
+	return parts[0] == "true", n
+}
+
+// Without an operator setting the cap holds: six threads alive at once
+// share at most two arenas.
+func TestArenaMax_SetAtStartWhenUnset(t *testing.T) {
+	for _, extra := range []string{
+		"",
+		"GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072",
+		// The name inside another tunable's text is not a setting.
+		"GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072:xglibc.malloc.arena_max=8",
+	} {
+		env := environWithoutGlibc(ArenaMaxEnv)
+		if extra != "" {
+			env = append(env, extra)
+		}
+		defaulted, n := runArenaMaxChild(t, env)
+		if !defaulted || n < 1 || n > DefaultArenaMax {
+			t.Errorf("%q: defaulted %v, %d arenas; want true and at most %d", extra, defaulted, n, DefaultArenaMax)
+		}
+	}
+}
+
+// An operator's cap, from the environment variable or the tunable, is
+// kept: at 8, each of the six threads gets an arena of its own.
+func TestArenaMax_KeepsOperatorValue(t *testing.T) {
+	for _, kv := range []string{
+		ArenaMaxEnv + "=8",
+		"GLIBC_TUNABLES=glibc.malloc.arena_max=8",
+		"GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072:glibc.malloc.arena_max=8",
+	} {
+		defaulted, n := runArenaMaxChild(t, append(environWithoutGlibc(ArenaMaxEnv), kv))
+		if defaulted || n <= DefaultArenaMax {
+			t.Errorf("%s: defaulted %v, %d arenas; want false and more than %d", kv, defaulted, n, DefaultArenaMax)
+		}
+	}
+}
+
+// An empty or zero MALLOC_ARENA_MAX (or tunable) is the operator's too,
+// so Logpond leaves it to glibc. The probe records what glibc does with
+// it, which the configuration guide describes: it ignores the value and
+// keeps its own cap of 8 arenas a CPU, so the six threads get more than
+// two arenas.
+func TestArenaMax_KeepsEmptyValue(t *testing.T) {
+	for _, kv := range []string{
+		ArenaMaxEnv + "=",
+		ArenaMaxEnv + "=0",
+		"GLIBC_TUNABLES=glibc.malloc.arena_max=0",
+	} {
+		defaulted, n := runArenaMaxChild(t, append(environWithoutGlibc(ArenaMaxEnv), kv))
+		if defaulted || n <= DefaultArenaMax {
+			t.Errorf("%s: defaulted %v, %d arenas; want false and more than %d", kv, defaulted, n, DefaultArenaMax)
+		}
+	}
+}
+
+func TestTunablesSetArenaMax(t *testing.T) {
+	for s, want := range map[string]bool{
+		"":                         false,
+		"glibc.malloc.arena_max=2": true,
+		"glibc.malloc.mmap_threshold=1:glibc.malloc.arena_max=2":  true,
+		"glibc.malloc.mmap_threshold=1":                           false,
+		"xglibc.malloc.arena_max=2":                               false,
+		"glibc.malloc.mmap_threshold=1:xglibc.malloc.arena_max=2": false,
+		"glibc.malloc.arena_max_x=2":                              false,
+		"glibc.malloc.arena_test=2":                               false,
+	} {
+		if got := cTunablesSetArenaMax(s); got != want {
 			t.Errorf("%q: %v, want %v", s, got, want)
 		}
 	}

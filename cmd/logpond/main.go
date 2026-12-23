@@ -116,11 +116,13 @@ func run() error {
 		startAttrs = append(startAttrs, "config", json.RawMessage(redactedJSON))
 	}
 	logger.Info("logpond starting", startAttrs...)
-	// What the allocator constructors did before main (#104, #362): false
-	// means the operator's own setting, or a platform without them.
+	// What the allocator constructors did before main (#104, #362,
+	// #370): false means the operator's own setting, or a platform
+	// without them.
 	logger.Info("allocators",
 		"jemalloc_conf_defaulted", duckdb.AllocatorConfDefaulted(),
-		"glibc_mmap_threshold_defaulted", duckdb.MmapThresholdDefaulted())
+		"glibc_mmap_threshold_defaulted", duckdb.MmapThresholdDefaulted(),
+		"glibc_arena_max_defaulted", duckdb.ArenaMaxDefaulted())
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()

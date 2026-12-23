@@ -63,3 +63,30 @@ const MmapThresholdEnv = "MALLOC_MMAP_THRESHOLD_"
 // already applied. Every binary that links this package gets it, test
 // binaries included. Other C libraries are left alone.
 const DefaultMmapThreshold = 131072
+
+// ArenaMaxEnv is glibc's environment variable for the most arenas
+// malloc creates; GLIBC_TUNABLES's glibc.malloc.arena_max sets the same.
+const ArenaMaxEnv = "MALLOC_ARENA_MAX"
+
+// DefaultArenaMax is the arena cap Logpond sets for glibc malloc at
+// startup (#370). glibc gives each thread that needs one an arena of
+// its own, up to 8 per CPU, and each keeps the memory freed in it, so
+// DuckDB's threads, the Go runtime's threads calling into C and
+// go-duckdb's appends spread what DefaultMmapThreshold leaves to the
+// arenas over 8-11 of them. Two arenas reuse each other's freed space.
+// On the 2KB soak droplets, at 1,000 events a second in a 1-CPU
+// container, it took 19-20MiB off resident memory (medians outside
+// seals), 20-22MiB off the memory outside DuckDB's and Go's accounting
+// in the second full hour and 13-27MiB off the full-hour seal peaks, in
+// two 3-hour runs side by side with the CPUs swapped between them; at
+// 1KB it took 11MiB off the median. Neither CPU, seal time nor ingest
+// p99 was worse in both runs (#205's rule). Every run was on one CPU,
+// so contention for two arenas on hosts with more CPUs is not measured.
+//
+// On Linux with glibc the C constructor that fixes the mmap threshold
+// also calls mallopt(M_ARENA_MAX, DefaultArenaMax), unless the
+// environment sets ArenaMaxEnv (with any value) or GLIBC_TUNABLES names
+// glibc.malloc.arena_max, which glibc has already applied. Every binary
+// that links this package gets it, test binaries included. Other C
+// libraries are left alone.
+const DefaultArenaMax = 2
