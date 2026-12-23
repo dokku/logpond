@@ -174,10 +174,18 @@ Disk on the host:
 watch -n 60 df -h /var/lib/dokku/data/storage/logpond
 ```
 
-If resident memory or buffer-fill rises monotonically over hours - not a brief excursion but a clear upward trend - stop the run and capture a heap profile for analysis:
+If resident memory or buffer-fill rises monotonically over hours - not a brief excursion but a clear upward trend - stop the run and capture a heap profile for analysis. Logpond serves Go's profiles only in a soak build (`-tags soaksample`, below) with `LOGPOND_SOAK_PPROF` set, on a listener of its own, never on port 8080. Set it to `0.0.0.0:6060` inside the container and publish it on the host's loopback only, so the profiles are not reachable from the network:
 
 ```bash
-curl -o heap.pprof http://localhost:8080/debug/pprof/heap
+docker run -d --name logpond ... -e LOGPOND_SOAK_PPROF=0.0.0.0:6060 -p 127.0.0.1:6060:6060 ...
+```
+
+Logpond logs `soak pprof listener on` with the address at startup, or an error if it could not listen. From your machine, reach it over an SSH tunnel to the droplet:
+
+```bash
+ssh -L 6060:127.0.0.1:6060 root@<droplet>
+curl -o heap.pprof http://127.0.0.1:6060/debug/pprof/heap
+curl -o cpu.pprof 'http://127.0.0.1:6060/debug/pprof/profile?seconds=60'
 ```
 
 The memory budget has no room for unbounded growth, so a monotonic rise is the signal of a leak.

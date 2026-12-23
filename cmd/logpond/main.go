@@ -547,6 +547,7 @@ func run() error {
 		}()
 	}
 	startSoakSampler(ctx, mgr, logger)
+	startSoakPprof(logger)
 
 	wg.Add(1)
 	go func() {
