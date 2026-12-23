@@ -48,4 +48,24 @@ The C constructor that sets jemalloc's options (#104) and the mmap threshold (#3
 
 The tests start 6 threads in a child process that each allocate and then wait on a barrier, so all are alive while the main thread counts `<heap nr=` in `malloc_info` (a thread that exits hands its arena to the next). In a Linux container (glibc 2.36, 10 CPUs): 2 arenas with nothing set, more than 2 with `MALLOC_ARENA_MAX=8` or `glibc.malloc.arena_max=8`, 1 with `MALLOC_ARENA_MAX=1`, and more than 2 with an empty `MALLOC_ARENA_MAX`, `0`, or `glibc.malloc.arena_max=0`, which glibc ignores (the tunable's minimum is 1). So `MALLOC_ARENA_MAX=` is the documented way back to glibc's own cap.
 
-`internal/limits`' memory terms and PRD §8.6.2 still assume no cap, so the startup memory warning overestimates by about 10MiB at 1KB and 20MiB at 2KB until the follow-up after #367 refits them. 4KB and larger keep #367's threshold-only terms, which overestimate.
+The allocator change shipped first, in its own PR (#375), with the memory terms left for a follow-up after #367's 4KB refit.
+
+## The refit
+
+#362 lowered #205's points by what the threshold took off `N` in the second full hour of its pairs. The cap is applied the same way, on top of #362's points:
+
+| Size | `N`, second full hour, threshold / arena | Cut | Point | `k` (MiB per GB) |
+| --- | --- | --- | --- | --- |
+| 2KB | 168.0 / 148.3MiB (#362's period), 157.8 / 136.0MiB (this run) | 19.7 and 21.8MiB, mean 20.75 | 185.9 to 165.2MiB | 9.9 to 7.1 |
+| 1KB | 120.9 / 109.2MiB (#362's `t1k` / `ta1k`, 23h) | 11.7MiB | stays 138.3MiB | stays 6.9 |
+
+The user chose to refit 2KB only. The 1KB cut comes from one pair that was not swapped, and `k` at 1KB is sensitive to it: the cut alone would take `k` from 6.9 to 3.7 and the default memory warning from about 890 to 875MiB. So 1KB keeps #362's 6.9 until a second 1KB arena run, and overestimates `N` under the cap by about 10MiB. 4KB keeps #367's 7.8, and 8KB and up #205's 8.9, measured without the cap. The model's 2KB `N`, 165.3MiB, stays above both 2KB arena arms (148.3 and 136.0MiB).
+
+Where the figures come from: the 1KB pair's 120.9 and 109.2MiB are #362's `t1k` and `ta1k` (on `logpond-4kb-a`, 2026-12-18 21:33-00:35 UTC) read with #362's `hourn.py`, the median `N` outside seals in the 23h clock hour, the second full hour. The 2KB arena arms' 271.5 and 260.8MiB in §8.6.2's model check are the median RSS outside seals in the second full hour from the same script: `ta2k` in #362's period (05h) and `ta2s` in this run (15h).
+
+What it changes (from `Derive` with the PRD's terms):
+
+- 2KB at 10,000/s fits the RAM column again: its worst case is 1,962MiB, against 2,168MiB. It stays unsupported on CPU, its Needs are unchanged (8 cores, 4GB), and on a 2GiB host it still starts with the ring buffer lowered, now to 229MiB instead of 126MiB, and no memory warning, so it leaves `TestCapAt2GiBMatchesTable`'s gap list.
+- §8.6.4's 2KB medians and seal peaks fall by `2.8 × E_w` (1.15 times that for the peaks): 21MiB at 1,000/s, up to 206MiB at 10,000/s. The seal peak at 5,000/s is recomputed from the model rather than lowered from the printed cell: `1.15 × 519.0 + 1.75 × 64` = 709MiB (`Derive` gives 708.8). #362 printed 877MiB there where its model gave 828MiB, so lowering the printed cell would have carried that error into 758MiB.
+- The default memory warning stays at about 890MiB with 1h windows, 985MiB with 4h windows and 1,621MiB with 24h windows, since it is set at 1KB. No other verdict, Needs or 2GiB cap outcome changes.
+
