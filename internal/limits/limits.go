@@ -124,7 +124,7 @@ type Limit struct {
 // Short names what an expected load lacks on this host.
 const (
 	ShortCPU         = "cpu"          // more CPUs than the host has
-	ShortWriter      = "writer"       // ingest over 0.7 of a core (#200)
+	ShortWriter      = "writer"       // the rate over the flusher's capacity (#200)
 	ShortMemory      = "memory"       // the floors and DuckDB limits don't fit
 	ShortGoMemory    = "go_memory"    // explicit GOMEMLIMIT below the load or over 90%
 	ShortWatchdogOff = "watchdog_off" // GOMEMLIMIT=off
@@ -178,8 +178,12 @@ type Result struct {
 	// Needs what the load needs (uncapped limits).
 	WorstMiB float64
 	Needs    Needs
-	Short    []string
-	Lowered  []Lowering
+	// FlushCapacity is the events a second above which the flusher is
+	// busy more than FlushDutyLimit of the time at the expected event
+	// size on this host's CPUs (§8.6.2; the check is §8.6.4's, #200).
+	FlushCapacity float64
+	Short         []string
+	Lowered       []Lowering
 	// Warnings are logged at WARN at startup and returned by a reload;
 	// Infos at INFO.
 	Warnings []string
@@ -444,9 +448,19 @@ func (r *Result) checkCPU(terms FitTerms) {
 	if r.Host.CPUs > 0 && terms.NeedCPUs(r.Load) > r.Host.CPUs {
 		r.Short = append(r.Short, ShortCPU)
 	}
-	if terms.IngestCores(r.Load) > IngestCoreLimit {
+	r.FlushCapacity = terms.FlushCapacity(r.Load.EventSize, r.Host.CPUs)
+	if float64(r.Load.Rate) > r.FlushCapacity {
 		r.Short = append(r.Short, ShortWriter)
 	}
+}
+
+// roundRate rounds an events-a-second figure to the hundred, or to
+// the event under 100, and at least 1.
+func roundRate(v float64) int64 {
+	if v >= 100 {
+		return int64(math.Round(v/100) * 100)
+	}
+	return max(int64(math.Round(v)), 1)
 }
 
 func hasShort(list []string, s string) bool {
@@ -459,7 +473,7 @@ func hasShort(list []string, s string) bool {
 }
 
 // doesNotFit reports whether the load needs more CPU or memory than
-// the host has, or more than the writer's one core.
+// the host has, or more than the flusher stores.
 func (r *Result) doesNotFit() bool {
 	return hasShort(r.Short, ShortCPU) || hasShort(r.Short, ShortWriter) || hasShort(r.Short, ShortMemory)
 }
@@ -481,7 +495,12 @@ func (r *Result) compose() {
 			FormatCount(int64(math.Round(float64(r.Needs.DiskDay)/1e9))),
 			formatCPUs(r.Host.CPUs), hostMemory(r.Host.MemoryBytes))
 		if hasShort(r.Short, ShortWriter) {
-			fmt.Fprintf(&b, " Ingest alone needs about %.2f cores, and today's writer uses about one (#200).", r.Needs.IngestCores)
+			// On one CPU the core runs out before the flusher, and the
+			// CPU check already says so.
+			if !hasShort(r.Short, ShortCPU) || r.Host.CPUs > 1 {
+				fmt.Fprintf(&b, " The writer's one flusher thread is busy more than %s of the time above about %s of these events a second on %s (#200).",
+					trimZero(fmt.Sprintf("%.1f", FlushDutyLimit)), FormatCount(roundRate(r.FlushCapacity)), formatCPUs(r.Host.CPUs))
+			}
 		}
 		if hasShort(r.Short, ShortMemory) {
 			if r.GoMem.Mode == GoMemExplicit {
