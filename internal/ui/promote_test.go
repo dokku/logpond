@@ -60,10 +60,17 @@ func TestMarkFacetMenus(t *testing.T) {
 	}
 
 	// An attribute path promote.ValidateName rejects is not promotable.
-	bad := []facetView{{Name: "x", Field: "@a b"}}
+	bad := []facetView{{Name: "x", Field: "@a.*"}}
 	markFacetMenus(bad, nil, true)
 	if bad[0].Promotable {
 		t.Error("invalid path is promotable")
+	}
+
+	// #224: a facet on a dotted key offers Promote.
+	dotted := []facetView{{Name: "proc", Field: `@label."com.dokku.process-type"`}}
+	markFacetMenus(dotted, func(string) bool { return false }, true)
+	if !dotted[0].Promotable || dotted[0].PromoteField() != `attributes.label."com.dokku.process-type"` {
+		t.Errorf("dotted facet: Promotable = %v, PromoteField = %q", dotted[0].Promotable, dotted[0].PromoteField())
 	}
 }
 

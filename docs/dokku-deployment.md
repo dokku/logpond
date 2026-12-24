@@ -20,6 +20,8 @@ When Dokku's Vector sink is active, every container's log line becomes one JSON 
 
 Knowing the field names matters because Logpond extracts the Dokku **app name** out of the `label` object's `com.dokku.app-name` key, with the path `label."com.dokku.app-name"`, and puts it on the row as `service`. The quotes keep the dots inside the label key (see [Paths](sources-and-extraction.md#paths)). That is what makes the sidebar's `service` facet read "filter by Dokku app." If Dokku is set to ship the app name under a label alias instead, use `label."<alias>"`.
 
+The other Docker labels stay in the event's attributes under `label`, keyed by their full name, so the same quoting reaches them in the search bar, custom facets and promoted attributes (see [Keys that contain dots](search-syntax.md#keys-that-contain-dots)). For example, `@label."com.dokku.process-type":web` finds the events of an app's `web` processes, a custom facet with `field: 'attributes.label."com.dokku.process-type"'` counts events by process type, and `promoted_attributes` can promote that field. Written without the quotes, `@label.com.dokku.process-type` looks for nested `com`, `dokku` and `process-type` objects and finds nothing.
+
 ## 1. Deploy Logpond as a Dokku app
 
 ### Step 1: create the app and persistent storage

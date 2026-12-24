@@ -5,6 +5,8 @@ import (
 	"html/template"
 	"strconv"
 	"strings"
+
+	"github.com/dokku/logpond/internal/fieldpath"
 )
 
 // Quick filter actions on expanded result rows (PRD §7.12.3): each
@@ -25,27 +27,29 @@ func init() {
 // token by (composeFacetToken): "number" leaves the value bare, "string"
 // and "bool" quote it only when the parser would read it back as
 // something else. It is empty when the row cannot be filtered from the
-// search bar: a null, array or object value, or a key the search syntax
-// cannot write as an `@a.b` path.
+// search bar: a null, array or object value, or a key the query engine
+// can't read (a key named * or an empty key). A key holding dots is
+// written as a quoted segment, `@label."com.dokku.process-type"` (#224).
 func (d attrSlotData) QuickFilterType() string {
 	path, isAttr := strings.CutPrefix(d.Field, "@")
 	if !isAttr {
 		// Core columns (source, host) are strings.
 		return "string"
 	}
-	if !quickFilterPath(path) {
+	// The path is written into the search bar as it is, so it must be
+	// the canonical form the parser reads back (AttributeRows writes it).
+	p, err := fieldpath.ParseQuery(path)
+	if err != nil || p.QueryString() != path {
 		return ""
 	}
-	// Walk the event's attributes instead of trusting the flattened key,
-	// so a top-level key that itself holds a dot (which `@a.b` would read
-	// as a nested path) is left without actions.
+	// Walk the event's attributes by the path's real keys.
 	var val any = d.Event.Attributes
-	for _, seg := range strings.Split(path, ".") {
+	for _, seg := range p {
 		m, ok := val.(map[string]any)
 		if !ok {
 			return ""
 		}
-		if val, ok = m[seg]; !ok {
+		if val, ok = m[seg.Key]; !ok {
 			return ""
 		}
 	}
@@ -77,23 +81,4 @@ func quickFilterNumberType(text string) string {
 		return "number"
 	}
 	return "string"
-}
-
-// quickFilterPath reports whether path can follow `@` in the search
-// syntax: dot-separated, non-empty segments of the lexer's identifier
-// characters, with no wildcard.
-func quickFilterPath(path string) bool {
-	for _, seg := range strings.Split(path, ".") {
-		if seg == "" {
-			return false
-		}
-		for i := 0; i < len(seg); i++ {
-			c := seg[i]
-			ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '/' || c == '+'
-			if !ok {
-				return false
-			}
-		}
-	}
-	return true
 }

@@ -6,8 +6,10 @@ package parser
 import (
 	"fmt"
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"github.com/dokku/logpond/internal/fieldpath"
+	"github.com/dokku/logpond/internal/query"
 )
 
 type tokenKind int
@@ -110,6 +112,14 @@ func tokenize(input string) ([]token, error) {
 		case '@':
 			toks = append(toks, token{kind: tkAt, col: col})
 			i++
+			if i < len(input) && startsAttrPath(input, i) {
+				end, err := scanAttrPath(input, i)
+				if err != nil {
+					return nil, err
+				}
+				toks = append(toks, token{kind: tkIdent, text: input[i:end], col: i + 1})
+				i = end
+			}
 			continue
 		case '(':
 			toks = append(toks, token{kind: tkLParen, col: col})
@@ -252,38 +262,19 @@ func tokenize(input string) ([]token, error) {
 	return toks, nil
 }
 
-type wordRune int
+type wordRune = fieldpath.WordRune
 
 const (
-	wordNone wordRune = iota
-	// wordBase starts or continues a word: a letter, or a decimal digit
-	// in any script.
-	wordBase
-	// wordMark is a nonspacing or spacing combining mark, other than a
-	// variation selector, so a decomposed "é" or a Devanagari vowel sign
-	// stays in its word. It only follows a letter, digit or mark.
-	wordMark
-	// wordJoiner is ZERO WIDTH NON-JOINER or ZERO WIDTH JOINER, which
-	// Persian and Indic text writes inside words. It only follows a
-	// letter, digit or mark.
-	wordJoiner
+	wordNone   = fieldpath.WordNone
+	wordBase   = fieldpath.WordBase
+	wordMark   = fieldpath.WordMark
+	wordJoiner = fieldpath.WordJoiner
 )
 
-// wordRuneKind classifies a non-ASCII rune for bare words (#317).
-// Enclosing marks, variation selectors, other numbers (such as ½ or ²),
-// symbols, emoji, punctuation and spaces are wordNone, as is
-// utf8.RuneError, which a byte that is not UTF-8 decodes to.
-func wordRuneKind(r rune) wordRune {
-	switch {
-	case unicode.IsLetter(r) || unicode.Is(unicode.Nd, r):
-		return wordBase
-	case r == '\u200c' || r == '\u200d':
-		return wordJoiner
-	case (unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Mc, r)) && !unicode.Is(unicode.Variation_Selector, r):
-		return wordMark
-	}
-	return wordNone
-}
+// wordRuneKind classifies a non-ASCII rune for bare words (#317); the
+// rules live in internal/fieldpath, which writes query paths bare by
+// them.
+func wordRuneKind(r rune) wordRune { return fieldpath.WordRuneKind(r) }
 
 // IsNonASCIIWordRune reports whether r, a rune outside ASCII, may be
 // part of a bare word: a letter, a decimal digit, a combining mark or a
@@ -310,22 +301,115 @@ func SuggestTokenStart(s string, end int) int {
 	return end
 }
 
-func isASCIIAlnum(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+func isASCIIAlnum(c byte) bool { return fieldpath.IsASCIIAlnum(c) }
+
+func isIdentByte(c byte) bool { return fieldpath.IsWordByte(c) }
+
+// startsAttrPath reports whether an attribute path starts at input[i],
+// right after an `@`: a quoted segment, an identifier character, or a
+// backslash (which scanAttrPath refuses with a clear error).
+func startsAttrPath(input string, i int) bool {
+	c := input[i]
+	if c == '"' || c == '\\' {
+		return true
+	}
+	if c < utf8.RuneSelf {
+		return isIdentByte(c)
+	}
+	r, _ := utf8.DecodeRuneInString(input[i:])
+	return wordRuneKind(r) == wordBase
 }
 
-func isIdentByte(c byte) bool {
-	switch {
-	case c >= 'a' && c <= 'z':
-		return true
-	case c >= 'A' && c <= 'Z':
-		return true
-	case c >= '0' && c <= '9':
-		return true
+// scanAttrPath reads the attribute path after an `@` (#224) and returns
+// where it ends. A path is bare runs of identifier characters (dots
+// included) and quoted segments, "...", with \" and \\ as escapes. A
+// quoted segment starts only right after the `@` or a dot, so a quote
+// in the middle of a bare run ends the path (`@foo"bar"` is the path
+// `foo` then the phrase "bar", as before). After a closing quote the
+// path goes on only with a dot. The parser checks the path itself with
+// fieldpath.
+func scanAttrPath(input string, i int) (int, error) {
+	start := i
+	segStart := true
+	afterBase := false
+	for i < len(input) {
+		c := input[i]
+		if c == '"' {
+			if !segStart {
+				break
+			}
+			q := i
+			closed := false
+			for i++; i < len(input); i++ {
+				if input[i] == '\\' {
+					i++
+					continue
+				}
+				if input[i] == '"' {
+					closed = true
+					i++
+					break
+				}
+			}
+			if !closed {
+				return 0, lexErr{Col: q + 1, Msg: "unclosed quoted segment in an attribute path"}
+			}
+			if !utf8.ValidString(input[q:i]) {
+				return 0, lexErr{Col: q + 1, Msg: "invalid UTF-8"}
+			}
+			if i < len(input) && input[i] == '.' {
+				i++
+				segStart, afterBase = true, false
+				continue
+			}
+			if i < len(input) && (input[i] == '"' || input[i] == '\\' || startsAttrPath(input, i)) {
+				return 0, lexErr{Col: i + 1, Msg: `expected "." or the end of the attribute path after a quoted segment`}
+			}
+			return i, nil
+		}
+		if c == '\\' {
+			return 0, lexErr{Col: start + 1, Msg: "an attribute path can't hold a backslash"}
+		}
+		if c < utf8.RuneSelf {
+			if !isIdentByte(c) {
+				break
+			}
+			segStart = c == '.'
+			afterBase = isASCIIAlnum(c)
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(input[i:])
+		k := wordRuneKind(r)
+		if k == wordNone || (k != wordBase && !afterBase) {
+			break
+		}
+		afterBase = k != wordJoiner
+		segStart = false
+		i += size
 	}
-	switch c {
-	case '_', '.', '-', '*', '?', '/', '+':
-		return true
+	return i, nil
+}
+
+// AttrFieldBefore returns the attribute field ("attributes." and the
+// canonical path) whose `@path` ends right at end in s, for
+// autocomplete: `@label."com.dokku.process-type"` before the `:` the
+// cursor follows. ok is false when s[:end] doesn't end with an `@path`
+// the parser would accept.
+func AttrFieldBefore(s string, end int) (string, bool) {
+	for j := end - 1; j >= 0; j-- {
+		if s[j] != '@' || j+1 >= end || !startsAttrPath(s, j+1) {
+			continue
+		}
+		e, err := scanAttrPath(s, j+1)
+		if err != nil || e != end {
+			continue
+		}
+		canon, err := fieldpath.Canonical(s[j+1 : end])
+		if err != nil {
+			return "", false
+		}
+		return query.AttributePrefix + canon, true
 	}
-	return false
+	return "", false
 }

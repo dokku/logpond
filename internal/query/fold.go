@@ -148,12 +148,19 @@ func (e *Executor) prepareFacets(sample []catalog.Segment, promoted promote.Snap
 	}
 	obs := e.observer()
 	for _, spec := range specs {
-		if _, _, err := facetExpr(spec.Field, promoted, nil); err != nil {
-			return nil, err
-		}
 		capN := spec.CardinalityCap
 		if capN <= 0 {
 			capN = 50
+		}
+		// A facet whose field can't be searched (a stored facet on
+		// attributes.a.* or an unknown field) comes back unavailable
+		// instead of failing the search it was sent with (#224).
+		if _, _, err := facetExpr(spec.Field, promoted, nil); err != nil || !FacetFieldValid(spec.Field) {
+			fr.out[spec.Name] = FacetResult{CardinalityCap: capN, Unavailable: FacetInvalidField, Values: []FacetValue{}}
+			if obs != nil {
+				obs.FacetUnavailable(FacetInvalidField)
+			}
+			continue
 		}
 		if notFacetedFields[spec.Field] {
 			fr.out[spec.Name] = FacetResult{CardinalityCap: capN, Unavailable: FacetNotSupported, Values: []FacetValue{}}

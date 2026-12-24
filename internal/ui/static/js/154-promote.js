@@ -6,8 +6,11 @@
 
 const promote154API = "/api/admin/promoted-attributes";
 
+// A field the server may accept: attributes. then dot-separated segments,
+// each bare or quoted ("com.dokku.process-type", #224). The server checks
+// the path itself.
 function promote154ValidField(f) {
-  return /^attributes\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/.test(f || "");
+  return /^attributes\.(?:[^."\s\[\]*\\]+|"(?:[^"\\]|\\.)+")(?:\.(?:[^."\s\[\]*\\]+|"(?:[^"\\]|\\.)+"))*$/.test(f || "");
 }
 
 function promote154Num(n) {

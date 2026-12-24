@@ -8,7 +8,7 @@
 <dl class="attrs">
   <dt>source</dt><dd>{{.Source}}{{template "slot/row-attr-actions" (attrSlot . "source" "source" .Source)}}</dd>
   {{if .HasHost}}<dt>host</dt><dd>{{.Host}}{{template "slot/row-attr-actions" (attrSlot . "host" "host" .Host)}}</dd>{{end}}
-  {{range .AttributeRows}}<dt>{{.Key}}</dt><dd>{{.Value}}{{template "slot/row-attr-actions" (attrSlot $ (printf "@%s" .Key) .Key .Value)}}</dd>{{end}}
+  {{range .AttributeRows}}<dt>{{.Key}}</dt><dd>{{.Value}}{{template "slot/row-attr-actions" (attrSlot $ (printf "@%s" .Path) .Key .Value)}}</dd>{{end}}
 </dl>
 {{if .Raw}}<details class="raw" x-data="{ all: false }"><summary>raw</summary>
   <pre{{if .RawClamped}} class="lp142-clamp" :class="{ 'lp142-clamp': !all }"{{end}}>{{.Raw}}</pre>

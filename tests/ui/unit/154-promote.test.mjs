@@ -34,6 +34,12 @@ describe("promote helpers", () => {
     expect(window.promote154ValidField("region")).toBe(false);
     expect(window.promote154ValidField("attributes.")).toBe(false);
     expect(window.promote154ValidField("attributes.a b")).toBe(false);
+    // #224: quoted segments for keys holding dots.
+    expect(window.promote154ValidField('attributes.label."com.dokku.process-type"')).toBe(true);
+    expect(window.promote154ValidField('attributes.label."app.kubernetes.io/name"')).toBe(true);
+    expect(window.promote154ValidField('attributes."q\\"k".x')).toBe(true);
+    expect(window.promote154ValidField('attributes.label."unclosed')).toBe(false);
+    expect(window.promote154ValidField("attributes.a.*")).toBe(false);
   });
 
   it("writes fit lines", () => {

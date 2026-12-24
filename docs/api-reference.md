@@ -134,6 +134,8 @@ Execute a query across the time range. The body accepts one of three filter form
 
 `search` is free text in the search-bar syntax (see [Free text](search-syntax.md#free-text)): each word must appear in the event's message or raw line, and a phrase in double quotes must appear exactly, so `connection refused` above finds events holding both words in any order. In `search`, `OR`, `AND`, `NOT`, a leading `-` and `field:value` are plain words, and a backslash not followed by `*`, `?` or `\` is literal. With `q`, the free-text terms of `q` are added to `search`'s. A filter tree may also hold a free-text condition as a leaf with no `field`, `{"op": "search", "value": "timeout"}`, under `or` or `not` groups. A wildcard word too long to run (see [Wildcards in free text](search-syntax.md#wildcards-in-free-text)) in `search` or a `search` leaf is a 400 `invalid_query_syntax`; in `q` it is a parse error with its position.
 
+A filter leaf's `field` is a core column or `attributes.` followed by a path in the search bar's syntax, so a key that contains dots is a quoted segment, with the quotes escaped in JSON: `{"field": "attributes.label.\"com.dokku.process-type\"", "op": "eq", "value": "web"}` (see [Keys that contain dots](search-syntax.md#keys-that-contain-dots)). A path with a key named `*`, an empty key (`attributes.a..b`) or brackets outside quotes (`attributes.items[0].id`; array elements can't be filtered on, so quote the key if it really holds brackets, `attributes."items[0]"`) is a `400 invalid_filter`.
+
 `q`, `filter`, and `filters` are mutually exclusive (one or none). `facets`, `sort`, `limit`, `cursor` and `body_limit` are optional. Limit defaults to 100, max 1000 (silently clamped). The time range is required and its span cannot exceed `query.max_time_range` (default 7 days).
 
 **Paging.** When more events match than `limit`, the response has a `next_cursor`; send it back as `cursor`, with the same query, time range and sort, for the next page. Events with the same timestamp always come back in the same order, so paging through them returns each event once. Events written after the first page that sort before the cursor are not shown. Every sort pages, on any keys: the cursor holds the last event's value for each sort key and its place among events with the same values. Events with no `service`, `level` or `host` sort after every value, in both directions. A sort whose first key is not `timestamp` reads every hour in the time range for each page, so over a long range it is much slower than a sort on `timestamp`: with a word term (free text, or a `message` or `raw` filter) it reads every event's message and raw in the range, and its span is capped by `query.max_term_sort_range` (default 24 hours, `400 time_range_too_large` past it); filtered only on other fields, attributes included, it is not capped but still reads every hour. While such a request runs it holds a place in the sealed-read queue, so several at once can make other searches answer `503 sealed_reads_busy`. A cursor sent with a different sort, another key or the other direction, gets `410 cursor_invalidated`, as does one that does not decode or whose segment was deleted. A cursor held while its hour's segment seals, or one from an older version of Logpond, can return events with the same sort values that an earlier page already showed, once; on a field with few values, such as `level`, that can be many events.
@@ -170,7 +172,7 @@ Execute a query across the time range. The body accepts one of three filter form
 }
 ```
 
-**Long bodies.** Each event's `message`, `raw` and every attribute string value longer than `body_limit` bytes is cut to that many, on a character boundary (a character drawn from several, such as an emoji with a skin-tone modifier, may still be split). `body_limit` defaults to `query.result_body_limit` (4KiB unless configured, see [Configuration](configuration.md)); `0` returns every body whole, and other values below 256 get `400 bad_request`. An event that had anything cut gets `truncated`, the full byte length of each cut body, with attribute values by their path (dot-separated; a key holding a dot or starting with a double quote is quoted, and an array element is its index). Attribute keys, numbers, booleans and nulls are never cut. Events with nothing cut have no `truncated` key.
+**Long bodies.** Each event's `message`, `raw` and every attribute string value longer than `body_limit` bytes is cut to that many, on a character boundary (a character drawn from several, such as an emoji with a skin-tone modifier, may still be split). `body_limit` defaults to `query.result_body_limit` (4KiB unless configured, see [Configuration](configuration.md)); `0` returns every body whole, and other values below 256 get `400 bad_request`. An event that had anything cut gets `truncated`, the full byte length of each cut body, with attribute values by their path (dot-separated; a key holding a dot or starting with a double quote is quoted, and an array element is its index; this is the [extraction path](sources-and-extraction.md#paths) form, which differs from a search field: there a key of digits is an array index and other keys are left unquoted). Attribute keys, numbers, booleans and nulls are never cut. Events with nothing cut have no `truncated` key.
 
 ```json
 {
@@ -210,7 +212,7 @@ A sealed segment that needs more memory to read than `memory_limits.sealed_reads
 
 `/api/query/count` and `/api/query/histogram` add the same `warnings`.
 
-A facet over a field with many distinct values is approximate (see [Facets](facets.md#how-facets-are-computed)): its block has `approximate: true`, `truncated: true`, and `distinct_estimate`, the largest one segment's estimate of its distinct values, so "at least about" that many; its `values` have exact counts and it has no `truncated_count`. A facet that could not be computed has `values: []` and `unavailable`, with the code `out_of_memory` (its statements ran out of memory) or `not_supported` (a facet on `message` or `raw`), and the response gets a `facet_unavailable` warning naming it. The results and the other facets are complete.
+A facet over a field with many distinct values is approximate (see [Facets](facets.md#how-facets-are-computed)): its block has `approximate: true`, `truncated: true`, and `distinct_estimate`, the largest one segment's estimate of its distinct values, so "at least about" that many; its `values` have exact counts and it has no `truncated_count`. A facet that could not be computed has `values: []` and `unavailable`, with the code `out_of_memory` (its statements ran out of memory), `not_supported` (a facet on `message` or `raw`) or `invalid_field` (a facet whose field can't be searched, such as `attributes.a.*` or an unknown field; see [Facets](facets.md#how-facets-are-computed)), and the response gets a `facet_unavailable` warning naming it. The results and the other facets are complete.
 
 ```json
 {
@@ -717,7 +719,7 @@ Add a custom facet (UI-managed).
 
 `cardinality_cap` is from 1 to 1000; `0` or leaving it out uses `facets.default_cardinality_cap`.
 
-**Response `201 Created`** (same shape as the list entry). **Errors:** `400 bad_request` with `details.field: "cardinality_cap"` for a cap below 0, above 1000 or not a whole number, or with `details.field: "field"` for a facet on `message` or `raw` ("message and raw can't be used as facets"); `409 facet_conflict` if the name is taken.
+**Response `201 Created`** (same shape as the list entry). **Errors:** `400 bad_request` with `details.field: "cardinality_cap"` for a cap below 0, above 1000 or not a whole number, or with `details.field: "field"` for a facet on `message` or `raw` ("message and raw can't be used as facets") or a field that is neither a core column nor an `attributes.` path that can be searched (a key named `*`, an empty key, brackets outside quotes); `409 facet_conflict` if the name is taken.
 
 ## `PATCH /api/facets/:name`
 
@@ -971,11 +973,11 @@ Promote a field.
 { "field": "attributes.region", "type": "string" }
 ```
 
-`field` is an `attributes.` path and `type` is `string`, `number` or `bool`. **Response `201 Created`:** the entry, in the list's shape. **Errors:** `400 bad_request` with `details.field` naming the bad input, `409 promoted_attribute_conflict` when the field is already promoted, ignoring case (`details.source` is `config` or `ui` and `details.existing` the field as stored), `409 promoted_attribute_limit` when all 32 slots are in use (`details.limit`).
+`field` is an `attributes.` path, with a key that contains dots as a quoted segment (`attributes.label."com.dokku.process-type"`), and `type` is `string`, `number` or `bool`. The field is stored in its canonical form, quoting only the segments that need it. **Response `201 Created`:** the entry, in the list's shape. **Errors:** `400 bad_request` with `details.field` naming the bad input, `409 promoted_attribute_conflict` when the field is already promoted, ignoring case (`details.source` is `config` or `ui` and `details.existing` the field as stored), `409 promoted_attribute_limit` when all 32 slots are in use (`details.limit`).
 
 ### `PATCH /api/admin/promoted-attributes/:field`
 
-Change a UI-promoted field's type. The field matches ignoring case.
+Change a UI-promoted field's type. The field matches ignoring case. Percent-encode `:field` in the path as `encodeURIComponent` does, so `attributes.label."app.kubernetes.io/name"` is `attributes.label.%22app.kubernetes.io%2Fname%22`; the same path written with other quoting (`attributes."region"`) finds `attributes.region`. `DELETE` takes the field the same way.
 
 ```json
 { "type": "number" }

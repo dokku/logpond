@@ -179,7 +179,7 @@ type FacetResult struct {
 	Approximate      bool
 	DistinctEstimate int64
 	// Unavailable is set, with no values, for a facet that could not be
-	// computed: FacetOutOfMemory or FacetNotSupported.
+	// computed: FacetOutOfMemory, FacetNotSupported or FacetInvalidField.
 	Unavailable string
 }
 
@@ -187,6 +187,10 @@ type FacetResult struct {
 const (
 	FacetOutOfMemory  = "out_of_memory"
 	FacetNotSupported = "not_supported"
+	// FacetInvalidField is a facet whose field can't be searched: an
+	// attribute path ParseQuery refuses, or a field that is neither a
+	// core column nor an attributes path (#224).
+	FacetInvalidField = "invalid_field"
 )
 
 // FacetValue is one (value, count) entry inside FacetResult.Values.
@@ -726,8 +730,7 @@ func selectFacetSample(segs []catalog.Segment, n int) []catalog.Segment {
 
 func facetFieldExpr(field string) (string, error) {
 	if strings.HasPrefix(field, AttributePrefix) {
-		path := field[len(AttributePrefix):]
-		return fmt.Sprintf("json_extract_string(attributes, '$.%s')", escapeSingleQuotes(path)), nil
+		return attrTextSQL(field[len(AttributePrefix):])
 	}
 	if !CoreColumns[field] {
 		return "", fmt.Errorf("unknown facet field %q", field)

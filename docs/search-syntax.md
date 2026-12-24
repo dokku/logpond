@@ -47,6 +47,19 @@ Numeric-looking values are parsed as numbers. To force a string match, quote it:
 
 `@user.id:42` matches numeric 42; `@user.id:"42"` matches the string `"42"`. Most of the time you do not care which - Logpond does lenient type coercion on attribute filters and will match either. The distinction matters only when your producer is inconsistent and you want to find the cases where it sent the wrong type.
 
+### Keys that contain dots
+
+A bare path splits on every dot, so `@label.com.dokku.process-type` walks `label`, `com`, `dokku`, `process-type`. To reach a key that itself contains dots, such as a Docker label Dokku leaves under `label` or a Kubernetes label, wrap that segment of the path in double quotes:
+
+```
+@label."com.dokku.process-type":web
+@label."app.kubernetes.io/name":api
+```
+
+This is the same syntax as [extraction paths](sources-and-extraction.md#paths). A quoted segment starts right after the `@` or a dot and ends at the closing quote, which must be followed by a dot or the end of the path. Inside it, `\"` is a double quote and `\\` a backslash. Quoting a segment that doesn't need it changes nothing: `@"user".id` is `@user.id`. Quoted paths work everywhere an `@` path does: in filters, ranges, value lists, existence checks, negation, saved queries, alert rules, the live tail, facets and promoted attributes. The quick filter buttons on an expanded row and the facet sidebar write the quoted form for you. The facet sidebar ticks a value's box when the query holds the token exactly as the sidebar writes it, so a value typed with extra quotes (`@"label"."com.dokku.process-type":web`) finds the same events but leaves its box unticked.
+
+Two keys can't be searched, because the storage engine reads them as path syntax: a key named `*` and an empty key. `@a.*`, `@*` and `@a..b` are syntax errors.
+
 ### Promoted attributes
 
 Attribute filters are slower than filters on core fields, because each event's attributes JSON has to be read. An operator can promote attributes that get filtered often (for example `@http.status_code`) with `promoted_attributes` in the config; see [Configuration](configuration.md#promoting-attributes). The search syntax is the same, and promoted fields show up in the field autocomplete. A promoted field compares by its declared type: on a `number` field `@http.status_code:200` also matches a stored `200.0`, and a value that isn't a number (`@http.status_code:abc`) matches nothing; on a `bool` field `@cache_hit:true` matches `true` and `"TRUE"`.
@@ -241,7 +254,7 @@ A bare (unquoted) word, whether a free-text term, a value or a field name, may h
 - letters and decimal digits in any script, such as `café`, `naïve`, `Привет`, `東京`, `接続エラー` or `٤٢`;
 - after a letter or digit, combining marks (an `e` followed by a combining acute accent stays one word, as do the vowel signs of scripts such as Devanagari) and the zero-width joiners some scripts write inside a word;
 - `_`, `.`, `-`, `/` and `+`;
-- the wildcards `*` and `?`, and the escapes `\*`, `\?` and `\\` (not in a field name or an `@` path).
+- the wildcards `*` and `?`, and the escapes `\*`, `\?` and `\\` (not in a field name or an `@` path; an `@` path quotes a segment instead, see [Keys that contain dots](#keys-that-contain-dots)).
 
 A bare word ends at whitespace or at one of the reserved characters below. Any other character outside quotes is a syntax error: other symbols and punctuation such as `!`, `=`, `#`, `'`, `;` or `。`, emoji, numbers that are not decimal digits such as `½` or `²`, a no-break space, a backslash not followed by `*`, `?` or `\`, and text that is not valid UTF-8. Quote the word to search for it:
 

@@ -43,7 +43,7 @@ func newSealedReadMetrics(reg *prometheus.Registry) sealedReadMetrics {
 		}, []string{"retried"}),
 		FacetUnavailableTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "logpond_facet_unavailable_total",
-			Help: "Facets a search could not compute, by reason (out_of_memory, not_supported).",
+			Help: "Facets a search could not compute, by reason (out_of_memory, not_supported, invalid_field).",
 		}, []string{"reason"}),
 		FacetApproximateTotal: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "logpond_facet_approximate_total",

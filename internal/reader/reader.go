@@ -97,6 +97,8 @@ type interval struct {
 // file is one input file after inspection.
 type file struct {
 	segmentFile
+	// schemaKey is the file's column names joined with NUL, which no
+	// column name holds (a promoted name may hold a comma, #224).
 	schemaKey string
 	// footerBytes is the file's footer on disk (#304); 0 if unknown.
 	footerBytes int64
@@ -383,7 +385,7 @@ func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
 	if t := cols["timestamp"]; t != "TIMESTAMP" && t != "TIMESTAMP WITH TIME ZONE" {
 		return nil, &InputError{Path: s.Path, Msg: "not a Logpond segment (timestamp column is " + t + ")"}
 	}
-	f := &file{segmentFile: s, schemaKey: strings.Join(schema, ","), layout: query.Layout{}, types: cols}
+	f := &file{segmentFile: s, schemaKey: strings.Join(schema, "\x00"), layout: query.Layout{}, types: cols}
 	for name, typ := range cols {
 		if strings.HasPrefix(name, query.AttributePrefix) {
 			f.layout[name] = typ

@@ -60,10 +60,23 @@ LOGPOND_FACETS_JSON='[{"name":"user_id","field":"attributes.user.id","display_la
 The fields:
 
 - **`name`** is the unique identifier. It is what the sidebar section's heading uses internally and what `GET /api/facets` returns. It is not part of the search syntax - you still filter on the underlying field path with `@`.
-- **`field`** is the dotted JSON path. Core columns (`service`, `level`, `host`, `source`, `message`) and `attributes.<...>` paths are both valid.
+- **`field`** is the dotted JSON path. Core columns (`service`, `level`, `host`, `source`, `message`) and `attributes.<...>` paths are both valid. A key that contains dots is written as a quoted segment, as in the search bar (see [Keys that contain dots](search-syntax.md#keys-that-contain-dots)): `attributes.label."com.dokku.process-type"`. Logpond stores the field in one form, quoting only the segments that need it, so `attributes."user".id` is stored as `attributes.user.id`.
 - **`display_label`** is what the sidebar header shows. Defaults to a title-cased version of `name`.
 - **`cardinality_cap`** caps how many distinct values appear, from 1 to 1000. Unset or `0` uses `facets.default_cardinality_cap`, which is `50` unless config sets it (also 1-1000, with `0` meaning 50). A cap below 0 or above 1000, in either setting, stops Logpond from starting, and a reload with one is refused and keeps the running config.
 - **`value_type`** controls how a value parses when you click it. `string` (default), `number`, or `bool`. Click `42` on a `number`-typed facet and you get `@user.id:42`; click it on a `string`-typed facet and you get `@user.id:"42"`.
+
+The quotes of a quoted segment have to survive your config format, as for [extraction paths](sources-and-extraction.md#paths). In YAML, wrap the whole field in single quotes; in `LOGPOND_FACETS_JSON`, escape them:
+
+```yaml
+facets:
+  custom:
+    - name: process_type
+      field: 'attributes.label."com.dokku.process-type"'
+```
+
+```bash
+LOGPOND_FACETS_JSON='[{"name":"k8s_app","field":"attributes.label.\"app.kubernetes.io/name\""}]'
+```
 
 Config-defined facets are loaded at startup and on `POST /api/admin/reload`. The `facets.custom` key is reloadable, so you can add a facet without restarting.
 
@@ -169,6 +182,7 @@ When you run a query, Logpond computes the result list and each enabled facet on
 - **`service`, `level` and `source`** have few values and are counted exactly: one `GROUP BY` per segment.
 - **Every other field** is first estimated on each segment: how many distinct values it has, and its top values (`approx_count_distinct` and `approx_top_k`, the top 200, or the facet's cap plus one when that is larger). When no segment has more than 10,000 distinct values, the facet is counted exactly, as above. Otherwise it is **approximate**: the top values of all the segments are scored by their rank and their segment's rows, the best 4,096 are counted exactly on every segment, and the sidebar shows the top of those with their exact counts. An approximate facet says so: "Top 25 of at least about 3,600,000 values (approximate)". The estimate is the largest of one segment's, so the time range holds at least about that many values. A value that is frequent overall but never near the top of any one segment may be missing.
 - **`message` and `raw`** can't be facets: almost every value is distinct, and even an estimate takes too long and too much memory on a full hour. Creating a facet on either is refused, a facet already stored on one (in config or the catalog) loads with a warning in the log and shows "Message and raw can't be used as facets.", and the search bar suggests no values for them. While such a facet is stored, every search's response carries a `facet_unavailable` warning naming it, and `logpond_facet_unavailable_total{reason="not_supported"}` counts it; delete the facet to stop both.
+- **A field that can't be searched** can't be a facet either: an `attributes.` path with a key named `*` or an empty key (`attributes.a.*`, `attributes.a..b`), a path with brackets outside quotes (`attributes.items[0].name`; array elements can't be read, quote the key if it really holds brackets), or a field that is neither a core column nor `attributes.<path>` (`user.id`). Creating such a facet is refused. One already stored, in config or the catalog, loads with a warning in the log and shows "This facet's field can't be searched, so it isn't counted." instead of failing every search, as a facet on an unknown field used to. Its searches carry the `facet_unavailable` warning and `logpond_facet_unavailable_total{reason="invalid_field"}` counts it; delete the UI facet, or fix the config facet's field.
 
 When the search has a term or a filter beyond time, each segment's facets are counted in one statement, and on a segment the search also reads that statement finds the search's page too, so the filter is evaluated once per segment. When more of a segment's events match than that statement holds in memory, a second statement reads the matching events once or twice more. On a sealed segment it also notes which rows matched, and for the next minute the histogram and **Load more** of the same search and time range, and the count when it is sent with that same range (as through the API), use that instead of reading the events again.
 

@@ -70,6 +70,10 @@ func classifySuggestContext(q string, pos int) suggestContext {
 	}
 	switch prev {
 	case ':':
+		// An `@` path, quoted segments included (#224).
+		if f, ok := parser.AttrFieldBefore(prefix, i); ok {
+			return suggestContext{kind: sctxValue, field: f, partial: partial}
+		}
 		field := readIdentBackward(prefix, i)
 		if i-len(field)-1 >= 0 && prefix[i-len(field)-1] == '@' {
 			return suggestContext{kind: sctxValue, field: "attributes." + field, partial: partial}
@@ -125,7 +129,7 @@ func (s *Server) fieldSuggestions(partial string, max int) []suggestionView {
 	}
 	if s.facets != nil {
 		for _, d := range s.facets.List() {
-			if d.Kind == facets.KindBuiltin {
+			if d.Kind == facets.KindBuiltin || !query.FacetFieldValid(d.Field) {
 				continue
 			}
 			candidates = append(candidates, entry{facetQueryField(d), d.DisplayLabel, "custom"})
@@ -175,7 +179,7 @@ func combinatorSuggestions(partial string, max int) []suggestionView {
 }
 
 func (s *Server) valueSuggestions(ctx context.Context, field, partial string, max int) []suggestionView {
-	if s.executor == nil || field == "" || !query.FacetSupported(field) {
+	if s.executor == nil || field == "" || !query.FacetSupported(field) || !query.FacetFieldValid(field) {
 		return nil
 	}
 	now := time.Now().UTC()

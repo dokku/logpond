@@ -197,7 +197,10 @@ func (c *compiler) leaf(l Leaf) (string, *rule, error) {
 	// An attribute's text form (json_extract_string) is NULL for a
 	// missing key and for an explicit JSON null, so exists is false for
 	// both (PRD §7.3.4).
-	col := columnExpr(l.Field, isAttr)
+	col, err := columnExpr(l.Field, isAttr)
+	if err != nil {
+		return "", nil, err
+	}
 	// stored is the column col reads as is, which a rule can decide on;
 	// "" for an expression over attributes.
 	stored := ""
@@ -424,7 +427,8 @@ func (c *compiler) typedLeaf(l Leaf, f promote.Field, expr, text, stored string)
 
 // columnExpr returns the SQL expression for the field. For core
 // columns it is the bare identifier; for attribute paths it is the
-// json_extract_string call.
+// json_extract_string call (attrTextSQL), an error for a path the
+// query engine can't read.
 //
 // timestamp is compared as TIMESTAMPTZ so a bound string such as
 // "2026-05-12T15:20:00+02:00" keeps its offset, the way Match parses it.
@@ -433,15 +437,14 @@ func (c *compiler) typedLeaf(l Leaf, f promote.Field, expr, text, stored string)
 // as UTC (every connection pins TimeZone to UTC). Without the cast a
 // plain TIMESTAMP column drops the offset, so the same filter would
 // match differently on old and new segments.
-func columnExpr(field string, isAttr bool) string {
+func columnExpr(field string, isAttr bool) (string, error) {
 	if !isAttr {
 		if field == "timestamp" {
-			return `CAST("timestamp" AS TIMESTAMPTZ)`
+			return `CAST("timestamp" AS TIMESTAMPTZ)`, nil
 		}
-		return quoteIdent(field)
+		return quoteIdent(field), nil
 	}
-	path := field[len(AttributePrefix):]
-	return fmt.Sprintf("json_extract_string(attributes, '$.%s')", escapeSingleQuotes(path))
+	return attrTextSQL(field[len(AttributePrefix):])
 }
 
 func (c *compiler) eq(l Leaf, col, stored string) (string, *rule, error) {

@@ -285,14 +285,14 @@ func TestEventView_AttributeRowsFlattensNestedObjects(t *testing.T) {
 	})
 	got := v.AttributeRows()
 	want := []attributeRow{
-		{"dokku.app", "shop-web"},
-		{"empty", "{}"},
-		{"http.method", "GET"},
-		{"http.status_code", "500"},
-		{"id", "9007199254740993"},
-		{"none", "null"},
-		{"ok", "true"},
-		{"tags", `["a","b"]`},
+		{"dokku.app", "dokku.app", "shop-web"},
+		{"empty", "empty", "{}"},
+		{"http.method", "http.method", "GET"},
+		{"http.status_code", "http.status_code", "500"},
+		{"id", "id", "9007199254740993"},
+		{"none", "none", "null"},
+		{"ok", "ok", "true"},
+		{"tags", "tags", `["a","b"]`},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("AttributeRows = %v, want %v", got, want)

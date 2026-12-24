@@ -136,6 +136,27 @@ describe("syncFacetChecks", () => {
   });
 });
 
+// #224: a facet on a key holding dots writes the quoted path; the box
+// ticks for that token and unticking strips it. (Ticks are text matching:
+// a typed non-canonical form such as @"label"."com.dokku.process-type"
+// filters the same events but doesn't tick.)
+describe("facets on quoted paths", () => {
+  it("ticks and strips the token for a quoted field", () => {
+    const field = '@label."com.dokku.process-type"';
+    const { window, document } = loadApp(`
+      <div id="facets">
+        <input type="checkbox" data-field='${field}' data-value="web" data-value-type="string">
+        <input type="checkbox" data-field='${field}' data-value="worker" data-value-type="string">
+      </div>`);
+    const token = window.composeFacetToken(field, "web", "string");
+    expect(token).toBe('@label."com.dokku.process-type":web');
+    const query = "service:api " + token;
+    window.syncFacetChecks(document.getElementById("facets"), query);
+    expect([...document.querySelectorAll("#facets input")].map((b) => b.checked)).toEqual([true, false]);
+    expect(window.stripFacetForms(query, window.facetTokenForms(field, "web", "string"))).toBe("service:api");
+  });
+});
+
 describe("renderLocalTimes", () => {
   it("rewrites time[data-ts] with the zone and the other zone as the title", () => {
     const { window, document } = loadApp(
