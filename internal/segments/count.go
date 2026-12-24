@@ -15,15 +15,21 @@ import (
 // thread the segment has (#241). It answers as QueryActive does:
 // (0, false, nil) for a segment not open as active, an error wrapping
 // ErrSegmentUnavailable, ErrSegmentReopening or duckdb.ErrBroken for
-// one that cannot be read now.
+// one that cannot be read now. A sealing or retired segment is read
+// through its reader (#209), as QueryActive reads it.
 func (m *Manager) CountActive(ctx context.Context, id, sqlText string, args ...any) (int64, bool, error) {
-	seg, open, err := m.activeForRead(id)
-	if seg == nil {
+	var n int64
+	open, err := m.readActive(ctx, id,
+		func(c *duckdb.Connection) (err error) {
+			n, err = c.CountUnordered(ctx, sqlText, args...)
+			return err
+		},
+		func(ctx context.Context, r *duckdb.Reader, _ func() func()) (err error) {
+			n, err = r.CountUnordered(ctx, sqlText, args...)
+			return err
+		})
+	if err != nil || !open {
 		return 0, open, err
-	}
-	n, err := seg.conn.CountUnordered(ctx, sqlText, args...)
-	if err != nil {
-		return 0, true, readError(seg, id, err)
 	}
 	return n, true, nil
 }
@@ -38,14 +44,11 @@ func (m *Manager) CountActive(ctx context.Context, id, sqlText string, args ...a
 // ErrSegmentReopening or duckdb.ErrBroken for one that cannot be read
 // now.
 func (m *Manager) QueryActiveUnordered(ctx context.Context, id string, scan func(*sql.Rows) error, sqlText string, args ...any) (bool, error) {
-	seg, open, err := m.activeForRead(id)
-	if seg == nil {
-		return open, err
-	}
-	if err := seg.conn.QueryUnordered(ctx, scan, sqlText, args...); err != nil {
-		return true, readError(seg, id, err)
-	}
-	return true, nil
+	return m.readActive(ctx, id,
+		func(c *duckdb.Connection) error { return c.QueryUnordered(ctx, scan, sqlText, args...) },
+		func(ctx context.Context, r *duckdb.Reader, _ func() func()) error {
+			return r.QueryUnordered(ctx, scan, sqlText, args...)
+		})
 }
 
 // activeForRead is the active segment a read of id runs on. With a nil

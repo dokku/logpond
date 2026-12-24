@@ -358,3 +358,12 @@ func (e *Executor) MatchOverForTest() int {
 	}
 	return n
 }
+
+// SetSegmentsForHookForTest sets the function segmentsFor runs between
+// its catalog read and each active segment's lease (#209), and returns a
+// function that removes it.
+func SetSegmentsForHookForTest(fn func(id string)) func() {
+	old := segmentsForHook
+	segmentsForHook = fn
+	return func() { segmentsForHook = old }
+}

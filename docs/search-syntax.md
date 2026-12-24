@@ -186,7 +186,7 @@ Logpond stores events in time windows (one hour by default). An event whose time
 @logpond_intended_segment:"202605121400"
 ```
 
-Late events are found by their own time too, whether or not the window they were stored in has sealed. While a window seals, its events are briefly out of search.
+Late events are found by their own time too, whether or not the window they were stored in has sealed. A window that is sealing stays searchable.
 
 When the server's clock goes back into a window that has already sealed, that window's new events are marked the same way and stored in a late segment of the window, `<id>-late-<n>` (see [troubleshooting](troubleshooting.md#the-clock-is-inside-a-window-that-has-already-sealed-writing-its-events-to-a-late-segment)).
 

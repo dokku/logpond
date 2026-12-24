@@ -273,39 +273,14 @@ func copyTo(t *testing.T, from, to string) {
 	}
 }
 
-// An open row's id read while its segment's seal has started waits for
-// the handoff and reads the row, rather than answer not found.
-func TestEvent_SealHandoff(t *testing.T) {
-	ctx := context.Background()
-	fx := newHourFixture(t, 0)
-	fx.write(t, 13, 3, "h", map[string]any{})
-	src := newSealingSource(fx.mgr)
-	exec := query.NewExecutor(fx.cat, src, nil)
-	t.Cleanup(exec.Close)
-	req := snapshotRange
-	req.Form, req.DisplayLimit, req.Limit = query.FormUI, 300, 10
-	resp, err := exec.Run(ctx, req)
-	if err != nil || len(resp.Events) != 3 {
-		t.Fatalf("page: %v, %d events", err, len(resp.Events))
-	}
-	src.set(src.sealing, "202605121300")
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		src.mu.Lock()
-		delete(src.sealing, "202605121300")
-		src.mu.Unlock()
-	}()
-	res, err := exec.Event(ctx, resp.Events[0].ID)
-	if err != nil || res.Event.Message.String != resp.Events[0].Message.String {
-		t.Fatalf("Event during the handoff: %v, %q", err, res.Event.Message.String)
-	}
-}
-
-// An open hour whose seal runs longer than the lookup's wait answers
-// ErrSegmentSealing, so the caller can ask again, rather than that the
-// event is gone; once the seal is over the same id reads its event.
-// One unreadable while the disk is full answers its own error.
-func TestEvent_SealLongerThanWait(t *testing.T) {
+// An open hour the manager answers not open for (a sealing hour whose
+// reader cannot open, or one closed under its lease) answers
+// ErrSegmentSealing at once, with no wait (#209), so the caller can ask
+// again, rather than that the event is gone; once it reads again the
+// same id reads its event. One unreadable while the disk is full
+// answers its own error. A sealing hour read through its seal is
+// TestSealing209_ReadsDuringTheSeal.
+func TestEvent_SealingUnreadable(t *testing.T) {
 	ctx := context.Background()
 	fx := newHourFixture(t, 0)
 	fx.write(t, 13, 3, "h", map[string]any{})
@@ -325,8 +300,8 @@ func TestEvent_SealLongerThanWait(t *testing.T) {
 	if _, err := exec.Event(ctx, id); !errors.Is(err, query.ErrSegmentSealing) {
 		t.Fatalf("Event during a long seal: %v, want ErrSegmentSealing", err)
 	}
-	if waited := time.Since(start); waited < time.Second {
-		t.Errorf("answered after %s, want the 1s handoff wait first", waited)
+	if waited := time.Since(start); waited >= time.Second {
+		t.Errorf("answered after %s, want no handoff wait", waited)
 	}
 	src.mu.Lock()
 	delete(src.sealing, "202605121300")
@@ -375,18 +350,17 @@ func TestEvent_TimeLookupRetriesOnce(t *testing.T) {
 	if err != nil || len(resp.Events) != 3 {
 		t.Fatalf("page: %v, %d events", err, len(resp.Events))
 	}
-	// Reads: the hint (not open), the hint after the wait (not open),
-	// the candidates, their fetch (not open), then again the
-	// candidates and their fetch.
+	// Reads: the hint (not open), the candidates, their fetch (not
+	// open), then again the candidates and their fetch.
 	src.mu.Lock()
-	src.calls, src.notOpenOn = 0, map[int]bool{1: true, 2: true, 4: true}
+	src.calls, src.notOpenOn = 0, map[int]bool{1: true, 3: true}
 	src.mu.Unlock()
 	res, err := exec.Event(ctx, resp.Events[0].ID)
 	if err != nil || res.Event.Message.String != resp.Events[0].Message.String {
 		t.Fatalf("Event: %v, %q", err, res.Event.Message.String)
 	}
-	if src.calls != 6 {
-		t.Errorf("%d open-segment reads, want 6", src.calls)
+	if src.calls != 5 {
+		t.Errorf("%d open-segment reads, want 5", src.calls)
 	}
 }
 

@@ -294,3 +294,63 @@ func RetryDeferred(ctx context.Context, m *Manager) int {
 func SetReleaseHook(m *Manager, fn func(id string, rel func() error) error) {
 	m.releaseHook.Store(&fn)
 }
+
+// SealingHooks are the #209 seams; see testHooks.
+type SealingHooks struct {
+	Route            func(id string)
+	RouteActive      func(id string)
+	SealingGrant     func(id string, g SealingGrant)
+	OpenReader       func(id string) error
+	CheckpointFrozen func(id string) (invalidated bool, err error)
+	ExportErr        func(id string) error
+	SealReady        func(id string)
+	BeforeRetire     func(id string)
+	LeasesOff        bool
+}
+
+// SetSealingHooks installs h on m, keeping the other hooks. Call it
+// after SetTestHooks, which replaces every hook.
+func SetSealingHooks(m *Manager, h SealingHooks) {
+	m.hooks.route = h.Route
+	m.hooks.routeActive = h.RouteActive
+	m.hooks.sealingGrant = h.SealingGrant
+	m.hooks.openReader = h.OpenReader
+	m.hooks.checkpointFrozen = h.CheckpointFrozen
+	m.hooks.exportErr = h.ExportErr
+	m.hooks.sealReady = h.SealReady
+	m.hooks.beforeRetire = h.BeforeRetire
+	m.hooks.leasesOff = h.LeasesOff
+}
+
+// RetiredIDs lists m's retired segments, sorted (#209).
+func RetiredIDs(m *Manager) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, 0, len(m.retired))
+	for id := range m.retired {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ReaderOpen reports whether the segment id m holds has its reader open.
+func ReaderOpen(m *Manager, id string) bool {
+	m.mu.Lock()
+	var s *activeSegment
+	for _, set := range []map[string]*activeSegment{m.sealing, m.sealUnresolved, m.retired} {
+		if x, ok := set[id]; ok {
+			s = x
+		}
+	}
+	m.mu.Unlock()
+	if s == nil {
+		return false
+	}
+	s.rd.mu.Lock()
+	defer s.rd.mu.Unlock()
+	return s.rd.r != nil
+}
+
+// RetiredMax is retiredMax for tests.
+const RetiredMax = retiredMax

@@ -293,3 +293,22 @@ func SetSealCopyHook(fn func(threads int) error) func() {
 func SealSliceBytesFor(limit int64, copyThreads int, threaded int64) int64 {
 	return sliceBytes(limit, copyThreads, threaded)
 }
+
+// SetCheckpointFrozenHook sets the function CheckpointFrozen runs
+// before each file's checkpoint (#209), and returns a function that
+// removes it.
+func SetCheckpointFrozenHook(fn func(cat string) error) func() {
+	old := checkpointFrozenHook
+	checkpointFrozenHook = fn
+	return func() { checkpointFrozenHook = old }
+}
+
+// SetQueryReturnedHook sets the hook queryGated runs between a statement
+// returning and the end of its freeze watch, and returns its reset.
+func SetQueryReturnedHook(f func()) func() {
+	queryReturnedHook = f
+	return func() { queryReturnedHook = nil }
+}
+
+// FrozenHeld reports whether a freeze holds c's reads.
+func FrozenHeld(c *Connection) bool { return c.frozenHold.Load() }

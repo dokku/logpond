@@ -81,6 +81,9 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	delete(m.active, id)
 	delete(m.held, seg)
 	m.sealing[id] = seg
+	// Reads wait from here until the checkpoint at freeze has ended,
+	// then go to the segment's reader (#209).
+	seg.startSealingLocked()
 	m.mu.Unlock()
 
 	start := time.Now()
@@ -117,6 +120,29 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	tr.step("freeze")
 	if err := seg.conn.Freeze(ctx); err != nil {
 		return err
+	}
+	// The freeze holds the writer's read gate: no read runs on the
+	// seal's instance from here (#209). The seal limit applies from now
+	// on, to the checkpoint at freeze and the counts as to the export.
+	limit := m.sealLimitFor()
+	if m.soakSealLimit != "" {
+		limit = m.soakSealLimit
+	}
+	if limit != "" {
+		if err := seg.conn.SetMemoryLimit(ctx, limit); err != nil {
+			return err
+		}
+	}
+	if m.hooks.sealLimitSet != nil {
+		m.hooks.sealLimitSet(id)
+	}
+	tr.step("checkpoint_frozen")
+	if err := m.checkpointAtFreeze(ctx, seg); err != nil {
+		return err
+	}
+	m.readerReady(seg)
+	if m.hooks.sealReady != nil {
+		m.hooks.sealReady(id)
 	}
 
 	// A segment whose row is no longer active is never exported under
@@ -161,21 +187,17 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	tr.step("hold_checkpoints")
 	defer m.holdCheckpoints(ctx)()
 	promoted := m.promoted.Snapshot().Fields()
-	limit := m.sealLimitFor()
-	if m.soakSealLimit != "" {
-		limit = m.soakSealLimit
-	}
-	if limit != "" {
-		if err := seg.conn.SetMemoryLimit(ctx, limit); err != nil {
-			return err
-		}
-	}
 	if err := m.capSealSpill(ctx, seg); err != nil {
 		return err
 	}
 	tr.step("export")
 	eo := m.sealExportOptions()
 	res, err := seg.conn.ExportParquetWith(ctx, tmpPath, eo, promoted...)
+	if m.hooks.exportErr != nil {
+		if herr := m.hooks.exportErr(id); herr != nil {
+			err = herr
+		}
+	}
 	if err == nil {
 		m.observeSealCopy(id, eo, res)
 	}
@@ -188,9 +210,14 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 			// is measured afresh (#144).
 			m.logger.Warn("sealing segment reached its spill cap, retrying at the configured limit",
 				"id", id, "seal_limit", limit, "limit", m.memoryLimit, "err", err)
+			// Its reader closes first: nothing may have the files open
+			// while the writer reopens (#209). Reads wait, and go to a
+			// new reader once the writer is attached again.
+			m.closeReader(seg)
 			if rerr := seg.conn.Reopen(context.WithoutCancel(ctx)); rerr != nil {
 				return rerr
 			}
+			m.readerReady(seg)
 			if err := m.capSealSpill(ctx, seg); err != nil {
 				return err
 			}
@@ -457,11 +484,51 @@ func (m *Manager) capSealSpill(ctx context.Context, seg *activeSegment) error {
 	return seg.conn.SetMaxTempDirectorySize(ctx, sizes.Spill+room)
 }
 
-// finishSeal ends a successful seal: the connection is closed and the
-// files removed through the tombstone.
+// checkpointAtFreeze checkpoints the frozen writer's files (#209), so
+// the reader attaches files with no WAL to replay. A checkpoint that
+// fails leaves the WAL for the reader to replay; one that invalidated
+// the database reopens the writer, still frozen, which replays it
+// without checkpointing. Only a failed reopen fails the seal.
+func (m *Manager) checkpointAtFreeze(ctx context.Context, seg *activeSegment) error {
+	var err error
+	invalidated := false
+	if m.hooks.checkpointFrozen != nil {
+		invalidated, err = m.hooks.checkpointFrozen(seg.id)
+	}
+	if err == nil {
+		err = seg.conn.CheckpointFrozen(ctx)
+		invalidated = duckdb.IsInvalidated(err)
+	}
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return err
+	}
+	if !invalidated {
+		m.logger.Warn("checkpointing a segment at its seal's start failed; its reader replays the WAL",
+			"id", seg.id, "wal_bytes", seg.conn.WALBytes(), "err", err)
+		return nil
+	}
+	m.logger.Warn("checkpointing a segment at its seal's start invalidated it; reopening it",
+		"id", seg.id, "wal_bytes", seg.conn.WALBytes(), "err", err)
+	if rerr := seg.conn.Reopen(context.WithoutCancel(ctx)); rerr != nil {
+		return fmt.Errorf("reopening segment %s after its checkpoint at freeze failed: %w", seg.id, rerr)
+	}
+	return nil
+}
+
+// finishSeal ends a successful seal. The segment is retired (#209): the
+// queries that hold it (Lease) go on reading it through its reader, and
+// the reaper closes the reader and removes the files once none does,
+// which for one that none holds is right here. Its writer is closed now,
+// without a checkpoint: the files are about to go, and a close that
+// writes nothing does not disturb the reader. Once Close has begun the
+// segment is closed and its files removed at once.
 func (m *Manager) finishSeal(seg *activeSegment) {
-	_ = seg.conn.Close()
-	m.removeSegmentFiles(seg.id, seg.conn.Path())
+	if m.hooks.beforeRetire != nil {
+		m.hooks.beforeRetire(seg.id)
+	}
 	m.mu.Lock()
 	delete(m.sealing, seg.id)
 	delete(m.sealUnresolved, seg.id)
@@ -469,7 +536,34 @@ func (m *Manager) finishSeal(seg *activeSegment) {
 	delete(m.delayed, seg.id)
 	delete(m.stores, seg.id)
 	m.clearLateLocked(seg.id)
+	retire := !m.closing
+	if retire {
+		seg.retiredAt = m.now()
+		m.retired[seg.id] = seg
+	}
 	m.mu.Unlock()
+	if err := seg.conn.DisableCheckpointOnShutdown(context.Background()); err != nil {
+		// Its close may checkpoint: the reader goes first, and the
+		// queries that hold the segment lose it (they report it gone).
+		m.logger.Warn("turning a sealed segment's checkpoint on close off failed; closing it now, under the queries that read it",
+			"id", seg.id, "err", err)
+		retire = false
+		m.mu.Lock()
+		delete(m.retired, seg.id)
+		m.mu.Unlock()
+	}
+	if !retire {
+		m.closeReader(seg)
+	}
+	_ = seg.conn.Close()
+	if !retire {
+		m.removeSegmentFiles(seg.id, seg.conn.Path())
+		m.mu.Lock()
+		seg.setStateLocked(readerNone)
+		m.mu.Unlock()
+		return
+	}
+	m.reapRetired(false)
 }
 
 // handOff ends a seal by handing the segment's files, kept, to leftover
@@ -477,6 +571,7 @@ func (m *Manager) finishSeal(seg *activeSegment) {
 // queued in the same critical section, so a Flush in between never
 // opens them: it sees the segment sealing, or open refuses it.
 func (m *Manager) handOff(seg *activeSegment, j leftoverJob) {
+	m.closeReader(seg)
 	_ = seg.conn.Close()
 	if m.hooks.handOff != nil {
 		m.hooks.handOff(seg.id)
@@ -489,6 +584,7 @@ func (m *Manager) handOff(seg *activeSegment, j leftoverJob) {
 	delete(m.stores, seg.id)
 	m.clearLateLocked(seg.id)
 	m.enqueueLocked(j)
+	seg.setStateLocked(readerNone)
 	m.mu.Unlock()
 }
 
@@ -621,6 +717,8 @@ func (m *Manager) failSeal(ctx context.Context, seg *activeSegment, tmpPath stri
 // reopenPending or sealUnresolved) back to m.active; a reopen that
 // fails leaves it in m.reopenPending. It reports whether seg is back.
 func (m *Manager) reopenAndRestore(ctx context.Context, seg *activeSegment, from map[string]*activeSegment) bool {
+	// Nothing may have the files open while the writer reopens (#209).
+	m.closeReader(seg)
 	wctx := context.WithoutCancel(ctx)
 	err := error(nil)
 	if m.hooks.beforeReopen != nil {
@@ -639,6 +737,7 @@ func (m *Manager) reopenAndRestore(ctx context.Context, seg *activeSegment, from
 		delete(from, seg.id)
 		seg.reopenErr = err
 		m.reopenPending[seg.id] = seg
+		seg.setStateLocked(readerNone)
 		m.mu.Unlock()
 		m.logger.Warn("reopening a segment whose seal failed; its rows are hidden from search until it reopens",
 			"id", seg.id, "err", err)
@@ -660,16 +759,20 @@ func (m *Manager) reopenAndRestore(ctx context.Context, seg *activeSegment, from
 	seg.shrunk = true
 	seg.reopenErr = nil
 	m.active[seg.id] = seg
+	// Reads waiting while it sealed go back to its writer.
+	seg.setStateLocked(readerNone)
 	m.mu.Unlock()
 	return true
 }
 
 // dropSealing closes seg and forgets it, for a seal ending at shutdown.
 func (m *Manager) dropSealing(seg *activeSegment) {
+	m.closeReader(seg)
 	m.mu.Lock()
 	delete(m.sealing, seg.id)
 	delete(m.reopenPending, seg.id)
 	delete(m.sealUnresolved, seg.id)
+	seg.setStateLocked(readerNone)
 	m.mu.Unlock()
 	_ = seg.conn.Close()
 }
@@ -729,7 +832,8 @@ type unresolvedSeal struct {
 }
 
 // parkSeal moves seg from m.sealing to m.sealUnresolved, frozen and
-// open, until a later pass can read its catalog row.
+// open, until a later pass can read its catalog row. Its reader stays:
+// nothing writes the files while it is parked (#209).
 func (m *Manager) parkSeal(seg *activeSegment, u unresolvedSeal) {
 	u.seg = seg
 	m.mu.Lock()

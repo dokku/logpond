@@ -77,6 +77,15 @@ type Connection struct {
 	// frozen is set by Freeze under mu (#208); see Freeze. Writers check
 	// it before taking mu and again under it. A reopen keeps it.
 	frozen atomic.Bool
+	// frozenHold is set while Freeze holds the read gate (#209), under
+	// mu: the gate is held once however often Freeze runs, and released
+	// once, by Thaw or Close. Reads check it first and are refused with
+	// ErrFrozenRead, before any wait for a reopen.
+	frozenHold atomic.Bool
+	// scope is the context every read statement also runs under; Freeze
+	// cancels it, which interrupts the statements running on the
+	// instance, and Thaw installs a fresh one (#209).
+	scope atomic.Pointer[readScope]
 	// inTx, when set by a test, runs inside InsertBatch's transaction
 	// just before it commits.
 	inTx func()
@@ -164,6 +173,64 @@ func (o OpenOptions) withDefaults() OpenOptions {
 // ErrFrozen is returned by writes to a connection whose segment has
 // started sealing (Freeze). The caller writes the rows elsewhere.
 var ErrFrozen = errors.New("segment is sealing and takes no more writes")
+
+// ErrFrozenRead is returned by reads of a connection whose segment has
+// started sealing (#209): from the freeze on, the seal's instance runs
+// no query. A read arriving then is refused at once, and one running at
+// the freeze is interrupted and answers it too, unless its own context
+// ended first. The segment manager reads the segment through its
+// read-only reader instead (OpenReader); callers outside it never see
+// this error.
+var ErrFrozenRead = errors.New("segment is sealing: read it through its reader")
+
+// queryReturnedHook, when set by a test, runs in queryGated between the
+// statement returning and the end of its freeze watch.
+var queryReturnedHook func()
+
+// readScope is a connection's read context (#209).
+type readScope struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func newReadScope() *readScope {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &readScope{ctx: ctx, cancel: cancel}
+}
+
+// stmtContext is ctx, also ended when the connection's read scope is
+// cancelled by a freeze. stop unregisters the scope's watch and reports
+// whether the scope had already ended the statement; the returned
+// cancel ends ctx and must be called once nothing reads with it, which
+// for returned rows is once they are closed. watched is the scope's
+// context the statement watches, for frozenReadErr.
+func (c *Connection) stmtContext(ctx context.Context) (sctx context.Context, cancel context.CancelFunc, stop func() bool, watched context.Context) {
+	sctx, cancel = context.WithCancel(ctx)
+	sc := c.scope.Load()
+	if sc == nil {
+		return sctx, cancel, func() bool { return true }, nil
+	}
+	unwatch := context.AfterFunc(sc.ctx, cancel)
+	return sctx, cancel, unwatch, sc.ctx
+}
+
+// frozenReadErr is err, or ErrFrozenRead when the scope the statement
+// watched (stmtContext) has ended, which only a freeze does, while the
+// caller's own context is still live. It does not look at the current
+// scope or frozenHold, so a Thaw landing between the interrupt and here
+// still answers ErrFrozenRead, and the read is routed again.
+func frozenReadErr(ctx, watched context.Context, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	if errors.Is(err, ErrFrozenRead) {
+		return err
+	}
+	if watched != nil && watched.Err() != nil {
+		return ErrFrozenRead
+	}
+	return err
+}
 
 // DefaultCheckpointBytes is the WAL size at which CheckpointIfDue
 // checkpoints a database file: DuckDB's own checkpoint_threshold default.
@@ -256,6 +323,7 @@ func OpenWith(ctx context.Context, path string, opts OpenOptions) (*Connection, 
 		return nil, err
 	}
 	c := &Connection{path: path, db: h.db, conn: h.conn, ckptConn: h.ckptConn, set: set, checkpointBytes: opts.CheckpointBytes, opts: opts}
+	c.scope.Store(newReadScope())
 	if path != "" {
 		if opts.OnAttach != nil {
 			opts.OnAttach()
@@ -498,6 +566,9 @@ func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql
 // invalidated instance fails its next statement, which reads again
 // after the reopen.
 func (c *Connection) queryGated(ctx context.Context, db *sql.DB, query string, args ...any) (*sql.Rows, error) {
+	if c.frozenHold.Load() {
+		return nil, ErrFrozenRead
+	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
@@ -509,13 +580,32 @@ func (c *Connection) queryGated(ctx context.Context, db *sql.DB, query string, a
 	if queryAttemptHook != nil {
 		queryAttemptHook()
 	}
-	rows, err := conn.QueryContext(ctx, query, args...)
+	// The statement also ends when a freeze cancels the read scope
+	// (#209). The watch stops once the statement returns: the rows are
+	// computed by then, and a later freeze must not close rows a caller
+	// is reading. The statement's context is cancelled only once the
+	// rows close, since database/sql closes rows whose context ends.
+	sctx, cancel, stop, watched := c.stmtContext(ctx)
+	rows, err := conn.QueryContext(sctx, query, args...)
+	if queryReturnedHook != nil {
+		queryReturnedHook()
+	}
+	if !stop() && err == nil {
+		// The freeze cancelled the statement as it returned: its rows
+		// would end part way through, so they are not handed on.
+		_ = rows.Close()
+		err = context.Canceled
+	}
 	c.reads.leave()
 	if err != nil {
+		cancel()
 		_ = conn.Close()
-		return nil, err
+		return nil, frozenReadErr(ctx, watched, err)
 	}
-	go func() { _ = conn.Close() }()
+	go func() {
+		_ = conn.Close()
+		cancel()
+	}()
 	return rows, nil
 }
 
@@ -1344,13 +1434,41 @@ func (c *Connection) Freeze(ctx context.Context) error {
 			continue
 		}
 		wait := c.settleOpLocked()
-		c.mu.Unlock()
 		if wait == nil {
-			return nil
+			// Settled: no background operation runs, a memory release
+			// included, and none starts while frozen, so the eviction's
+			// hold and the freeze's never meet. The gate is held once:
+			// a second Freeze (ExportParquetWith's) finds frozenHold set.
+			hold := !c.frozenHold.Load()
+			if hold {
+				c.frozenHold.Store(true)
+				if sc := c.scope.Load(); sc != nil {
+					sc.cancel()
+				}
+			}
+			c.mu.Unlock()
+			if !hold {
+				return nil
+			}
+			// No lock is held while the running reads leave (#297's
+			// order). They were interrupted and leave promptly.
+			return c.reads.holdFrozen(ctx)
 		}
+		c.mu.Unlock()
 		<-wait
 		// The operation may have ended by starting a reopen.
 	}
+}
+
+// releaseFrozenLocked ends the freeze's hold on the read gate, if one
+// is held, and installs a fresh read scope. With mu held.
+func (c *Connection) releaseFrozenLocked() {
+	if !c.frozenHold.Load() {
+		return
+	}
+	c.reads.releaseFrozen()
+	c.scope.Store(newReadScope())
+	c.frozenHold.Store(false)
 }
 
 // Frozen reports whether Freeze has run.
@@ -1368,6 +1486,7 @@ func (c *Connection) Thaw() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.frozen.Store(false)
+	c.releaseFrozenLocked()
 	if !c.closed && !c.broken && c.conn != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		c.set.mu.Lock()
@@ -1445,6 +1564,7 @@ func (c *Connection) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closed = true
+	c.releaseFrozenLocked()
 	_, err := c.closeHandlesLocked()
 	return err
 }

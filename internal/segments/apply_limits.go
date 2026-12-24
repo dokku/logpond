@@ -1,6 +1,10 @@
 package segments
 
-import "github.com/dokku/logpond/internal/limits"
+import (
+	"math"
+
+	"github.com/dokku/logpond/internal/limits"
+)
 
 // ApplyLimits sets the DuckDB limits, row group size and checkpoint
 // thresholds from derived limits (#192), and what an open segment's
@@ -16,4 +20,12 @@ func (o *Options) ApplyLimits(r limits.Result) {
 	o.SealedReadLimit = r.SealedReads.Bytes
 	o.SealThreads = r.SealThreads
 	o.SealSliceBytes = r.SealSliceBytes
+	o.SealingReadThreads = SealingReadThreads(o.MaxThreads, r.SealThreads, r.Needs.IngestCores)
+}
+
+// SealingReadThreads is the thread cap of a statement on a sealing
+// segment's reader (#209): the threads the host has left beside the
+// seal's copy and ingest, max(1, maxThreads - t_s - ceil(u_i)).
+func SealingReadThreads(maxThreads, sealThreads int, ingestCores float64) int {
+	return max(1, maxThreads-max(sealThreads, 1)-int(math.Ceil(ingestCores)))
 }

@@ -46,7 +46,17 @@ func (c *Connection) QueryUnordered(ctx context.Context, scan func(*sql.Rows) er
 
 // queryPinned is one try of QueryUnordered on db. It always closes the
 // connection it pins before it returns.
-func (c *Connection) queryPinned(ctx context.Context, db *sql.DB, gen uint64, scan func(*sql.Rows) error, query string, args ...any) error {
+func (c *Connection) queryPinned(ctx context.Context, db *sql.DB, gen uint64, scan func(*sql.Rows) error, query string, args ...any) (err error) {
+	if c.frozenHold.Load() {
+		return ErrFrozenRead
+	}
+	caller := ctx
+	ctx, cancel, stop, watched := c.stmtContext(ctx)
+	defer func() {
+		stop()
+		cancel()
+		err = frozenReadErr(caller, watched, err)
+	}()
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err

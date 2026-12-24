@@ -18,7 +18,11 @@ type sealMetrics struct {
 	SealLag           prometheus.GaugeFunc
 	SealThreads       prometheus.Gauge
 	SealCopyFallbacks prometheus.Counter
-	sealBacklog       atomic.Pointer[func() (int, time.Duration)]
+	// #209: reads of sealing segments, by outcome, and how long their
+	// statements waited for the one before them on the same segment.
+	SealingReadsTotal      *prometheus.CounterVec
+	SealingReadWaitSeconds prometheus.Histogram
+	sealBacklog            atomic.Pointer[func() (int, time.Duration)]
 }
 
 func newSealMetrics(reg *prometheus.Registry) *sealMetrics {
@@ -45,7 +49,19 @@ func newSealMetrics(reg *prometheus.Registry) *sealMetrics {
 		Name: "logpond_segment_seal_copy_fallbacks_total",
 		Help: "Seals whose final copy ran out of memory on several threads and was copied again on one.",
 	})
-	reg.MustRegister(s.SealsPending, s.SealLag, s.SealThreads, s.SealCopyFallbacks)
+	s.SealingReadsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "logpond_segment_sealing_reads_total",
+		Help: "Reads of a sealing or just-sealed segment through its read-only reader, by outcome (ok, error, or closed: the segment closed under the read, for example 15 minutes after its seal or at shutdown).",
+	}, []string{"outcome"})
+	s.SealingReadWaitSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "logpond_segment_sealing_read_wait_seconds",
+		Help:    "How long a statement on a sealing segment waited for the statement before it on the same segment (seconds). The wait for memory is in logpond_sealed_read_wait_seconds.",
+		Buckets: []float64{0.001, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30},
+	})
+	for _, o := range []string{"ok", "error", "closed"} {
+		s.SealingReadsTotal.WithLabelValues(o)
+	}
+	reg.MustRegister(s.SealsPending, s.SealLag, s.SealThreads, s.SealCopyFallbacks, s.SealingReadsTotal, s.SealingReadWaitSeconds)
 	return s
 }
 
@@ -61,4 +77,16 @@ func (s *sealMetrics) ObserveSealCopy(threads int, fallback bool) {
 	if fallback {
 		s.SealCopyFallbacks.Inc()
 	}
+}
+
+// ObserveSealingRead counts a read of a sealing segment
+// (segments.SealingReadObserver).
+func (s *sealMetrics) ObserveSealingRead(outcome string) {
+	s.SealingReadsTotal.WithLabelValues(outcome).Inc()
+}
+
+// ObserveSealingReadWait records a sealing read statement's wait for the
+// one before it.
+func (s *sealMetrics) ObserveSealingReadWait(d time.Duration) {
+	s.SealingReadWaitSeconds.Observe(d.Seconds())
 }

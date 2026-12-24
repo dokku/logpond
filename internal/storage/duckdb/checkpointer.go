@@ -593,6 +593,7 @@ func (c *Connection) closeFile() error {
 	<-c.ck.loopDone
 	c.mu.Lock()
 	c.closed = true
+	c.releaseFrozenLocked()
 	db, err := c.closeHandlesLocked()
 	gen := c.ck.gen
 	c.mu.Unlock()

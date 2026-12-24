@@ -237,7 +237,8 @@ func TestRelease_GateWaitHonorsContext(t *testing.T) {
 }
 
 // Freeze during the release's wait: the release gives up the eviction
-// with ErrFrozen, and reads run afterwards.
+// with ErrFrozen. A read on the frozen writer is refused at once rather
+// than left at the eviction's gate (#209), and reads run after Thaw.
 func TestRelease_FreezeDuringTheWait(t *testing.T) {
 	c := openRelease(t)
 	h := holdRead(t, c, 1)
@@ -261,8 +262,12 @@ func TestRelease_FreezeDuringTheWait(t *testing.T) {
 	if n := evicted.Load(); n != 0 {
 		t.Errorf("evictions = %d, want 0", n)
 	}
+	if _, err := limitReads[0].read(context.Background(), c); !errors.Is(err, duckdb.ErrFrozenRead) {
+		t.Errorf("a read on the frozen writer = %v, want ErrFrozenRead", err)
+	}
+	c.Thaw()
 	if v, err := limitReads[0].read(context.Background(), c); err != nil || v == evictionLimit {
-		t.Errorf("a read after the release = %q, %v", v, err)
+		t.Errorf("a read after Thaw = %q, %v", v, err)
 	}
 }
 

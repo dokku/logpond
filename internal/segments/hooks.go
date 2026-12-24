@@ -38,4 +38,24 @@ type testHooks struct {
 	handOff      func(id string)        // a seal's hand-off, before it takes m.mu
 
 	minuteCounts func(id string) error // #130: after a seal counts its events per minute; an error drops the counts
+
+	// #209: route runs at each routing of a read; sealingGrant after a
+	// reader statement's grant; openReader before a sealing segment's
+	// reader opens, and its error fails the open; sealLimitSet once the
+	// seal has set its memory limit, before its checkpoint at freeze;
+	// checkpointFrozen before the checkpoint at freeze: an error
+	// replaces the checkpoint's, invalidated as if it had been fatal;
+	// sealReady once the seal has let reads go to the reader;
+	// beforeRetire between the catalog write and the retirement;
+	// leasesOff makes Lease count nothing.
+	route            func(id string)
+	routeActive      func(id string) // after routeRead found id open, before it reads it
+	sealingGrant     func(id string, g SealingGrant)
+	openReader       func(id string) error
+	sealLimitSet     func(id string)
+	exportErr        func(id string) error // replaces the seal's first export's error when not nil
+	checkpointFrozen func(id string) (invalidated bool, err error)
+	sealReady        func(id string)
+	beforeRetire     func(id string)
+	leasesOff        bool
 }

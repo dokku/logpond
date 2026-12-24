@@ -187,7 +187,11 @@ The reasons are `terms` (several words, which now match apart), `padded phrase` 
 
 ### Query latency spikes after a seal
 
-Sealing an hourly segment at target ingest rate (1,000 events/s) takes about 12-17 seconds, and the budget is 30 seconds. During that window the executor skips the sealing segment and queries fall back to the already-sealed Parquet files. Spikes longer than 30 seconds point at disk pressure.
+How long a seal of an hourly segment takes depends on the event size and the disk: about 12-17 seconds for events of about 480 bytes at 1,000 events/s on a fast disk, and 2.5-5.5 minutes for 1KB events on a small droplet ([PRD §8.6](internals/PRD.md)). During the seal the segment stays searchable: its reads go to a read-only copy of its files, one statement at a time, with memory from `memory_limits.sealed_reads`, so a request on the sealing hour can get `503 sealed_reads_busy` when that pool is busy. Seals much longer than these point at disk pressure.
+
+Do not open an active segment's files (`segments/active/*.duckdb`) with the DuckDB CLI while Logpond runs: a read-write attach is not always refused, and writing them under Logpond corrupts reads. Copy the files first, or use `logpond read` on sealed segments.
+
+If `opening a sealing segment's reader failed; its rows are out of search until it opens` is logged, the sealing hour is listed as unavailable in search and its export and event lookups answer `503 segment_sealing` until the seal finishes; the `err` says why. `closing a sealed segment that queries still hold` means a query read a just-sealed hour for more than 15 minutes; that query fails and can be retried.
 
 Check `logpond_segment_seal_duration_seconds` p95 and disk IOPS. A slow disk affects both the seal and concurrent queries.
 

@@ -238,6 +238,8 @@ func run() error {
 		SealObserver: metrics.SealObserver{M: m},
 		// #141: the threads each seal's copy ran on, and its fallbacks.
 		SealCopyObserver: m,
+		// #209: reads of sealing segments.
+		SealingReadObserver: m,
 		// #204: background checkpoints of the open segments.
 		CheckpointObserver: metrics.CheckpointObserver{M: m},
 		Disk:               diskMon,
@@ -329,6 +331,11 @@ func run() error {
 	}
 	logger.Info("sealed reads ready", "limit_bytes", lim.SealedReads.Bytes, "source", lim.SealedReads.Source,
 		"threads", limits.SealedReaderThreads(lim.SealedReads.Bytes, lim.Load.EventSize, lim.Host.CPUs))
+	// #209: a sealing segment's reads take their memory and spill from
+	// the same pool. Set before the seal loop starts.
+	if executor.SealedReadLimit() > 0 {
+		mgr.SetSealingReads(sealingGate{e: executor})
+	}
 
 	facetRegistry := facets.New(facets.Options{Catalog: cat, Logger: logger})
 	if err := facetRegistry.Load(ctx, cfg); err != nil {
@@ -1601,3 +1608,19 @@ func warnAuth(cfg *config.Config, logger *slog.Logger) {
 		}
 	}
 }
+
+// sealingGate hands the segment manager's sealing reads their grants
+// from the executor's sealed-read pool (#209).
+type sealingGate struct{ e *query.Executor }
+
+func (g sealingGate) Acquire(ctx context.Context, bytesPerThread int64, maxThreads int) (segments.SealingGrant, error) {
+	x, err := g.e.AcquireSealing(ctx, bytesPerThread, maxThreads)
+	return segments.SealingGrant(x), err
+}
+
+func (g sealingGate) AcquireReplay(ctx context.Context, bytes, headroom int64) (segments.SealingGrant, bool) {
+	x, ok := g.e.AcquireSealingReplay(ctx, bytes, headroom)
+	return segments.SealingGrant(x), ok
+}
+
+func (g sealingGate) ReserveSpill(n int64) func() { return g.e.ReserveSealingSpill(n) }

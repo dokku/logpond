@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"sync/atomic"
 	"time"
 )
@@ -28,12 +29,22 @@ func (c *Connection) readRetrying(ctx context.Context, attempt readAttempt) erro
 	var reads, reopens int
 	budget := maxReopenWait
 	for {
+		// A frozen connection runs no read (#209), and its caller goes
+		// to the segment's reader at once, not after a reopen.
+		if c.frozenHold.Load() {
+			return ErrFrozenRead
+		}
 		first, gen := c.rt.start()
 		discard, err := attempt(c.DB(), gen)
 		throw := func() {
 			if discard != nil {
 				discard()
 			}
+		}
+		if errors.Is(err, ErrFrozenRead) {
+			// Neither retried nor counted as one of the read's attempts.
+			throw()
+			return err
 		}
 		torn, regen, werr := c.rt.end(ctx, first, gen)
 		if werr != nil {
@@ -139,7 +150,17 @@ func (c *Connection) CountUnordered(ctx context.Context, query string, args ...a
 
 // countPinned is one try of CountUnordered on db. It always closes the
 // connection it pins before it returns.
-func (c *Connection) countPinned(ctx context.Context, db *sql.DB, gen uint64, query string, args ...any) (int64, error) {
+func (c *Connection) countPinned(ctx context.Context, db *sql.DB, gen uint64, query string, args ...any) (n int64, err error) {
+	if c.frozenHold.Load() {
+		return 0, ErrFrozenRead
+	}
+	caller := ctx
+	ctx, cancel, stop, watched := c.stmtContext(ctx)
+	defer func() {
+		stop()
+		cancel()
+		err = frozenReadErr(caller, watched, err)
+	}()
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return 0, err
@@ -175,7 +196,6 @@ func (c *Connection) countPinned(ctx context.Context, db *sql.DB, gen uint64, qu
 	}
 	// The driver only notices a context that ends while DuckDB is
 	// executing, so a statement is not started on one that already has.
-	var n int64
 	qerr := ctx.Err()
 	if qerr == nil {
 		qerr = conn.QueryRowContext(ctx, query, args...).Scan(&n)

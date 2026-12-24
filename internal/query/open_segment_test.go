@@ -92,6 +92,7 @@ type hourFixture struct {
 	cat   *catalog.Catalog
 	mgr   *segments.Manager
 	clock time.Time
+	dir   string
 }
 
 func newHourFixture(t *testing.T, checkpointBytes int64) *hourFixture {
@@ -103,7 +104,7 @@ func newHourFixture(t *testing.T, checkpointBytes int64) *hourFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cat.Close() })
-	fx := &hourFixture{cat: cat, clock: time.Date(2026, 5, 12, 13, 5, 0, 0, time.UTC)}
+	fx := &hourFixture{cat: cat, clock: time.Date(2026, 5, 12, 13, 5, 0, 0, time.UTC), dir: dir}
 	fx.mgr, err = segments.New(segments.Options{
 		DataDir: dir, Window: time.Hour, SealGrace: time.Second, MemoryLimit: "128MB",
 		Catalog: cat, Now: func() time.Time { return fx.clock }, CheckpointBytes: checkpointBytes,
@@ -214,9 +215,9 @@ func TestStream_SnapshotOfOpenSegments(t *testing.T) {
 
 // The CSV export's two passes share one snapshot (#217): rows written
 // between them, with an attribute key the first pass never saw, are in
-// neither; a segment that opens between them is not read; and one that
-// starts sealing between them fails the second pass rather than leave
-// its rows out.
+// neither; a segment that opens between them is not read; and one the
+// manager stops holding between them (closed 15 minutes after its seal,
+// #209) fails the second pass rather than leave its rows out.
 func TestStream_PassesShareASnapshot(t *testing.T) {
 	setup := func(t *testing.T) (*hourFixture, *sealingSource, *query.Export) {
 		fx := newHourFixture(t, 0)
@@ -254,14 +255,14 @@ func TestStream_PassesShareASnapshot(t *testing.T) {
 		}
 	})
 
-	t.Run("a segment that starts sealing between the passes", func(t *testing.T) {
+	t.Run("a segment the manager stops holding between the passes", func(t *testing.T) {
 		_, src, x := setup(t)
 		if _, err := streamPrepared(t, x, query.StreamAttributes, nil); err != nil {
 			t.Fatal(err)
 		}
 		src.set(src.sealing, "202605121300")
 		_, err := streamPrepared(t, x, query.StreamAll, nil)
-		if err == nil || !strings.Contains(err.Error(), "started sealing during the export") {
+		if err == nil || !strings.Contains(err.Error(), "finished sealing during the export") {
 			t.Fatalf("second pass = %v, want the retry error", err)
 		}
 	})
@@ -399,7 +400,7 @@ func TestOpenSegment_ChangesBetweenKeysAndFetch(t *testing.T) {
 		}
 		src = newSealingSource(fx.mgr)
 		_, err := stream(t, query.NewExecutor(fx.cat, src, nil), snapshotRange, query.StreamAll, nil)
-		if err == nil || !strings.Contains(err.Error(), "started sealing during the export") {
+		if err == nil || !strings.Contains(err.Error(), "finished sealing during the export") {
 			t.Errorf("export = %v, want the retry error", err)
 		}
 	})
