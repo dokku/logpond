@@ -79,6 +79,7 @@ func buildRuntime(cfg *config.Config, gm limits.GoMem, host limits.Host, setMemo
 // logLimits logs the limits in effect, then the info lines and the
 // warnings.
 func logLimits(logger *slog.Logger, r limits.Result) {
+	fb := flushBatch(r)
 	logger.Info("limits",
 		"event_size", limits.FormatEventSize(r.Load.EventSize),
 		"events_per_second", r.Load.Rate,
@@ -93,6 +94,8 @@ func logLimits(logger *slog.Logger, r limits.Result) {
 		"checkpoint_during_seal_bytes", r.SealCheckpoint.Bytes,
 		"sealed_reads", r.SealedReadLimit,
 		"seal_threads", fmt.Sprintf("%d (%s)", r.SealThreads, r.SealThreadsSource),
+		"flush_batch_events", fb.Events,
+		"flush_batch_bytes", fb.Bytes,
 		"go_memory", goMemoryAttr(r.GoMemory),
 		"short", r.Short,
 	)

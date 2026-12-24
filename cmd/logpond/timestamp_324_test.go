@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/metrics"
 )
 
@@ -53,7 +54,7 @@ func TestRestart_UnstorableTimestampJournalRecovers(t *testing.T) {
 	buf := ingest.NewBuffer(64 << 20)
 	fanout := ingest.NewFanout()
 	tail := fanout.Subscribe(64)
-	fl := newIngestFlusher(buf, mgr, fanout, metrics.New(metrics.Options{}), logger)
+	fl := newIngestFlusher(buf, mgr, fanout, metrics.New(metrics.Options{}), logger, limits.FlushBatch{})
 	fl.SetJournal(j)
 	runCtx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})

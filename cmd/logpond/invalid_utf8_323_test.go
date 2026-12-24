@@ -11,6 +11,7 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/metrics"
 	"github.com/dokku/logpond/internal/segments"
 )
@@ -106,7 +107,7 @@ func TestIngest_InvalidUTF8StoredWithItsBatch(t *testing.T) {
 	buf := ingest.NewBuffer(64 << 20)
 	fanout := ingest.NewFanout()
 	tail := fanout.Subscribe(64)
-	fl := newIngestFlusher(buf, mgr, fanout, metrics.New(metrics.Options{}), logger)
+	fl := newIngestFlusher(buf, mgr, fanout, metrics.New(metrics.Options{}), logger, limits.FlushBatch{})
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { fl.Run(ctx); close(done) }()
@@ -191,7 +192,7 @@ func TestRestart_InvalidUTF8JournalRecovers(t *testing.T) {
 	buf := ingest.NewBuffer(64 << 20)
 	fanout := ingest.NewFanout()
 	tail := fanout.Subscribe(64)
-	fl := newIngestFlusher(buf, mgr, fanout, metrics.New(metrics.Options{}), logger)
+	fl := newIngestFlusher(buf, mgr, fanout, metrics.New(metrics.Options{}), logger, limits.FlushBatch{})
 	fl.SetJournal(j)
 	runCtx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})

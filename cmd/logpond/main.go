@@ -282,7 +282,8 @@ func run() error {
 	)
 
 	fanout := ingest.NewFanout()
-	flusher := newIngestFlusher(buf, mgr, fanout, m, logger)
+	batch := flushBatch(lim)
+	flusher := newIngestFlusher(buf, mgr, fanout, m, logger, batch)
 	// #326: events the segment refuses for good are set aside here so
 	// the rest of their batch is stored.
 	flusher.SetDeadLetter(newDeadLetter(cfg.DataDir, m, logger))
@@ -291,6 +292,8 @@ func run() error {
 	journal, err := ingest.OpenJournal(ingest.JournalOptions{
 		Dir:             filepath.Join(cfg.DataDir, "ingest-journal"),
 		RingBufferBytes: lim.RingBuffer.Bytes,
+		ChunkEvents:     batch.Events,
+		ChunkBytes:      batch.Bytes,
 		Logger:          logger,
 		Observer:        metrics.JournalObserver{M: m},
 	})
@@ -648,9 +651,10 @@ type segmentFlusher interface {
 }
 
 // newIngestFlusher builds the flusher that drains the ring buffer into
-// the segment manager: stored events go to live tail, and what a flush
-// could not store is held and retried (#165).
-func newIngestFlusher(buf *ingest.Buffer, mgr segmentFlusher, fanout *ingest.Fanout, m *metrics.Metrics, logger *slog.Logger) *ingest.Flusher {
+// the segment manager: stored events go to live tail, what a flush
+// could not store is held and retried (#165), and each drain is capped
+// by batch (#381).
+func newIngestFlusher(buf *ingest.Buffer, mgr segmentFlusher, fanout *ingest.Fanout, m *metrics.Metrics, logger *slog.Logger, batch limits.FlushBatch) *ingest.Flusher {
 	flushObs := metrics.FlushObserver{M: m}
 	flusher := ingest.NewFlusher(buf, time.Second, 0, func(ctx context.Context, batch []ingest.Event) ([]ingest.Event, error) {
 		flushStart := time.Now()
@@ -671,6 +675,7 @@ func newIngestFlusher(buf *ingest.Buffer, mgr segmentFlusher, fanout *ingest.Fan
 		}
 		return fe.Unstored, err
 	}, logger)
+	flusher.SetBatch(batch.Events, batch.Bytes)
 	flusher.OnDrop(func(events []ingest.Event, _ error) {
 		m.IngestEventsDroppedTotal.Add(float64(len(events)))
 	})

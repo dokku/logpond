@@ -14,6 +14,7 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/metrics"
 	"github.com/dokku/logpond/internal/segments"
 	dto "github.com/prometheus/client_model/go"
@@ -97,7 +98,7 @@ func TestRestart_HeldEventsStoredAfterRestart(t *testing.T) {
 	}
 	fanout := ingest.NewFanout()
 	stored := fanout.Subscribe(64)
-	fl := newIngestFlusher(buf, ff, fanout, m, logger)
+	fl := newIngestFlusher(buf, ff, fanout, m, logger, limits.FlushBatch{})
 	fl.SetRetry(time.Hour, time.Hour)
 	fl.SetJournal(j)
 	runCtx, stop := context.WithCancel(ctx)
@@ -144,7 +145,7 @@ func TestRestart_HeldEventsStoredAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	buf = ingest.NewBuffer(64 << 20)
-	fl = newIngestFlusher(buf, mgr, ingest.NewFanout(), m2, logger)
+	fl = newIngestFlusher(buf, mgr, ingest.NewFanout(), m2, logger, limits.FlushBatch{})
 	fl.SetJournal(j)
 	runCtx, stop = context.WithCancel(ctx)
 	done = make(chan struct{})
