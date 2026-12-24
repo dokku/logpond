@@ -24,8 +24,16 @@ type FitTerms struct {
 	// (§8.6.2, #161, #171).
 	SealFactor float64
 	// IngestPerEventMs and IngestPerKiBMs are u_i's terms: CPU ms per
-	// event and per KiB of event (§8.6.2, c_e and 0.18ms).
+	// event and per KiB of event (§8.6.2, c_e and c_k).
 	IngestPerEventMs, IngestPerKiBMs float64
+	// FlushPerEventMs and FlushPerKiBMs are the flusher's wall ms per
+	// event and per KiB of event on 4 CPUs and the reference disk, a
+	// DigitalOcean block volume (§8.6.2, f_e and f_k, #200).
+	FlushPerEventMs, FlushPerKiBMs float64
+	// FlushCPUFactor scales the flusher's cost by the host's CPUs,
+	// interpolated linearly between points and held flat outside them
+	// (§8.6.2, #200).
+	FlushCPUFactor []CPUPoint
 	// SealPerKiBMs is the seal's CPU ms per KiB of event, random filler
 	// (§8.6.2, s_b).
 	SealPerKiBMs float64
@@ -44,6 +52,12 @@ type FitTerms struct {
 type AlphaPoint struct {
 	Size  float64 // bytes
 	Alpha float64
+}
+
+// CPUPoint is one flusher cost factor of §8.6.2, by host CPUs.
+type CPUPoint struct {
+	CPUs   float64
+	Factor float64
 }
 
 // KPoint is one k anchor of §8.6.2's N term.
@@ -66,13 +80,19 @@ type KPoint struct {
 // larger MALLOC_ARENA_MAX (or glibc.malloc.arena_max), or
 // MALLOC_ARENA_MAX= for glibc's own cap, is under-estimated, as is a
 // larger MALLOC_MMAP_THRESHOLD_ (or glibc.malloc.mmap_threshold) set by
-// the operator, or a C library other than glibc, at any size.
+// the operator, or a C library other than glibc, at any size. u_i's
+// terms are #200's refit from droplet medians outside seals, and the
+// flusher's are #200's fit from the 4-CPU steps nearest its saturation,
+// on a DigitalOcean block volume.
 var PRD86 = FitTerms{
 	NConst:             113,
 	NPerGB:             []KPoint{{1024, 6.9}, {2048, 7.1}, {4096, 7.8}, {8192, 8.9}},
 	SealFactor:         1.75,
-	IngestPerEventMs:   0.055,
-	IngestPerKiBMs:     0.18,
+	IngestPerEventMs:   0.15,
+	IngestPerKiBMs:     0.042,
+	FlushPerEventMs:    0.017,
+	FlushPerKiBMs:      0.027,
+	FlushCPUFactor:     []CPUPoint{{1, 1.38}, {2, 1.18}, {4, 1}},
 	SealPerKiBMs:       0.07,
 	SealedBytesPerByte: 0.65,
 	DataDirFactor:      3.5,
@@ -92,6 +112,9 @@ const (
 	GoMemoryShare = 0.9
 	// IngestCoreLimit is the most of a core ingest may take (§8.6.4).
 	IngestCoreLimit = 0.7
+	// FlushDutyLimit is the most of its one thread the flusher may be
+	// busy at the expected load (§8.6.2, §8.6.4, #200).
+	FlushDutyLimit = 0.7
 	// SealWindowSeconds is the time a full window must seal in (§8.6.4).
 	SealWindowSeconds = 1800
 	// MinNeedMemoryGiB is the smallest memory Needs names (§8.6.4).
@@ -158,6 +181,38 @@ func incomingMB(load Load) float64 {
 func (t FitTerms) IngestCores(load Load) float64 {
 	kib := float64(load.EventSize) / 1024
 	return float64(load.Rate) * (t.IngestPerEventMs + t.IngestPerKiBMs*kib) / 1000
+}
+
+// FlushCapacity is the events a second above which the flusher, at
+// event size size on a host with cpus CPUs (0: unknown, taken as the
+// fewest measured), is busy more than FlushDutyLimit of the time
+// (§8.6.2, #200).
+func (t FitTerms) FlushCapacity(size int64, cpus float64) float64 {
+	kib := float64(size) / 1024
+	ms := (t.FlushPerEventMs + t.FlushPerKiBMs*kib) * t.flushCPUFactor(cpus)
+	if ms <= 0 {
+		return math.Inf(1)
+	}
+	return FlushDutyLimit * 1000 / ms
+}
+
+// flushCPUFactor interpolates FlushCPUFactor linearly at cpus, held
+// flat outside the points; 1 with no points.
+func (t FitTerms) flushCPUFactor(cpus float64) float64 {
+	pts := t.FlushCPUFactor
+	if len(pts) == 0 {
+		return 1
+	}
+	if cpus <= pts[0].CPUs {
+		return pts[0].Factor
+	}
+	for i := 1; i < len(pts); i++ {
+		if cpus <= pts[i].CPUs {
+			a, b := pts[i-1], pts[i]
+			return a.Factor + (cpus-a.CPUs)/(b.CPUs-a.CPUs)*(b.Factor-a.Factor)
+		}
+	}
+	return pts[len(pts)-1].Factor
 }
 
 // SealSeconds is W_s, a full hour's seal in CPU-seconds (§8.6.2).

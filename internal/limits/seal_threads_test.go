@@ -43,11 +43,12 @@ func TestDerive_SealThreads(t *testing.T) {
 		{"32KB at 100/s, a 1h1s window", l32, time.Hour + time.Second, 4, 1},
 		{"32,769B at 100/s, 360,000 bytes over", Load{32*kb + 1, 100}, 0, 4, 1},
 		{"32KB at 1,000/s, a 7m window, 16 CPUs", Load{32 * kb, 1000}, 7 * time.Minute, 16, 1},
-		{"32KB at 1,000/s, a 6m window, 4 CPUs (u_i about 5.8)", Load{32 * kb, 1000}, 6 * time.Minute, 4, 1},
+		{"32KB at 1,000/s, a 6m window, 4 CPUs (floor(4 - 1.49) = 2)", Load{32 * kb, 1000}, 6 * time.Minute, 4, 2},
+		{"32KB at 1,000/s, a 6m window, 3 CPUs (floor(3 - 1.49) = 1)", Load{32 * kb, 1000}, 6 * time.Minute, 3, 1},
 		{"1 CPU", l32, 0, 1, 1},
-		{"2 CPUs (floor(2 - 0.58) = 1)", l32, 0, 2, 1},
-		{"2.6 CPUs (floor(2.6 - 0.58) = 2)", l32, 0, 2.6, 2},
-		{"2.5 CPUs (floor(2.5 - 0.58) = 1)", l32, 0, 2.5, 1},
+		{"2 CPUs (floor(2 - 0.15) = 1)", l32, 0, 2, 1},
+		{"2.2 CPUs (floor(2.2 - 0.15) = 2)", l32, 0, 2.2, 2},
+		{"2.1 CPUs (floor(2.1 - 0.15) = 1)", l32, 0, 2.1, 1},
 		{"CPUs unknown", l32, 0, 0, 1},
 	} {
 		r := Derive(tc.load, Overrides{SegmentWindow: tc.window}, GoMem{}, Host{CPUs: tc.cpus}, PRD86)

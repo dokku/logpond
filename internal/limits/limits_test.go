@@ -172,7 +172,9 @@ func TestFormatDuckDB(t *testing.T) {
 // includes the sealed-read pool (#173), which flips RAM to "no" at 4KB
 // and 5,000/s and 8KB and 2,000/s (and did at 2KB and 10,000/s until
 // #370's k). #205's refit of N raised the RAM needed at 2KB and 5,000/s
-// and 8KB and 1,000/s to 4GB.
+// and 8KB and 1,000/s to 4GB. #200's refit of u_i moved 4KB at 1,000/s to
+// fitting, and halved the cores needed at 4KB and 2,000/s, 8KB at 1,000
+// and 2,000/s and every 32KB rate.
 var table86 = []struct {
 	size, rate      int64
 	cpuOK, ramOK    bool
@@ -190,18 +192,18 @@ var table86 = []struct {
 	{2048, 2000, false, true, 2, 2, 313},
 	{2048, 5000, false, true, 4, 2, 782},
 	{2048, 10000, false, true, 8, 4, 1563},
-	{4096, 1000, false, true, 2, 2, 319},
-	{4096, 2000, false, true, 4, 2, 639},
+	{4096, 1000, true, true, 0, 0, 0}, // #205 and #200 carried it on 1 CPU
+	{4096, 2000, false, true, 2, 2, 639},
 	{4096, 5000, false, false, 8, 4, 1597},
 	{4096, 10000, false, false, 16, 8, 3193},
-	{8192, 1000, false, true, 4, 4, 656},
-	{8192, 2000, false, false, 8, 4, 1312},
+	{8192, 1000, false, true, 2, 4, 656},
+	{8192, 2000, false, false, 4, 4, 1312},
 	{8192, 5000, false, false, 16, 8, 3281},
 	{8192, 10000, false, false, 32, 16, 6562},
-	{32768, 1000, false, false, 16, 8, 2831},
-	{32768, 2000, false, false, 32, 16, 5662},
-	{32768, 5000, false, false, 64, 32, 14156},
-	{32768, 10000, false, false, 128, 64, 28312},
+	{32768, 1000, false, false, 8, 8, 2831},
+	{32768, 2000, false, false, 16, 16, 5662},
+	{32768, 5000, false, false, 32, 32, 14156},
+	{32768, 10000, false, false, 64, 64, 28312},
 }
 
 // TestTable86 ties the model to PRD §8.6.4 as printed, with the PRD's
@@ -494,20 +496,87 @@ func TestGoMemOff(t *testing.T) {
 	}
 }
 
-func TestWarnings(t *testing.T) {
-	// CPU and writer, memory fine.
-	r := Derive(Load{4 * kb, 1000}, Overrides{}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, PRD86)
-	if !hasShort(r.Short, ShortCPU) || !hasShort(r.Short, ShortWriter) || hasShort(r.Short, ShortMemory) {
-		t.Errorf("4KB short = %v", r.Short)
+// TestFlushCapacity: the flusher's capacity at its duty limit, from
+// #200's droplet sweep on a DigitalOcean block volume, and the writer
+// check that uses it (§8.6.4).
+func TestFlushCapacity(t *testing.T) {
+	for _, c := range []struct {
+		size     int64
+		cpus     float64
+		min, max float64
+	}{
+		{kb, 4, 15000, 17000},   // 1KB carried 10,000/s at 0.40 duty
+		{4 * kb, 4, 5300, 5900}, // 4KB carried 6,000/s at 0.76 duty
+		{4 * kb, 2, 4500, 5000}, // 6,000/s at 0.87 duty
+		{4 * kb, 1, 3900, 4300}, // 2,000/s at 0.34 duty
+		{4 * kb, 16, 5300, 5900},
+		{32 * kb, 4, 750, 850}, // 32KB carried 1,000/s at 0.87 duty
+	} {
+		if got := PRD86.FlushCapacity(c.size, c.cpus); got < c.min || got > c.max {
+			t.Errorf("%s on %v CPUs: %.0f/s, want %.0f-%.0f", FormatEventSize(c.size), c.cpus, got, c.min, c.max)
+		}
 	}
-	// Writer only: enough CPUs, but ingest over 0.7 of a core.
-	r = Derive(Load{1 * kb, 5000}, Overrides{}, GoMem{}, Host{MemoryBytes: 8 << 30, CPUs: 4}, PRD86)
-	if len(r.Short) != 1 || r.Short[0] != ShortWriter || !containsAny(r.Warnings, "today's writer uses about one (#200)") {
+	// Unknown CPUs take the fewest measured; 3 CPUs lies between 2 and 4.
+	if u, one := PRD86.FlushCapacity(4*kb, 0), PRD86.FlushCapacity(4*kb, 1); u != one {
+		t.Errorf("unknown CPUs: %.0f, 1 CPU %.0f", u, one)
+	}
+	if two, three, four := PRD86.FlushCapacity(4*kb, 2), PRD86.FlushCapacity(4*kb, 3), PRD86.FlushCapacity(4*kb, 4); three <= two || three >= four {
+		t.Errorf("3 CPUs: %.0f, not between %.0f and %.0f", three, two, four)
+	}
+	// The writer check warns only above the capacity.
+	for _, c := range []struct {
+		size, rate int64
+		cpus       float64
+		short      bool
+	}{
+		{kb, 10000, 4, false},
+		{kb, 20000, 4, true},
+		{4 * kb, 5000, 4, false},
+		{4 * kb, 6000, 4, true},
+		{32 * kb, 700, 4, false},
+		{32 * kb, 1000, 4, true},
+	} {
+		r := Derive(Load{c.size, c.rate}, Overrides{}, GoMem{}, Host{MemoryBytes: 64 << 30, CPUs: c.cpus}, PRD86)
+		if got := hasShort(r.Short, ShortWriter); got != c.short {
+			t.Errorf("%s at %d/s on %v CPUs: writer short %v, want %v (capacity %.0f)", FormatEventSize(c.size), c.rate, c.cpus, got, c.short, r.FlushCapacity)
+		}
+	}
+}
+
+func TestRoundRate(t *testing.T) {
+	for v, want := range map[float64]int64{5600.4: 5600, 794.6: 800, 150: 200, 149: 100, 99.6: 100, 50: 50, 47.2: 47, 0.3: 1, 0: 1} {
+		if got := roundRate(v); got != want {
+			t.Errorf("roundRate(%v) = %d, want %d", v, got, want)
+		}
+	}
+}
+
+func TestWarnings(t *testing.T) {
+	// 4KB at 1,000/s fits the standard container, as #205 and #200
+	// measured.
+	r := Derive(Load{4 * kb, 1000}, Overrides{}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, PRD86)
+	if len(r.Short) != 0 || len(r.Warnings) != 0 {
+		t.Errorf("4KB at 1,000/s: %v %v", r.Short, r.Warnings)
+	}
+	// CPU and writer, memory fine.
+	r = Derive(Load{4 * kb, 5000}, Overrides{}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, PRD86)
+	if !hasShort(r.Short, ShortCPU) || !hasShort(r.Short, ShortWriter) || hasShort(r.Short, ShortMemory) {
+		t.Errorf("4KB at 5,000/s short = %v", r.Short)
+	}
+	// CPU and writer on more than one CPU: the writer sentence stays.
+	r = Derive(Load{4 * kb, 6000}, Overrides{}, GoMem{}, Host{MemoryBytes: 64 << 30, CPUs: 4}, PRD86)
+	if !hasShort(r.Short, ShortCPU) || !hasShort(r.Short, ShortWriter) || !containsAny(r.Warnings, "The writer's one flusher thread is busy more than 0.7 of the time above about 5,600 of these events a second on 4 CPUs (#200).") {
+		t.Errorf("4KB at 6,000/s on 4 CPUs: %v %v", r.Short, r.Warnings)
+	}
+	// Writer only: enough CPUs and memory, but over the flusher's
+	// capacity.
+	r = Derive(Load{32 * kb, 1000}, Overrides{}, GoMem{}, Host{MemoryBytes: 32 << 30, CPUs: 8}, PRD86)
+	if len(r.Short) != 1 || r.Short[0] != ShortWriter || !containsAny(r.Warnings, "The writer's one flusher thread is busy more than 0.7 of the time above about 800 of these events a second on 8 CPUs (#200).") {
 		t.Errorf("writer only: %v %v", r.Short, r.Warnings)
 	}
 	// Everything, with the full text.
 	r = Derive(Load{32 * kb, 1000}, Overrides{}, GoMem{}, Host{MemoryBytes: 2 << 30, CPUs: 1}, PRD86)
-	want := "expected load does not fit this host: 32KB events at 1,000/s need about 16 CPUs, 8GiB of memory and 2,831GB of disk for a day of sealed segments (PRD §8.6); this host has 1 CPU and 2GiB. Ingest alone needs about 5.81 cores, and today's writer uses about one (#200). Even with the ring buffer at 50MiB and in-flight requests at 32MiB, the DuckDB limits exceed the memory, so Logpond may be killed for memory. Expect 429s when the writer stalls."
+	want := "expected load does not fit this host: 32KB events at 1,000/s need about 8 CPUs, 8GiB of memory and 2,831GB of disk for a day of sealed segments (PRD §8.6); this host has 1 CPU and 2GiB. Even with the ring buffer at 50MiB and in-flight requests at 32MiB, the DuckDB limits exceed the memory, so Logpond may be killed for memory. Expect 429s when the writer stalls."
 	if len(r.Warnings) != 1 || r.Warnings[0] != want {
 		t.Errorf("warning =\n%q\nwant\n%q", r.Warnings, want)
 	}
