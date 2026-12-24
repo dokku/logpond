@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/dokku/logpond/internal/promote"
@@ -102,6 +103,29 @@ func promote154AuditTarget(field string, details map[string]any) string {
 	return ""
 }
 
+// promotedFieldParam is the {field} path parameter, decoded and in its
+// canonical form. chi routes on r.URL.RawPath when Go set one, which it
+// does when the path holds an escape it would write differently, such as
+// %2F: then the parameter (attributes.label."app.kubernetes.io/name")
+// arrives still escaped and is decoded here. Otherwise chi routes on the
+// decoded path and the parameter is already decoded, so decoding it again
+// would break a key holding % (attributes."50%"). A name that isn't valid
+// is passed on as decoded, for the registry to refuse.
+func promotedFieldParam(w http.ResponseWriter, r *http.Request) (string, bool) {
+	field := chi.URLParam(r, "field")
+	if r.URL.RawPath != "" {
+		var err error
+		if field, err = url.PathUnescape(field); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "field: invalid escape in the path", map[string]any{"field": "field"})
+			return "", false
+		}
+	}
+	if canon, err := promote.CanonicalName(field); err == nil {
+		field = canon
+	}
+	return field, true
+}
+
 type promotedAttributesListResponse struct {
 	Limit              int                    `json:"limit"`
 	Used               int                    `json:"used"`
@@ -137,6 +161,9 @@ func (s *Server) handleCreatePromotedAttribute(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON: "+err.Error(), nil)
 		return
 	}
+	if canon, err := promote.CanonicalName(req.Field); err == nil {
+		req.Field = canon
+	}
 	details := map[string]any{}
 	if req.Type != "" {
 		details["type"] = req.Type
@@ -162,7 +189,10 @@ type patchPromotedAttributeRequest struct {
 
 func (s *Server) handlePatchPromotedAttribute(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
-	field := chi.URLParam(r, "field")
+	field, ok := promotedFieldParam(w, r)
+	if !ok {
+		return
+	}
 	details := map[string]any{}
 	target := promote154AuditTarget(field, details)
 	done := s.auditPromotion(r, "promoted_attribute.update", target, details)
@@ -189,7 +219,10 @@ func (s *Server) handlePatchPromotedAttribute(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleDeletePromotedAttribute(w http.ResponseWriter, r *http.Request) {
-	field := chi.URLParam(r, "field")
+	field, ok := promotedFieldParam(w, r)
+	if !ok {
+		return
+	}
 	details := map[string]any{}
 	target := promote154AuditTarget(field, details)
 	done := s.auditPromotion(r, "promoted_attribute.delete", target, details)
@@ -246,6 +279,9 @@ func (s *Server) handleSuggestPromotedType(w http.ResponseWriter, r *http.Reques
 	if err := promote.ValidateName(field); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "field: "+err.Error(), map[string]any{"field": "field"})
 		return
+	}
+	if canon, err := promote.CanonicalName(field); err == nil {
+		field = canon
 	}
 	if s.executor == nil {
 		writeError(w, http.StatusServiceUnavailable, "internal_error", "query executor not configured", nil)

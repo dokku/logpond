@@ -158,15 +158,46 @@ func TestCoerceValue(t *testing.T) {
 }
 
 func TestValidateName(t *testing.T) {
-	for _, ok := range []string{"attributes.status", "attributes.http.status_code", "attributes.x-request-id", "attributes.2fa"} {
+	for _, ok := range []string{"attributes.status", "attributes.http.status_code", "attributes.x-request-id", "attributes.2fa",
+		// #224: any key the query engine can read, quoted when it holds dots.
+		`attributes.label."com.dokku.process-type"`, `attributes.label."app.kubernetes.io/name"`, "attributes.a b", "attributes.a'b", `attributes."**"`, `attributes."x[0]"`} {
 		if err := promote.ValidateName(ok); err != nil {
 			t.Errorf("ValidateName(%q) = %v, want nil", ok, err)
 		}
 	}
-	for _, bad := range []string{"status", "level", "attributes.", "attributes.a..b", "attributes.a b", "attributes.a'b", `attributes.a"b`, "attributes.a.*"} {
+	for _, bad := range []string{"status", "level", "attributes.", "attributes.a..b", `attributes.a"b`, "attributes.a.*", `attributes.a.""`, "attributes.a[0]", "attributes.a\x00b"} {
 		if err := promote.ValidateName(bad); err == nil {
 			t.Errorf("ValidateName(%q) = nil, want an error", bad)
 		}
+	}
+}
+
+func TestCanonicalName(t *testing.T) {
+	for in, want := range map[string]string{
+		"attributes.http.status_code":               "attributes.http.status_code",
+		`attributes."http".status_code`:             "attributes.http.status_code",
+		`attributes.label."com.dokku.process-type"`: `attributes.label."com.dokku.process-type"`,
+		`attributes.label."app.kubernetes.io/name"`: `attributes.label."app.kubernetes.io/name"`,
+		"attributes.a b":                            `attributes."a b"`,
+	} {
+		got, err := promote.CanonicalName(in)
+		if err != nil || got != want {
+			t.Errorf("CanonicalName(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}
+
+func TestValueSQLQuotedPath(t *testing.T) {
+	f := promote.Field{Name: `attributes.label."it's.a/key"`, Type: promote.TypeString}
+	want := `json_extract_string(attributes, '$.label."it''s.a/key"')`
+	if got := promote.ValueSQL(f); got != want {
+		t.Errorf("ValueSQL = %s; want %s", got, want)
+	}
+	if got := promote.ValueSQL(promote.Field{Name: "attributes.http.status", Type: promote.TypeString}); got != "json_extract_string(attributes, '$.http.status')" {
+		t.Errorf("bare ValueSQL changed: %s", got)
+	}
+	if got := promote.ValueSQL(promote.Field{Name: "attributes.a.*", Type: promote.TypeString}); got != "CAST(NULL AS VARCHAR)" {
+		t.Errorf("invalid ValueSQL = %s", got)
 	}
 }
 

@@ -1001,5 +1001,45 @@
     },
     "search": null,
     "text": "level:error OR *"
+  },
+  {
+    "q": "@label.\"com.dokku.process-type\":web",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.label.\"com.dokku.process-type\"",
+          "op": "eq",
+          "value": "web"
+        }
+      ]
+    },
+    "search": null,
+    "text": "@label.\"com.dokku.process-type\":web"
+  },
+  {
+    "q": "@label.\"app.kubernetes.io/name\":\"api server\" -@\"a.b\":*",
+    "filter": {
+      "op": "and",
+      "children": [
+        {
+          "field": "attributes.label.\"app.kubernetes.io/name\"",
+          "op": "eq",
+          "value": "api server"
+        },
+        {
+          "op": "and",
+          "not": true,
+          "children": [
+            {
+              "field": "attributes.\"a.b\"",
+              "op": "exists"
+            }
+          ]
+        }
+      ]
+    },
+    "search": null,
+    "text": "@label.\"app.kubernetes.io/name\":\"api server\" -@\"a.b\":*"
   }
 ]

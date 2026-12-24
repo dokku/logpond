@@ -135,7 +135,7 @@ func TestRegistry_CreateUpdateDelete(t *testing.T) {
 		}
 	}
 	// Invalid name and type.
-	for _, f := range []Field{{Name: "status", Type: TypeString}, {Name: "attributes.a b", Type: TypeString}, {Name: "attributes.x", Type: "float"}} {
+	for _, f := range []Field{{Name: "status", Type: TypeString}, {Name: "attributes.a.*", Type: TypeString}, {Name: "attributes.x", Type: "float"}} {
 		_, err := r.Create(ctx, f)
 		var ie *InvalidError
 		if !errors.Is(err, ErrInvalid) || !errors.As(err, &ie) {

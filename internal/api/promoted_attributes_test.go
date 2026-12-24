@@ -211,7 +211,7 @@ func TestPromotedAttributes_CRUD(t *testing.T) {
 // truncated.
 func TestPromotedAttributes_AuditTargetOnlyForValidFields(t *testing.T) {
 	srv, _, _, rec := promote154NewServer(t, nil)
-	long := "attributes." + strings.Repeat("a b", 200)
+	long := "attributes." + strings.Repeat("a..", 200)
 	promote154Do(t, srv, http.MethodPost, "/api/admin/promoted-attributes", fmt.Sprintf(`{"field":%q,"type":"string"}`, long))
 	c := rec.calls[0]
 	if c.field != "" {

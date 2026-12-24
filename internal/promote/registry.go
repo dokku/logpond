@@ -230,6 +230,7 @@ func (r *Registry) Known(name string) bool {
 	if r == nil {
 		return false
 	}
+	name = canonicalOr(name)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, e := range r.entries {
@@ -238,6 +239,15 @@ func (r *Registry) Known(name string) bool {
 		}
 	}
 	return false
+}
+
+// canonicalOr is name's canonical form (CanonicalName), or name itself
+// when it isn't a valid name.
+func canonicalOr(name string) string {
+	if c, err := CanonicalName(name); err == nil {
+		return c
+	}
+	return name
 }
 
 // Validate checks a field and type the way Create does.
@@ -257,6 +267,7 @@ func (r *Registry) Create(ctx context.Context, f Field) (Entry, error) {
 	if err := Validate(f); err != nil {
 		return Entry{}, err
 	}
+	f.Name = canonicalOr(f.Name)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if cf, ok := findField(r.config, f.Name); ok {
@@ -340,6 +351,7 @@ func (r *Registry) Delete(ctx context.Context, name string) (before Entry, err e
 // findUILocked returns the index of the UI row for name, or
 // ErrNotFound, or a config-only ConflictError.
 func (r *Registry) findUILocked(name string) (int, error) {
+	name = canonicalOr(name)
 	if i := r.uiIndexLocked(name); i >= 0 {
 		return i, nil
 	}

@@ -12,6 +12,7 @@
 package promote
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -19,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+
+	"github.com/dokku/logpond/internal/fieldpath"
 )
 
 // AttributePrefix is the field prefix every promoted field carries; it
@@ -69,31 +72,53 @@ type Field struct {
 // Path returns the attribute path without the "attributes." prefix.
 func (f Field) Path() string { return strings.TrimPrefix(f.Name, AttributePrefix) }
 
-var pathSegmentRE = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-
 // ValidateName checks that name is an attributes path a promoted column
-// can be built from: the "attributes." prefix, then one or more
-// dot-separated segments of letters, digits, underscores and hyphens.
+// can be built from: the "attributes." prefix, then a path in
+// internal/fieldpath's syntax that the query engine can read
+// (fieldpath.ParseQuery), so a key holding dots is written quoted:
+// attributes.label."com.dokku.process-type" (#224).
 func ValidateName(name string) error {
+	_, err := CanonicalName(name)
+	return err
+}
+
+// CanonicalName validates name like ValidateName and returns it in the
+// canonical form promoted fields are stored and looked up by, so
+// attributes."http".status and attributes.http.status are one field.
+func CanonicalName(name string) (string, error) {
 	if !strings.HasPrefix(name, AttributePrefix) {
-		return fmt.Errorf("must start with %q", AttributePrefix)
+		return "", fmt.Errorf("must start with %q", AttributePrefix)
 	}
 	path := name[len(AttributePrefix):]
 	if path == "" {
-		return fmt.Errorf("attribute path is empty")
+		return "", fmt.Errorf("attribute path is empty")
 	}
-	for _, seg := range strings.Split(path, ".") {
-		if !pathSegmentRE.MatchString(seg) {
-			return fmt.Errorf("path segment %q must match %s", seg, pathSegmentRE.String())
+	canon, err := fieldpath.Canonical(path)
+	if err != nil {
+		var fe *fieldpath.Error
+		if errors.As(err, &fe) {
+			return "", errors.New(fe.Msg)
 		}
+		return "", err
 	}
-	return nil
+	return AttributePrefix + canon, nil
 }
 
 // textSQL is the attribute's text form, the expression unpromoted
-// attribute filters compare against.
+// attribute filters compare against. The path goes to DuckDB as a JSON
+// path in a SQL string literal; a name that doesn't parse (names are
+// validated before they get here) reads as NULL rather than as broken
+// SQL.
 func textSQL(f Field) string {
-	return fmt.Sprintf("json_extract_string(attributes, '$.%s')", strings.ReplaceAll(f.Path(), "'", "''"))
+	p, err := fieldpath.ParseQuery(f.Path())
+	if err != nil {
+		return "CAST(NULL AS VARCHAR)"
+	}
+	jp, err := p.JSONPath()
+	if err != nil {
+		return "CAST(NULL AS VARCHAR)"
+	}
+	return fmt.Sprintf("json_extract_string(attributes, '%s')", strings.ReplaceAll(jp, "'", "''"))
 }
 
 // numberPattern is the text a number field accepts: an optionally

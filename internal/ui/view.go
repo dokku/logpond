@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/facets"
+	"github.com/dokku/logpond/internal/fieldpath"
 	"github.com/dokku/logpond/internal/query"
 )
 
@@ -342,7 +343,12 @@ type eventView struct {
 
 // attributeRow is one line of an expanded event's attribute list.
 type attributeRow struct {
-	Key   string
+	// Key is the label the row shows: the keys joined with dots.
+	Key string
+	// Path is the row's attribute path in the search syntax's canonical
+	// form, with a key holding dots quoted (label."com.dokku.app-name"),
+	// which quick filters write after `@` (#224).
+	Path  string
 	Value string
 }
 
@@ -353,22 +359,24 @@ type attributeRow struct {
 // sorted by key.
 func (v eventView) AttributeRows() []attributeRow {
 	rows := make([]attributeRow, 0, len(v.Attributes))
-	flattenAttributes("", v.Attributes, &rows)
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Key < rows[j].Key })
+	flattenAttributes(nil, v.Attributes, &rows)
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Key != rows[j].Key {
+			return rows[i].Key < rows[j].Key
+		}
+		return rows[i].Path < rows[j].Path
+	})
 	return rows
 }
 
-func flattenAttributes(prefix string, m map[string]any, rows *[]attributeRow) {
+func flattenAttributes(keys []string, m map[string]any, rows *[]attributeRow) {
 	for k, val := range m {
-		key := k
-		if prefix != "" {
-			key = prefix + "." + k
-		}
+		path := append(keys[:len(keys):len(keys)], k)
 		if nested, ok := val.(map[string]any); ok && len(nested) > 0 {
-			flattenAttributes(key, nested, rows)
+			flattenAttributes(path, nested, rows)
 			continue
 		}
-		*rows = append(*rows, attributeRow{Key: key, Value: attributeValueString(val)})
+		*rows = append(*rows, attributeRow{Key: strings.Join(path, "."), Path: fieldpath.QueryPathOf(path), Value: attributeValueString(val)})
 	}
 }
 
@@ -525,6 +533,8 @@ func toFacetViews(defs []facets.Definition, results map[string]query.FacetResult
 			fv.UnavailableText = "Message and raw can't be used as facets."
 		case query.FacetOutOfMemory:
 			fv.UnavailableText = "Too many values to count in memory. Narrow the search or the time range."
+		case query.FacetInvalidField:
+			fv.UnavailableText = "This facet's field can't be searched, so it isn't counted."
 		}
 		for _, v := range fr.Values {
 			fv.Values = append(fv.Values, facetValueView{Value: v.Value, Count: v.Count})

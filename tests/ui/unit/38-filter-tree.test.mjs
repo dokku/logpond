@@ -41,6 +41,9 @@ describe("filterTreeQuery", () => {
     expect(window.filterTreeQuery(and(leaf("host", "contains", "a b")), null)).toBeNull();
     expect(window.filterTreeQuery(and(leaf("host", "starts_with", "a*")), null)).toBe("host:a\\**");
     expect(window.filterTreeQuery(and(leaf("bad field", "eq", "x")), null)).toBeNull();
+    // #224: a quoted segment has to hold a key; the server refuses "".
+    expect(window.filterTreeQuery(and(leaf('attributes.a."".b', "eq", "x")), null)).toBeNull();
+    expect(window.filterTreeQuery(and(leaf('attributes.a."b.c"', "eq", "x")), null)).toBe('@a."b.c":x');
     expect(window.filterTreeQuery(and(leaf("level", "in", [])), null)).toBeNull();
     expect(window.filterTreeQuery(and(leaf("level", "eq", null)), null)).toBeNull();
   });

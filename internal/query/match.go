@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dokku/logpond/internal/fieldpath"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/promote"
 )
@@ -377,16 +378,24 @@ func attrValue(path string, attrs map[string]any) (any, bool) {
 	if len(attrs) == 0 || path == "" {
 		return nil, false
 	}
-	// Walks the dotted path without splitting it, so matching a live
-	// event allocates nothing (#142).
+	// Walks the path (fieldpath syntax, #224) without splitting it, so
+	// matching a live event allocates nothing (#142): a key with escapes
+	// is unescaped into buf and looked up with m[string(buf[:n])] right
+	// in the index expression, which Go does not allocate for.
+	var buf [64]byte
 	var cur any = attrs
 	for rest := path; ; {
-		p, next, more := strings.Cut(rest, ".")
+		key, n, escaped, next, more := fieldpath.Next(rest, &buf)
 		m, ok := cur.(map[string]any)
 		if !ok {
 			return nil, false
 		}
-		v, ok := m[p]
+		var v any
+		if escaped {
+			v, ok = m[string(buf[:n])]
+		} else {
+			v, ok = m[key]
+		}
 		if !ok {
 			return nil, false
 		}

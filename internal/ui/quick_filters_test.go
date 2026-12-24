@@ -13,7 +13,7 @@ func quickFilterEvent() eventView {
 		Timestamp:  time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC),
 		Source:     "default",
 		Raw:        `{"msg":"hi"}`,
-		Attributes: `{"http":{"status_code":500,"ratio":1.5,"big":1.0},"dokku":{"app":"shop-web"},"ok":true,"none":null,"tags":["a"],"empty":{},"a.b":"dotted","has space":"x","id":9223372036854775808}`,
+		Attributes: `{"http":{"status_code":500,"ratio":1.5,"big":1.0},"dokku":{"app":"shop-web"},"ok":true,"none":null,"tags":["a"],"empty":{},"a.b":"dotted","has space":"x","label":{"com.dokku.process-type":"web","app.kubernetes.io/name":"api"},"café":"crème","*":"star","":"empty key","id":9223372036854775808}`,
 	})
 }
 
@@ -36,9 +36,17 @@ func TestQuickFilterType(t *testing.T) {
 		{"@tags", ""},
 		{"@empty", ""},
 		{"@http", ""},
-		{"@a.b", ""}, // a dotted top-level key is not the nested path a.b
-		{"@has space", ""},
+		{"@a.b", ""},       // a dotted top-level key is not the nested path a.b
+		{"@has space", ""}, // not the canonical form, which the parser reads back
 		{"@missing", ""},
+		// #224: keys with dots, spaces or non-ASCII letters.
+		{`@"a.b"`, "string"},
+		{`@"has space"`, "string"},
+		{`@label."com.dokku.process-type"`, "string"},
+		{`@label."app.kubernetes.io/name"`, "string"},
+		{"@café", "string"},
+		{`@"*"`, ""}, // DuckDB can't address a key named *
+		{`@""`, ""},
 	}
 	for _, c := range cases {
 		got := newAttrSlotData(ev, c.field, strings.TrimPrefix(c.field, "@"), "").QuickFilterType()

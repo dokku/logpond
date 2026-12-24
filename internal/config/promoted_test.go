@@ -45,7 +45,7 @@ func TestValidate_PromotedAttributes(t *testing.T) {
 	c.PromotedAttributes = []PromotedAttribute{
 		{Field: "attributes.ok", Type: "number"},
 		{Field: "status", Type: "number"},
-		{Field: "attributes.bad path", Type: "string"},
+		{Field: "attributes.bad..path", Type: "string"},
 		{Field: "attributes.x", Type: "integer"},
 		{Field: "attributes.ok", Type: "bool"},
 	}
@@ -55,7 +55,7 @@ func TestValidate_PromotedAttributes(t *testing.T) {
 	}
 	for _, want := range []string{
 		`promoted_attributes[1].field: "status"`,
-		`promoted_attributes[2].field: "attributes.bad path"`,
+		`promoted_attributes[2].field: "attributes.bad..path"`,
 		`promoted_attributes[3].type: must be string|number|bool; got "integer"`,
 		`promoted_attributes[4].field: duplicate of promoted_attributes[0]`,
 	} {
@@ -95,5 +95,24 @@ func TestReloadable_PromotedAttributesReload(t *testing.T) {
 	b.PromotedAttributes = []PromotedAttribute{{Field: "attributes.status", Type: "number"}}
 	if viol := a.Reloadable(b); len(viol) != 0 {
 		t.Fatalf("promoted_attributes not reloadable: %v", viol)
+	}
+}
+
+// #224: promoted fields take quoted segments; the same path written two
+// ways is a duplicate, and Promoted returns the canonical names.
+func TestPromoted224_QuotedPaths(t *testing.T) {
+	t.Setenv("LOGPOND_PROMOTED_ATTRIBUTES_JSON", `[{"field":"attributes.label.\"com.dokku.process-type\"","type":"string"},{"field":"attributes.\"http\".status","type":"number"}]`)
+	c, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.Promoted()
+	if len(got) != 2 || got[0].Name != `attributes.label."com.dokku.process-type"` || got[1].Name != "attributes.http.status" {
+		t.Errorf("Promoted = %+v", got)
+	}
+	c.PromotedAttributes = append(c.PromotedAttributes, PromotedAttribute{Field: "attributes.HTTP.status", Type: "number"}, PromotedAttribute{Field: "attributes.a.*", Type: "string"})
+	err = c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "promoted_attributes[2].field: duplicate of promoted_attributes[1]") || !strings.Contains(err.Error(), `promoted_attributes[3].field: "attributes.a.*"`) {
+		t.Errorf("Validate = %v", err)
 	}
 }

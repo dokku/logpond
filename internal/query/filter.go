@@ -116,6 +116,11 @@ func unmarshalLeaf(raw json.RawMessage) (Leaf, error) {
 	if err := json.Unmarshal(raw, &l); err != nil {
 		return Leaf{}, fmt.Errorf("decoding leaf: %w", err)
 	}
+	// An attribute path is kept in its canonical form (#224); one that
+	// doesn't parse is left as sent for Validate to refuse.
+	if canon, err := CanonicalField(l.Field); err == nil {
+		l.Field = canon
+	}
 	return l, nil
 }
 
@@ -173,6 +178,9 @@ func validateLeaf(l Leaf) error {
 	}
 	if l.Field == "" {
 		return fmt.Errorf("leaf missing field")
+	}
+	if _, err := CanonicalField(l.Field); err != nil {
+		return fmt.Errorf("field %q: %w", l.Field, err)
 	}
 	switch l.Op {
 	case OpEq, OpNeq, OpContains, OpStartsWith, OpGt, OpLt, OpGte, OpLte:

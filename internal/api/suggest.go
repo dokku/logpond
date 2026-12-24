@@ -113,6 +113,10 @@ func classifyContext(q string, pos int) cursorContext {
 	}
 	switch prev {
 	case ':':
+		// An `@` path, quoted segments included (#224).
+		if f, ok := parser.AttrFieldBefore(prefix, i); ok {
+			return cursorContext{kind: ctxValue, field: f, partial: partial}
+		}
 		field := readIdentBackward(prefix, i)
 		// Did the field name follow a `@`? If so, treat it as an attribute path.
 		if i-len(field)-1 >= 0 && prefix[i-len(field)-1] == '@' {
@@ -229,7 +233,7 @@ func (s *Server) fieldSuggestions(partial string, max int) []suggestionItem {
 	}
 	if s.facets != nil {
 		for _, d := range s.facets.List() {
-			if d.Kind == facets.KindBuiltin {
+			if d.Kind == facets.KindBuiltin || !query.FacetFieldValid(d.Field) {
 				continue
 			}
 			text := d.Name
@@ -283,7 +287,7 @@ func combinatorSuggestions(partial string, max int) []suggestionItem {
 }
 
 func (s *Server) valueSuggestions(ctx context.Context, field, partial string, tr *timeRange, max int) []suggestionItem {
-	if s.executor == nil || field == "" || !query.FacetSupported(field) {
+	if s.executor == nil || field == "" || !query.FacetSupported(field) || !query.FacetFieldValid(field) {
 		return []suggestionItem{}
 	}
 	// Default to the last hour when no time_range is supplied; the UI

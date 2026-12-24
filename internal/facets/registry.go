@@ -16,6 +16,8 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
+	"github.com/dokku/logpond/internal/fieldpath"
+	"github.com/dokku/logpond/internal/query"
 )
 
 // Kind classifies a facet by where its definition came from.
@@ -124,6 +126,59 @@ func unsupportedField(field string) bool {
 
 // unsupportedMessage is the refusal of a facet on message or raw.
 const unsupportedMessage = "message and raw can't be used as facets"
+
+// fieldProblem is why field can't be searched, or "": a facet's field
+// is a core column or an attributes path the query engine reads
+// (query.FacetFieldValid), such as
+// attributes.label."com.dokku.process-type" (#224).
+func fieldProblem(field string) string {
+	if query.FacetFieldValid(field) {
+		return ""
+	}
+	path, ok := strings.CutPrefix(field, query.AttributePrefix)
+	if !ok {
+		return fmt.Sprintf("field must be a core column (%s) or attributes.<path>; got %q", coreFieldList, field)
+	}
+	if _, err := fieldpath.ParseQuery(path); err != nil {
+		var fe *fieldpath.Error
+		if errors.As(err, &fe) {
+			return "field " + fe.Error()
+		}
+		return "field: " + err.Error()
+	}
+	return "field can't be searched"
+}
+
+const coreFieldList = "timestamp, service, level, host or source"
+
+// canonicalField is field with an attributes path in its canonical form,
+// or field as it is when it doesn't parse.
+func canonicalField(field string) string {
+	if canon, err := query.CanonicalField(field); err == nil {
+		return canon
+	}
+	return field
+}
+
+// loadField checks a stored or config facet's field as it loads: an
+// attributes path is canonicalized, and one that can't be searched is
+// kept, with a warning, and shown as unavailable (#224), as message and
+// raw are (#173).
+func loadField(name, field string, warnings *[]string) string {
+	if unsupportedField(field) {
+		*warnings = append(*warnings, unsupportedWarning(name, field))
+		return field
+	}
+	if msg := fieldProblem(field); msg != "" {
+		*warnings = append(*warnings, invalidFieldWarning(name, msg))
+		return field
+	}
+	return canonicalField(field)
+}
+
+func invalidFieldWarning(name, msg string) string {
+	return fmt.Sprintf("facet %q can't be searched (%s); it is shown as unavailable", name, msg)
+}
 
 func unsupportedWarning(name, field string) string {
 	return fmt.Sprintf("facet %q is on %s, which can't be used as a facet; it is shown as unavailable", name, field)
@@ -360,9 +415,7 @@ func (r *Registry) rebuildLocked(cfg *config.Config, uiRows []catalog.CustomFace
 			if d.CardinalityCap <= 0 {
 				d.CardinalityCap = defaultCap
 			}
-			if unsupportedField(d.Field) {
-				warnings = append(warnings, unsupportedWarning(d.Name, d.Field))
-			}
+			d.Field = loadField(d.Name, d.Field, &warnings)
 			defs[d.Name] = d
 			order = append(order, d.Name)
 		}
@@ -407,9 +460,7 @@ func (r *Registry) rebuildLocked(cfg *config.Config, uiRows []catalog.CustomFace
 			CreatedAt:      row.CreatedAt,
 			UpdatedAt:      row.UpdatedAt,
 		}
-		if unsupportedField(d.Field) {
-			warnings = append(warnings, unsupportedWarning(d.Name, d.Field))
-		}
+		d.Field = loadField(d.Name, d.Field, &warnings)
 		defs[d.Name] = d
 		order = append(order, d.Name)
 	}
@@ -520,6 +571,7 @@ func (r *Registry) CreateUI(ctx context.Context, in CreateInput) (Definition, er
 	if err := validateCreate(in); err != nil {
 		return Definition{}, err
 	}
+	in.Field = canonicalField(in.Field)
 
 	r.writeMu.Lock()
 	defer r.writeMu.Unlock()
@@ -676,6 +728,9 @@ func (r *Registry) DeleteUI(ctx context.Context, name string) (Definition, error
 	}
 	r.dropOverCapWarningLocked(name)
 	r.dropWarningLocked(unsupportedWarning(name, existing.Field))
+	if msg := fieldProblem(existing.Field); msg != "" {
+		r.dropWarningLocked(invalidFieldWarning(name, msg))
+	}
 	return existing, nil
 }
 
@@ -732,6 +787,9 @@ func validateCreate(in CreateInput) error {
 	}
 	if unsupportedField(in.Field) {
 		return &FieldError{Field: "field", Err: ErrInvalid, Message: unsupportedMessage}
+	}
+	if msg := fieldProblem(in.Field); msg != "" {
+		return &FieldError{Field: "field", Err: ErrInvalid, Message: msg}
 	}
 	for _, r := range in.Name {
 		if !nameValidChars[r] {

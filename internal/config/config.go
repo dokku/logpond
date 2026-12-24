@@ -847,7 +847,12 @@ func validatePromoted(list []PromotedAttribute) []string {
 		}
 		// #154: field identity ignores case, so attributes.Region next
 		// to attributes.region is a duplicate too.
-		key := strings.ToLower(p.Field)
+		// #224: attributes."a".b and attributes.a.b are one field too.
+		key := p.Field
+		if c, err := promote.CanonicalName(p.Field); err == nil {
+			key = c
+		}
+		key = strings.ToLower(key)
 		if prev, ok := seen[key]; ok {
 			errs = append(errs, fmt.Sprintf("promoted_attributes[%d].field: duplicate of promoted_attributes[%d]", i, prev))
 		}
@@ -864,7 +869,11 @@ func (c *Config) Promoted() []promote.Field {
 	}
 	out := make([]promote.Field, 0, len(c.PromotedAttributes))
 	for _, p := range c.PromotedAttributes {
-		out = append(out, promote.Field{Name: p.Field, Type: promote.Type(p.Type)})
+		name := p.Field
+		if canon, err := promote.CanonicalName(name); err == nil {
+			name = canon
+		}
+		out = append(out, promote.Field{Name: name, Type: promote.Type(p.Type)})
 	}
 	return out
 }

@@ -261,7 +261,21 @@ promoted_attributes:
 
 Each entry names the field with its `attributes.` path (the same form as a custom facet's `field`) and a `type` of `string`, `number` or `bool`. You can promote up to 32 fields.
 
-When a segment seals, Logpond writes each promoted field into a column of the Parquet file next to the core columns, named after the field (`attributes.http.status_code`). The value also stays inside `attributes`, so results, exports and the expanded row still show it, and nothing is lost if you later stop promoting the field. Searches, facets and value suggestions on the field read the column on segments that have it. On segments that don't - the active segment, and segments sealed before you promoted the field - they compute the same typed value from the JSON, so a search over a range that covers both gives the same results either way.
+A key that contains dots is written as a quoted segment, as in the search bar (see [Keys that contain dots](search-syntax.md#keys-that-contain-dots)). The quotes have to survive the config format, as for [extraction paths](sources-and-extraction.md#paths): wrap the whole field in single quotes in YAML, and escape them in `LOGPOND_PROMOTED_ATTRIBUTES_JSON`:
+
+```yaml
+promoted_attributes:
+  - field: 'attributes.label."com.dokku.process-type"'
+    type: string
+```
+
+```bash
+LOGPOND_PROMOTED_ATTRIBUTES_JSON='[{"field":"attributes.label.\"app.kubernetes.io/name\"","type":"string"}]'
+```
+
+Logpond stores each field in one form, quoting only the segments that need it, so `attributes."http".status_code` and `attributes.http.status_code` are the same field (and a duplicate if both are listed). A key named `*`, an empty key, and brackets outside quotes can't be promoted.
+
+When a segment seals, Logpond writes each promoted field into a column of the Parquet file next to the core columns, named after the field in that form (`attributes.http.status_code`, `attributes.label."com.dokku.process-type"`). The value also stays inside `attributes`, so results, exports and the expanded row still show it, and nothing is lost if you later stop promoting the field. Searches, facets and value suggestions on the field read the column on segments that have it. On segments that don't - the active segment, and segments sealed before you promoted the field - they compute the same typed value from the JSON, so a search over a range that covers both gives the same results either way.
 
 The type decides how the field compares:
 

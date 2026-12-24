@@ -142,6 +142,10 @@ type facetUnavailableDTO struct {
 	Message string `json:"message"`
 }
 
+// FacetInvalidFieldText is the text of a facet whose field can't be
+// searched (#224).
+const FacetInvalidFieldText = "This facet's field can't be searched, so it isn't counted."
+
 // FacetUnavailableMessage is the text of a facet that could not be
 // computed, by its code (the UI shows the same).
 func FacetUnavailableMessage(code string) string {
@@ -150,6 +154,8 @@ func FacetUnavailableMessage(code string) string {
 		return "Message and raw can't be used as facets."
 	case query.FacetOutOfMemory:
 		return "Too many values to count in memory. Narrow the search or the time range."
+	case query.FacetInvalidField:
+		return FacetInvalidFieldText
 	}
 	return ""
 }

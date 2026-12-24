@@ -12,6 +12,13 @@ const filterTreeFieldName = queryWordRegExp("_", "_./+-");
 // A free-text word: it can't start with `-`, which would negate it.
 const filterTreePlainSearch = queryWordRegExp("_./+", "_./+-");
 const filterTreeKeyword = /^(and|or|not|to)$/i;
+// An attribute path with quoted segments (#224), as the server writes it:
+// dot-separated bare segments of word characters and "..." segments with
+// \" and \\ escapes, such as label."com.dokku.process-type".
+const filterTreeQuotedPath = (() => {
+  const seg = String.raw`(?:"(?:[^"\\]|\\.)+"|(?:[_/+\-]|${QUERY_WORD_UNIT})+)`;
+  return new RegExp(String.raw`^${seg}(?:\.${seg})*$`, "u");
+})();
 const filterTreeCmp = { gt: ">", gte: ">=", lt: "<", lte: "<=" };
 const filterTreeOpLabel = Object.assign({ eq: "=", neq: "!=", in: "in", not_in: "not in", contains: "contains", starts_with: "starts with", exists: "exists", search: "free text" }, filterTreeCmp);
 
@@ -29,6 +36,7 @@ function filterTreeFieldText(f) {
   if (typeof f !== "string") return null;
   const at = f.startsWith("attributes.");
   const name = at ? f.slice(11) : f;
+  if (at && name.includes('"')) return filterTreeQuotedPath.test(name) ? "@" + name : null;
   if (!filterTreeFieldName.test(name) || (!at && filterTreeKeyword.test(name))) return null;
   return (at ? "@" : "") + name;
 }

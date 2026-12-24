@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dokku/logpond/internal/fieldpath"
 	"github.com/dokku/logpond/internal/query"
 )
 
@@ -318,10 +319,21 @@ func (p *parser) parseAttributePredicate() (pNode, error) {
 	}
 	pt := p.advance()
 	path := pt.text
-	if strings.Contains(path, `\`) {
+	if strings.Contains(path, `\`) && !strings.Contains(path, `"`) {
 		return nil, ParseError{Col: pt.col, Msg: "an attribute path can't hold a backslash"}
 	}
-	field := "attributes." + path
+	// The field holds the path's canonical form (#224), so `@a."b"` and
+	// `@a.b` are one field to promoted lookups and the facet sidebar.
+	canon, err := fieldpath.Canonical(path)
+	if err != nil {
+		msg := err.Error()
+		var fe *fieldpath.Error
+		if errors.As(err, &fe) {
+			msg = fmt.Sprintf("attribute path %s", fe.Msg)
+		}
+		return nil, ParseError{Col: pt.col, Msg: msg}
+	}
+	field := "attributes." + canon
 	if p.peek().kind != tkColon {
 		// `@path` without a colon is interpreted as an exists check on
 		// the attribute path. PRD's `field:*` covers the explicit form,
