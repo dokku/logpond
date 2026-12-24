@@ -70,7 +70,18 @@ type Config struct {
 	PromotedAttributes []PromotedAttribute `yaml:"promoted_attributes" reloadable:"true" secret:"false"`
 
 	Sources []Source `yaml:"sources" reloadable:"true"`
-	Theme   Theme    `yaml:"theme" secret:"false"`
+
+	// IngestTokenEnv records, per source, the tokens that came from
+	// LOGPOND_INGEST_TOKEN__<source>, IngestTokenFile the source's own
+	// tokens before that merge, and SourcesFromJSON whether
+	// LOGPOND_SOURCES_JSON supplied the sources, so the Sources tab can
+	// say where each config token comes from (#160). Set by Load only;
+	// yaml:"-" keeps them out of the file, the env walk and the reload
+	// diff, as TrustedProxiesExplicit is.
+	IngestTokenEnv  map[string][]string `yaml:"-" json:"-" secret:"true"`
+	IngestTokenFile map[string][]string `yaml:"-" json:"-" secret:"true"`
+	SourcesFromJSON bool                `yaml:"-" json:"-" secret:"false"`
+	Theme           Theme               `yaml:"theme" secret:"false"`
 }
 
 // PromotedAttribute names one attribute field to promote and its type
@@ -488,8 +499,17 @@ func applyIngestTokenEnv(c *Config, sourcesFromJSON bool) error {
 			unknown = append(unknown, sourceName)
 			continue
 		}
+		if c.IngestTokenEnv == nil {
+			c.IngestTokenEnv = map[string][]string{}
+			c.IngestTokenFile = map[string][]string{}
+		}
+		if _, seen := c.IngestTokenFile[sourceName]; !seen {
+			c.IngestTokenFile[sourceName] = append([]string{}, c.Sources[idx].IngestTokens...)
+		}
 		c.Sources[idx].IngestTokens = mergeTokens(c.Sources[idx].IngestTokens, tokens)
+		c.IngestTokenEnv[sourceName] = mergeTokens(c.IngestTokenEnv[sourceName], tokens)
 	}
+	c.SourcesFromJSON = sourcesFromJSON
 	if len(unknown) == 0 {
 		return nil
 	}
@@ -518,6 +538,61 @@ func applyIngestTokenEnv(c *Config, sourcesFromJSON bool) error {
 	}
 	return fmt.Errorf("%s (sources: %s); add the source to the config or unset the variable",
 		strings.Join(msgs, "; "), strings.Join(names, ", "))
+}
+
+// Where a config token comes from (#160).
+const (
+	TokenOriginFile        = "file"
+	TokenOriginEnv         = "env"
+	TokenOriginSourcesJSON = "sources_json"
+)
+
+// TokenOrigin is one of a source's config tokens and where it came from:
+// the config file, LOGPOND_INGEST_TOKEN__<source>, LOGPOND_SOURCES_JSON,
+// or the file and the env var both.
+type TokenOrigin struct {
+	Token   string
+	Origins []string
+}
+
+// IngestTokenOrigins returns the source's merged ingest tokens with
+// their origins, in the merged order. It is empty for an unknown source.
+func (c *Config) IngestTokenOrigins(source string) []TokenOrigin {
+	var src *Source
+	for i := range c.Sources {
+		if c.Sources[i].Name == source {
+			src = &c.Sources[i]
+			break
+		}
+	}
+	if src == nil {
+		return nil
+	}
+	fromEnv := map[string]bool{}
+	for _, t := range c.IngestTokenEnv[source] {
+		fromEnv[t] = true
+	}
+	file, merged := c.IngestTokenFile[source]
+	inFile := map[string]bool{}
+	for _, t := range file {
+		inFile[t] = true
+	}
+	out := make([]TokenOrigin, 0, len(src.IngestTokens))
+	for _, t := range src.IngestTokens {
+		var origins []string
+		if !merged || inFile[t] {
+			if c.SourcesFromJSON {
+				origins = append(origins, TokenOriginSourcesJSON)
+			} else {
+				origins = append(origins, TokenOriginFile)
+			}
+		}
+		if fromEnv[t] {
+			origins = append(origins, TokenOriginEnv)
+		}
+		out = append(out, TokenOrigin{Token: t, Origins: origins})
+	}
+	return out
 }
 
 // mergeTokens appends b to a while dropping any token already present

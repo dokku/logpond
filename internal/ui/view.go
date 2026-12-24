@@ -56,7 +56,7 @@ type searchPage struct {
 // adminPage is the body of the Admin view (PRD §14.4). Only the active
 // tab's panes are filled.
 type adminPage struct {
-	Tab         string // overview|segments|facets|users|audit
+	Tab         string // overview|segments|facets|sources|users|audit
 	Tabs        []adminTabView
 	Retention   retentionView
 	Archive     archiveView
@@ -67,6 +67,7 @@ type adminPage struct {
 	FacetFields []string // candidate fields for the Add-facet modal
 	Users       usersPane
 	Audit       auditPane
+	Sources     sourcesPane // #160
 }
 
 // adminTabView is one link in the Admin tab strip.

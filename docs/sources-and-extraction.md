@@ -203,7 +203,37 @@ The `container_name` field is not part of the core five, so it remains in `attri
 
 ## Authenticating ingest with bearer tokens
 
-Sources accept unauthenticated POSTs by default - the assumption is that Vector lives on the same host and reaches Logpond over an internal address. If you want to expose `/ingest/<source>` publicly, attach one or more bearer tokens to the source. Sources without tokens stay open.
+Sources accept unauthenticated POSTs by default - the assumption is that Vector lives on the same host and reaches Logpond over an internal address. If you want to expose `/ingest/<source>` publicly, give the source tokens and require them. A token can come from three places:
+
+- the **Sources** tab in Admin, or the `/api/admin/sources` API, which store the token hashed in the catalog;
+- the config file's `sources[].ingest_tokens` list;
+- the `LOGPOND_INGEST_TOKEN__<source>` environment variable.
+
+A source requires a token when its config has tokens or when its **Require a token** switch is on. Requests to such a source must present `Authorization: Bearer <token>` matching one of the source's active tokens, from any of the three places. Mismatches and missing headers get `401 unauthorized` with `WWW-Authenticate: Bearer`. The offered token is hashed and looked up, as API tokens are, so the number of tokens does not leak through timing. On a source that doesn't require a token, every request is accepted, and a request that sends one of the source's tokens still counts as a use of it.
+
+### Managing tokens from the Sources tab
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/admin-sources-dark.webp">
+  <img alt="The Sources tab with the default source selected: Require a token locked on by config tokens, two UI tokens, two config tokens and a revoked token" src="images/admin-sources-light.webp">
+</picture>
+
+**Admin > Sources** lists every configured source with its status, then any sources that are no longer in the config but still have tokens. For the selected source it shows:
+
+- **Require a token**. Turning it on asks first and lists the active tokens with their last use, so you can check every sender has one. When the config has tokens for the source, the switch is always on; a second line says whether it stays on if those config tokens are removed.
+- **Tokens**, created here: label, prefix, who created it, and last use. **+ Create token** asks for a label (1-200 characters, unique on this source) and shows the secret once, with a Copy button. Logpond keeps only its hash. A source can have 50 active tokens.
+- **From config**, read-only: where each config token comes from (config file or env var), its fingerprint (the first 8 hex characters of its sha256, such as `#3e1a07c2`), its last use, and how to change it.
+- **Revoked** tokens, which can be restored for 7 days and are then deleted.
+
+Revoking a token stops it on the next request, if the source requires a token. A token whose secret is also in this source's config is marked "also in config": revoking it here doesn't stop it while the config has it. A token whose secret is in another source's config is marked "also in config on" that source: revoking it stops it on this source, and it keeps working only on the other one.
+
+When a source is removed from the config, its tokens stay and are listed under **Not in config**. They don't work while the source isn't configured, and putting the source back makes them apply again. Tokens of a source that isn't configured can be deleted.
+
+Last-used times are shown to the minute and written to the catalog once a minute.
+
+The tab works with sign-in off. With sign-in on, it needs an admin, and every change on it needs a browser session: an admin API token can list sources and tokens through `GET /api/admin/sources`, but creating, renaming, revoking, restoring or deleting a token, or flipping the switch, answers `403 session_required`. For automation, put tokens in the config file or the env var. See [API Reference](api-reference.md#ingest-tokens).
+
+### Tokens in the config
 
 ```yaml
 sources:
@@ -214,9 +244,7 @@ sources:
     extract: { ... }
 ```
 
-Requests must present `Authorization: Bearer <token>` whose value matches one of the configured tokens. Mismatches and missing headers get `401 unauthorized` with `WWW-Authenticate: Bearer`. Comparison is constant-time, so the number of configured tokens does not leak through timing.
-
-Generate a token with the bundled subcommand (32 base64-url characters, `lpk_live_` prefix):
+Generate a token with the bundled subcommand (32 base64-url characters, `lpk_live_` prefix), the same generator the Sources tab uses:
 
 ```bash
 docker run --rm dokku/logpond:latest gen-token
@@ -234,6 +262,8 @@ dokku config:set logpond LOGPOND_INGEST_TOKEN__public=lpk_live_4f8a,lpk_live_9c3
 
 The part after `LOGPOND_INGEST_TOKEN__` is the exact, lowercase name of a source that is already configured. A variable for any other name stops Logpond from starting with an error that names the variable.
 
+**Rotation from the Sources tab.** Create a new token, update your sender to use it, check the old token's last use stops moving, then revoke the old one. Nothing needs a reload or a restart.
+
 **Rotation, hot.** Tokens live in the YAML file's `sources[].ingest_tokens` list. Edit the file (the recommended Dokku setup mounts it via `dokku storage:mount` so the host path is the same as the container path), add a new token alongside the old, then:
 
 ```bash
@@ -242,13 +272,13 @@ curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api
 
 The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
-The new token is accepted immediately. Update your producer to use it, then remove the old token from the file and reload again.
+The new token is accepted immediately. Update your producer to use it, then remove the old token from the file and reload again. If the source should keep requiring a token once its config tokens are gone, create a token in the Sources tab first: that turns its Require a token switch on, so removing the config tokens never opens the source. A reload that leaves a source with no config tokens and the switch off logs `ingest source no longer requires a token`.
 
-**Rotation, env-only.** Tokens supplied through `LOGPOND_INGEST_TOKEN__<source>` are read at process start and **cannot hot-rotate**. A Linux process's environment is fixed at `execve` time, so `dokku config:set --no-restart` updates the stored value on disk but not the running container's namespace. Rotating an env-set token requires `dokku ps:restart`. Use the file-based form whenever zero-downtime rotation matters.
+**Rotation, env-only.** Tokens supplied through `LOGPOND_INGEST_TOKEN__<source>` are read at process start and **cannot hot-rotate**. A Linux process's environment is fixed at `execve` time, so `dokku config:set --no-restart` updates the stored value on disk but not the running container's namespace. Rotating an env-set token requires `dokku ps:restart`. Use the file-based form or the Sources tab whenever zero-downtime rotation matters.
 
-**Failure logging.** Logpond emits a rate-limited (one per minute per source) warning log on each authentication failure, carrying the source name and the first six characters of the offered token as a fingerprint. Successful auth is silent. The Prometheus counter `logpond_ingest_auth_failures_total{source}` increments on every 401 so you can alert on unexpected probes.
+**Failure logging.** Logpond emits a rate-limited (one per minute per source) warning log on each authentication failure, carrying the source name and the offered token's fingerprint: the first 8 hex characters of its sha256, as the Sources tab shows config tokens (`#3e1a07c2`). Successful auth is silent. The Prometheus counter `logpond_ingest_auth_failures_total{source}` increments on every 401 so you can alert on unexpected probes.
 
-**Redaction.** Configured tokens are blanked as `***` in both startup config logs and `GET /api/admin/config`. They are not safe to read from the running config; treat the YAML file's permissions (`0600`, owned by the runtime user) as the boundary.
+**Redaction.** Configured tokens are blanked as `***` in both startup config logs and `GET /api/admin/config`. They are not safe to read from the running config; treat the YAML file's permissions (`0600`, owned by the runtime user) as the boundary. Tokens created in the Sources tab are stored only as hashes and never shown again after creation.
 
 ## Adding or changing sources
 

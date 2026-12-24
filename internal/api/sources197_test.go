@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/ingesttoken"
 	"github.com/dokku/logpond/internal/metrics"
 )
 
@@ -40,8 +41,8 @@ func TestSetSources_NoTokenlessWindow(t *testing.T) {
 				return
 			default:
 			}
-			srv.SetSources(withS, tokens)
-			srv.SetSources(none, nil)
+			srv.SetSources(ingesttoken.StaticPublished(withS, tokens))
+			srv.SetSources(ingesttoken.StaticPublished(none, nil))
 		}
 	}()
 

@@ -20,7 +20,7 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   }
   ```
 
-  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `internal_error`.
+  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `last_admin`, `internal_error`.
 - **Redirects.** Trailing slashes redirect with `308`. Wrong method returns `405` with `Allow`.
 - **CORS.** `GET` and `OPTIONS` allow any origin. Mutations are same-origin only.
 - **Authentication.** With sign-in on (see [Authentication](authentication.md)), every route except `POST /ingest/:source_name` and `GET /healthz` needs a principal: a browser session cookie, a trusted proxy's user header, or `Authorization: Bearer lp_...`. A request with none gets `401 unauthorized`; one without the role gets `403 forbidden`; a read-only token on a write gets `403 forbidden`; a user who must change their password gets `403 password_change_required`; a cross-site browser write gets `403 cross_origin`. `GET /metrics` takes a token only. The roles:
@@ -34,13 +34,13 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   | `/api/admin/*` (including its `GET`s), `/api/segments`, `/api/jobs/:id`, `/api/archive`, `/api/rehydrate`, `/api/rehydrated/:id`, `/api/import`, and facet writes (`POST`/`PATCH`/`DELETE /api/facets`) | admin |
   | any other write | admin |
 
-  Token creation and user management writes also need a browser sign-in (`403 session_required` for a bearer token). Saved queries, alerts and facet sets carry `created_by: {id, name}` (`null` when made with sign-in off; name `"deleted user"` after the creator is deleted).
+  Token creation, user management writes and ingest token writes also need a browser sign-in (`403 session_required` for a bearer token). Saved queries, alerts and facet sets carry `created_by: {id, name}` (`null` when made with sign-in off; name `"deleted user"` after the creator is deleted).
 
 ## `POST /ingest/:source_name`
 
 Ingest a batch of NDJSON events from a producer (typically Vector).
 
-**Request headers:** `Content-Type: application/x-ndjson` (or `application/json`, `application/ndjson`, or empty). Optional `Content-Encoding: gzip`. **Optional** `Authorization: Bearer <token>` - required only when the source has `ingest_tokens` configured (see [Sources and Extraction](sources-and-extraction.md#authenticating-ingest-with-bearer-tokens)). Sources without tokens accept unauthenticated POSTs.
+**Request headers:** `Content-Type: application/x-ndjson` (or `application/json`, `application/ndjson`, or empty). Optional `Content-Encoding: gzip`. **Optional** `Authorization: Bearer <token>` - required only when the source requires a token: it has `ingest_tokens` in the config, or its Require a token switch is on (see [Sources and Extraction](sources-and-extraction.md#authenticating-ingest-with-bearer-tokens) and [Ingest tokens](#ingest-tokens)). Other sources accept unauthenticated POSTs.
 
 **Body:** NDJSON, decompressed size capped at 32 MB.
 
@@ -55,7 +55,7 @@ Ingest a batch of NDJSON events from a producer (typically Vector).
 { "accepted": 2, "skipped": 0 }
 ```
 
-**Errors:** `401 unauthorized` (when the source has tokens configured and the request lacks a matching `Authorization: Bearer <token>`; response includes `WWW-Authenticate: Bearer`), `404 unknown_source`, `413 payload_too_large`, `415` (bad content type), `429 buffer_full` with `Retry-After: 1` when the request's events would take the ingest buffer over `memory_limits.ring_buffer`, `429 ingest_busy` with `Retry-After: 1` when the decoded bodies of the requests already in flight leave no room for this one under `memory_limits.ingest_requests` (see [Configuration](configuration.md)), `429 disk_full` with `Retry-After: 30` when free disk space is at the reserve (see [Free disk space](configuration.md#free-disk-space)), and `503 shutting_down` with `Retry-After: 5` once Logpond has begun to stop (see [the ingest journal](troubleshooting.md#the-ingest-journal)). Both are decided before the body is read. `shutting_down` is answered without reading it; for `disk_full`, the body, up to about 32MB, is read and discarded before the answer is sent, so a sender that writes the whole request before reading the answer receives the `429` and its `Retry-After` rather than a dropped connection; a body declaring more than that is not read, and a client that sends `Expect: 100-continue` gets the `429` before it sends the body. The rest of the body must arrive within 5 minutes plus 4 seconds per remaining MiB, or the connection is closed. The token check comes first, so a request without a valid token gets `401`, not `disk_full`. A body with a `Content-Length` and no encoding is refused before it is read; a gzip or chunked body, whose decoded size is not known up front, can also be refused part way through reading it. Either way nothing from the request is kept, so retry the whole request. A single request larger than `memory_limits.ingest_requests` is served when no other ingest request is in flight.
+**Errors:** `401 unauthorized` (when the source requires a token and the request lacks one of its active tokens as `Authorization: Bearer <token>`; response includes `WWW-Authenticate: Bearer`), `404 unknown_source`, `413 payload_too_large`, `415` (bad content type), `429 buffer_full` with `Retry-After: 1` when the request's events would take the ingest buffer over `memory_limits.ring_buffer`, `429 ingest_busy` with `Retry-After: 1` when the decoded bodies of the requests already in flight leave no room for this one under `memory_limits.ingest_requests` (see [Configuration](configuration.md)), `429 disk_full` with `Retry-After: 30` when free disk space is at the reserve (see [Free disk space](configuration.md#free-disk-space)), and `503 shutting_down` with `Retry-After: 5` once Logpond has begun to stop (see [the ingest journal](troubleshooting.md#the-ingest-journal)). Both are decided before the body is read. `shutting_down` is answered without reading it; for `disk_full`, the body, up to about 32MB, is read and discarded before the answer is sent, so a sender that writes the whole request before reading the answer receives the `429` and its `Retry-After` rather than a dropped connection; a body declaring more than that is not read, and a client that sends `Expect: 100-continue` gets the `429` before it sends the body. The rest of the body must arrive within 5 minutes plus 4 seconds per remaining MiB, or the connection is closed. The token check comes first, so a request without a valid token gets `401`, not `disk_full`. A body with a `Content-Length` and no encoding is refused before it is read; a gzip or chunked body, whose decoded size is not known up front, can also be refused part way through reading it. Either way nothing from the request is kept, so retry the whole request. A single request larger than `memory_limits.ingest_requests` is served when no other ingest request is in flight.
 
 ## `POST /api/parse-query`
 
@@ -1084,6 +1084,60 @@ The `User`.
 ### `DELETE /api/admin/users/:id/tokens/:token_id`
 
 Revokes a token. **Response `204`.**
+
+## Ingest tokens
+
+Per-source ingest tokens and the Require a token switch, as the Admin Sources tab shows them (see [Sources and Extraction](sources-and-extraction.md#managing-tokens-from-the-sources-tab)). These need an admin and work with sign-in off. With sign-in on, the writes (`PATCH /api/admin/sources/:source` and every `/ingest-tokens` write) need a browser sign-in: an admin API token can read but gets `403 session_required` on a write. Automation should put tokens in the config file or `LOGPOND_INGEST_TOKEN__<source>` instead. Request bodies are capped at 4KB.
+
+A `Source` is:
+
+```json
+{
+  "name": "default", "configured": true, "endpoint": "/ingest/default",
+  "require_token": true, "require_token_setting": false, "require_locked": true, "conflicts": 1,
+  "tokens": [IngestToken], "config_tokens": [ConfigToken], "revoked": [IngestToken]
+}
+```
+
+`require_token` is in effect: `true` when the config has tokens for the source (`require_locked`) or the stored switch (`require_token_setting`) is on. `configured` is `false` for a source removed from the config whose tokens are still stored; its tokens don't work until the source is configured again. `conflicts` counts active tokens whose secret is also in a config.
+
+An `IngestToken` is `{ "id", "label", "prefix", "created_at", "created_by", "last_used_at", "also_in_config" }`, plus `revoked_at`, `revoked_by` and `deletes_at` (7 days after revoking) for revoked ones. `also_in_config` lists the sources whose config has the same secret. The secret (`"token": "lpk_live_..."`) is only in the create response, which is sent with `Cache-Control: no-store`.
+
+A `ConfigToken` is `{ "origins", "env_var", "fingerprint", "last_used_at" }`. `origins` holds `file`, `env` or `sources_json`; `env_var` is set for `env`. The fingerprint is the first 8 hex characters of the token's sha256. The secret is never returned.
+
+`last_used_at` has minute precision and is written to the catalog once a minute.
+
+### `GET /api/admin/sources`
+
+`{ "sources": [Source] }`: the configured sources in config order, then the sources not in the config that still have tokens.
+
+### `GET /api/admin/sources/:source`
+
+The `Source`. **Errors:** `404 unknown_source`.
+
+### `PATCH /api/admin/sources/:source`
+
+`{ "require_token": true }` stores the Require a token switch. It is stored even when the config's tokens keep the source on (`require_locked`). **Response `200`** with the `Source`. **Errors:** `400 bad_request`, `404 unknown_source`.
+
+### `POST /api/admin/sources/:source/ingest-tokens`
+
+`{ "label": "fluent-bit on web-1" }` creates a token (1-200 characters, unique among the source's active tokens). When the config already locks the source on, this also turns its stored switch on, so removing the config tokens later doesn't open it. **Response `201`** with the `IngestToken` and its `token`. **Errors:** `400 bad_request`, `404 unknown_source`, `409 token_conflict`, `409 token_limit` past 50 active tokens.
+
+### `PATCH /api/admin/sources/:source/ingest-tokens/:id`
+
+`{ "label": "..." }` renames an active token. **Response `200`** with the `IngestToken`. **Errors:** `400 bad_request` (also for a revoked token), `404 not_found`, `409 token_conflict`.
+
+### `POST /api/admin/sources/:source/ingest-tokens/:id/revoke`
+
+Revokes an active token; it can be restored for 7 days and is then deleted. **Response `200`** with the `IngestToken`. **Errors:** `404 not_found`.
+
+### `POST /api/admin/sources/:source/ingest-tokens/:id/restore`
+
+Restores a revoked token. **Response `200`** with the `IngestToken`. **Errors:** `404 not_found` (also once 7 days have passed since the revoke), `409 token_conflict` when an active token took its label, `409 token_limit`.
+
+### `DELETE /api/admin/sources/:source/ingest-tokens/:id`
+
+Deletes a revoked token, or any token of a source not in the config. **Response `204`.** **Errors:** `404 not_found`, `409 token_active` for an active token of a configured source (revoke it first).
 
 ## Account (signed-in user)
 

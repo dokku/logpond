@@ -1,0 +1,284 @@
+{{define "fragments/sources_pane.html" -}}
+{{- /* #160: the Admin Sources tab (variant C): a list of sources and the
+       selected source's Require a token switch and ingest tokens. Every
+       write answers with this pane; the create answer opens the flyout
+       with the new secret, shown once. */ -}}
+<div id="sources-pane" class="src-pane" data-source="{{with .Selected}}{{.Name}}{{end}}" x-data="sourcesPane({{if .New}}true{{else}}false{{end}})">
+  {{- if .Notice}}<p class="auth-message auth-message-ok" role="status">{{.Notice}}</p>{{end}}
+  {{- if .Error}}<p class="auth-message auth-message-warn" role="alert">{{.Error}}</p>{{end}}
+  {{- if .Missing}}<p class="auth-message auth-message-warn" role="alert">No source named {{.Missing}}.</p>{{end}}
+  <div class="src-layout">
+    <section class="card src-list" aria-labelledby="src-list-title">
+      <h2 id="src-list-title">Sources</h2>
+      {{- if .Configured}}
+      <ul class="src-group">
+        {{- range .Configured}}{{template "fragments/sources_list_row.html" .}}{{end}}
+      </ul>
+      {{- else}}
+      <p class="muted small">No sources are configured.</p>
+      {{- end}}
+      {{- if .Orphans}}
+      <h3 class="caption">Not in config</h3>
+      <ul class="src-group">
+        {{- range .Orphans}}{{template "fragments/sources_list_row.html" .}}{{end}}
+      </ul>
+      {{- end}}
+    </section>
+
+    {{- with .Selected}}
+    {{- $src := .}}
+    {{- if .Configured}}
+    <section class="card src-detail" aria-labelledby="src-detail-title" data-auth-form>
+      <div class="src-detail-head">
+        <div>
+          <h2 id="src-detail-title" class="mono">{{.Name}}</h2>
+          <p class="muted mono small">{{.Endpoint}}</p>
+        </div>
+        <button type="button" class="btn btn-primary" x-on:click="openCreate($event)">+ Create token</button>
+      </div>
+      <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+
+      {{- if .Locked}}
+      <div class="src-require src-require-locked">
+        <button type="button" role="switch" aria-checked="true" aria-disabled="true" class="src-switch" aria-labelledby="src-require-label"><span class="src-switch-knob"></span></button>
+        <div>
+          <p id="src-require-label"><strong>Require a token</strong> · Always on: the config has tokens for this source.</p>
+          <p class="muted small">{{if .RequireSetting}}Stays on if the config tokens are removed.{{else}}Turns off if the config tokens are removed.{{end}}
+            <button type="button" class="src-link" hx-patch="/ui/admin/sources/{{.Name}}" hx-vals='{"require_token":"{{if .RequireSetting}}false{{else}}true{{end}}"}' hx-target="#sources-pane" hx-swap="outerHTML">{{if .RequireSetting}}Let it turn off{{else}}Keep it on{{end}}</button>
+          </p>
+        </div>
+      </div>
+      {{- else if .Require}}
+      <div class="src-require src-require-on">
+        <button type="button" role="switch" aria-checked="true" class="src-switch" aria-labelledby="src-require-label" x-on:click="openSwitch('off', $event)"><span class="src-switch-knob"></span></button>
+        <p id="src-require-label"><strong>Require a token</strong> · Requests without a valid token get 401.</p>
+      </div>
+      {{- else}}
+      <div class="src-require src-require-off">
+        <button type="button" role="switch" aria-checked="false" class="src-switch" aria-labelledby="src-require-label" x-on:click="openSwitch('on', $event)"><span class="src-switch-knob"></span></button>
+        <p id="src-require-label"><strong>Require a token</strong> · Open: anyone who can reach this endpoint can send events.</p>
+      </div>
+      {{- end}}
+
+      <h3 class="caption">Tokens</h3>
+      {{- if .Tokens}}
+      <div class="src-table-wrap">
+      <table class="meta-table src-table">
+        <thead><tr><th>Label</th><th>Token</th><th>Created</th><th>Last used</th><th class="actions"><span class="auth-sr">Actions</span></th></tr></thead>
+        <tbody>
+          {{- range .Tokens}}
+          <tr>
+            <td>
+              <span class="token-name">{{.Label}}</span>
+              {{- if .AlsoHere}}
+              <span class="role-badge role-readonly">also in config</span>
+              <span class="src-note small">Revoking it here doesn't stop it while the config has it.</span>
+              {{- end}}
+              {{- if .AlsoOther}}
+              <span class="role-badge role-readonly">also in config on {{.AlsoOther}}</span>
+              <span class="src-note small">This secret also works on {{.AlsoOther}} through its config.</span>
+              {{- end}}
+            </td>
+            <td><code class="muted">{{.Prefix}}…</code></td>
+            <td><time datetime="{{.CreatedISO}}">{{.Created}}</time>{{if .CreatedBy}} <span class="muted">by {{.CreatedBy}}</span>{{end}}</td>
+            <td>{{template "fragments/sources_last_used.html" .LastUsed}}</td>
+            <td class="actions">
+              <button type="button" class="btn" data-id="{{.ID}}" data-label="{{.Label}}" x-on:click="openRename($el.dataset, $event)">Rename</button>
+              <button type="button" class="btn btn-danger" data-id="{{.ID}}" data-label="{{.Label}}" data-prefix="{{.Prefix}}" data-note="{{.RevokeNote}}" data-last="{{if .LastOne}}true{{end}}" x-on:click="openRevoke($el.dataset, $event)">Revoke</button>
+            </td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      </div>
+      {{- else if .Require}}
+      <p class="muted src-empty">No tokens. With Require a token on, every request gets 401.</p>
+      {{- else}}
+      <p class="muted src-empty">No tokens yet. Create one, add it to your senders, then turn on Require a token. Nothing changes for current senders until you do.</p>
+      {{- end}}
+
+      {{- if .Config}}
+      <h3 class="caption">From config</h3>
+      <div class="src-table-wrap">
+      <table class="meta-table src-table">
+        <thead><tr><th>Origin</th><th>Fingerprint</th><th>Last used</th><th>To change it</th></tr></thead>
+        <tbody>
+          {{- range .Config}}
+          <tr>
+            <td><span class="role-badge">{{.Origin}}</span></td>
+            <td><code>{{.Fingerprint}}</code></td>
+            <td>{{template "fragments/sources_last_used.html" .LastUsed}}</td>
+            <td class="small">
+              {{- if eq .Change "env"}}Unset <code>{{.EnvVar}}</code>, then restart
+              {{- else if eq .Change "json"}}Change <code>LOGPOND_SOURCES_JSON</code>, then restart
+              {{- else if eq .Change "both"}}Edit <code>sources[].ingest_tokens</code> and unset <code>{{.EnvVar}}</code>, then restart
+              {{- else}}Edit <code>sources[].ingest_tokens</code>, then reload{{end}}
+            </td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      </div>
+      {{- end}}
+
+      {{- if .Revoked}}
+      <h3 class="caption">Revoked <span class="src-caption-note">deleted 7 days after revoking</span></h3>
+      <div class="src-table-wrap">
+      <table class="meta-table src-table">
+        <tbody>
+          {{- range .Revoked}}
+          <tr>
+            <td><s class="src-revoked">{{.Label}}</s>{{if .AlsoHere}} <span class="role-badge role-readonly">still valid: in config</span>{{end}}</td>
+            <td><code class="muted">{{.Prefix}}…</code></td>
+            <td class="small">revoked {{.Revoked}}</td>
+            <td>{{template "fragments/sources_last_used.html" .LastUsed}}</td>
+            <td class="small muted">{{.DaysLeft}}</td>
+            <td class="actions">{{if not .Expired}}<button type="button" class="btn" hx-post="/ui/admin/sources/{{$src.Name}}/tokens/{{.ID}}/restore" hx-target="#sources-pane" hx-swap="outerHTML">Restore</button>{{end}}</td>
+          </tr>
+          {{- end}}
+        </tbody>
+      </table>
+      </div>
+      {{- end}}
+    </section>
+    {{- else}}
+    <section class="card src-detail src-orphan" aria-labelledby="src-detail-title" data-auth-form>
+      <div class="src-detail-head">
+        <div>
+          <h2 id="src-detail-title" class="mono">{{.Name}} <span class="role-badge">not in config</span></h2>
+          <p class="muted small">Its tokens don't work while the source isn't configured.</p>
+        </div>
+      </div>
+      <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+      <div class="src-table-wrap">
+      <table class="meta-table src-table">
+        <thead><tr><th>Label</th><th>Token</th><th>Last used</th><th class="actions"><span class="auth-sr">Actions</span></th></tr></thead>
+        <tbody>
+          {{- range .Tokens}}{{template "fragments/sources_orphan_row.html" .}}{{end}}
+          {{- range .Revoked}}{{template "fragments/sources_orphan_row.html" .}}{{end}}
+        </tbody>
+      </table>
+      </div>
+    </section>
+    {{- end}}
+
+    {{- if .Configured}}
+    <div x-show="flyout" x-cloak class="src-scrim" x-on:click.self="closeFlyout()">
+      <aside class="src-flyout" role="dialog" aria-modal="true" aria-labelledby="{{if $.New}}src-flyout-title{{else}}src-flyout-form-title{{end}}" x-bind:aria-labelledby="flyout === 'done' ? 'src-flyout-title' : 'src-flyout-form-title'" data-auth-form x-on:keydown.escape="closeFlyout()">
+        {{- with $.New}}
+        <div x-show="flyout === 'done'">
+          <h3 id="src-flyout-title">{{.Label}} is ready</h3>
+          <div class="token-new" role="status" x-data="tokenCopy()">
+            <p>Copy it now; it won't be shown again.</p>
+            <div class="token-new-row">
+              <code class="token-secret" x-ref="secret">{{.Secret}}</code>
+              <button type="button" class="btn" x-on:click="copy()" x-text="copied ? 'Copied' : 'Copy'">Copy</button>
+            </div>
+          </div>
+          <p class="small">Send it as <code>Authorization: Bearer &lt;token&gt;</code> on <code>{{$src.Endpoint}}</code>.</p>
+          {{- if .AutoOn}}<p class="small muted">Require a token will stay on if the config tokens are removed.</p>{{end}}
+          <div class="modal-actions">
+            <button type="button" class="btn btn-primary" x-ref="done" x-on:click="closeFlyout()">Done</button>
+          </div>
+        </div>
+        {{- end}}
+        <div x-show="flyout === 'form'">
+          <h3 id="src-flyout-form-title">Create token for <span class="mono">{{.Name}}</span></h3>
+          <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+          <form hx-post="/ui/admin/sources/{{.Name}}/tokens" hx-target="#sources-pane" hx-swap="outerHTML">
+            <label>Label<input type="text" name="label" x-ref="createLabel" required maxlength="200" autocomplete="off" placeholder="fluent-bit on web-1"></label>
+            <p class="muted small">1-200 characters, unique on this source. You can rename it later.</p>
+            {{- if .Locked}}{{if not .RequireSetting}}<p class="muted small">Require a token will stay on if the config tokens are removed.</p>{{end}}
+            {{- else if not .Require}}<p class="auth-message auth-message-warn">This source doesn't require a token yet. Turn on Require a token once your senders have it.</p>{{end}}
+            <div class="modal-actions">
+              <button type="button" class="btn" x-on:click="closeFlyout()">Cancel</button>
+              <button type="submit" class="btn btn-primary">Create</button>
+            </div>
+          </form>
+        </div>
+      </aside>
+    </div>
+
+    <div x-show="dialog === 'rename'" x-cloak class="modal-overlay" x-on:click.self="closeDialog()" x-on:keydown.escape="closeDialog()">
+      <div class="modal src-dialog" role="dialog" aria-labelledby="src-rename-title" data-auth-form>
+        <h3 id="src-rename-title">Rename token</h3>
+        <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+        <form x-on:submit.prevent="send('PATCH', 'tokens/' + current.id, { label: label }, $event.target)">
+          <label>Label<input type="text" name="label" x-ref="renameLabel" x-model="label" required maxlength="200" autocomplete="off"></label>
+          <div class="modal-actions">
+            <button type="button" class="btn" x-on:click="closeDialog()">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div x-show="dialog === 'revoke'" x-cloak class="modal-overlay" x-on:click.self="closeDialog()" x-on:keydown.escape="closeDialog()">
+      <div class="modal src-dialog" role="alertdialog" aria-labelledby="src-revoke-title" aria-describedby="src-revoke-desc" data-auth-form>
+        <h3 id="src-revoke-title">Revoke <span x-text="current.label"></span>?</h3>
+        <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+        <p class="small"><code x-text="current.prefix + '…'"></code></p>
+        <p id="src-revoke-desc" class="small" x-text="current.note"></p>
+        <p class="small src-warn" x-show="current.last">It's the last token on {{.Name}}: with Require a token on, every request will get 401 until you create or restore one.</p>
+        <div class="modal-actions">
+          <button type="button" class="btn" x-on:click="closeDialog()">Cancel</button>
+          <button type="button" class="btn btn-danger-fill" x-ref="revokeConfirm" x-on:click="send('POST', 'tokens/' + current.id + '/revoke', {}, $el)">Revoke</button>
+        </div>
+      </div>
+    </div>
+
+    <div x-show="dialog === 'on' || dialog === 'off'" x-cloak class="modal-overlay" x-on:click.self="closeDialog()" x-on:keydown.escape="closeDialog()">
+      <div class="modal src-dialog" role="alertdialog" aria-labelledby="src-switch-title" x-bind:aria-labelledby="dialog === 'off' ? 'src-switch-off-title' : 'src-switch-title'" data-auth-form>
+        <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+        <div x-show="dialog === 'on'">
+          <h3 id="src-switch-title">Require a token on {{.Name}}?</h3>
+          {{- if .ActiveSummary}}
+          <p class="small">Requests without one of these tokens will get 401:</p>
+          <ul class="small src-summary">{{range .ActiveSummary}}<li>{{.}}</li>{{end}}</ul>
+          {{- else}}
+          <p class="small src-warn">Every request will get 401 until you create a token.</p>
+          {{- end}}
+        </div>
+        <div x-show="dialog === 'off'">
+          <h3 id="src-switch-off-title">Stop requiring a token on {{.Name}}?</h3>
+          <p class="small src-warn">Anyone who can reach <code>{{.Endpoint}}</code> will be able to send events.</p>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" x-on:click="closeDialog()">Cancel</button>
+          <button type="button" class="btn btn-primary" x-ref="switchConfirm" x-on:click="send('PATCH', '', { require_token: dialog === 'on' ? 'true' : 'false' }, $el)" x-text="dialog === 'on' ? 'Require a token' : 'Turn off'">Confirm</button>
+        </div>
+      </div>
+    </div>
+    {{- end}}
+    {{- else}}
+    <section class="card src-detail">
+      <p class="muted">No sources are configured. Add one under <code>sources</code> in the config.</p>
+    </section>
+    {{- end}}
+  </div>
+</div>
+{{- end}}
+
+{{define "fragments/sources_list_row.html" -}}
+<li>
+  <a class="src-row{{if .Selected}} selected{{end}}" href="/admin/sources?source={{.Name}}"{{if .Selected}} aria-current="true"{{end}}
+    hx-get="/ui/admin/sources/{{.Name}}" hx-target="#sources-pane" hx-swap="outerHTML">
+    <span class="src-row-name mono">{{.Name}}</span>
+    <span class="src-row-status small{{if .Open}} src-open{{end}}">{{.Status}}</span>
+    {{- if .Conflicts}}<span class="role-badge role-readonly src-row-badge">{{if eq .Conflicts 1}}1 conflict{{else}}{{.Conflicts}} conflicts{{end}}</span>{{end}}
+  </a>
+</li>
+{{- end}}
+
+{{define "fragments/sources_last_used.html" -}}
+{{if .Set}}<time datetime="{{.ISO}}" title="{{.Title}}">{{.Text}}</time>{{else}}<span class="muted">never</span>{{end}}
+{{- end}}
+
+{{define "fragments/sources_orphan_row.html" -}}
+<tr>
+  <td>{{if .Revoked}}<s class="src-revoked">{{.Label}}</s>{{else}}<span class="token-name">{{.Label}}</span>{{end}}</td>
+  <td><code class="muted">{{.Prefix}}…</code></td>
+  <td>{{template "fragments/sources_last_used.html" .LastUsed}}</td>
+  <td class="actions"><button type="button" class="btn btn-danger" hx-delete="/ui/admin/sources/{{.Source}}/tokens/{{.ID}}" hx-target="#sources-pane" hx-swap="outerHTML" hx-confirm="Delete {{.Label}}? This can't be undone.">Delete</button></td>
+</tr>
+{{- end}}

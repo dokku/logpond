@@ -124,6 +124,7 @@ func CoreMigrations() []Migration {
 		segmentWindowMigration(),      // v9, #231 (segment_window.go)
 		segmentCountsMigration(),      // v10, #130 (segment_counts.go)
 		freeTextCheckMigration(),      // v11, #321 (free_text_check.go)
+		ingestTokensMigration(),       // v12, #160 (ingest_tokens.go)
 	}
 }
 

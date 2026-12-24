@@ -141,6 +141,23 @@ var auth157Routes = map[string]string{
 	"PUT /static/*":                                   "3",
 	"QUERY /static/*":                                 "3",
 	"TRACE /static/*":                                 "3",
+	// #160: sources and ingest tokens.
+	"GET /admin/sources":                                          "5",
+	"GET /ui/admin/sources/{source}":                              "5",
+	"GET /api/admin/sources":                                      "5",
+	"GET /api/admin/sources/{source}":                             "5",
+	"PATCH /api/admin/sources/{source}":                           "5+9a",
+	"POST /api/admin/sources/{source}/ingest-tokens":              "5+9a",
+	"PATCH /api/admin/sources/{source}/ingest-tokens/{id}":        "5+9a",
+	"POST /api/admin/sources/{source}/ingest-tokens/{id}/revoke":  "5+9a",
+	"POST /api/admin/sources/{source}/ingest-tokens/{id}/restore": "5+9a",
+	"DELETE /api/admin/sources/{source}/ingest-tokens/{id}":       "5+9a",
+	"PATCH /ui/admin/sources/{source}":                            "5+9a",
+	"POST /ui/admin/sources/{source}/tokens":                      "5+9a",
+	"PATCH /ui/admin/sources/{source}/tokens/{id}":                "5+9a",
+	"POST /ui/admin/sources/{source}/tokens/{id}/revoke":          "5+9a",
+	"POST /ui/admin/sources/{source}/tokens/{id}/restore":         "5+9a",
+	"DELETE /ui/admin/sources/{source}/tokens/{id}":               "5+9a",
 }
 
 func auth157Router(t *testing.T) chi.Router {

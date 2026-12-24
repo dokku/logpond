@@ -92,6 +92,19 @@ var browserOnly = map[string]bool{
 	"PATCH /ui/admin/users/{id}":          true,
 	"POST /ui/admin/users/{id}/password":  true,
 	"DELETE /ui/admin/users/{id}":         true,
+	// #160: ingest token and Require a token writes.
+	"PATCH /api/admin/sources/{source}":                           true,
+	"POST /api/admin/sources/{source}/ingest-tokens":              true,
+	"PATCH /api/admin/sources/{source}/ingest-tokens/{id}":        true,
+	"POST /api/admin/sources/{source}/ingest-tokens/{id}/revoke":  true,
+	"POST /api/admin/sources/{source}/ingest-tokens/{id}/restore": true,
+	"DELETE /api/admin/sources/{source}/ingest-tokens/{id}":       true,
+	"PATCH /ui/admin/sources/{source}":                            true,
+	"POST /ui/admin/sources/{source}/tokens":                      true,
+	"PATCH /ui/admin/sources/{source}/tokens/{id}":                true,
+	"POST /ui/admin/sources/{source}/tokens/{id}/revoke":          true,
+	"POST /ui/admin/sources/{source}/tokens/{id}/restore":         true,
+	"DELETE /ui/admin/sources/{source}/tokens/{id}":               true,
 }
 
 // Classify returns the policy for a method and chi route pattern. It is

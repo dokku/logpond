@@ -123,21 +123,23 @@ The digits are syslog severities (RFC 5424, 0 is the most severe): 0–3 (emerge
 
 #### 7.1.5 Authentication
 
-The ingest endpoint accepts an optional, opt-in `Authorization: Bearer <token>` header. Each configured source carries a list of accepted tokens; sources with an empty list accept unauthenticated POSTs (preserving the local-Vector default). Sources with at least one token require a matching bearer or return `401 unauthorized` with `WWW-Authenticate: Bearer`.
+The ingest endpoint accepts an optional, opt-in `Authorization: Bearer <token>` header. Each configured source accepts its config tokens and, since #160, the tokens created for it in Admin > Sources or the API (§13.33). A source requires a token when its config has tokens or its stored Require a token switch is on; a required source answers a request without one of its active tokens with `401 unauthorized` and `WWW-Authenticate: Bearer`. Other sources accept unauthenticated POSTs (preserving the local-Vector default); a request to one that sends one of its tokens still counts as a use of that token.
 
 This is a deliberate exception to §3.2's "auth is the reverse proxy's problem" stance. Ingest's trust boundary is different from the UI's — operators may want to accept logs from a CI runner or a remote app on a public URL while keeping the rest of the service on a per-host listener. Per-source rather than global lets a leaked token bounded to one source not write to others, and lets each source rotate on its own schedule.
 
-**Token storage.** Inline on the source config (`sources[i].ingest_tokens: [string]`). A flat env-var sidecar `LOGPOND_INGEST_TOKEN__<source_name>=<comma-separated tokens>` appends to the YAML list at startup (deduped). The suffix must be the exact name of a configured source; a variable naming any other source is a config error at startup and on reload (#237). The YAML list is reloadable via `POST /api/admin/reload`; the env-var sidecar is set-at-startup-only because Docker / Dokku containers do not re-read their environment after `execve`.
+**Token storage.** Inline on the source config (`sources[i].ingest_tokens: [string]`). A flat env-var sidecar `LOGPOND_INGEST_TOKEN__<source_name>=<comma-separated tokens>` appends to the YAML list at startup (deduped). The suffix must be the exact name of a configured source; a variable naming any other source is a config error at startup and on reload (#237). The YAML list is reloadable via `POST /api/admin/reload`; the env-var sidecar is set-at-startup-only because Docker / Dokku containers do not re-read their environment after `execve`. UI tokens (#160) live in the catalog's `ingest_tokens` table (§10.2) as sha256 hashes with a display prefix, a label unique among the source's active tokens, and who created and revoked them; at most 50 are active per source. A revoked token can be restored for 7 days, then the writer deletes it with a `system` audit entry. Tokens of a source removed from the config are kept and don't apply until the source is back. Creating a UI token on a source whose config has tokens stores Require a token on, so removing the config tokens later doesn't open the source.
 
-**Comparison.** Constant-time (`crypto/subtle.ConstantTimeCompare`) against each configured token; first match wins. Tokens are arbitrary non-empty strings with no internal whitespace; the documentation recommends a `lpk_live_` prefix plus 32 base64-url characters so leaked credentials are searchable.
+**Last used.** Every match records its unix second in memory; once a minute the writer stores the dirty ones in the catalog, UI tokens on their row and config tokens in `ingest_token_usage` keyed by source and fingerprint, and a final flush runs at shutdown.
 
-**Logging.** Auth failures emit a rate-limited (one per minute per source) warning log carrying the source name and the first 6 characters of the offered token as a fingerprint. Successful auth is silent.
+**Comparison.** The offered token is hashed with sha256 and looked up among the source's active token hashes, config and UI alike, as API tokens are (§7.14). The lookup's timing reveals nothing usable about the secret. Before #160 the offered token was compared with `crypto/subtle.ConstantTimeCompare` against each configured token. Tokens are arbitrary non-empty strings with no internal whitespace; the documentation recommends a `lpk_live_` prefix plus 32 base64-url characters so leaked credentials are searchable.
+
+**Logging.** Auth failures emit a rate-limited (one per minute per source) warning log carrying the source name and the offered token's fingerprint: `#` and the first 8 hex characters of its sha256, as the Sources tab shows config tokens (#160; it was the token's first 6 characters). Successful auth is silent.
 
 **Redaction.** `sources[].ingest_tokens` blank as `***` in `(*Config).Redacted()`, which feeds both startup config logs and `GET /api/admin/config`.
 
 **Metric.** `logpond_ingest_auth_failures_total{source}` increments on every 401.
 
-> **⚖ Trade-off.** Adding any in-process authentication contradicts §3.2's clean "delegate to the reverse proxy" principle. The cost is mitigated by keeping the surface narrow (one path, one mechanism) and the storage minimal (no catalog table, no token hashing, no rotation timestamps — file-level git history and operator discipline are the audit trail).
+> **⚖ Trade-off.** Adding any in-process authentication contradicts §3.2's clean "delegate to the reverse proxy" principle. The cost is mitigated by keeping the surface narrow (one path, one mechanism). The storage started minimal (config only, with file history as the audit trail); #160 added catalog tokens, hashed, with last-used times and audit entries, so operators can rotate tokens without editing files, while config and env tokens keep working for automation.
 
 ### 7.2 Storage layout
 
@@ -952,7 +954,7 @@ Added by #157. Off by default (`auth.enabled: false`); while off, every request 
 
 **Users.** People (built-in, with an argon2id password of 12 to 1,024 bytes, or proxy) and service accounts (no password; own tokens). Usernames are unique without regard to case. The bootstrap admin comes from `auth.bootstrap_admin` when no enabled admin exists, which is also the lockout recovery path; it and admin-set passwords must be changed at the next sign-in. The last enabled admin can't be demoted, disabled or deleted.
 
-**Roles.** Two: viewer and admin. Viewers search, tail, and create, edit and delete any saved query, alert and facet set, and manage their own tokens and password. Admins also do everything under `/admin`, `/api/admin`, segments, jobs, archive, rehydrate, import, facet writes and reloads. The route policy is by chi pattern (`auth.Classify`): an unlisted `GET` is viewer, an unlisted write is admin. Read-only tokens can only use `GET`s and the read-only `POST`s. Token creation and user management writes need a browser session.
+**Roles.** Two: viewer and admin. Viewers search, tail, and create, edit and delete any saved query, alert and facet set, and manage their own tokens and password. Admins also do everything under `/admin`, `/api/admin`, segments, jobs, archive, rehydrate, import, facet writes and reloads. The route policy is by chi pattern (`auth.Classify`): an unlisted `GET` is viewer, an unlisted write is admin. Read-only tokens can only use `GET`s and the read-only `POST`s. Token creation, user management writes and ingest token writes (§13.33) need a browser session.
 
 **Sessions.** Server-side, 7-day sliding idle timeout, 30-day absolute lifetime, at most 50 per user. Password change ends the user's other sessions; reset, disable and delete end all of them and close their live tail streams. Browser writes are checked for cross-origin (`Sec-Fetch-Site`, `Origin`), and the live tail WebSocket for same origin.
 
@@ -962,7 +964,7 @@ Added by #157. Off by default (`auth.enabled: false`); while off, every request 
 
 ### 7.15 Audit log
 
-Added by #157. Every write request is recorded in the `audit_events` table (§10.2), with sign-in on or off: who (name, kind, method, token name), client address, action (`<object>.<verb>`), target, a before/after diff with secrets dropped, HTTP status and error code. Handlers name their entries with `audit.Annotate`; background work (scheduled retention that archives or deletes, eviction, the import watcher, bootstrap, `SIGHUP` reloads) is recorded as `system`. Failed writes and failed sign-ins are aggregated per client, action and error within a minute, with a global cap of 120 failure entries a minute (the rest are counted in `audit.failures_suppressed`). Reads and ingest are not recorded. Entries are kept for `audit.retention` (default 90d, hot-reloadable) and deleted hourly after. Admins read them on the Audit log tab with a query language modelled on §7.3, facets for who, action and result, and a CSV export (100,000 rows, one at a time, formula-quoted cells).
+Added by #157. Every write request is recorded in the `audit_events` table (§10.2), with sign-in on or off: who (name, kind, method, token name), client address, action (`<object>.<verb>`), target, a before/after diff with secrets dropped, HTTP status and error code. Handlers name their entries with `audit.Annotate`; background work (scheduled retention that archives or deletes, eviction, the import watcher, bootstrap, `SIGHUP` reloads, the purge of revoked ingest tokens) is recorded as `system`; the ingest token actions are listed in §13.33. Failed writes and failed sign-ins are aggregated per client, action and error within a minute, with a global cap of 120 failure entries a minute (the rest are counted in `audit.failures_suppressed`). Reads and ingest are not recorded. Entries are kept for `audit.retention` (default 90d, hot-reloadable) and deleted hourly after. Admins read them on the Audit log tab with a query language modelled on §7.3, facets for who, action and result, and a CSV export (100,000 rows, one at a time, formula-quoted cells).
 
 ## 8. Non-functional requirements
 
@@ -1428,6 +1430,8 @@ CREATE TABLE saved_query_alerts (
 
 #157 (§7.14, §7.15) adds migration 7 (6 is #154's promoted attributes): `users`, `sessions` (keyed by a hash of the session id), `api_tokens` (keyed by id, with a unique hash of the token), `auth_secrets` (the generated session signing key) and `audit_events`, with indexes on `audit_events(at)`, `(actor_user_id, at)`, `(action, at)` and `(outcome, at)`. `saved_queries`, `saved_query_alerts` and `facet_sets` gain a nullable `created_by` user id with no foreign key, so a creator who was deleted reads as "deleted user" and a `NULL` as made before sign-in. The full statements are in `internal/catalog/auth.go`.
 
+#160 (§7.1.5) adds migration 12: `ingest_tokens(id TEXT PRIMARY KEY, source TEXT NOT NULL, label TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, created_at TIMESTAMP NOT NULL, created_by TEXT, last_used_at TIMESTAMP, revoked_at TIMESTAMP, revoked_by TEXT)` with a unique index on `(source, label) WHERE revoked_at IS NULL`; `ingest_source_settings(source TEXT PRIMARY KEY, require_token INTEGER NOT NULL DEFAULT 0, updated_at TIMESTAMP NOT NULL, updated_by TEXT)`; and `ingest_token_usage(source, fingerprint, last_used_at, PRIMARY KEY (source, fingerprint))` for config and env tokens, whose secrets are never stored. Rows of sources not in the config are kept. A Logpond from before migration 12 ignores the tables. The statements are in `internal/catalog/ingest_tokens.go`.
+
 #130 (§7.12.5) adds migration 10: `segment_counts(segment_id TEXT PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE, parquet_sha256 TEXT NOT NULL, row_count INTEGER NOT NULL, counts BLOB NOT NULL, created_at TIMESTAMP NOT NULL)`, one row per sealed segment with its events counted per minute and level. The blob is a versioned varint encoding (`internal/catalog/segment_counts.go`). A row is used only while `parquet_sha256` and `row_count` match the segment's, and startup removes rows that no longer match or whose segment is `lost`. A Logpond from before migration 10 opens the catalog and ignores the table; deleting a segment there still removes its row.
 
 `segments.time_start` and `time_end` are the window while a segment is active, and its events' earliest and latest times once it is sealed. Searches select an active segment by its window widened to the late events stored in it, which Logpond tracks in memory rather than in the catalog (#210).
@@ -1795,7 +1799,7 @@ The spacing above is the default, **Compact** mode. A **Comfortable** mode adds 
   }
   ```
 
-- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `internal_error`.
+- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `internal_error`.
 - Trailing slashes redirect (308). Wrong method returns 405 with `Allow`.
 - CORS: GET/OPTIONS allow `*`; mutations same-origin only.
 
@@ -1820,7 +1824,7 @@ The Go server also exposes HTML-fragment-returning sibling endpoints under `/ui/
 { "accepted": 2, "skipped": 0 }
 ```
 
-**Other responses.** 401 (`unauthorized`, with `WWW-Authenticate: Bearer`, when the source has tokens configured and the request lacks a matching one — §7.1.5), 404 (`unknown_source`), 413 (`payload_too_large`), 415, 429 (`buffer_full` or `ingest_busy`, with `Retry-After: 1`; `disk_full`, with `Retry-After: 30`, when free disk space is at the reserve, §8.3), 503 (`shutting_down`, with `Retry-After: 5`, once a stop has begun, #166).
+**Other responses.** 401 (`unauthorized`, with `WWW-Authenticate: Bearer`, when the source requires a token and the request lacks one of its active tokens - §7.1.5), 404 (`unknown_source`), 413 (`payload_too_large`), 415, 429 (`buffer_full` or `ingest_busy`, with `Retry-After: 1`; `disk_full`, with `Retry-After: 30`, when free disk space is at the reserve, §8.3), 503 (`shutting_down`, with `Retry-After: 5`, once a stop has begun, #166).
 
 ### 13.3 `POST /api/parse-query`
 
@@ -2599,6 +2603,22 @@ Neither depends on a display limit. Changing the check's 1,024 bytes needs `ev2`
 
 The UI's `/ui/event/{id}` renders the same event as an expanded row's detail, or a notice: no longer stored, archived (the rehydrate banner of §14.2, admin button or "ask an admin"), busy with Retry (searches busy, the hour sealing, the disk full or the segment reopening), or "n events match this link". Every notice answers 200; a request that fails anyway (another status or no answer) shows "The event could not be read." with Retry in the row, and the row asks again on its next open.
 
+### 13.33 Ingest tokens: `/api/admin/sources` (#160)
+
+**Purpose.** Manage a source's ingest tokens and its Require a token switch without editing the config (§7.1.5). Admin (rule 5); works with sign-in off. The writes are also browser-only (rule 9a): an API token gets `403 session_required`, so automation keeps using config and env tokens.
+
+| Route | Does | Audit action |
+|---|---|---|
+| `GET /api/admin/sources` | `{"sources": [Source]}`: configured sources in config order, then sources not in the config that have tokens | - |
+| `GET /api/admin/sources/{source}` | one `Source`; `404 unknown_source` | - |
+| `PATCH /api/admin/sources/{source}` | `{"require_token": bool}` | `source.update` |
+| `POST /api/admin/sources/{source}/ingest-tokens` | `{"label"}`; `201` with the secret `token` once, `Cache-Control: no-store`; `409 token_conflict` / `token_limit` | `ingest_token.create` |
+| `PATCH .../ingest-tokens/{id}` | `{"label"}`, active tokens only | `ingest_token.update` |
+| `POST .../ingest-tokens/{id}/revoke`, `.../restore` | restore checks the label and the limit again, and answers `404 not_found` once the 7 days are over | `ingest_token.revoke`, `ingest_token.restore` |
+| `DELETE .../ingest-tokens/{id}` | a revoked token, or any token of a source not in the config; else `409 token_active` | `ingest_token.delete` |
+
+A `Source` has `name`, `configured`, `endpoint`, `require_token` (in effect), `require_token_setting`, `require_locked` (the config has tokens), `conflicts`, `tokens`, `config_tokens` and `revoked`. A token has `id`, `label`, `prefix`, `created_at`, `created_by`, `last_used_at`, `also_in_config` (the sources whose config holds the same secret), and for revoked ones `revoked_at`, `revoked_by` and `deletes_at`. A config token has `origins` (`file`, `env`, `sources_json`), `env_var`, `fingerprint` and `last_used_at`; its secret is never returned. Audit entries target `{type: ingest_token, id, name: label}` with the source and prefix; a create that turns Require a token on records `require_token: false -> true` in the same change.
+
 ## 14. Web UI sketches
 
 ### 14.1 Top bar (all views)
@@ -2716,7 +2736,7 @@ Rows are search result rows: the start of the message, a size tag over 4KB, and 
 
 ### 14.4 Admin view (`GET /admin`)
 
-The Admin view is split into underline tabs under the top bar, each its own server-rendered page at its own URL (#124): **Overview** (`/admin`: Storage, Retention policy, Archive backend), **Segments** (`/admin/segments`: the segment list and Import segment), **Facets** (`/admin/facets`), **Users** (`/admin/users`, only with sign-in on) and **Audit log** (`/admin/audit`). #157 moved the Alerts tab to the top-level Alerts page (§14.5); `/admin/alerts` redirects there with a `308`. Each tab is a plain link, the current one marked `aria-current="page"`, so the tabs work without JavaScript and a link or bookmark opens that tab. Each page renders only its own tab's sections. The strip scrolls sideways when it is wider than the screen.
+The Admin view is split into underline tabs under the top bar, each its own server-rendered page at its own URL (#124): **Overview** (`/admin`: Storage, Retention policy, Archive backend), **Segments** (`/admin/segments`: the segment list and Import segment), **Facets** (`/admin/facets`), **Sources** (`/admin/sources`, #160), **Users** (`/admin/users`, only with sign-in on) and **Audit log** (`/admin/audit`). #157 moved the Alerts tab to the top-level Alerts page (§14.5); `/admin/alerts` redirects there with a `308`. Each tab is a plain link, the current one marked `aria-current="page"`, so the tabs work without JavaScript and a link or bookmark opens that tab. Each page renders only its own tab's sections. The strip scrolls sideways when it is wider than the screen.
 
 **Overview tab, S3 backend variant:**
 
@@ -2820,6 +2840,21 @@ Service accounts ─────────────────────
 ```
 
 Add asks for a username, People or Service account, a role and an initial password (with Generate). The detail edits the role, resets the password, disables or enables, lists tokens (and creates them for service accounts) and deletes after typing the username.
+
+**Sources tab** (#160, §7.1.5, §13.33; `/admin/sources`):
+
+```
+Sources                       ┌ default  POST /ingest/default          [+ Create token] ┐
+default                       │ [on] Require a token · Always on: the config has tokens  │
+  token required · 4 active   │ Tokens: fluent-bit  lpk_live_4f8a…  Jan 2  6 days ago    │
+  [1 conflict]                │         [Rename] [Revoke]                                │
+web                           │ From config: config file  #3e1a07c2  2 min ago           │
+  open · no tokens            │ Revoked: old-collector  5 days left  [Restore]           │
+Not in config                 └──────────────────────────────────────────────────────────┘
+staging  1 inactive token
+```
+
+Create opens a flyout that asks for a label and then shows the secret once with Copy. Revoke and the switch ask first; turning the switch on lists the active tokens with their last use. A source not in the config shows its tokens with Delete only.
 
 **Audit log tab** (#157, §7.15; `/admin/audit`):
 

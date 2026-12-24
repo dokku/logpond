@@ -38,6 +38,7 @@ var slotNames = []string{
 	"admin-overview",
 	"admin-segments",
 	"admin-facets",
+	"admin-sources",
 	"admin-users",
 	"admin-audit",
 	"alerts-page",

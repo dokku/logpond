@@ -104,6 +104,12 @@ done
 
 Then delete the files you sent.
 
+### `401 unauthorized` from `/ingest/<source>`
+
+The source requires a token: its config has `ingest_tokens`, or its Require a token switch is on in Admin > Sources. The request sent no `Authorization: Bearer <token>`, or one that isn't an active token of that source. A revoked token, or a token of another source, is refused.
+
+Logpond logs `ingest auth rejected` at most once a minute per source, with `token_fingerprint` set to the first 8 hex characters of the offered token's sha256 (`#3e1a07c2`), or `(none)` without a token. Admin > Sources shows the same fingerprint for config tokens, so a failure from a sender with an old config token can be matched to its row. Last used on each token shows which senders already have a working one.
+
 ### `415 Unsupported Media Type`
 
 A client is sending an unrecognized `Content-Type`. Logpond accepts `application/x-ndjson`, `application/json`, `application/ndjson`, and an empty Content-Type (some Vector versions omit the header). Anything else is rejected. Set the header on the client side; if you cannot, configure the producer to send NDJSON with no header.

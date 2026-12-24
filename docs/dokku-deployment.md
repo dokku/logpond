@@ -211,7 +211,7 @@ dokku logs:set --global vector-sink \
   "http://?uri=http://logpond.example.com/ingest/dokku&encoding[codec]=json&framing[method]=newline_delimited&compression=gzip&batch[max_events]=500&batch[timeout_secs]=1"
 ```
 
-In this mode, configure ingest tokens on the source so the public endpoint is not unauthenticated (see [Authenticating ingest with bearer tokens](sources-and-extraction.md#authenticating-ingest-with-bearer-tokens)). The Vector sink encodes a header via `request[headers]`:
+In this mode, require a token on the source so the public endpoint is not unauthenticated (see [Authenticating ingest with bearer tokens](sources-and-extraction.md#authenticating-ingest-with-bearer-tokens)). The quickest way is **Admin > Sources** in the Logpond UI: pick `dokku`, create a token, copy it into the sink below, then turn on **Require a token**. The token can also go in `LOGPOND_INGEST_TOKEN__dokku` (`dokku config:set logpond LOGPOND_INGEST_TOKEN__dokku=lpk_live_...`, which restarts Logpond). The Vector sink encodes a header via `request[headers]`:
 
 ```bash
 dokku logs:set --global vector-sink \
@@ -225,7 +225,7 @@ dokku logs:set --global vector-sink \
 - `framing[method]=newline_delimited` - join events with newlines (NDJSON).
 - `compression=gzip` - compress each batch. Vector sets the `Content-Encoding` header; Logpond decompresses automatically.
 - `batch[max_events]=500` and `batch[timeout_secs]=1` - send a batch every 500 events or every second, whichever comes first.
-- `request[headers][authorization]=...` - URL-encode the bearer header (`Bearer%20<token>`). Only needed when the source has tokens configured.
+- `request[headers][authorization]=...` - URL-encode the bearer header (`Bearer%20<token>`). Only needed when the source requires a token.
 
 Use `--global` to apply to every app on the host, or set per-app to be selective.
 

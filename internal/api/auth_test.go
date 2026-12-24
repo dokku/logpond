@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/ingesttoken"
 	"github.com/dokku/logpond/internal/metrics"
 	dto "github.com/prometheus/client_model/go"
 )
@@ -32,10 +33,9 @@ func newTestServerWithTokens(t *testing.T, limitBytes int64, tokens map[string][
 		Logger:  logger,
 		Buffer:  buf,
 		Metrics: m,
-		Extractors: map[string]*ingest.Extractor{
+		IngestAuth: ingesttoken.StaticPublished(map[string]*ingest.Extractor{
 			"default": ingest.NewExtractor(src),
-		},
-		IngestTokens: tokens,
+		}, tokens),
 	})
 	return srv, buf, m
 }
@@ -172,20 +172,13 @@ func TestIngestAuth_WarningLogRateLimited(t *testing.T) {
 	}
 }
 
-func TestIngestAuth_Fingerprint_FirstSixChars(t *testing.T) {
-	a := newAuthChecker(slog.Default(), nil)
-	a.tokenPrefix = 6
-	// Indirectly: ensure extractBearer + the fingerprint helpers cope
-	// with short tokens by hand-testing the relevant path.
-	tok, ok := extractBearer("Bearer abc")
-	if !ok || tok != "abc" {
-		t.Fatalf("extractBearer: %q %v", tok, ok)
-	}
-	// The fingerprint logic is folded into logFailure; verify it bounds
-	// to len(offered) when shorter than the prefix length by re-using
-	// matchesAny semantics.
-	if !matchesAny("x", []string{"x"}) {
-		t.Fatalf("matchesAny should match identical token")
+func TestIngestAuth_FailureLogUsesHashFingerprint(t *testing.T) {
+	var buf bytes.Buffer
+	a := newAuthChecker(slog.New(slog.NewTextHandler(&buf, nil)), nil)
+	a.logFailure("default", "lpk_live_secret")
+	want := "#" + ingesttoken.Fingerprint("lpk_live_secret")
+	if !strings.Contains(buf.String(), want) || strings.Contains(buf.String(), "lpk_li") {
+		t.Fatalf("log = %s, want fingerprint %s", buf.String(), want)
 	}
 }
 
@@ -198,7 +191,7 @@ func TestSetSources_TokenHotSwap(t *testing.T) {
 		t.Fatalf("pre-swap status: %d", rr.Code)
 	}
 	// Add a token via SetSources (simulating a reload).
-	srv.SetSources(extractors, map[string][]string{"default": {"lpk_live_new"}})
+	srv.SetSources(ingesttoken.StaticPublished(extractors, map[string][]string{"default": {"lpk_live_new"}}))
 	rr = authedPost(srv, "default", "")
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("post-swap unauthenticated: %d", rr.Code)
@@ -208,7 +201,7 @@ func TestSetSources_TokenHotSwap(t *testing.T) {
 		t.Fatalf("post-swap authenticated: %d body=%s", rr.Code, rr.Body)
 	}
 	// Remove tokens; unauthenticated should succeed again.
-	srv.SetSources(extractors, nil)
+	srv.SetSources(ingesttoken.StaticPublished(extractors, nil))
 	rr = authedPost(srv, "default", "")
 	if rr.Code != http.StatusAccepted {
 		t.Fatalf("post-remove status: %d", rr.Code)
