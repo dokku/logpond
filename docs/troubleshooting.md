@@ -286,11 +286,11 @@ When a checkpoint fails, Logpond closes the segment's database and opens it agai
 
 ### Stopping takes longer
 
-Stopping Logpond waits for a running background checkpoint, which DuckDB cannot interrupt, before it closes the segment files. It also waits up to 20 seconds for a background job of startup recovery (a late seal, or a check of leftover files), then for one checkpoint of each open segment, and for reads still holding a segment's database. Before that, the ingest flusher gets up to 10 seconds to store what is held or buffered, plus the write already under way, which at 32KB events can be the whole ring buffer, and then writes what is left to the [ingest journal](#the-ingest-journal), at most twice the ring buffer (100MiB at the defaults, under a second; 1.25GiB at 32KB, a few seconds).
+Stopping Logpond waits for a running background checkpoint, which DuckDB cannot interrupt, before it closes the segment files. It also waits up to 20 seconds for a background job of startup recovery (a late seal, or a check of leftover files), then for one checkpoint of each open segment, and for reads still holding a segment's database. Before that, the ingest flusher gets up to 10 seconds to store what is held or buffered, plus the write already under way, at most one flush batch (4,096 events, about 256MiB of the ring buffer, at 32KB events), and then writes what is left to the [ingest journal](#the-ingest-journal), at most twice the ring buffer (100MiB at the defaults, under a second; 1.25GiB at 32KB, a few seconds).
 
 | Step | Defaults (1KB events) | 32KB events |
 | --- | --- | --- |
-| The write under way when the stop begins | under a second | up to the whole 625MiB ring buffer |
+| The write under way when the stop begins | under a second | up to one flush batch, about 256MiB of the 625MiB ring buffer |
 | Storing what is held or buffered | up to 10s | up to 10s |
 | Writing the ingest journal | under a second | a few seconds for 1.25GiB |
 | Recovery's background job | up to 20s | up to 20s |

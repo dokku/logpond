@@ -92,8 +92,14 @@ type JournalOptions struct {
 	// at most twice it plus one segment; a segment is at most an eighth
 	// of it (64MiB at most), and a replay chunk a quarter.
 	RingBufferBytes int64
-	Logger          *slog.Logger
-	Observer        JournalObserver
+	// ChunkEvents and ChunkBytes cap a replay chunk like the flusher's
+	// batch (#381), so a replay is stored in the same bounded
+	// transactions; ChunkBytes only lowers the quarter of the ring
+	// buffer. 0 leaves that cap off.
+	ChunkEvents int
+	ChunkBytes  int64
+	Logger      *slog.Logger
+	Observer    JournalObserver
 }
 
 // journalFile is the part of *os.File the journal writes through, so
@@ -141,6 +147,7 @@ type Journal struct {
 	obs                 JournalObserver
 	maxBytes            int64
 	segBytes, chunkSize int64
+	chunkEvents         int
 
 	id    [16]byte
 	hasID bool
@@ -196,7 +203,8 @@ func OpenJournal(opts JournalOptions) (*Journal, error) {
 		obs:         obs,
 		segBytes:    seg,
 		maxBytes:    2*ring + seg,
-		chunkSize:   max(ring/4, 1),
+		chunkSize:   chunkBytes(ring, opts.ChunkBytes),
+		chunkEvents: opts.ChunkEvents,
 		intents:     map[uint64][2]uint64{},
 		loaned:      map[uint64]struct{}{},
 		nextSeq:     1,
@@ -210,6 +218,16 @@ func OpenJournal(opts JournalOptions) (*Journal, error) {
 		return nil, err
 	}
 	return j, nil
+}
+
+// chunkBytes is a replay chunk's size cap: a quarter of the ring
+// buffer, or the flusher's batch cap when that is lower (#381).
+func chunkBytes(ring, capBytes int64) int64 {
+	n := max(ring/4, 1)
+	if capBytes > 0 {
+		n = min(n, capBytes)
+	}
+	return n
 }
 
 // Dir returns the journal's directory.
@@ -788,6 +806,9 @@ func (j *Journal) readChunk(s *segment, from int64) ([]Event, int64, error) {
 			}
 			off += recordPrefixLen + n
 			continue
+		}
+		if j.chunkEvents > 0 && len(out) >= j.chunkEvents {
+			break
 		}
 		if len(out) > 0 {
 			// Peek at the size before reading the whole record.

@@ -186,24 +186,34 @@ func (b *Buffer) Closed() bool { return b.closed.Load() }
 // Drain pulls up to maxN events off the head of the buffer and releases
 // their bytes from the limit.
 func (b *Buffer) Drain(maxN int) []Event {
+	out, _ := b.DrainBytes(maxN, math.MaxInt64)
+	return out
+}
+
+// DrainBytes is Drain that also stops before the events' estimated
+// bytes (EventSize) pass maxBytes. It always takes at least the head
+// event, however large, so an event over maxBytes still drains (#381).
+// more reports whether a cap left events behind.
+func (b *Buffer) DrainBytes(maxN int, maxBytes int64) (out []Event, more bool) {
 	if maxN <= 0 {
-		return nil
+		return nil, false
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if len(b.events) == 0 {
-		return nil
+		return nil, false
 	}
-	n := maxN
-	if n > len(b.events) {
-		n = len(b.events)
-	}
-	out := make([]Event, n)
-	copy(out, b.events[:n])
+	n := min(maxN, len(b.events))
 	var drained int64
-	for _, s := range b.sizes[:n] {
+	for i, s := range b.sizes[:n] {
+		if i > 0 && drained+s > maxBytes {
+			n = i
+			break
+		}
 		drained += s
 	}
+	out = make([]Event, n)
+	copy(out, b.events[:n])
 	old := len(b.events)
 	rest := old - n
 	if rest > 0 {
@@ -217,7 +227,7 @@ func (b *Buffer) Drain(maxN int) []Event {
 	b.sizes = b.sizes[:rest]
 	b.used -= drained
 	b.fill.Store(b.used)
-	return out
+	return out, rest > 0
 }
 
 // Hold charges bytes against the limit without adding events, for
@@ -293,10 +303,13 @@ const (
 type Flusher struct {
 	buf      *Buffer
 	interval time.Duration
-	batch    int
-	flush    FlushFunc
-	logger   *slog.Logger
-	onDrop   DropFunc
+	// batch and batchBytes cap the events and the estimated bytes
+	// (EventSize) of one drain (#381); MaxInt when unset.
+	batch      int
+	batchBytes int64
+	flush      FlushFunc
+	logger     *slog.Logger
+	onDrop     DropFunc
 
 	minRetry, maxRetry time.Duration
 
@@ -352,7 +365,9 @@ type Flusher struct {
 // NewFlusher returns a Flusher that drains buf every interval (or
 // sooner if the buffer crosses half-full) and hands each batch to fn.
 // batch caps the events in one drain pass; <= 0 drains everything
-// buffered, which the buffer's byte limit already bounds.
+// buffered, which the buffer's byte limit already bounds. SetBatch also
+// caps the bytes. When a cap leaves events behind, the next drain
+// follows at once, without waiting for the interval.
 func NewFlusher(buf *Buffer, interval time.Duration, batch int, fn FlushFunc, logger *slog.Logger) *Flusher {
 	if logger == nil {
 		logger = slog.Default()
@@ -370,7 +385,7 @@ func NewFlusher(buf *Buffer, interval time.Duration, batch int, fn FlushFunc, lo
 		}
 	}
 	return &Flusher{
-		buf: buf, interval: interval, batch: batch, flush: fn, logger: logger,
+		buf: buf, interval: interval, batch: batch, batchBytes: math.MaxInt64, flush: fn, logger: logger,
 		minRetry: defaultMinRetry, maxRetry: defaultMaxRetry,
 		wake:           make(chan struct{}, 1),
 		shutdownBudget: defaultShutdownBudget,
@@ -382,6 +397,20 @@ func NewFlusher(buf *Buffer, interval time.Duration, batch int, fn FlushFunc, lo
 		suspectFailures:    defaultSuspectFailures,
 		suspectMinAge:      defaultSuspectMinAge,
 	}
+}
+
+// SetBatch caps one drain at events events and bytes of estimated
+// memory (EventSize), so a backlog is stored in bounded transactions
+// rather than one the size of the buffer (#381). A drain always takes
+// at least one event. A value <= 0 removes that cap. Call it before Run.
+func (f *Flusher) SetBatch(events int, bytes int64) {
+	if events <= 0 {
+		events = math.MaxInt
+	}
+	if bytes <= 0 {
+		bytes = math.MaxInt64
+	}
+	f.batch, f.batchBytes = events, bytes
 }
 
 // SetDeadLetter gives the flusher the dead-letter folder for events the
@@ -519,7 +548,7 @@ func (f *Flusher) retryHeld(ctx context.Context) storeResult {
 			force = true
 		}
 	case f.heldNeedsEvidence && batch[0].journalSeq == 0:
-		if more := f.buf.Drain(f.batch); len(more) > 0 {
+		if more, _ := f.drain(); len(more) > 0 {
 			batch = append([]Event{batch[0]}, more...)
 		}
 	}
@@ -552,11 +581,22 @@ func (f *Flusher) drainOnce(ctx context.Context) {
 	if len(f.held) > 0 || f.journalWait {
 		return
 	}
-	batch := f.buf.Drain(f.batch)
+	batch, more := f.drain()
 	if len(batch) == 0 {
 		return
 	}
-	f.store(ctx, batch)
+	if f.store(ctx, batch) == storeOK && more {
+		// A cap left events behind: go on at once, through Run's select,
+		// so a backlog drains in bounded batches without waiting for the
+		// next tick (#381).
+		f.buf.signal()
+	}
+}
+
+// drain takes the next batch off the buffer, capped by batch and
+// batchBytes; more reports whether a cap left events behind.
+func (f *Flusher) drain() ([]Event, bool) {
+	return f.buf.DrainBytes(f.batch, f.batchBytes)
 }
 
 // store hands batch to the FlushFunc; see storeWith.
@@ -675,7 +715,7 @@ func (f *Flusher) shutdown() {
 			}
 			continue
 		}
-		batch := f.buf.Drain(f.batch)
+		batch, _ := f.drain()
 		if len(batch) == 0 {
 			break
 		}

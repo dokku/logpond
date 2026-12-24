@@ -877,6 +877,10 @@ func (c *Connection) InsertBatch(ctx context.Context, events []ingest.Event) err
 // events table, or the default catalog's when cat is "".
 func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event, cat string) error {
 	if _, err := c.conn.ExecContext(ctx, "BEGIN TRANSACTION"); err != nil {
+		// An interrupt (ctx cancelled) can land after the BEGIN took
+		// effect and leave the transaction open and aborted, which fails
+		// every later BEGIN on the connection (#381).
+		_, _ = c.conn.ExecContext(context.Background(), "ROLLBACK")
 		return fmt.Errorf("beginning transaction: %w", err)
 	}
 	// A failed statement can end the transaction on its own, so the

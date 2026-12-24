@@ -14,6 +14,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/metrics"
 )
 
@@ -48,7 +49,7 @@ func TestIngest_RefusedRowSetAside(t *testing.T) {
 	m := metrics.New(metrics.Options{})
 	buf := ingest.NewBuffer(64 << 20)
 	fanout := ingest.NewFanout()
-	fl := newIngestFlusher(buf, mgr, fanout, m, logger)
+	fl := newIngestFlusher(buf, mgr, fanout, m, logger, limits.FlushBatch{})
 	fl.SetDeadLetter(newDeadLetter(h.dir, m, logger))
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
