@@ -51,7 +51,7 @@ curl -X POST http://localhost:8080/ingest/default \
   --data-binary $'{"timestamp":"2026-05-12T10:00:00Z","service":"api","level":"info","message":"hello"}\n'
 ```
 
-Open <http://localhost:8080/> to search, browse facets, and live-tail.
+Open <http://localhost:8080/> to search, browse facets, and live-tail. To use another host name, list it in `LOGPOND_AUTH_ALLOWED_HOSTS` or [turn on sign-in](docs/authentication.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/search-dark.webp">

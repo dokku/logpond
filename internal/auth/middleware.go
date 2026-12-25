@@ -75,6 +75,9 @@ func Access(opts AccessOptions) func(http.Handler) http.Handler {
 			}
 			on := s.Enabled()
 			if pattern == "" {
+				if !on && s.refuseAnonymous(w, r, Rule{}) {
+					return
+				}
 				// No route: chi answers 404/405. With auth on, only a
 				// signed-in caller learns which paths exist.
 				if on {
@@ -101,6 +104,10 @@ func Access(opts AccessOptions) func(http.Handler) http.Handler {
 			}
 			r = r.WithContext(ctx)
 
+			if !on && s.refuseAnonymous(w, r, rule) {
+				return
+			}
+
 			if rule.Open() {
 				if on && !safeMethod(r.Method) && rule.Num == "3" {
 					if err := s.checkOrigin(r); err != nil {
@@ -126,12 +133,6 @@ func Access(opts AccessOptions) func(http.Handler) http.Handler {
 				ctx := WithPrincipal(r.Context(), p)
 				ctx = audit.WithActor(ctx, p.Actor(r))
 				r = r.WithContext(ctx)
-				if rule.CheckOrigin {
-					if err := s.checkOrigin(r); err != nil {
-						s.reject(w, r, http.StatusForbidden, "cross_origin", "cross-origin request refused")
-						return
-					}
-				}
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -180,11 +181,15 @@ func Access(opts AccessOptions) func(http.Handler) http.Handler {
 			}
 			if !safeMethod(r.Method) {
 				if err := s.checkOrigin(r); err != nil {
-					s.reject(w, r, http.StatusForbidden, "cross_origin", "cross-origin request refused")
+					s.reject(w, r, http.StatusForbidden, "cross_origin", crossOriginMsg)
 					return
 				}
 			}
 			upgrade := isWebSocket(r)
+			if safeMethod(r.Method) && !upgrade && crossSite(r, rule) {
+				s.refuseCrossSite(w, r)
+				return
+			}
 			if upgrade && p.Browser() && !sameOrigin(r) {
 				s.reject(w, r, http.StatusForbidden, "cross_origin", "cross-origin WebSocket refused")
 				return

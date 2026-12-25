@@ -31,6 +31,8 @@ The connection is an HTTP GET upgraded to WebSocket. The Live tail view in the U
 
 With [sign-in](authentication.md) on, the upgrade needs a viewer: a browser session (from the same origin) or `Authorization: Bearer lp_...`. A stream ends when its token is revoked, its user is disabled or deleted, or the session reaches its absolute lifetime.
 
+With sign-in off, anyone who can reach Logpond can connect, but a browser only from Logpond's own pages: from another site the upgrade is refused with `403 cross_origin`. A client that sends no `Origin` header, as most outside a browser do, is not affected. If it connects by a host name, the name has to be in `auth.allowed_hosts`, or it gets `403 host_not_allowed` (see [With sign-in off](authentication.md#with-sign-in-off)).
+
 ## Subscribing
 
 Once connected, send a subscription message containing a filter. Three forms are accepted; pick whichever is most convenient:

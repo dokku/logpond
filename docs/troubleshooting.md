@@ -110,6 +110,10 @@ The source requires a token: its config has `ingest_tokens`, or its Require a to
 
 Logpond logs `ingest auth rejected` at most once a minute per source, with `token_fingerprint` set to the first 8 hex characters of the offered token's sha256 (`#3e1a07c2`), or `(none)` without a token. Admin > Sources shows the same fingerprint for config tokens, so a failure from a sender with an old config token can be matched to its row. Last used on each token shows which senders already have a working one.
 
+### `403 cross_origin` from `/ingest/<source>`
+
+A web page on another site sent the request from a browser, and the source doesn't require a token. To accept logs from a web app, require a token on the source and send it. See [Ingest from a browser](authentication.md#ingest-from-a-browser). Log shippers and `curl` don't get this.
+
 ### `415 Unsupported Media Type`
 
 A client is sending an unrecognized `Content-Type`. Logpond accepts `application/x-ndjson`, `application/json`, `application/ndjson`, and an empty Content-Type (some Vector versions omit the header). Anything else is rejected. Set the header on the client side; if you cannot, configure the producer to send NDJSON with no header.
@@ -340,7 +344,7 @@ A segment seals once its window has closed and the seal grace has passed. To sea
 dokku enter logpond web logpond seal
 ```
 
-`dokku enter` runs it inside the running container. Without `-url` or `LOGPOND_URL`, the command reads the same config as the server (`LOGPOND_CONFIG`, or `/etc/logpond/config.yaml`, with the `LOGPOND_*` variables and Dokku's `PORT`) and connects to the server's `port` and `listen_address`, on `127.0.0.1` when the server listens on every address. Elsewhere pass `-url` or set `LOGPOND_URL`. The command follows no redirects, and uses a proxy from the environment (`HTTP_PROXY` and so on) only with a URL you gave it. Percent-encode special characters in a user name or password in the URL (`/` is `%2F`, `#` is `%23`, `%` is `%25`); the error for a URL that is not valid never repeats a part of it.
+`dokku enter` runs it inside the running container. Without `-url` or `LOGPOND_URL`, the command reads the same config as the server (`LOGPOND_CONFIG`, or `/etc/logpond/config.yaml`, with the `LOGPOND_*` variables and Dokku's `PORT`) and connects to the server's `port` and `listen_address`, on `127.0.0.1` when the server listens on every address. Elsewhere pass `-url` or set `LOGPOND_URL`; with sign-in off, a host name there has to be in `auth.allowed_hosts`. The command follows no redirects, and uses a proxy from the environment (`HTTP_PROXY` and so on) only with a URL you gave it. Percent-encode special characters in a user name or password in the URL (`/` is `%2F`, `#` is `%23`, `%` is `%25`); the error for a URL that is not valid never repeats a part of it.
 
 With sign-in on, the command needs an admin API token that can write (a read-only token gets `403 forbidden`). Run it in a terminal with `-token-file -` and paste the token at the prompt, which does not show it:
 
@@ -449,6 +453,20 @@ The watchdog never sheds ingest or query work; only live-tail subscribers. So if
 | All metrics in one place?                     | `curl -H "Authorization: Bearer $LOGPOND_TOKEN" http://localhost:8080/metrics` |
 
 The `Authorization` header is needed only when sign-in is on: an admin's token for the admin routes, any token for `/metrics`.
+
+## `403 host_not_allowed`, or "Host name not allowed"
+
+Sign-in is off and you opened Logpond by a host name it doesn't know. Add the name in the message to `auth.allowed_hosts` and restart, for example `LOGPOND_AUTH_ALLOWED_HOSTS=logs.example.com`, or on Dokku `dokku config:set logpond LOGPOND_AUTH_ALLOWED_HOSTS=logs.example.com`. `localhost` and IP addresses always work. See [With sign-in off](authentication.md#with-sign-in-off).
+
+## `403 cross_origin` in the UI, or an empty search behind a proxy
+
+The page loads, but search, counts, suggestions, the live tail and changes are refused, and the page says "cross-origin request refused". A reverse proxy changed the `Host` header, so over plain HTTP Logpond can't tell that the page is its own. In nginx this happens without a `Host` line, and with `proxy_set_header Host $host;` on a port other than 80, since `$host` drops the port. Use this line:
+
+```nginx
+proxy_set_header Host $http_host;
+```
+
+Or have a trusted proxy set `X-Forwarded-Host` to the original `Host`. If you followed a link on another site to an export, open it from Logpond instead. See [With sign-in off](authentication.md#with-sign-in-off).
 
 ## Locked out of the admin account
 

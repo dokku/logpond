@@ -167,7 +167,7 @@ func TestEvents_Fetch(t *testing.T) {
 		h := rr.Header()
 		if rr.Code != http.StatusOK || !strings.HasPrefix(rr.Body.String(), `{"html":"<html><script>`) ||
 			h.Get("Content-Type") != "text/plain; charset=utf-8" || h.Get("X-Content-Type-Options") != "nosniff" ||
-			h.Get("Content-Security-Policy") != "sandbox; default-src 'none'" || h.Get("Cache-Control") != "private, no-store" ||
+			h.Get("Content-Security-Policy") != "sandbox; default-src 'none'; frame-ancestors 'self'" || h.Get("Cache-Control") != "private, no-store" ||
 			h.Get("Content-Disposition") != "inline" {
 			t.Errorf("%s raw: %d %v", when, rr.Code, h)
 		}

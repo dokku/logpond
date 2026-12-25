@@ -10,7 +10,7 @@ Every config below is an instance of the same contract, described in full in [AP
 
 - `POST /ingest/<source>` with a body of one JSON object per line. The source must exist in `logpond.yaml`, or the request gets `404 unknown_source`.
 - `Content-Encoding: gzip` is accepted. The decompressed body is capped at 32 MB.
-- When the source requires a token (it has `ingest_tokens`, or Require a token is on in Admin > Sources), the request needs `Authorization: Bearer <token>`. Ingest tokens are separate from sign-in: ingest never needs a user session, and a source that doesn't require a token is open.
+- When the source requires a token (it has `ingest_tokens`, or Require a token is on in Admin > Sources), the request needs `Authorization: Bearer <token>`. Ingest tokens are separate from sign-in: ingest never needs a user session, and a source that doesn't require a token is open to anything but a browser on another website. Fluent Bit can use any host name for Logpond: only the UI, the API and `/metrics` need it listed in `auth.allowed_hosts` while sign-in is off (see [With sign-in off](authentication.md#with-sign-in-off)).
 - A request is answered with `202` and `{"accepted": N, "skipped": M}`. When the buffer is full, Logpond answers `429` with `Retry-After: 1`, and when its disk is nearly full, `429 disk_full` with `Retry-After: 30`.
 - Each line's timestamp must be RFC 3339 or a Unix timestamp in seconds, milliseconds, microseconds or nanoseconds (see [`timestamp`](sources-and-extraction.md#timestamp)).
 

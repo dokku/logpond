@@ -81,7 +81,43 @@ document.addEventListener("htmx:responseError", (e) => {
     window.location.href = "/login?next=" + encodeURIComponent(window.location.pathname + window.location.search);
   } else if (xhr.status === 403 && /password_change_required/.test(xhr.responseText || "")) {
     window.location.href = "/account/password";
+  } else if (xhr.status === 403 && /^(cross-origin request refused|this Logpond does not answer)/.test(xhr.responseText || "")) {
+    showRefusal(xhr.responseText.trim(), refusalVerb(e));
   }
+});
+
+// htmx doesn't swap a 403 in, so a page behind a proxy that changes Host
+// would look empty (#412). One message per page: search alone sends four
+// requests that are refused together.
+function showRefusal(text, verb) {
+  const main = document.querySelector("main");
+  if (!main) return;
+  let box = document.getElementById("refusal-error");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "refusal-error";
+    box.className = "inline-error";
+    box.setAttribute("role", "alert");
+    main.prepend(box);
+  }
+  box.dataset.verb = verb;
+  if (box.textContent !== text) box.textContent = text;
+}
+
+function refusalVerb(e) {
+  const config = e.detail && e.detail.requestConfig;
+  return (config && config.verb) || "";
+}
+
+// The next request that works removes the message. A GET works even
+// behind a proxy that changes Host, so one doesn't remove what a refused
+// change or search said.
+document.addEventListener("htmx:afterRequest", (e) => {
+  const box = document.getElementById("refusal-error");
+  const xhr = e.detail && e.detail.xhr;
+  if (!box || !xhr || xhr.status < 200 || xhr.status >= 400) return;
+  if (refusalVerb(e) === "get" && box.dataset.verb !== "get") return;
+  box.remove();
 });
 
 // A form inside [data-auth-form] shows a 4xx answer's text in its

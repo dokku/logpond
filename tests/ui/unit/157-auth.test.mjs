@@ -87,3 +87,51 @@ describe("passwords", () => {
     expect(forced.longEnough()).toBe(false);
   });
 });
+
+// #412: htmx doesn't swap a 403 in, so the page has to say why it is empty.
+describe("refused requests", () => {
+  const respond = (window, status, responseText) => {
+    const el = window.document.querySelector("form");
+    el.dispatchEvent(new window.CustomEvent("htmx:responseError", { bubbles: true, detail: { xhr: { status, responseText } } }));
+  };
+
+  it("shows one error for a page's refused requests", () => {
+    const { window, document } = loadApp(`<main><form></form></main>`);
+    const text = "cross-origin request refused; <b>have it pass</b> the Host header";
+    respond(window, 403, text + "\n");
+    respond(window, 403, text + "\n");
+    const boxes = document.querySelectorAll("main > .inline-error[role=alert]");
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0].textContent).toBe(text);
+    respond(window, 403, 'this Logpond does not answer to the host name "x"\n');
+    expect(document.querySelectorAll(".inline-error")).toHaveLength(1);
+    expect(boxes[0].textContent).toContain("does not answer");
+  });
+
+  it("removes the error when a request works again", () => {
+    const { window, document } = loadApp(`<main><form></form></main>`);
+    const el = document.querySelector("form");
+    const send = (verb, status) => {
+      const detail = { xhr: { status, responseText: "cross-origin request refused" }, requestConfig: { verb } };
+      if (status >= 400) el.dispatchEvent(new window.CustomEvent("htmx:responseError", { bubbles: true, detail }));
+      el.dispatchEvent(new window.CustomEvent("htmx:afterRequest", { bubbles: true, detail }));
+      return document.querySelectorAll(".inline-error").length;
+    };
+    expect(send("post", 200)).toBe(0);
+    expect(send("post", 403)).toBe(1);
+    expect(send("post", 500)).toBe(1);
+    expect(send("post", 0)).toBe(1);
+    // GETs pass behind the proxy that has the POSTs refused.
+    expect(send("get", 200)).toBe(1);
+    expect(send("post", 200)).toBe(0);
+    expect(send("get", 403)).toBe(1);
+    expect(send("get", 200)).toBe(0);
+  });
+
+  it("leaves other errors alone", () => {
+    const { window, document } = loadApp(`<main><form></form></main>`);
+    respond(window, 403, "you need the admin role\n");
+    respond(window, 500, "cross-origin request refused");
+    expect(document.querySelectorAll(".inline-error")).toHaveLength(0);
+  });
+});

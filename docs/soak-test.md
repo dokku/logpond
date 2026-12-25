@@ -265,6 +265,8 @@ Once the soak has accumulated a few hours of data, run the query benchmark from 
 go run ./cmd/querybench -url https://logpond.example.com -iterations 50
 ```
 
+With sign-in off, querybench gets `403 host_not_allowed` by a host name that isn't in `LOGPOND_AUTH_ALLOWED_HOSTS`; an IP address or `localhost` needs nothing, and neither does loadgen.
+
 Re-run periodically through the week. A mid-soak regression is worth investigating before it compounds - either the data shape is degrading query performance, or a slow leak in the query path is widening latencies.
 
 Each request is timed until its whole body has been read, and each case line also gives `bytes=`, the mean response size. `-only` runs just the cases named, and `-end <RFC 3339>` makes the 1h and 24h ranges end at that time instead of now, for data prebuilt with `soakseg` that ended earlier.

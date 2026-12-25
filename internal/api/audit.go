@@ -242,7 +242,9 @@ func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not set the export's write deadline", nil)
 		return
 	}
-	s.audit.Record(r.Context(), audit.Event{Action: "audit.export", Request: "GET /api/admin/audit/export",
+	// Merged, so whoever can cause exports can't fill the log with them
+	// (#412).
+	s.audit.Record(r.Context(), audit.Event{Action: "audit.export", Request: "GET /api/admin/audit/export", MergeRepeats: true,
 		Target: audit.Target{Type: "audit"}, Details: map[string]any{"q": req.Query}})
 
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")

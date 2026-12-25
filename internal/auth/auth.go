@@ -61,7 +61,7 @@ func (p *Principal) Actor(r *http.Request) audit.Actor {
 		kind = audit.KindService
 	}
 	return audit.Actor{UserID: p.User.ID, Name: p.User.Username, Kind: kind, Method: p.Method,
-		TokenName: p.TokenName, ClientIP: ClientIP(r), Key: ClientKey(r)}
+		TokenName: p.TokenName, TokenID: p.TokenID, ClientIP: ClientIP(r), Key: ClientKey(r)}
 }
 
 type principalKey struct{}
@@ -89,6 +89,9 @@ type Options struct {
 	Catalog *catalog.Catalog
 	Audit   *audit.Recorder
 	Logger  *slog.Logger
+	// ListenAddress is the server's listen_address. A host name there is
+	// allowed with sign-in off as if it were in AllowedHosts.
+	ListenAddress string
 	// Failures counts sign-in and token failures by kind
 	// (logpond_auth_failures_total). Nil means not counted.
 	Failures *prometheus.CounterVec
@@ -116,6 +119,7 @@ type Service struct {
 	streams *streamRegistry
 	cop     *http.CrossOriginProtection
 	warn    *warnTimer
+	hosts   hostList
 
 	forbidden http.HandlerFunc
 }
@@ -141,8 +145,9 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		maxLife:  opts.Config.MaxLifetimeDuration(),
 		hasher:   newHasher(),
 		streams:  newStreamRegistry(),
-		cop:      newCrossOrigin(),
+		cop:      http.NewCrossOriginProtection(),
 		warn:     &warnTimer{},
+		hosts:    newHostList(opts.Config.AllowedHosts, opts.ListenAddress),
 	}
 	// With trusted_proxies explicitly empty every client may share the
 	// proxy's address, so the per-IP block could lock everyone out.
@@ -170,24 +175,11 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 	return s, nil
 }
 
-func newCrossOrigin() *http.CrossOriginProtection {
-	cop := http.NewCrossOriginProtection()
-	cop.AddInsecureBypassPattern("/ingest/")
-	return cop
-}
-
-// defaultCrossOrigin is the check for a nil Service.
-var defaultCrossOrigin = newCrossOrigin()
-
 // checkOrigin refuses a browser's cross-origin request that can change
-// something, by Sec-Fetch-Site or else Origin. A client that sends
-// neither (curl, a script, `logpond seal`) passes. A nil Service checks.
-func (s *Service) checkOrigin(r *http.Request) error {
-	if s == nil || s.cop == nil {
-		return defaultCrossOrigin.Check(r)
-	}
-	return s.cop.Check(r)
-}
+// something, by Sec-Fetch-Site or else Origin, with sign-in on; see
+// crossSite for sign-in off. A client that sends neither (curl, a
+// script, `logpond seal`) passes.
+func (s *Service) checkOrigin(r *http.Request) error { return s.cop.Check(r) }
 
 // Enabled reports whether sign-in is on. A nil Service is off.
 func (s *Service) Enabled() bool { return s != nil && s.cfg.Enabled }

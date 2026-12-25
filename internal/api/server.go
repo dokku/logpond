@@ -205,6 +205,8 @@ func New(opts Options) *Server {
 		opts.Logger = slog.Default()
 	}
 	r := chi.NewRouter()
+	// First, so every answer has the headers, refusals and panics too.
+	r.Use(frameHeaders)
 	// CapturePeer records the raw TCP peer before RealIP rewrites
 	// RemoteAddr from forwarding headers anyone can send.
 	r.Use(auth.CapturePeer(opts.Auth.PeerOptions(opts.Logger)))
@@ -317,6 +319,21 @@ func New(opts Options) *Server {
 	return s
 }
 
+const frameAncestors = "frame-ancestors 'self'"
+
+// frameHeaders lets only Logpond's own pages frame a response (#412): in
+// another site's frame a visitor's click sends a same-origin request,
+// which no origin check can refuse. X-Frame-Options is for browsers
+// without frame-ancestors. A handler that sets its own
+// Content-Security-Policy must add frameAncestors to it.
+func frameHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Content-Security-Policy", frameAncestors)
+		next.ServeHTTP(w, r)
+	})
+}
+
 // SetRehydrationTTLDays sets the default time limit for rehydrated and
 // imported segments (rehydration.ttl_days). It is applied at startup and
 // after every reload; 0 or below means 7 (#156).
@@ -389,13 +406,22 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	sourceName := chi.URLParam(r, "source_name")
 	// One load: the extractor and the tokens come from the same config.
 	src := s.sources.Load()
+	sa := src.Auth.Source(sourceName)
+	// #412: a page on another website can't know a source's token, so
+	// only a source without that requirement needs the check.
+	if sa == nil || !sa.Required {
+		if code := s.access.RefuseIngest(w, r); code != "" {
+			s.metrics.IngestRefused(code)
+			return
+		}
+	}
 	ex, ok := src.Extractors[sourceName]
 	if !ok {
 		writeError(w, http.StatusNotFound, "unknown_source", fmt.Sprintf("source %q is not configured", sourceName), nil)
 		return
 	}
 
-	if s.auth != nil && !s.auth.check(w, r, sourceName, src.Auth.Source(sourceName)) {
+	if s.auth != nil && !s.auth.check(w, r, sourceName, sa) {
 		return
 	}
 

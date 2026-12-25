@@ -431,7 +431,11 @@ func TestSealSegments392_Busy(t *testing.T) {
 // from this site, curl or the command is not. A server with no auth
 // service at all is checked too.
 func TestSealSegments392_CrossOriginWithSignInOff(t *testing.T) {
-	off := auth157NewServer(t, func(a *config.Auth) { a.Enabled = false; a.BootstrapAdmin = "" })
+	off := auth157NewServer(t, func(a *config.Auth) {
+		a.Enabled = false
+		a.BootstrapAdmin = ""
+		a.AllowedHosts = []string{"logpond.test"}
+	})
 	bare := New(Options{Extractors: map[string]*ingest.Extractor{}, Catalog: off.cat})
 	for name, srv := range map[string]*Server{"sign-in off": off.srv, "no auth service": bare} {
 		for _, c := range []struct {
