@@ -94,6 +94,7 @@ func retention158UI(t *testing.T, layer retention.ConfigLayer, backend bool, sea
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.now = func() time.Time { return retention158Now }
 	r := chi.NewRouter()
 	r.Use(auth.Access(auth.AccessOptions{Audit: rec.Recorder, Router: r}))
 	s.Register(r)

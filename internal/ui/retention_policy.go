@@ -253,8 +253,9 @@ func (s *Server) buildRetentionPolicy(st retentionPolicyState) retentionPolicyVi
 		if out.ChangedBy == "" {
 			out.ChangedBy = "unknown"
 		}
-		out.Changed = relativeTime(view.ChangedAt, time.Now().UTC())
-		if time.Since(view.ChangedAt) < time.Minute {
+		now := s.now().UTC()
+		out.Changed = relativeTime(view.ChangedAt, now)
+		if now.Sub(view.ChangedAt) < time.Minute {
 			out.Changed.Text = "just now"
 		}
 	}
