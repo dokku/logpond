@@ -21,24 +21,12 @@ func TestParquetSchemaVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := LocalFilesIn(filepath.Join(dataDir, "segments", "sealed"), "202605121100")
-	m, err := ReadManifestFile(files.Manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if v, err := ParquetSchemaVersion(files.Parquet); err != nil || v != SchemaVersion1 {
 		t.Fatalf("main's file: version %d, %v", v, err)
 	}
 	cols, err := ParquetColumns(files.Parquet)
 	if err != nil || !slices.Contains(cols, "raw") || !slices.Contains(cols, "timestamp") || slices.Contains(cols, "rest") {
 		t.Fatalf("main's columns: %v, %v", cols, err)
-	}
-	if err := CheckManifestSchema(m, files.Parquet); err != nil {
-		t.Errorf("version 1 manifest on a version 1 file: %v", err)
-	}
-	m2 := m
-	m2.ManifestVersion, m2.SchemaVersion = ManifestVersion2, SchemaVersion2
-	if err := CheckManifestSchema(m2, files.Parquet); err == nil {
-		t.Error("version 2 manifest accepted on a version 1 file")
 	}
 
 	if _, err := schema2test.Rewrite(ctx, files.Parquet, schema2test.Split); err != nil {
@@ -58,24 +46,14 @@ func TestParquetSchemaVersion(t *testing.T) {
 	if slices.Contains(cols, "raw") || slices.Contains(cols, "list") || slices.Contains(cols, "element") {
 		t.Errorf("version 2 columns: %v", cols)
 	}
-	if err := CheckManifestSchema(m, files.Parquet); err == nil {
-		t.Error("version 1 manifest accepted on a version 2 file")
-	}
-	if err := CheckManifestSchema(m2, files.Parquet); err != nil {
-		t.Errorf("version 2 manifest on a version 2 file: %v", err)
-	}
 
-	// A file whose footer cannot be read has no version, and is not
-	// checked.
+	// A file whose footer cannot be read has no version.
 	bad := filepath.Join(t.TempDir(), "bad.parquet")
 	if err := os.WriteFile(bad, []byte("PAR1not a footerPAR1"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ParquetSchemaVersion(bad); err == nil {
 		t.Error("a version read from a file with no footer")
-	}
-	if err := CheckManifestSchema(m2, bad); err != nil {
-		t.Errorf("unreadable footer: %v", err)
 	}
 	if _, err := parquetColumns(nil); err == nil {
 		t.Error("columns read from nothing")

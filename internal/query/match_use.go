@@ -104,7 +104,7 @@ func (e *Executor) matchSearch(ctx context.Context, s catalog.Segment, w *segmen
 		seg: s, form: formMatchKeys, sameFile: m.key.file,
 		where: func(Layout) (Compiled, error) { return keysWhere, nil },
 		reads: func(Layout) readSet { return readSet{} },
-		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, _ *footer) (bool, error) {
+		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			keySeg = seg
 			positions = positions[:0]
 			where := keysWhere
@@ -112,7 +112,7 @@ func (e *Executor) matchSearch(ctx context.Context, s catalog.Segment, w *segmen
 			for _, p := range cand {
 				args = append(args, p)
 			}
-			q := "SELECT file_row_number FROM " + parquetSource(seg.LocalPath.String) + " WHERE "
+			q := "SELECT file_row_number FROM " + f.positions(seg.LocalPath.String) + " WHERE "
 			if where.SQL != "" {
 				q += "(" + where.SQL + ") AND "
 			}

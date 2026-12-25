@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"time"
 
@@ -83,10 +85,20 @@ func unavailableWarnings(ids []string) []warningDTO {
 	}}
 }
 
-// segmentWarnings is unavailableWarnings plus a segment_too_large
-// warning for the segments skipped as too large.
-func (s *Server) segmentWarnings(ids []string, tooLarge []query.TooLargeSegment) []warningDTO {
-	out := unavailableWarnings(ids)
+// segmentWarnings is unavailableWarnings, with a warning of its own for
+// the segments among ids in wrong, whose columns searches cannot read
+// (#411), plus a segment_too_large warning for the segments skipped as
+// too large.
+func (s *Server) segmentWarnings(ids []string, wrong map[string]string, tooLarge []query.TooLargeSegment) []warningDTO {
+	out := unavailableWarnings(query.ReadableLater(ids, wrong))
+	if len(wrong) > 0 {
+		segs := slices.Sorted(maps.Keys(wrong))
+		out = append(out, warningDTO{
+			Code:     "segment_unavailable",
+			Message:  query.WrongColumnsMessage(wrong) + ". The events are missing from these results: copy the segment's Parquet out of rehydrated/, import a corrected file under another segment_id, and only then evict the segment",
+			Segments: segs,
+		})
+	}
 	if len(tooLarge) == 0 {
 		return out
 	}
@@ -333,7 +345,7 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 			DurationMs:   resp.Stats.DurationMs,
 		},
 		Facets:   map[string]facetDTO{},
-		Warnings: append(s.segmentWarnings(resp.Unavailable, resp.TooLarge), facetWarnings(resp.Facets)...),
+		Warnings: append(s.segmentWarnings(resp.Unavailable, resp.WrongColumns, resp.TooLarge), facetWarnings(resp.Facets)...),
 	}
 	for _, ev := range resp.Events {
 		out.Events = append(out.Events, toEventDTO(ev, bodyLimit))

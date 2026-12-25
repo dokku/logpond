@@ -25,6 +25,7 @@ const layoutSchemaKey = "logpond.schema_version"
 const (
 	colRest      = "rest"
 	colMessageAt = "message_at"
+	colLineBytes = "line_bytes"
 )
 
 // LayoutOf is the Layout of a Parquet file with the given columns
@@ -33,15 +34,20 @@ const (
 // raw).
 func LayoutOf(columns map[string]string) Layout {
 	l := Layout{}
+	raw, rest := false, false
 	for name, typ := range columns {
+		switch asciiLower(name) {
+		case colRaw:
+			raw = true
+		case colRest:
+			rest = true
+		}
 		if len(name) > len(AttributePrefix) && name[:len(AttributePrefix)] == AttributePrefix {
 			l[name] = typ
 		}
 	}
-	if _, raw := columns[colRaw]; !raw {
-		if _, rest := columns[colRest]; rest {
-			l[layoutSchemaKey] = strconv.Itoa(SchemaV2)
-		}
+	if rest && !raw {
+		l[layoutSchemaKey] = strconv.Itoa(SchemaV2)
 	}
 	return l
 }

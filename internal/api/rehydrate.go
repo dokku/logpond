@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -107,10 +108,7 @@ func (s *Server) handleRehydrate(w http.ResponseWriter, r *http.Request) {
 	persistent := keep.Persistent
 	ttl := time.Duration(keep.Days) * rehydration.Day
 
-	totalBytes := int64(0)
-	for _, seg := range segs {
-		totalBytes += seg.SizeBytes
-	}
+	totalBytes := sumSizes(segs)
 	audit.Annotate(r.Context(), "", audit.Target{}, map[string]any{"segment_count": len(segs)})
 
 	// #144: refused when the downloads would take free space below the
@@ -212,6 +210,17 @@ func (s *Server) selectRehydrateCandidates(ctx context.Context, req rehydrateReq
 		}
 	}
 	return out, nil
+}
+
+// sumSizes is the bytes of segs, at most the largest int64. A manifest
+// imported before #410 chose its size, so the sum must not wrap around and
+// come out small.
+func sumSizes(segs []catalog.Segment) int64 {
+	var n int64
+	for _, seg := range segs {
+		n += min(max(seg.SizeBytes, 0), math.MaxInt64-n)
+	}
+	return n
 }
 
 // estimateRehydrateSeconds is a coarse heuristic the response surfaces

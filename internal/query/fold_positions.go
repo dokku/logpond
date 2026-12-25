@@ -3,7 +3,6 @@ package query
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -114,9 +113,9 @@ func (e *Executor) matchHeld(ctx context.Context, s catalog.Segment, base *segme
 func (e *Executor) execFoldPositions(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer, fr *facetRun, promoted promote.Snapshot, base *segmentWhere, mb *matchBuilder, keys *foldKeys) (*facetScanBuf, error) {
 	jobs := append(append([]*facetJob{}, fr.exact...), fr.approx...)
 	bitmap := positionsBitmap(base.reads(f.layout), jobsReads(jobs, promoted, f.layout), f.rows)
-	src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(seg.LocalPath.String))
+	src := f.source(seg.LocalPath.String)
 	if bitmap || keys != nil {
-		src = parquetSource(seg.LocalPath.String)
+		src = f.positions(seg.LocalPath.String)
 	}
 	var match int64
 	if bitmap {

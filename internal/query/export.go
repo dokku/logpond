@@ -257,12 +257,15 @@ func (x *Export) precheckFetch(ctx context.Context) error {
 // segment of the snapshot, read whole.
 func (x *Export) precheckLegacy(ctx context.Context) error {
 	limit := x.e.SealedReadLimit()
-	if limit <= 0 {
-		return nil
-	}
 	var too []TooLargeSegment
-	for _, ss := range x.snap.segs {
-		if ss.seg.State == catalog.StateActive || !ss.seg.LocalPath.Valid {
+	segs := x.snap.segs
+	x.snap.segs = make([]snapSegment, 0, len(segs))
+	for _, ss := range segs {
+		if x.skipWrongColumns(ctx, ss.seg) {
+			continue
+		}
+		x.snap.segs = append(x.snap.segs, ss)
+		if limit <= 0 || ss.seg.State == catalog.StateActive || !ss.seg.LocalPath.Valid {
 			continue
 		}
 		f, err := x.e.footerOf(ctx, ss.seg)
@@ -286,9 +289,23 @@ func (x *Export) precheckLegacy(ctx context.Context) error {
 // It is false for a sort that is not on timestamp.
 func (x *Export) Truncated() bool { return x.truncated }
 
-// Skipped names the open segments in the range that the export left
-// out because the segment manager does not hold them, for example one
-// whose recovery waits for disk space.
+// skipWrongColumns leaves out a sealed segment whose columns cannot be
+// read (#411), naming it in Skipped.
+func (x *Export) skipWrongColumns(ctx context.Context, seg catalog.Segment) bool {
+	if seg.State == catalog.StateActive || !seg.LocalPath.Valid {
+		return false
+	}
+	if _, err := x.e.footerOf(ctx, seg); !skipWrongColumns(nil, err) {
+		return false
+	}
+	x.snap.skipped = append(x.snap.skipped, seg.ID)
+	return true
+}
+
+// Skipped names the segments in the range that the export left out: the
+// open ones the segment manager does not hold, for example one whose
+// recovery waits for disk space, and those whose columns cannot be read
+// (#411).
 func (x *Export) Skipped() []string { return x.snap.skipped }
 
 // Close releases the segments the export holds and its reader. It may
@@ -403,7 +420,7 @@ func (x *Export) addSegment(ctx context.Context, ss snapSegment, n int, bound *t
 	if open && (e.active == nil || !ss.marked) {
 		return nil
 	}
-	if !open && !ss.seg.LocalPath.Valid {
+	if !open && !ss.seg.LocalPath.Valid || x.skipWrongColumns(ctx, ss.seg) {
 		return nil
 	}
 	s := &exportSegment{ss: ss, open: open}
@@ -532,7 +549,7 @@ func (x *Export) segmentKeys(ctx context.Context, s *exportSegment, idx int32, n
 			}
 			s.where = where
 			where = andCompiled(where, boundC)
-			q := `SELECT "timestamp", file_row_number FROM ` + parquetSource(seg.LocalPath.String)
+			q := `SELECT "timestamp", file_row_number FROM ` + f.positions(seg.LocalPath.String)
 			if where.SQL != "" {
 				q += " WHERE " + where.SQL
 			}
@@ -769,7 +786,7 @@ func (x *Export) readSubRun(ctx context.Context, cols StreamColumns, s *exportSe
 			for _, k := range keys {
 				lo, hi = min(lo, k.num), max(hi, k.num)
 			}
-			q := "SELECT " + columnsFor(cols, f.layout) + ", file_row_number FROM " + parquetSource(seg.LocalPath.String) + " WHERE file_row_number BETWEEN ? AND ?"
+			q := "SELECT " + columnsFor(cols, f.layout) + ", file_row_number FROM " + f.positions(seg.LocalPath.String) + " WHERE file_row_number BETWEEN ? AND ?"
 			args := []any{lo, hi}
 			if hi-lo+1 != int64(len(keys)) && s.where.SQL != "" {
 				q += " AND (" + s.where.SQL + ")"
@@ -919,7 +936,7 @@ func (x *Export) fetchGroup(ctx context.Context, cols StreamColumns, s *exportSe
 			reads: func(l Layout) readSet { return exportReads(cols).union(x.where.reads(l)) },
 			run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 				buf = buf[:0]
-				return x.started, x.fetchGroupSealed(ctx, conn, cols, s, seg.LocalPath.String, f.layout, part, func(k exportKey, ev ResultEvent) error {
+				return x.started, x.fetchGroupSealed(ctx, conn, cols, s, seg.LocalPath.String, f, part, func(k exportKey, ev ResultEvent) error {
 					buf = append(buf, got{k, ev})
 					return nil
 				})
@@ -957,7 +974,7 @@ func attrRowSize(ev ResultEvent) int64 { return int64(len(ev.Attributes) + 64) }
 
 // fetchGroupSealed is fetchGroup's statements on a sealed segment, on
 // conn.
-func (x *Export) fetchGroupSealed(ctx context.Context, conn *sql.Conn, cols StreamColumns, s *exportSegment, path string, layout Layout, keys []exportKey, each func(exportKey, ResultEvent) error) error {
+func (x *Export) fetchGroupSealed(ctx context.Context, conn *sql.Conn, cols StreamColumns, s *exportSegment, path string, f *footer, keys []exportKey, each func(exportKey, ResultEvent) error) error {
 	id := s.ss.seg.ID
 	run := func(sqlText string, args []any, want map[int64]exportKey) (int, error) {
 		rows, err := conn.QueryContext(ctx, sqlText, args...)
@@ -992,7 +1009,7 @@ func (x *Export) fetchGroupSealed(ctx context.Context, conn *sql.Conn, cols Stre
 			want[k.num] = k
 			lo, hi = min(lo, k.num), max(hi, k.num)
 		}
-		q := "SELECT " + columnsFor(cols, layout) + ", file_row_number FROM " + parquetSource(path) + " WHERE file_row_number BETWEEN ? AND ?"
+		q := "SELECT " + columnsFor(cols, f.layout) + ", file_row_number FROM " + f.positions(path) + " WHERE file_row_number BETWEEN ? AND ?"
 		args := []any{lo, hi}
 		if hi-lo+1 != int64(len(keys)) && s.where.SQL != "" {
 			q += " AND (" + s.where.SQL + ")"
@@ -1012,7 +1029,7 @@ func (x *Export) fetchGroupSealed(ctx context.Context, conn *sql.Conn, cols Stre
 			want[k.num] = k
 			args[i] = k.num
 		}
-		q := "SELECT " + columnsFor(cols, layout) + ", file_row_number FROM " + parquetSource(path) +
+		q := "SELECT " + columnsFor(cols, f.layout) + ", file_row_number FROM " + f.positions(path) +
 			" WHERE file_row_number IN (" + strings.TrimSuffix(strings.Repeat("?, ", len(part)), ", ") + ")"
 		if _, err := run(q, args, want); err != nil {
 			return err
@@ -1136,7 +1153,7 @@ func (e *Executor) streamSegment(ctx context.Context, ss snapSegment, w *segment
 			// Ties go in the order Run pages them in (#232).
 			desc := strings.EqualFold(sortKeys[0].Order, "desc")
 			tail += " ORDER BY " + orderBy + ", " + parquetRowOrder(desc) + fmt.Sprintf(" LIMIT %d", limit)
-			rows, err := conn.QueryContext(ctx, "SELECT "+columnsFor(cols, f.layout)+" FROM "+parquetSource(seg.LocalPath.String)+tail, where.Args...)
+			rows, err := conn.QueryContext(ctx, "SELECT "+columnsFor(cols, f.layout)+" FROM "+f.positions(seg.LocalPath.String)+tail, where.Args...)
 			if err != nil {
 				return n > 0, fmt.Errorf("segment %s: querying sealed: %w", seg.ID, err)
 			}

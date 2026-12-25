@@ -157,9 +157,13 @@ type Response struct {
 	NextCursor string
 	Stats      Stats
 	Facets     map[string]FacetResult
-	// Unavailable lists the open segments skipped because they cannot
-	// be read while the disk is full (#144).
+	// Unavailable lists the segments skipped because they cannot be
+	// read: open ones while the disk is full (#144), and those in
+	// WrongColumns.
 	Unavailable []string
+	// WrongColumns gives, for the segments in Unavailable whose columns
+	// searches cannot read, what is wrong with them (#411).
+	WrongColumns map[string]string
 	// TooLarge lists the sealed segments skipped because reading them
 	// needs more than memory_limits.sealed_reads (#173).
 	TooLarge []TooLargeSegment
@@ -419,7 +423,7 @@ func (e *Executor) Run(ctx context.Context, req Request) (Response, error) {
 	ctx, done := e.withSession(ctx)
 	defer done()
 	resp, err := e.run(ctx, req)
-	resp.Unavailable = un.IDs()
+	resp.Unavailable, resp.WrongColumns = un.IDs(), un.WrongColumns()
 	resp.TooLarge = un.TooLarge()
 	return resp, err
 }
@@ -719,7 +723,7 @@ func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, w *segme
 			if err != nil {
 				return false, err
 			}
-			src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(seg.LocalPath.String))
+			src := f.source(seg.LocalPath.String)
 			rows, err := conn.QueryContext(ctx, fmt.Sprintf(`SELECT 1 FROM %s%s LIMIT %d`, src, whereSQL(where), limit), where.Args...)
 			if err != nil {
 				return false, err
@@ -874,6 +878,27 @@ func parquetRowOrder(desc bool) string {
 // Parquet with each row's position in it, file_row_number.
 func parquetSource(path string) string {
 	return fmt.Sprintf("read_parquet('%s', file_row_number = true)", escapeSingleQuotes(path))
+}
+
+// source is what a statement reads f's file at path from, and positions
+// the same with each row's position, as parquetSource. A column of the
+// wrong type is cast, and a missing one is NULL, for every statement
+// alike (see judgeColumns).
+func (f *footer) source(path string) string {
+	return f.casted(fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(path)))
+}
+
+func (f *footer) positions(path string) string { return f.casted(parquetSource(path)) }
+
+func (f *footer) casted(src string) string {
+	if len(f.casts) == 0 && len(f.adds) == 0 {
+		return src
+	}
+	cols := "*"
+	if len(f.casts) > 0 {
+		cols += " REPLACE (" + strings.Join(f.casts, ", ") + ")"
+	}
+	return "(SELECT " + strings.Join(append([]string{cols}, f.adds...), ", ") + " FROM " + src + ")"
 }
 
 // andCompiled joins two clauses with AND; either may be empty.

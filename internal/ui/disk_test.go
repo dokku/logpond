@@ -19,6 +19,7 @@ import (
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/diskspace/disktest"
+	"github.com/dokku/logpond/internal/parquettest"
 	"github.com/dokku/logpond/internal/segments"
 )
 
@@ -102,7 +103,7 @@ func adminImportBody(t *testing.T, size int) ([]byte, string) {
 	body := &bytes.Buffer{}
 	mw := multipart.NewWriter(body)
 	pw, _ := mw.CreateFormFile("parquet", "segment.parquet")
-	_, _ = pw.Write([]byte("PAR1" + strings.Repeat("p", size) + "PAR1"))
+	_, _ = pw.Write(parquettest.Bytes(strings.Repeat("p", size)))
 	mf, _ := mw.CreateFormFile("manifest", "manifest.json")
 	_, _ = mf.Write([]byte("{}"))
 	_ = mw.Close()

@@ -19,6 +19,7 @@ import (
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/jobs"
 	"github.com/dokku/logpond/internal/metrics"
+	"github.com/dokku/logpond/internal/parquettest"
 	"github.com/dokku/logpond/internal/segments"
 )
 
@@ -72,13 +73,9 @@ func buildMultipartBody(t *testing.T, parquet, manifest []byte) (*bytes.Buffer, 
 	return body, mw.FormDataContentType()
 }
 
-// parquetBytes wraps test payload bytes with the PAR1 magic header and
-// footer the upload handler now enforces. Tests use this to construct
-// synthetic Parquet content without dragging in the DuckDB writer.
-func parquetBytes(body string) []byte {
-	const magic = "PAR1"
-	return []byte(magic + body + magic)
-}
+// parquetBytes is a Parquet file that an import accepts, without rows,
+// with body in it, so that two bodies are two files.
+func parquetBytes(body string) []byte { return parquettest.Bytes(body) }
 
 func sampleManifest(id string, parquet []byte, start time.Time) segments.Manifest {
 	return segments.Manifest{
@@ -393,7 +390,7 @@ func TestImport_ManifestVersions(t *testing.T) {
 		return rr
 	}
 	srv, cat, dataDir := newImportServer(t)
-	parquet := parquetBytes("v2-content")
+	parquet := parquettest.File("v2-content", parquettest.Schema{Columns: parquettest.Columns2()})
 	m := sampleManifest("202604120100", parquet, start)
 	m.ManifestVersion, m.SchemaVersion = segments.ManifestVersion2, segments.SchemaVersion2
 	if rr := post(srv, m, parquet); rr.Code != http.StatusCreated {
@@ -403,6 +400,7 @@ func TestImport_ManifestVersions(t *testing.T) {
 	if err != nil || seg.Schema() != 2 {
 		t.Fatalf("version 2 row: schema %d, %v", seg.Schema(), err)
 	}
+	parquet = parquetBytes("v1-content")
 	m1 := sampleManifest("202604120200", parquet, start.Add(time.Hour))
 	if rr := post(srv, m1, parquet); rr.Code != http.StatusCreated {
 		t.Fatalf("version 1: %d %s", rr.Code, rr.Body.String())
@@ -421,6 +419,7 @@ func TestImport_ManifestVersions(t *testing.T) {
 	if err := os.MkdirAll(importDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	parquet = parquettest.File("watched", parquettest.Schema{Columns: parquettest.Columns2()})
 	wm := sampleManifest("watch-v2", parquet, start.Add(3*time.Hour))
 	wm.ManifestVersion, wm.SchemaVersion = segments.ManifestVersion2, segments.SchemaVersion2
 	buf, _ := wm.Encode()

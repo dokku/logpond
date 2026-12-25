@@ -248,6 +248,10 @@ func (e *Evaluator) count(ctx context.Context, a catalog.SavedQueryAlert, now ti
 	if err != nil {
 		return 0, false, err
 	}
+	// So does an imported one whose columns searches cannot read (#411).
+	if msg := query.WrongColumnsMessage(unavailable.WrongColumns()); msg != "" {
+		return 0, false, errors.New(msg)
+	}
 	if ids := unavailable.IDs(); len(ids) > 0 {
 		return 0, false, fmt.Errorf("segments unavailable while the disk is full: %s", strings.Join(ids, ", "))
 	}

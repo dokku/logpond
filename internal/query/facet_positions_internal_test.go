@@ -76,7 +76,7 @@ func TestFacetPositionsSQL_Args(t *testing.T) {
 			t.Errorf("%s: the clause %d times, want %d", c.name, n, c.clauses)
 		}
 		// The bitmap form's clause is lp_k's, one block bitmap a block.
-		if got := strings.Contains(sqlText, "lp_k AS MATERIALIZED (SELECT file_row_number >> 17 AS lp_k, bitstring_agg(file_row_number & 131071, 0, 131071) AS lp_b, COUNT(*) AS lp_kn FROM src"+where+" GROUP BY lp_k)"); got != c.bitmap {
+		if got := strings.Contains(sqlText, "lp_k AS MATERIALIZED (SELECT file_row_number >> 17 AS lp_k, bitstring_agg(file_row_number & 131071, 0, 131071) AS lp_b, COUNT(*) AS lp_kn FROM src"+where+" GROUP BY 1)"); got != c.bitmap {
 			t.Errorf("%s: block bitmaps in the statement %v, want %v:\n%s", c.name, got, c.bitmap, sqlText)
 		}
 	}

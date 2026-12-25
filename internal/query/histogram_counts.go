@@ -448,6 +448,12 @@ func (p *countsPlan) segment(ctx context.Context, s catalog.Segment, add func(b,
 			return false, nil
 		}
 		path = HistogramPathFilled
+	} else if s.State == catalog.StateRehydrated {
+		// An older version stored counts for an imported file whose other
+		// columns no search can read; it is skipped here too (#411).
+		if _, err := p.e.footerOf(ctx, s); skipWrongColumns(UnavailableFrom(ctx), err) {
+			return true, nil
+		}
 	}
 	if p.filter && sc.Totals {
 		return false, nil
@@ -622,7 +628,7 @@ func (e *Executor) countFile(ctx context.Context, s catalog.Segment, k fillKey, 
 			if fillStmtHook != nil {
 				fillStmtHook(seg.ID)
 			}
-			src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(seg.LocalPath.String))
+			src := f.source(seg.LocalPath.String)
 			r, err := conn.QueryContext(ctx, duckdb.MinuteCountsSQL(src))
 			if err != nil {
 				return false, err

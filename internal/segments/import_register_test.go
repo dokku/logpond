@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,7 +38,9 @@ func (f *fakeImports) InsertImportedSegment(ctx context.Context, s catalog.Impor
 }
 
 func (f *fakeImports) GetSegment(ctx context.Context, _ string) (catalog.Segment, error) {
-	f.until[1], _ = ctx.Deadline()
+	if f.until[1].IsZero() {
+		f.until[1], _ = ctx.Deadline()
+	}
 	if f.get != nil {
 		return catalog.Segment{}, f.get
 	}
@@ -85,13 +88,154 @@ func TestRegisterImport(t *testing.T) {
 			if (perr == nil) != c.wantFiles || (merr == nil) != c.wantFiles {
 				t.Errorf("files %v, %v", perr, merr)
 			}
-			if u := c.cat.until; !u[1].IsZero() && !u[0].Equal(u[1]) {
-				t.Errorf("the read back has its own limit: %v, %v", u[0], u[1])
+			// The read back has time left when the insert has used all of
+			// its own (#411).
+			if u := c.cat.until; !u[1].IsZero() && u[1].Sub(u[0]) < (registerTimeout-insertTimeout)/2 {
+				t.Errorf("the insert's limit %v, the read back's %v", u[0], u[1])
 			}
 			if c.cancelled && c.cat.inserted {
 				t.Error("inserted after the cancel")
 			}
 		})
+	}
+}
+
+// slowImports is a catalog that is stuck until it is freed: every call
+// waits for its context's end.
+type slowImports struct {
+	mu    sync.Mutex
+	free  bool
+	row   *catalog.Segment
+	gets  int
+	names []catalog.Segment
+}
+
+func (s *slowImports) InsertImportedSegment(ctx context.Context, _ catalog.ImportedSegment) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (s *slowImports) GetSegment(ctx context.Context, _ string) (catalog.Segment, error) {
+	s.mu.Lock()
+	free, row := s.free, s.row
+	s.gets++
+	s.mu.Unlock()
+	if !free {
+		<-ctx.Done()
+		return catalog.Segment{}, ctx.Err()
+	}
+	if row == nil {
+		return catalog.Segment{}, sql.ErrNoRows
+	}
+	return *row, nil
+}
+
+func (s *slowImports) SegmentsNamed(context.Context, string, string) ([]catalog.Segment, error) {
+	return s.names, nil
+}
+
+func shortImportTimes(t *testing.T) {
+	t.Helper()
+	old := [4]time.Duration{registerTimeout, insertTimeout, settleWait, settleWaitMax}
+	registerTimeout, insertTimeout, settleWait, settleWaitMax = 150*time.Millisecond, 100*time.Millisecond, 10*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { registerTimeout, insertTimeout, settleWait, settleWaitMax = old[0], old[1], old[2], old[3] })
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal(what)
+		}
+	}
+}
+
+// #411: a catalog that is stuck through the insert is asked again within
+// the same limit, and one that is stuck through that too leaves files
+// that go once it answers, unless a row names them.
+func TestPlaceImport_StuckCatalog(t *testing.T) {
+	for _, registered := range []bool{false, true} {
+		t.Run(map[bool]string{true: "a row in the end", false: "no row"}[registered], func(t *testing.T) {
+			shortImportTimes(t)
+			dir := t.TempDir()
+			staged := stagedImport(t, dir, "payload")
+			final := LocalFilesIn(dir, "one")
+			cat := &slowImports{}
+			start := time.Now()
+			err := PlaceImport(context.Background(), cat, ImportPlacement{Dir: dir, Staged: staged, Segment: catalog.ImportedSegment{ID: "one", ParquetSHA256: "ab"}})
+			if !errors.Is(err, ErrImportRetry) || cat.gets != 1 {
+				t.Fatalf("%v after %d reads", err, cat.gets)
+			}
+			if took := time.Since(start); took > 5*time.Second {
+				t.Errorf("took %v", took)
+			}
+			for _, p := range final.Paths() {
+				if _, err := os.Stat(p); err != nil {
+					t.Errorf("gone before the catalog answered: %v", err)
+				}
+			}
+			cat.mu.Lock()
+			cat.free, cat.gets = true, 0
+			if registered {
+				cat.row = &catalog.Segment{ID: "one", State: catalog.StateRehydrated, LocalPath: sql.NullString{String: final.Parquet, Valid: true}}
+			}
+			cat.mu.Unlock()
+			eventually(t, "the catalog was not asked again", func() bool {
+				cat.mu.Lock()
+				defer cat.mu.Unlock()
+				return cat.gets > 0
+			})
+			if registered {
+				time.Sleep(50 * time.Millisecond)
+			} else {
+				eventually(t, "the files were left", func() bool {
+					_, perr := os.Stat(final.Parquet)
+					_, merr := os.Stat(final.Manifest)
+					return os.IsNotExist(perr) && os.IsNotExist(merr)
+				})
+			}
+			// The locks are free once it is done.
+			unlock, err := lockImport(context.Background(), "one", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unlock()
+			if _, err := os.Stat(final.Parquet); (err == nil) != registered {
+				t.Errorf("the Parquet: %v", err)
+			}
+		})
+	}
+}
+
+func stagedImport(t *testing.T, dir, body string) LocalFiles {
+	t.Helper()
+	stage, err := os.MkdirTemp(dir, ".import-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := LocalFiles{Parquet: filepath.Join(stage, "parquet"), Manifest: filepath.Join(stage, "manifest.json")}
+	for _, p := range f.Paths() {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+// #411: on a disk that ignores case, any row whose id differs only in
+// that keeps its name; on another it does not matter.
+func TestCheckNameFree(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "segment-prod-1.parquet")
+	cat := &slowImports{names: []catalog.Segment{{ID: "Prod-1", State: catalog.StateLost}}}
+	if err := checkNameFree(context.Background(), cat, "prod-1", path, true); !errors.Is(err, ErrImportConflict) || errors.Is(err, ErrImportExists) {
+		t.Errorf("the disk ignores case: %v", err)
+	}
+	if err := checkNameFree(context.Background(), cat, "prod-1", path, false); err != nil {
+		t.Errorf("the disk does not ignore case: %v", err)
+	}
+	cat.names[0].ID = "prod-1"
+	if err := checkNameFree(context.Background(), cat, "prod-1", path, false); !errors.Is(err, ErrImportExists) {
+		t.Errorf("the same id: %v", err)
 	}
 }
 

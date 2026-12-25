@@ -43,9 +43,15 @@ func TestQueryErrors173(t *testing.T) {
 
 func TestWarningsAndFacets173(t *testing.T) {
 	s := New(Options{})
-	w := s.segmentWarnings([]string{"202605121300"}, []query.TooLargeSegment{{ID: "202605121000", Need: 700 << 20, EventBytes: 32 << 10}})
+	w := s.segmentWarnings([]string{"202605121300"}, nil, []query.TooLargeSegment{{ID: "202605121000", Need: 700 << 20, EventBytes: 32 << 10}})
 	if len(w) != 2 || w[0].Code != "segment_unavailable" || w[1].Code != "segment_too_large" || !slices.Equal(w[1].Segments, []string{"202605121000"}) ||
 		!strings.Contains(w[1].Message, "memory_limits.sealed_reads") {
+		t.Errorf("warnings %+v", w)
+	}
+	// A segment skipped for its columns does not blame the disk (#411).
+	w = s.segmentWarnings([]string{"202605121300", "one"}, map[string]string{"one": `column "host" is missing`}, nil)
+	if len(w) != 2 || !slices.Equal(w[0].Segments, []string{"202605121300"}) || w[1].Code != "segment_unavailable" || !slices.Equal(w[1].Segments, []string{"one"}) ||
+		!strings.Contains(w[1].Message, `segment one cannot be searched: column "host" is missing`) || strings.Contains(w[1].Message, "disk") {
 		t.Errorf("warnings %+v", w)
 	}
 	facets := map[string]query.FacetResult{
