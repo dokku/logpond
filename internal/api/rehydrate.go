@@ -13,15 +13,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/jobs"
+	"github.com/dokku/logpond/internal/pathparam"
 	"github.com/dokku/logpond/internal/rehydration"
 	"github.com/dokku/logpond/internal/segmentlock"
+	"github.com/dokku/logpond/internal/segments"
 )
 
 type rehydrateRequest struct {
@@ -182,6 +182,19 @@ func (s *Server) selectRehydrateCandidates(ctx context.Context, req rehydrateReq
 	}
 	out := make([]catalog.Segment, 0, len(all))
 	for _, seg := range all {
+		// A row an older version imported under an id that names a path
+		// (#410) cannot be downloaded, and would fail the job for the
+		// segments after it. One whose file is there needs no download.
+		if err := segments.CheckPathID(seg.ID); err != nil {
+			if seg.State == catalog.StateRehydrated && seg.LocalPath.Valid {
+				if _, serr := os.Stat(seg.LocalPath.String); serr == nil {
+					out = append(out, seg)
+					continue
+				}
+			}
+			s.logger.Warn("rehydrate: skipping a segment", "segment_id", seg.ID, "err", err)
+			continue
+		}
 		// Already-local rehydrate (PRD §7.10): a rehydrated row in the
 		// time range still counts as a candidate so the job can bump
 		// its TTL.
@@ -244,6 +257,11 @@ func (s *Server) runRehydrateJob(ctx context.Context, backend archive.Backend, j
 			}
 			return catalog.RehydrateUpdate{}, fmt.Errorf("segment %s: %w", seg.ID, err)
 		}
+		size, err := segments.FileSize(res.ParquetPath)
+		if err != nil {
+			return catalog.RehydrateUpdate{}, fmt.Errorf("segment %s: %w", seg.ID, err)
+		}
+		res.Manifest = res.Manifest.WithFileSize(size, s.logger)
 		return rehydrateUpdateFrom(res), nil
 	}
 	opts := rehydration.SettleOptions{Logger: s.logger, Dir: rehydratedDir}
@@ -289,7 +307,7 @@ func rehydrateUpdateFrom(res archive.RetrieveResult) catalog.RehydrateUpdate {
 // (PRD §13.11). The archive copy is untouched; the segment transitions
 // back to `archived` and remains queryable via /api/rehydrate.
 func (s *Server) handleDeleteRehydrated(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id := pathparam.Get(r, "id")
 	audit.Annotate(r.Context(), "rehydrated.delete", audit.Target{Type: "segment", ID: id, Name: id}, nil)
 	seg, err := s.catalog.GetSegment(r.Context(), id)
 	if err != nil {

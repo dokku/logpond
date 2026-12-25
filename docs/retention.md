@@ -42,7 +42,7 @@ A segment can hold events from outside its window: late events (an event dated b
 
 The Admin view's Segments tab shows each segment's window in its time range column, and the retention run's actions report it as `window_end`.
 
-`max_size` counts **sealed plus rehydrated local segments**. The active segment (the one currently being written) and segments that have been archived-only (with no local Parquet remaining) are not counted - active is volatile and capped by the segment window, archived-only is already off-disk.
+`max_size` counts **sealed plus rehydrated local segments**. The active segment (the one currently being written) and segments that have been archived-only (with no local Parquet remaining) are not counted - active is volatile and capped by the segment window, archived-only is already off-disk. A rehydrated or imported segment counts with what its file takes on disk, or its length if that is less, and with nothing if the file is missing or a link. That can differ from the size the Admin view, `GET /api/segments` and the metrics show, which for a segment imported by v0.1.4 or earlier is the one its manifest gave. On a filesystem that reports no allocated blocks, as some FUSE ones do, rehydrated segments therefore don't count.
 
 ## Rehydrated segments
 

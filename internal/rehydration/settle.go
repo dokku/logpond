@@ -98,6 +98,10 @@ func Settle(ctx context.Context, cat *catalog.Catalog, id string, keep Keep, ret
 		}
 	}
 
+	// The download is named after the id (#410).
+	if err := segments.CheckPathID(id); err != nil {
+		return res, err
+	}
 	pending := markPending(opts.Dir, id)
 	u, err := retrieve(ctx, seg)
 	if err != nil {

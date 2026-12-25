@@ -550,6 +550,7 @@ func run() error {
 		SegmentWindow: window,
 		Logger:        logger,
 		Audit:         recorder,
+		Disk:          diskMon,
 	})
 	evictor := api.NewEvictor(api.EvictorOptions{
 		Catalog:  cat,

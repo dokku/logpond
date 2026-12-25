@@ -8,7 +8,7 @@ import (
 
 	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/facets"
-	"github.com/go-chi/chi/v5"
+	"github.com/dokku/logpond/internal/pathparam"
 )
 
 // facetDef is the wire shape used by the §13.16-§13.19 CRUD endpoints.
@@ -130,7 +130,7 @@ func (s *Server) handlePatchFacet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "internal_error", "facets registry not configured", nil)
 		return
 	}
-	name := chi.URLParam(r, "name")
+	name := pathparam.Get(r, "name")
 	audit.Annotate(r.Context(), "facet.update", audit.Target{Type: "facet", ID: name, Name: name}, nil)
 	defer r.Body.Close()
 	var req patchFacetRequest
@@ -163,7 +163,7 @@ func (s *Server) handleDeleteFacet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "internal_error", "facets registry not configured", nil)
 		return
 	}
-	name := chi.URLParam(r, "name")
+	name := pathparam.Get(r, "name")
 	audit.Annotate(r.Context(), "facet.delete", audit.Target{Type: "facet", ID: name, Name: name}, nil)
 	// DeleteUI returns what it deleted: a UI facet, or the UI facet a
 	// config facet hid (#185), not the config facet.

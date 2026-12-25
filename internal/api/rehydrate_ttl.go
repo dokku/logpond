@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/dokku/logpond/internal/audit"
+	"github.com/dokku/logpond/internal/pathparam"
 	"github.com/dokku/logpond/internal/rehydration"
 )
 
@@ -49,7 +50,7 @@ func parsePatchRehydrated(req patchRehydratedRequest) (rehydration.Op, bool) {
 
 func (s *Server) handlePatchRehydrated(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
-	id := chi.URLParam(r, "id")
+	id := pathparam.Get(r, "id")
 	// Named before the body is read, so every failure row has an action
 	// and a target; the parsed operation replaces the action.
 	audit.Annotate(r.Context(), "rehydrated.extend", audit.Target{Type: "segment", ID: id, Name: id}, nil)

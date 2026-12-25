@@ -285,7 +285,7 @@ func TestImportWatcher_HappyPath(t *testing.T) {
 	if err := os.MkdirAll(importDir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	parquet := []byte("payload-watch")
+	parquet := parquetBytes("payload-watch")
 	id := "watch-1"
 	stem := "segment-" + id
 	if err := os.WriteFile(filepath.Join(importDir, stem+".parquet"), parquet, 0o644); err != nil {
@@ -341,10 +341,10 @@ func TestImportWatcher_BadSHA_MovesToFailed(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 	stem := "segment-bad-1"
-	if err := os.WriteFile(filepath.Join(importDir, stem+".parquet"), []byte("data"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(importDir, stem+".parquet"), parquetBytes("data"), 0o644); err != nil {
 		t.Fatalf("write parquet: %v", err)
 	}
-	m := sampleManifest("bad-1", []byte("data"), time.Now().UTC().Truncate(time.Hour))
+	m := sampleManifest("bad-1", parquetBytes("data"), time.Now().UTC().Truncate(time.Hour))
 	m.ParquetSHA256 = "deadbeef"
 	buf, _ := m.Encode()
 	if err := os.WriteFile(filepath.Join(importDir, stem+".manifest.json"), buf, 0o644); err != nil {

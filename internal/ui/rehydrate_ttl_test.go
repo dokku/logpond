@@ -364,7 +364,7 @@ func TestAdminJob156_CompletionSwapsTheRow(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if res.Header().Get("HX-Retarget") != "#segment-j1" || res.Header().Get("HX-Reswap") != "outerHTML" {
+	if res.Header().Get("HX-Retarget") != "closest tr" || res.Header().Get("HX-Reswap") != "outerHTML" {
 		t.Fatalf("headers = %v", res.Header())
 	}
 	if !strings.Contains(res.Body.String(), "until <time") {

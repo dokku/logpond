@@ -423,6 +423,9 @@ func (e *Evaluator) archiveThenDelete(ctx context.Context, backend archive.Backe
 	if !seg.LocalPath.Valid || seg.LocalPath.String == "" {
 		return fmt.Errorf("segment %s missing local_path", a.SegmentID)
 	}
+	if err := segments.CheckPathID(seg.ID); err != nil {
+		return err
+	}
 	res, err := backend.Archive(ctx, archive.RefFromSegment(seg, e.opts.Logger))
 	if err != nil {
 		return fmt.Errorf("archive: %w", err)
@@ -477,6 +480,14 @@ func (e *Evaluator) ListForPlan(ctx context.Context) ([]catalog.Segment, time.Ti
 	segs, err := e.opts.Catalog.ListLocalSegments(ctx)
 	if err != nil {
 		return nil, time.Time{}, err
+	}
+	for i := range segs {
+		// An import before #410 recorded the size its manifest gave, and
+		// could register a link or a sparse file. A false size would make
+		// max_size delete other segments.
+		if segs[i].State == catalog.StateRehydrated {
+			segs[i].SizeBytes = segments.DiskSize(segs[i].LocalPath.String)
+		}
 	}
 	return segs, e.opts.Now().UTC(), nil
 }
@@ -625,6 +636,7 @@ func (e *Evaluator) execute(ctx context.Context, a *Action) error {
 	if err != nil {
 		return fmt.Errorf("loading segment: %w", err)
 	}
+	seg = segments.RemovableLocal(seg, e.opts.Logger)
 	release, err := e.hold(a.SegmentID)
 	if err != nil {
 		return err

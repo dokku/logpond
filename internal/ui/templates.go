@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"net/url"
 	"path"
 	"sort"
 	"strings"
@@ -57,6 +58,10 @@ func loadTemplates(fsys fs.FS) (*templates, error) {
 		"safeJS":       func(s string) template.JS { return template.JS(s) },
 		"timestampISO": timestampISO,
 		"attrSlot":     newAttrSlotData,
+		// For a value in an hx-* URL: html/template escapes those as text,
+		// not as URLs (#410).
+		"pathEscape":  url.PathEscape,
+		"queryEscape": url.QueryEscape,
 	}
 
 	root := template.New("").Funcs(funcs)
