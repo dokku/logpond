@@ -68,8 +68,8 @@ func TestSealCommand_SealsTheOpenSegment(t *testing.T) {
 
 	now := time.Now().UTC()
 	evs := []ingest.Event{
-		{Timestamp: now, Source: "default", Level: "info", Attributes: map[string]any{}, Raw: "a"},
-		{Timestamp: now, Source: "default", Level: "info", Attributes: map[string]any{}, Raw: "b"},
+		{Timestamp: now, Source: "default", Level: "info", Attributes: map[string]any{}, Rest: "a"},
+		{Timestamp: now, Source: "default", Level: "info", Attributes: map[string]any{}, Rest: "b"},
 	}
 	if err := mgr.Flush(ctx, evs); err != nil {
 		t.Fatal(err)

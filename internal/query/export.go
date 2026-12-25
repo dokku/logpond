@@ -471,7 +471,7 @@ func (x *Export) segmentKeys(ctx context.Context, s *exportSegment, idx int32, n
 		boundC = timeCmp(op, bound.UTC())
 	}
 	if s.open {
-		where, err := x.where.forLayout(nil)
+		where, err := x.where.forLayout(openLayout)
 		if err != nil {
 			return nil, err
 		}
@@ -1325,7 +1325,7 @@ func (e *Executor) activeMarks(ctx context.Context, id string) ([2]int64, bool, 
 // fetch closed before its rows reach fn. A rowid never changes while the
 // segment is open, so the fetch is exact.
 func (e *Executor) streamActive(ctx context.Context, id string, w *segmentWhere, sortKeys []SortKey, marks [2]int64, limit int, cols StreamColumns, fn func(ResultEvent) error) (int, error) {
-	where, err := w.forLayout(nil)
+	where, err := w.forLayout(openLayout)
 	if err != nil {
 		return 0, err
 	}
@@ -1483,11 +1483,10 @@ func rowKeysOf(id string, keys [][]any) ([]rowKey, error) {
 // found, when one was not. With StreamAll, a search's page reads the
 // columns its request's form asks for (#142).
 func (e *Executor) fetchActivePage(ctx context.Context, segmentID string, cols StreamColumns, keys []rowKey) ([]ResultEvent, *rowKey, bool, error) {
-	// An open segment's table has no layout of its own.
-	columns := columnsFor(cols, nil)
+	columns := columnsFor(cols, openLayout)
 	fc := fetchColsOf(ctx)
 	if cols == StreamAll {
-		columns = fc.list(true, nil)
+		columns = fc.list(true, openLayout)
 	}
 	ids := [2][]any{}
 	for _, k := range keys {
@@ -1497,13 +1496,14 @@ func (e *Executor) fetchActivePage(ctx context.Context, segmentID string, cols S
 		ids[k.file] = append(ids[k.file], k.row)
 	}
 	got := make(map[rowKey]ResultEvent, len(keys))
-	cats := [2]string{duckdb.CatalogA, duckdb.CatalogB}
 	for f, list := range ids {
 		if len(list) == 0 {
 			continue
 		}
 		marks := strings.TrimSuffix(strings.Repeat("?, ", len(list)), ", ")
-		sqlText := "SELECT " + columns + ", rowid FROM " + quoteIdent(cats[f]) + ".main.events WHERE rowid IN (" + marks + ")"
+		// The file's view, which reads a file from before #143 as
+		// version 2 rows too.
+		sqlText := "SELECT " + columns + ", " + duckdb.KeyRowColumn + " FROM " + duckdb.FileEventsView(f) + " WHERE " + duckdb.KeyRowColumn + " IN (" + marks + ")"
 		rows, open, err := e.active.QueryActive(ctx, segmentID, sqlText, list...)
 		if err != nil || !open {
 			return nil, nil, open, err

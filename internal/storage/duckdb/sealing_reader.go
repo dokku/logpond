@@ -130,6 +130,9 @@ type ReaderOptions struct {
 	// OnHeldReads, when set, is told once when Close has waited
 	// heldReadWarnAfter for reads still open.
 	OnHeldReads func(open int, d time.Duration)
+	// Legacy says which of the two files has the events table of before
+	// #143: the segment's Connection.LegacyFiles.
+	Legacy [2]bool
 }
 
 // Reader is a read-only DuckDB instance on an active segment's two files
@@ -183,8 +186,15 @@ func OpenReader(ctx context.Context, path string, o ReaderOptions) (*Reader, err
 			for f, cat := range catalogs {
 				stmts = append(stmts, fmt.Sprintf("ATTACH %s AS %s (READ_ONLY)", quoteString(dbFile(path, f)), quoteIdent(cat)))
 			}
-			stmts = append(stmts, "USE memory", eventsViewSQL, keyedEventsViewSQL)
+			stmts = append(stmts, "USE memory")
 			for _, s := range stmts {
+				if initErr = exec(s); initErr != nil {
+					return
+				}
+			}
+			// The views read each file as version 2 rows, whichever
+			// table it has (#143).
+			for _, s := range viewsSQL(o.Legacy) {
 				if initErr = exec(s); initErr != nil {
 					return
 				}

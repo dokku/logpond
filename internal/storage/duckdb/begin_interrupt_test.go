@@ -30,7 +30,7 @@ func TestInsertBatch_StoreAfterInterruptedBegin(t *testing.T) {
 		seq++
 		return []ingest.Event{{
 			Timestamp: time.Date(2026, 12, 23, 10, 0, 0, seq*1000, time.UTC),
-			Source:    "s", Message: "m", Raw: `{"message":"m"}`,
+			Source:    "s", Message: "m", Rest: `{"message":"m"}`,
 		}}
 	}
 	if err := c.InsertBatch(ctx, event()); err != nil {

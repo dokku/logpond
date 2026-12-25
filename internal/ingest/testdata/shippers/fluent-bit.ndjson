@@ -1,0 +1,1000 @@
+{"date":"2026-12-25T18:06:45.311499Z","log":"C:\\Program Files\\App\\logs\\run-0.txt not found"}
+{"date":"2026-12-25T18:06:45.311510Z","level":"error","msg":"panic: nil pointer\n\tat main.go:1\n\tat run.go:12","code":1}
+{"date":"2026-12-25T18:06:45.311512Z","log":"caf\u00e9 order 2 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311513Z","level":"error","msg":"panic: nil pointer\n\tat main.go:3\n\tat run.go:12","code":3}
+{"date":"2026-12-25T18:06:45.311514Z","log":"payload={\"k\":4,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311515Z","level":"info","msg":"served request 5","status":200,"path":"/items/5"}
+{"date":"2026-12-25T18:06:45.311516Z","log":"caf\u00e9 order 6 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311518Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 7\"","ms":1207}
+{"date":"2026-12-25T18:06:45.311519Z","log":"C:\\Program Files\\App\\logs\\run-8.txt not found"}
+{"date":"2026-12-25T18:06:45.311520Z","level":"error","msg":"panic: nil pointer\n\tat main.go:9\n\tat run.go:12","code":9}
+{"date":"2026-12-25T18:06:45.311521Z","log":"request <id=10> took 3ms & returned https://example.com/a/b?x=10"}
+{"date":"2026-12-25T18:06:45.311523Z","level":"info","msg":"file C:\\data\\11.bin synced","bytes":11264}
+{"date":"2026-12-25T18:06:45.311524Z","log":"C:\\Program Files\\App\\logs\\run-12.txt not found"}
+{"date":"2026-12-25T18:06:45.311525Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 13","user":{"id":13,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311526Z","log":"request <id=14> took 3ms & returned https://example.com/a/b?x=14"}
+{"date":"2026-12-25T18:06:45.311527Z","level":"info","msg":"file C:\\data\\15.bin synced","bytes":15360}
+{"date":"2026-12-25T18:06:45.311529Z","log":"connection to db-2.internal:5432 refused, retrying in 16s"}
+{"date":"2026-12-25T18:06:45.311533Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 17","user":{"id":17,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311534Z","log":"worker 18 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311535Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 19\"","ms":1219}
+{"date":"2026-12-25T18:06:45.311537Z","log":"C:\\Program Files\\App\\logs\\run-20.txt not found"}
+{"date":"2026-12-25T18:06:45.311538Z","level":"info","msg":"served request 21","status":200,"path":"/items/21"}
+{"date":"2026-12-25T18:06:45.311539Z","log":"C:\\Program Files\\App\\logs\\run-22.txt not found"}
+{"date":"2026-12-25T18:06:45.311540Z","level":"info","msg":"file C:\\data\\23.bin synced","bytes":23552}
+{"date":"2026-12-25T18:06:45.311541Z","log":"GET /api/v1/users/24 200 12ms"}
+{"date":"2026-12-25T18:06:45.311543Z","level":"info","msg":"file C:\\data\\25.bin synced","bytes":25600}
+{"date":"2026-12-25T18:06:45.311544Z","log":"C:\\Program Files\\App\\logs\\run-26.txt not found"}
+{"date":"2026-12-25T18:06:45.311545Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 27","user":{"id":27,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311546Z","log":"col1\tcol2\t28\tdone"}
+{"date":"2026-12-25T18:06:45.311548Z","level":"info","msg":"file C:\\data\\29.bin synced","bytes":29696}
+{"date":"2026-12-25T18:06:45.311549Z","log":"E0030 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.311550Z","level":"info","msg":"served request 31","status":200,"path":"/items/31"}
+{"date":"2026-12-25T18:06:45.311554Z","log":"connection to db-4.internal:5432 refused, retrying in 2s"}
+{"date":"2026-12-25T18:06:45.311555Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 33\"","ms":1233}
+{"date":"2026-12-25T18:06:45.311556Z","log":"request <id=34> took 3ms & returned https://example.com/a/b?x=34"}
+{"date":"2026-12-25T18:06:45.311557Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 35\"","ms":1235}
+{"date":"2026-12-25T18:06:45.311558Z","log":"GET /api/v1/users/36 200 12ms"}
+{"date":"2026-12-25T18:06:45.311560Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 37","user":{"id":37,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311561Z","log":"request <id=38> took 3ms & returned https://example.com/a/b?x=38"}
+{"date":"2026-12-25T18:06:45.311562Z","level":"info","msg":"served request 39","status":200,"path":"/items/39"}
+{"date":"2026-12-25T18:06:45.311563Z","log":"caf\u00e9 order 40 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311564Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 41","user":{"id":41,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311577Z","log":"payload={\"k\":42,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311579Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 43\"","ms":1243}
+{"date":"2026-12-25T18:06:45.311580Z","log":"C:\\Program Files\\App\\logs\\run-44.txt not found"}
+{"date":"2026-12-25T18:06:45.311581Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 45\"","ms":1245}
+{"date":"2026-12-25T18:06:45.311582Z","log":"request <id=46> took 3ms & returned https://example.com/a/b?x=46"}
+{"date":"2026-12-25T18:06:45.311583Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 47\"","ms":1247}
+{"date":"2026-12-25T18:06:45.311585Z","log":"connection to db-6.internal:5432 refused, retrying in 18s"}
+{"date":"2026-12-25T18:06:45.311586Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 49\"","ms":1249}
+{"date":"2026-12-25T18:06:45.311587Z","log":"GET /api/v1/users/50 200 12ms"}
+{"date":"2026-12-25T18:06:45.311588Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 51\"","ms":1251}
+{"date":"2026-12-25T18:06:45.311589Z","log":"col1\tcol2\t52\tdone"}
+{"date":"2026-12-25T18:06:45.311591Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 53","user":{"id":53,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311592Z","log":"worker 54 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311593Z","level":"info","msg":"served request 55","status":200,"path":"/items/55"}
+{"date":"2026-12-25T18:06:45.311594Z","log":"E0056 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.311596Z","level":"info","msg":"file C:\\data\\57.bin synced","bytes":58368}
+{"date":"2026-12-25T18:06:45.311597Z","log":"GET /api/v1/users/58 200 12ms"}
+{"date":"2026-12-25T18:06:45.311598Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 59","user":{"id":59,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311599Z","log":"E0060 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.311600Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 61\"","ms":1261}
+{"date":"2026-12-25T18:06:45.311602Z","log":"col1\tcol2\t62\tdone"}
+{"date":"2026-12-25T18:06:45.311603Z","level":"error","msg":"panic: nil pointer\n\tat main.go:63\n\tat run.go:12","code":63}
+{"date":"2026-12-25T18:06:45.311604Z","log":"C:\\Program Files\\App\\logs\\run-64.txt not found"}
+{"date":"2026-12-25T18:06:45.311605Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 65","user":{"id":65,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311606Z","log":"request <id=66> took 3ms & returned https://example.com/a/b?x=66"}
+{"date":"2026-12-25T18:06:45.311608Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 67\"","ms":1267}
+{"date":"2026-12-25T18:06:45.311609Z","log":"connection to db-5.internal:5432 refused, retrying in 8s"}
+{"date":"2026-12-25T18:06:45.311610Z","level":"info","msg":"served request 69","status":200,"path":"/items/69"}
+{"date":"2026-12-25T18:06:45.311611Z","log":"caf\u00e9 order 70 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311613Z","level":"info","msg":"file C:\\data\\71.bin synced","bytes":72704}
+{"date":"2026-12-25T18:06:45.311614Z","log":"request <id=72> took 3ms & returned https://example.com/a/b?x=72"}
+{"date":"2026-12-25T18:06:45.311615Z","level":"error","msg":"panic: nil pointer\n\tat main.go:73\n\tat run.go:12","code":73}
+{"date":"2026-12-25T18:06:45.311616Z","log":"payload={\"k\":74,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311617Z","level":"info","msg":"served request 75","status":200,"path":"/items/75"}
+{"date":"2026-12-25T18:06:45.311619Z","log":"C:\\Program Files\\App\\logs\\run-76.txt not found"}
+{"date":"2026-12-25T18:06:45.311620Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 77","user":{"id":77,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311621Z","log":"C:\\Program Files\\App\\logs\\run-78.txt not found"}
+{"date":"2026-12-25T18:06:45.311622Z","level":"error","msg":"panic: nil pointer\n\tat main.go:79\n\tat run.go:12","code":79}
+{"date":"2026-12-25T18:06:45.311623Z","log":"col1\tcol2\t80\tdone"}
+{"date":"2026-12-25T18:06:45.311625Z","level":"info","msg":"file C:\\data\\81.bin synced","bytes":82944}
+{"date":"2026-12-25T18:06:45.311626Z","log":"col1\tcol2\t82\tdone"}
+{"date":"2026-12-25T18:06:45.311627Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 83","user":{"id":83,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311641Z","log":"worker 84 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311642Z","level":"error","msg":"panic: nil pointer\n\tat main.go:85\n\tat run.go:12","code":85}
+{"date":"2026-12-25T18:06:45.311644Z","log":"worker 86 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311645Z","level":"error","msg":"panic: nil pointer\n\tat main.go:87\n\tat run.go:12","code":87}
+{"date":"2026-12-25T18:06:45.311646Z","log":"user \"alice88\" logged in from 10.0.88.106"}
+{"date":"2026-12-25T18:06:45.311647Z","level":"info","msg":"file C:\\data\\89.bin synced","bytes":91136}
+{"date":"2026-12-25T18:06:45.311648Z","log":"col1\tcol2\t90\tdone"}
+{"date":"2026-12-25T18:06:45.311650Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 91\"","ms":1291}
+{"date":"2026-12-25T18:06:45.311651Z","log":"GET /api/v1/users/92 200 12ms"}
+{"date":"2026-12-25T18:06:45.311652Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 93","user":{"id":93,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311653Z","log":"worker 94 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311654Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 95","user":{"id":95,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311656Z","log":"worker 96 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311657Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 97\"","ms":1297}
+{"date":"2026-12-25T18:06:45.311658Z","log":"connection to db-0.internal:5432 refused, retrying in 8s"}
+{"date":"2026-12-25T18:06:45.311659Z","level":"info","msg":"file C:\\data\\99.bin synced","bytes":101376}
+{"date":"2026-12-25T18:06:45.311661Z","log":"payload={\"k\":100,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311662Z","level":"info","msg":"served request 101","status":200,"path":"/items/101"}
+{"date":"2026-12-25T18:06:45.311663Z","log":"worker 102 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311664Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 103","user":{"id":103,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311665Z","log":"col1\tcol2\t104\tdone"}
+{"date":"2026-12-25T18:06:45.311667Z","level":"error","msg":"panic: nil pointer\n\tat main.go:105\n\tat run.go:12","code":105}
+{"date":"2026-12-25T18:06:45.311668Z","log":"col1\tcol2\t106\tdone"}
+{"date":"2026-12-25T18:06:45.311669Z","level":"info","msg":"file C:\\data\\107.bin synced","bytes":109568}
+{"date":"2026-12-25T18:06:45.311670Z","log":"caf\u00e9 order 108 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311671Z","level":"info","msg":"file C:\\data\\109.bin synced","bytes":111616}
+{"date":"2026-12-25T18:06:45.311673Z","log":"payload={\"k\":110,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311674Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 111\"","ms":1311}
+{"date":"2026-12-25T18:06:45.311675Z","log":"col1\tcol2\t112\tdone"}
+{"date":"2026-12-25T18:06:45.311676Z","level":"info","msg":"file C:\\data\\113.bin synced","bytes":115712}
+{"date":"2026-12-25T18:06:45.311678Z","log":"request <id=114> took 3ms & returned https://example.com/a/b?x=114"}
+{"date":"2026-12-25T18:06:45.311679Z","level":"info","msg":"file C:\\data\\115.bin synced","bytes":117760}
+{"date":"2026-12-25T18:06:45.311680Z","log":"user \"alice116\" logged in from 10.0.116.47"}
+{"date":"2026-12-25T18:06:45.311681Z","level":"error","msg":"panic: nil pointer\n\tat main.go:117\n\tat run.go:12","code":117}
+{"date":"2026-12-25T18:06:45.311682Z","log":"GET /api/v1/users/118 200 12ms"}
+{"date":"2026-12-25T18:06:45.311684Z","level":"info","msg":"served request 119","status":200,"path":"/items/119"}
+{"date":"2026-12-25T18:06:45.311685Z","log":"C:\\Program Files\\App\\logs\\run-120.txt not found"}
+{"date":"2026-12-25T18:06:45.311686Z","level":"info","msg":"file C:\\data\\121.bin synced","bytes":123904}
+{"date":"2026-12-25T18:06:45.311687Z","log":"payload={\"k\":122,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311688Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 123\"","ms":1323}
+{"date":"2026-12-25T18:06:45.311692Z","log":"col1\tcol2\t124\tdone"}
+{"date":"2026-12-25T18:06:45.311693Z","level":"info","msg":"served request 125","status":200,"path":"/items/125"}
+{"date":"2026-12-25T18:06:45.311695Z","log":"connection to db-0.internal:5432 refused, retrying in 6s"}
+{"date":"2026-12-25T18:06:45.311696Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 127\"","ms":1327}
+{"date":"2026-12-25T18:06:45.311697Z","log":"connection to db-2.internal:5432 refused, retrying in 8s"}
+{"date":"2026-12-25T18:06:45.311698Z","level":"info","msg":"file C:\\data\\129.bin synced","bytes":132096}
+{"date":"2026-12-25T18:06:45.311699Z","log":"worker 130 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311701Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 131\"","ms":1331}
+{"date":"2026-12-25T18:06:45.311702Z","log":"E0132 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.311703Z","level":"info","msg":"file C:\\data\\133.bin synced","bytes":136192}
+{"date":"2026-12-25T18:06:45.311704Z","log":"payload={\"k\":134,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311706Z","level":"info","msg":"served request 135","status":200,"path":"/items/135"}
+{"date":"2026-12-25T18:06:45.311707Z","log":"request <id=136> took 3ms & returned https://example.com/a/b?x=136"}
+{"date":"2026-12-25T18:06:45.311708Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 137","user":{"id":137,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311709Z","log":"caf\u00e9 order 138 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311710Z","level":"error","msg":"panic: nil pointer\n\tat main.go:139\n\tat run.go:12","code":139}
+{"date":"2026-12-25T18:06:45.311712Z","log":"user \"alice140\" logged in from 10.0.140.215"}
+{"date":"2026-12-25T18:06:45.311713Z","level":"info","msg":"served request 141","status":200,"path":"/items/141"}
+{"date":"2026-12-25T18:06:45.311714Z","log":"connection to db-2.internal:5432 refused, retrying in 22s"}
+{"date":"2026-12-25T18:06:45.311716Z","level":"info","msg":"file C:\\data\\143.bin synced","bytes":146432}
+{"date":"2026-12-25T18:06:45.311717Z","log":"request <id=144> took 3ms & returned https://example.com/a/b?x=144"}
+{"date":"2026-12-25T18:06:45.311718Z","level":"info","msg":"file C:\\data\\145.bin synced","bytes":148480}
+{"date":"2026-12-25T18:06:45.311719Z","log":"GET /api/v1/users/146 200 12ms"}
+{"date":"2026-12-25T18:06:45.311721Z","level":"info","msg":"served request 147","status":200,"path":"/items/147"}
+{"date":"2026-12-25T18:06:45.311722Z","log":"user \"alice148\" logged in from 10.0.148.16"}
+{"date":"2026-12-25T18:06:45.311723Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 149\"","ms":1349}
+{"date":"2026-12-25T18:06:45.311725Z","log":"payload={\"k\":150,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311726Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 151\"","ms":1351}
+{"date":"2026-12-25T18:06:45.311727Z","log":"col1\tcol2\t152\tdone"}
+{"date":"2026-12-25T18:06:45.311728Z","level":"error","msg":"panic: nil pointer\n\tat main.go:153\n\tat run.go:12","code":153}
+{"date":"2026-12-25T18:06:45.311729Z","log":"caf\u00e9 order 154 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311731Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 155\"","ms":1355}
+{"date":"2026-12-25T18:06:45.311732Z","log":"caf\u00e9 order 156 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311733Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 157\"","ms":1357}
+{"date":"2026-12-25T18:06:45.311734Z","log":"C:\\Program Files\\App\\logs\\run-158.txt not found"}
+{"date":"2026-12-25T18:06:45.311736Z","level":"info","msg":"served request 159","status":200,"path":"/items/159"}
+{"date":"2026-12-25T18:06:45.311737Z","log":"worker 160 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311738Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 161\"","ms":1361}
+{"date":"2026-12-25T18:06:45.311739Z","log":"payload={\"k\":162,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311740Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 163\"","ms":1363}
+{"date":"2026-12-25T18:06:45.311742Z","log":"payload={\"k\":164,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311743Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 165","user":{"id":165,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311747Z","log":"request <id=166> took 3ms & returned https://example.com/a/b?x=166"}
+{"date":"2026-12-25T18:06:45.311748Z","level":"error","msg":"panic: nil pointer\n\tat main.go:167\n\tat run.go:12","code":167}
+{"date":"2026-12-25T18:06:45.311753Z","log":"connection to db-0.internal:5432 refused, retrying in 18s"}
+{"date":"2026-12-25T18:06:45.311754Z","level":"error","msg":"panic: nil pointer\n\tat main.go:169\n\tat run.go:12","code":169}
+{"date":"2026-12-25T18:06:45.311755Z","log":"E0170 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.311756Z","level":"info","msg":"served request 171","status":200,"path":"/items/171"}
+{"date":"2026-12-25T18:06:45.311757Z","log":"caf\u00e9 order 172 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311759Z","level":"error","msg":"panic: nil pointer\n\tat main.go:173\n\tat run.go:12","code":173}
+{"date":"2026-12-25T18:06:45.311760Z","log":"col1\tcol2\t174\tdone"}
+{"date":"2026-12-25T18:06:45.311761Z","level":"info","msg":"served request 175","status":200,"path":"/items/175"}
+{"date":"2026-12-25T18:06:45.311762Z","log":"request <id=176> took 3ms & returned https://example.com/a/b?x=176"}
+{"date":"2026-12-25T18:06:45.311763Z","level":"info","msg":"served request 177","status":200,"path":"/items/177"}
+{"date":"2026-12-25T18:06:45.311765Z","log":"E0178 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.311766Z","level":"info","msg":"served request 179","status":200,"path":"/items/179"}
+{"date":"2026-12-25T18:06:45.311767Z","log":"payload={\"k\":180,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311768Z","level":"info","msg":"file C:\\data\\181.bin synced","bytes":185344}
+{"date":"2026-12-25T18:06:45.311769Z","log":"E0182 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.311771Z","level":"error","msg":"panic: nil pointer\n\tat main.go:183\n\tat run.go:12","code":183}
+{"date":"2026-12-25T18:06:45.311772Z","log":"C:\\Program Files\\App\\logs\\run-184.txt not found"}
+{"date":"2026-12-25T18:06:45.311773Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 185","user":{"id":185,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311774Z","log":"payload={\"k\":186,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311775Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 187","user":{"id":187,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311777Z","log":"worker 188 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311778Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 189","user":{"id":189,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311779Z","log":"request <id=190> took 3ms & returned https://example.com/a/b?x=190"}
+{"date":"2026-12-25T18:06:45.311780Z","level":"info","msg":"served request 191","status":200,"path":"/items/191"}
+{"date":"2026-12-25T18:06:45.311782Z","log":"payload={\"k\":192,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311783Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 193\"","ms":1393}
+{"date":"2026-12-25T18:06:45.311784Z","log":"col1\tcol2\t194\tdone"}
+{"date":"2026-12-25T18:06:45.311785Z","level":"info","msg":"served request 195","status":200,"path":"/items/195"}
+{"date":"2026-12-25T18:06:45.311786Z","log":"GET /api/v1/users/196 200 12ms"}
+{"date":"2026-12-25T18:06:45.311788Z","level":"error","msg":"panic: nil pointer\n\tat main.go:197\n\tat run.go:12","code":197}
+{"date":"2026-12-25T18:06:45.311789Z","log":"worker 198 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311790Z","level":"info","msg":"served request 199","status":200,"path":"/items/199"}
+{"date":"2026-12-25T18:06:45.311791Z","log":"caf\u00e9 order 200 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311792Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 201\"","ms":1401}
+{"date":"2026-12-25T18:06:45.311794Z","log":"C:\\Program Files\\App\\logs\\run-202.txt not found"}
+{"date":"2026-12-25T18:06:45.311795Z","level":"info","msg":"file C:\\data\\203.bin synced","bytes":207872}
+{"date":"2026-12-25T18:06:45.311796Z","log":"C:\\Program Files\\App\\logs\\run-204.txt not found"}
+{"date":"2026-12-25T18:06:45.311797Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 205\"","ms":1405}
+{"date":"2026-12-25T18:06:45.311798Z","log":"request <id=206> took 3ms & returned https://example.com/a/b?x=206"}
+{"date":"2026-12-25T18:06:45.311804Z","level":"info","msg":"file C:\\data\\207.bin synced","bytes":211968}
+{"date":"2026-12-25T18:06:45.311819Z","log":"user \"alice208\" logged in from 10.0.208.181"}
+{"date":"2026-12-25T18:06:45.311820Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 209","user":{"id":209,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311822Z","log":"payload={\"k\":210,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311823Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 211","user":{"id":211,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311824Z","log":"caf\u00e9 order 212 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311825Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 213","user":{"id":213,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311826Z","log":"worker 214 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311828Z","level":"info","msg":"file C:\\data\\215.bin synced","bytes":220160}
+{"date":"2026-12-25T18:06:45.311829Z","log":"C:\\Program Files\\App\\logs\\run-216.txt not found"}
+{"date":"2026-12-25T18:06:45.311830Z","level":"info","msg":"served request 217","status":200,"path":"/items/217"}
+{"date":"2026-12-25T18:06:45.311831Z","log":"payload={\"k\":218,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311832Z","level":"error","msg":"panic: nil pointer\n\tat main.go:219\n\tat run.go:12","code":219}
+{"date":"2026-12-25T18:06:45.311834Z","log":"connection to db-3.internal:5432 refused, retrying in 10s"}
+{"date":"2026-12-25T18:06:45.311835Z","level":"error","msg":"panic: nil pointer\n\tat main.go:221\n\tat run.go:12","code":221}
+{"date":"2026-12-25T18:06:45.311836Z","log":"request <id=222> took 3ms & returned https://example.com/a/b?x=222"}
+{"date":"2026-12-25T18:06:45.311837Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 223","user":{"id":223,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311839Z","log":"C:\\Program Files\\App\\logs\\run-224.txt not found"}
+{"date":"2026-12-25T18:06:45.311840Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 225","user":{"id":225,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311841Z","log":"user \"alice226\" logged in from 10.0.226.52"}
+{"date":"2026-12-25T18:06:45.311842Z","level":"info","msg":"served request 227","status":200,"path":"/items/227"}
+{"date":"2026-12-25T18:06:45.311843Z","log":"col1\tcol2\t228\tdone"}
+{"date":"2026-12-25T18:06:45.311845Z","level":"error","msg":"panic: nil pointer\n\tat main.go:229\n\tat run.go:12","code":229}
+{"date":"2026-12-25T18:06:45.311846Z","log":"connection to db-6.internal:5432 refused, retrying in 20s"}
+{"date":"2026-12-25T18:06:45.311847Z","level":"info","msg":"served request 231","status":200,"path":"/items/231"}
+{"date":"2026-12-25T18:06:45.311848Z","log":"caf\u00e9 order 232 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311849Z","level":"error","msg":"panic: nil pointer\n\tat main.go:233\n\tat run.go:12","code":233}
+{"date":"2026-12-25T18:06:45.311851Z","log":"E0234 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.311852Z","level":"info","msg":"served request 235","status":200,"path":"/items/235"}
+{"date":"2026-12-25T18:06:45.311853Z","log":"C:\\Program Files\\App\\logs\\run-236.txt not found"}
+{"date":"2026-12-25T18:06:45.311854Z","level":"info","msg":"served request 237","status":200,"path":"/items/237"}
+{"date":"2026-12-25T18:06:45.311855Z","log":"payload={\"k\":238,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311857Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 239","user":{"id":239,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311858Z","log":"connection to db-2.internal:5432 refused, retrying in 0s"}
+{"date":"2026-12-25T18:06:45.311859Z","level":"info","msg":"file C:\\data\\241.bin synced","bytes":246784}
+{"date":"2026-12-25T18:06:45.311860Z","log":"C:\\Program Files\\App\\logs\\run-242.txt not found"}
+{"date":"2026-12-25T18:06:45.311862Z","level":"info","msg":"served request 243","status":200,"path":"/items/243"}
+{"date":"2026-12-25T18:06:45.311863Z","log":"GET /api/v1/users/244 200 12ms"}
+{"date":"2026-12-25T18:06:45.311864Z","level":"error","msg":"panic: nil pointer\n\tat main.go:245\n\tat run.go:12","code":245}
+{"date":"2026-12-25T18:06:45.311865Z","log":"C:\\Program Files\\App\\logs\\run-246.txt not found"}
+{"date":"2026-12-25T18:06:45.311870Z","level":"info","msg":"file C:\\data\\247.bin synced","bytes":252928}
+{"date":"2026-12-25T18:06:45.311871Z","log":"col1\tcol2\t248\tdone"}
+{"date":"2026-12-25T18:06:45.311872Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 249","user":{"id":249,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311873Z","log":"C:\\Program Files\\App\\logs\\run-250.txt not found"}
+{"date":"2026-12-25T18:06:45.311874Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 251\"","ms":1451}
+{"date":"2026-12-25T18:06:45.311876Z","log":"request <id=252> took 3ms & returned https://example.com/a/b?x=252"}
+{"date":"2026-12-25T18:06:45.311877Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 253\"","ms":1453}
+{"date":"2026-12-25T18:06:45.311878Z","log":"worker 254 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311879Z","level":"info","msg":"served request 255","status":200,"path":"/items/255"}
+{"date":"2026-12-25T18:06:45.311880Z","log":"GET /api/v1/users/256 200 12ms"}
+{"date":"2026-12-25T18:06:45.311882Z","level":"info","msg":"file C:\\data\\257.bin synced","bytes":263168}
+{"date":"2026-12-25T18:06:45.311883Z","log":"request <id=258> took 3ms & returned https://example.com/a/b?x=258"}
+{"date":"2026-12-25T18:06:45.311884Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 259\"","ms":1459}
+{"date":"2026-12-25T18:06:45.311885Z","log":"payload={\"k\":260,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311887Z","level":"info","msg":"served request 261","status":200,"path":"/items/261"}
+{"date":"2026-12-25T18:06:45.311888Z","log":"request <id=262> took 3ms & returned https://example.com/a/b?x=262"}
+{"date":"2026-12-25T18:06:45.311889Z","level":"info","msg":"served request 263","status":200,"path":"/items/263"}
+{"date":"2026-12-25T18:06:45.311890Z","log":"GET /api/v1/users/264 200 12ms"}
+{"date":"2026-12-25T18:06:45.311891Z","level":"info","msg":"served request 265","status":200,"path":"/items/265"}
+{"date":"2026-12-25T18:06:45.311893Z","log":"worker 266 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311894Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 267\"","ms":1467}
+{"date":"2026-12-25T18:06:45.311895Z","log":"C:\\Program Files\\App\\logs\\run-268.txt not found"}
+{"date":"2026-12-25T18:06:45.311896Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 269\"","ms":1469}
+{"date":"2026-12-25T18:06:45.311898Z","log":"GET /api/v1/users/270 200 12ms"}
+{"date":"2026-12-25T18:06:45.311899Z","level":"error","msg":"panic: nil pointer\n\tat main.go:271\n\tat run.go:12","code":271}
+{"date":"2026-12-25T18:06:45.311900Z","log":"connection to db-6.internal:5432 refused, retrying in 2s"}
+{"date":"2026-12-25T18:06:45.311901Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 273\"","ms":1473}
+{"date":"2026-12-25T18:06:45.311903Z","log":"GET /api/v1/users/274 200 12ms"}
+{"date":"2026-12-25T18:06:45.311904Z","level":"error","msg":"panic: nil pointer\n\tat main.go:275\n\tat run.go:12","code":275}
+{"date":"2026-12-25T18:06:45.311905Z","log":"C:\\Program Files\\App\\logs\\run-276.txt not found"}
+{"date":"2026-12-25T18:06:45.311906Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 277","user":{"id":277,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311907Z","log":"user \"alice278\" logged in from 10.0.23.161"}
+{"date":"2026-12-25T18:06:45.311909Z","level":"info","msg":"file C:\\data\\279.bin synced","bytes":285696}
+{"date":"2026-12-25T18:06:45.311910Z","log":"request <id=280> took 3ms & returned https://example.com/a/b?x=280"}
+{"date":"2026-12-25T18:06:45.311911Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 281\"","ms":1481}
+{"date":"2026-12-25T18:06:45.311912Z","log":"caf\u00e9 order 282 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311913Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 283","user":{"id":283,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311915Z","log":"connection to db-4.internal:5432 refused, retrying in 14s"}
+{"date":"2026-12-25T18:06:45.311916Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 285","user":{"id":285,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311917Z","log":"user \"alice286\" logged in from 10.0.31.217"}
+{"date":"2026-12-25T18:06:45.311918Z","level":"info","msg":"file C:\\data\\287.bin synced","bytes":293888}
+{"date":"2026-12-25T18:06:45.311923Z","log":"payload={\"k\":288,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311924Z","level":"info","msg":"file C:\\data\\289.bin synced","bytes":295936}
+{"date":"2026-12-25T18:06:45.311926Z","log":"caf\u00e9 order 290 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311927Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 291","user":{"id":291,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311928Z","log":"GET /api/v1/users/292 200 12ms"}
+{"date":"2026-12-25T18:06:45.311929Z","level":"info","msg":"served request 293","status":200,"path":"/items/293"}
+{"date":"2026-12-25T18:06:45.311931Z","log":"connection to db-0.internal:5432 refused, retrying in 24s"}
+{"date":"2026-12-25T18:06:45.311932Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 295\"","ms":1495}
+{"date":"2026-12-25T18:06:45.311933Z","log":"worker 296 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311934Z","level":"error","msg":"panic: nil pointer\n\tat main.go:297\n\tat run.go:12","code":297}
+{"date":"2026-12-25T18:06:45.311936Z","log":"col1\tcol2\t298\tdone"}
+{"date":"2026-12-25T18:06:45.311937Z","level":"error","msg":"panic: nil pointer\n\tat main.go:299\n\tat run.go:12","code":299}
+{"date":"2026-12-25T18:06:45.311938Z","log":"GET /api/v1/users/300 200 12ms"}
+{"date":"2026-12-25T18:06:45.311939Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 301","user":{"id":301,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311940Z","log":"user \"alice302\" logged in from 10.0.47.74"}
+{"date":"2026-12-25T18:06:45.311942Z","level":"info","msg":"file C:\\data\\303.bin synced","bytes":310272}
+{"date":"2026-12-25T18:06:45.311943Z","log":"E0304 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.311944Z","level":"info","msg":"file C:\\data\\305.bin synced","bytes":312320}
+{"date":"2026-12-25T18:06:45.311945Z","log":"connection to db-5.internal:5432 refused, retrying in 6s"}
+{"date":"2026-12-25T18:06:45.311946Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 307\"","ms":1507}
+{"date":"2026-12-25T18:06:45.311948Z","log":"connection to db-0.internal:5432 refused, retrying in 8s"}
+{"date":"2026-12-25T18:06:45.311949Z","level":"error","msg":"panic: nil pointer\n\tat main.go:309\n\tat run.go:12","code":309}
+{"date":"2026-12-25T18:06:45.311950Z","log":"user \"alice310\" logged in from 10.0.55.130"}
+{"date":"2026-12-25T18:06:45.311951Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 311","user":{"id":311,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311953Z","log":"caf\u00e9 order 312 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311954Z","level":"info","msg":"served request 313","status":200,"path":"/items/313"}
+{"date":"2026-12-25T18:06:45.311955Z","log":"C:\\Program Files\\App\\logs\\run-314.txt not found"}
+{"date":"2026-12-25T18:06:45.311956Z","level":"error","msg":"panic: nil pointer\n\tat main.go:315\n\tat run.go:12","code":315}
+{"date":"2026-12-25T18:06:45.311957Z","log":"request <id=316> took 3ms & returned https://example.com/a/b?x=316"}
+{"date":"2026-12-25T18:06:45.311959Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 317","user":{"id":317,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311960Z","log":"worker 318 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311961Z","level":"info","msg":"file C:\\data\\319.bin synced","bytes":326656}
+{"date":"2026-12-25T18:06:45.311962Z","log":"worker 320 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311964Z","level":"info","msg":"file C:\\data\\321.bin synced","bytes":328704}
+{"date":"2026-12-25T18:06:45.311965Z","log":"request <id=322> took 3ms & returned https://example.com/a/b?x=322"}
+{"date":"2026-12-25T18:06:45.311966Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 323\"","ms":1523}
+{"date":"2026-12-25T18:06:45.311967Z","log":"worker 324 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.311968Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 325\"","ms":1525}
+{"date":"2026-12-25T18:06:45.311970Z","log":"user \"alice326\" logged in from 10.0.71.242"}
+{"date":"2026-12-25T18:06:45.311971Z","level":"error","msg":"panic: nil pointer\n\tat main.go:327\n\tat run.go:12","code":327}
+{"date":"2026-12-25T18:06:45.311972Z","log":"user \"alice328\" logged in from 10.0.73.1"}
+{"date":"2026-12-25T18:06:45.311973Z","level":"info","msg":"served request 329","status":200,"path":"/items/329"}
+{"date":"2026-12-25T18:06:45.311977Z","log":"caf\u00e9 order 330 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.311978Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 331\"","ms":1531}
+{"date":"2026-12-25T18:06:45.311979Z","log":"connection to db-3.internal:5432 refused, retrying in 2s"}
+{"date":"2026-12-25T18:06:45.311982Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 333\"","ms":1533}
+{"date":"2026-12-25T18:06:45.311984Z","log":"E0334 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.311985Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 335","user":{"id":335,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311986Z","log":"GET /api/v1/users/336 200 12ms"}
+{"date":"2026-12-25T18:06:45.311987Z","level":"info","msg":"file C:\\data\\337.bin synced","bytes":345088}
+{"date":"2026-12-25T18:06:45.311988Z","log":"payload={\"k\":338,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.311990Z","level":"info","msg":"file C:\\data\\339.bin synced","bytes":347136}
+{"date":"2026-12-25T18:06:45.311991Z","log":"request <id=340> took 3ms & returned https://example.com/a/b?x=340"}
+{"date":"2026-12-25T18:06:45.311992Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 341\"","ms":1541}
+{"date":"2026-12-25T18:06:45.311993Z","log":"C:\\Program Files\\App\\logs\\run-342.txt not found"}
+{"date":"2026-12-25T18:06:45.311995Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 343","user":{"id":343,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.311996Z","log":"col1\tcol2\t344\tdone"}
+{"date":"2026-12-25T18:06:45.311997Z","level":"info","msg":"file C:\\data\\345.bin synced","bytes":353280}
+{"date":"2026-12-25T18:06:45.311998Z","log":"GET /api/v1/users/346 200 12ms"}
+{"date":"2026-12-25T18:06:45.311999Z","level":"info","msg":"served request 347","status":200,"path":"/items/347"}
+{"date":"2026-12-25T18:06:45.312001Z","log":"user \"alice348\" logged in from 10.0.93.141"}
+{"date":"2026-12-25T18:06:45.312002Z","level":"info","msg":"file C:\\data\\349.bin synced","bytes":357376}
+{"date":"2026-12-25T18:06:45.312003Z","log":"E0350 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.312004Z","level":"error","msg":"panic: nil pointer\n\tat main.go:351\n\tat run.go:12","code":351}
+{"date":"2026-12-25T18:06:45.312005Z","log":"col1\tcol2\t352\tdone"}
+{"date":"2026-12-25T18:06:45.312007Z","level":"error","msg":"panic: nil pointer\n\tat main.go:353\n\tat run.go:12","code":353}
+{"date":"2026-12-25T18:06:45.312008Z","log":"worker 354 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.312009Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 355","user":{"id":355,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.312010Z","log":"user \"alice356\" logged in from 10.0.101.197"}
+{"date":"2026-12-25T18:06:45.312011Z","level":"info","msg":"served request 357","status":200,"path":"/items/357"}
+{"date":"2026-12-25T18:06:45.312013Z","log":"request <id=358> took 3ms & returned https://example.com/a/b?x=358"}
+{"date":"2026-12-25T18:06:45.312014Z","level":"error","msg":"panic: nil pointer\n\tat main.go:359\n\tat run.go:12","code":359}
+{"date":"2026-12-25T18:06:45.312015Z","log":"caf\u00e9 order 360 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.312016Z","level":"error","msg":"panic: nil pointer\n\tat main.go:361\n\tat run.go:12","code":361}
+{"date":"2026-12-25T18:06:45.312018Z","log":"connection to db-5.internal:5432 refused, retrying in 2s"}
+{"date":"2026-12-25T18:06:45.312019Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 363\"","ms":1563}
+{"date":"2026-12-25T18:06:45.312020Z","log":"GET /api/v1/users/364 200 12ms"}
+{"date":"2026-12-25T18:06:45.312021Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 365\"","ms":1565}
+{"date":"2026-12-25T18:06:45.312022Z","log":"connection to db-2.internal:5432 refused, retrying in 6s"}
+{"date":"2026-12-25T18:06:45.312024Z","level":"info","msg":"served request 367","status":200,"path":"/items/367"}
+{"date":"2026-12-25T18:06:45.312025Z","log":"connection to db-4.internal:5432 refused, retrying in 8s"}
+{"date":"2026-12-25T18:06:45.312026Z","level":"info","msg":"file C:\\data\\369.bin synced","bytes":377856}
+{"date":"2026-12-25T18:06:45.312027Z","log":"connection to db-6.internal:5432 refused, retrying in 10s"}
+{"date":"2026-12-25T18:06:45.312031Z","level":"info","msg":"served request 371","status":200,"path":"/items/371"}
+{"date":"2026-12-25T18:06:45.312032Z","log":"E0372 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.312033Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 373\"","ms":1573}
+{"date":"2026-12-25T18:06:45.312035Z","log":"E0374 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.312036Z","level":"info","msg":"served request 375","status":200,"path":"/items/375"}
+{"date":"2026-12-25T18:06:45.312037Z","log":"worker 376 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.312038Z","level":"info","msg":"served request 377","status":200,"path":"/items/377"}
+{"date":"2026-12-25T18:06:45.312039Z","log":"request <id=378> took 3ms & returned https://example.com/a/b?x=378"}
+{"date":"2026-12-25T18:06:45.312041Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 379\"","ms":1579}
+{"date":"2026-12-25T18:06:45.312042Z","log":"request <id=380> took 3ms & returned https://example.com/a/b?x=380"}
+{"date":"2026-12-25T18:06:45.312043Z","level":"info","msg":"served request 381","status":200,"path":"/items/381"}
+{"date":"2026-12-25T18:06:45.312044Z","log":"connection to db-4.internal:5432 refused, retrying in 22s"}
+{"date":"2026-12-25T18:06:45.312046Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 383","user":{"id":383,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.312047Z","log":"E0384 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.312048Z","level":"error","msg":"panic: nil pointer\n\tat main.go:385\n\tat run.go:12","code":385}
+{"date":"2026-12-25T18:06:45.312049Z","log":"GET /api/v1/users/386 200 12ms"}
+{"date":"2026-12-25T18:06:45.312050Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 387\"","ms":1587}
+{"date":"2026-12-25T18:06:45.312052Z","log":"connection to db-3.internal:5432 refused, retrying in 28s"}
+{"date":"2026-12-25T18:06:45.312053Z","level":"error","msg":"panic: nil pointer\n\tat main.go:389\n\tat run.go:12","code":389}
+{"date":"2026-12-25T18:06:45.312054Z","log":"E0390 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.312055Z","level":"error","msg":"panic: nil pointer\n\tat main.go:391\n\tat run.go:12","code":391}
+{"date":"2026-12-25T18:06:45.312056Z","log":"connection to db-0.internal:5432 refused, retrying in 2s"}
+{"date":"2026-12-25T18:06:45.312058Z","level":"info","msg":"served request 393","status":200,"path":"/items/393"}
+{"date":"2026-12-25T18:06:45.312059Z","log":"request <id=394> took 3ms & returned https://example.com/a/b?x=394"}
+{"date":"2026-12-25T18:06:45.312060Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 395\"","ms":1595}
+{"date":"2026-12-25T18:06:45.312062Z","log":"C:\\Program Files\\App\\logs\\run-396.txt not found"}
+{"date":"2026-12-25T18:06:45.312063Z","level":"error","msg":"panic: nil pointer\n\tat main.go:397\n\tat run.go:12","code":397}
+{"date":"2026-12-25T18:06:45.312065Z","log":"col1\tcol2\t398\tdone"}
+{"date":"2026-12-25T18:06:45.312072Z","level":"info","msg":"file C:\\data\\399.bin synced","bytes":408576}
+{"date":"2026-12-25T18:06:45.312073Z","log":"request <id=400> took 3ms & returned https://example.com/a/b?x=400"}
+{"date":"2026-12-25T18:06:45.312074Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 401","user":{"id":401,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.312082Z","log":"connection to db-3.internal:5432 refused, retrying in 12s"}
+{"date":"2026-12-25T18:06:45.312084Z","level":"info","msg":"served request 403","status":200,"path":"/items/403"}
+{"date":"2026-12-25T18:06:45.312086Z","log":"request <id=404> took 3ms & returned https://example.com/a/b?x=404"}
+{"date":"2026-12-25T18:06:45.312087Z","level":"info","msg":"file C:\\data\\405.bin synced","bytes":414720}
+{"date":"2026-12-25T18:06:45.312087Z","log":"worker 406 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.312088Z","level":"info","msg":"served request 407","status":200,"path":"/items/407"}
+{"date":"2026-12-25T18:06:45.312088Z","log":"worker 408 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.312089Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 409\"","ms":1609}
+{"date":"2026-12-25T18:06:45.312090Z","log":"user \"alice410\" logged in from 10.0.155.65"}
+{"date":"2026-12-25T18:06:45.312097Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 411\"","ms":1611}
+{"date":"2026-12-25T18:06:45.312098Z","log":"user \"alice412\" logged in from 10.0.157.79"}
+{"date":"2026-12-25T18:06:45.312098Z","level":"info","msg":"served request 413","status":200,"path":"/items/413"}
+{"date":"2026-12-25T18:06:45.312099Z","log":"connection to db-1.internal:5432 refused, retrying in 24s"}
+{"date":"2026-12-25T18:06:45.312099Z","level":"info","msg":"served request 415","status":200,"path":"/items/415"}
+{"date":"2026-12-25T18:06:45.312100Z","log":"C:\\Program Files\\App\\logs\\run-416.txt not found"}
+{"date":"2026-12-25T18:06:45.312101Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 417\"","ms":1617}
+{"date":"2026-12-25T18:06:45.312101Z","log":"payload={\"k\":418,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.312102Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 419","user":{"id":419,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.312102Z","log":"request <id=420> took 3ms & returned https://example.com/a/b?x=420"}
+{"date":"2026-12-25T18:06:45.312103Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 421","user":{"id":421,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.312104Z","log":"GET /api/v1/users/422 200 12ms"}
+{"date":"2026-12-25T18:06:45.312104Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 423\"","ms":1623}
+{"date":"2026-12-25T18:06:45.312105Z","log":"user \"alice424\" logged in from 10.0.169.163"}
+{"date":"2026-12-25T18:06:45.312106Z","level":"error","msg":"panic: nil pointer\n\tat main.go:425\n\tat run.go:12","code":425}
+{"date":"2026-12-25T18:06:45.312106Z","log":"C:\\Program Files\\App\\logs\\run-426.txt not found"}
+{"date":"2026-12-25T18:06:45.312107Z","level":"info","msg":"file C:\\data\\427.bin synced","bytes":437248}
+{"date":"2026-12-25T18:06:45.312107Z","log":"caf\u00e9 order 428 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.312108Z","level":"info","msg":"served request 429","status":200,"path":"/items/429"}
+{"date":"2026-12-25T18:06:45.312109Z","log":"worker 430 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.312109Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 431\"","ms":1631}
+{"date":"2026-12-25T18:06:45.312110Z","log":"col1\tcol2\t432\tdone"}
+{"date":"2026-12-25T18:06:45.312111Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 433\"","ms":1633}
+{"date":"2026-12-25T18:06:45.312111Z","log":"caf\u00e9 order 434 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.312112Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 435\"","ms":1635}
+{"date":"2026-12-25T18:06:45.312112Z","log":"col1\tcol2\t436\tdone"}
+{"date":"2026-12-25T18:06:45.312114Z","level":"info","msg":"file C:\\data\\437.bin synced","bytes":447488}
+{"date":"2026-12-25T18:06:45.312114Z","log":"worker 438 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.312115Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 439\"","ms":1639}
+{"date":"2026-12-25T18:06:45.312116Z","log":"col1\tcol2\t440\tdone"}
+{"date":"2026-12-25T18:06:45.312116Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 441","user":{"id":441,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.312117Z","log":"GET /api/v1/users/442 200 12ms"}
+{"date":"2026-12-25T18:06:45.312117Z","level":"info","msg":"served request 443","status":200,"path":"/items/443"}
+{"date":"2026-12-25T18:06:45.312118Z","log":"GET /api/v1/users/444 200 12ms"}
+{"date":"2026-12-25T18:06:45.312119Z","level":"info","msg":"file C:\\data\\445.bin synced","bytes":455680}
+{"date":"2026-12-25T18:06:45.312119Z","log":"user \"alice446\" logged in from 10.0.191.62"}
+{"date":"2026-12-25T18:06:45.312120Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 447","user":{"id":447,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.312121Z","log":"E0448 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.312121Z","level":"info","msg":"served request 449","status":200,"path":"/items/449"}
+{"date":"2026-12-25T18:06:45.312122Z","log":"connection to db-2.internal:5432 refused, retrying in 0s"}
+{"date":"2026-12-25T18:06:45.312122Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 451","user":{"id":451,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.312123Z","log":"C:\\Program Files\\App\\logs\\run-452.txt not found"}
+{"date":"2026-12-25T18:06:45.312145Z","level":"info","msg":"served request 453","status":200,"path":"/items/453"}
+{"date":"2026-12-25T18:06:45.312146Z","log":"GET /api/v1/users/454 200 12ms"}
+{"date":"2026-12-25T18:06:45.312147Z","level":"info","msg":"served request 455","status":200,"path":"/items/455"}
+{"date":"2026-12-25T18:06:45.312147Z","log":"E0456 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.312148Z","level":"error","msg":"panic: nil pointer\n\tat main.go:457\n\tat run.go:12","code":457}
+{"date":"2026-12-25T18:06:45.312148Z","log":"payload={\"k\":458,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.312149Z","level":"info","msg":"served request 459","status":200,"path":"/items/459"}
+{"date":"2026-12-25T18:06:45.312149Z","log":"request <id=460> took 3ms & returned https://example.com/a/b?x=460"}
+{"date":"2026-12-25T18:06:45.312150Z","level":"error","msg":"panic: nil pointer\n\tat main.go:461\n\tat run.go:12","code":461}
+{"date":"2026-12-25T18:06:45.312151Z","log":"user \"alice462\" logged in from 10.0.207.174"}
+{"date":"2026-12-25T18:06:45.312151Z","level":"info","msg":"served request 463","status":200,"path":"/items/463"}
+{"date":"2026-12-25T18:06:45.312152Z","log":"worker 464 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.312152Z","level":"info","msg":"file C:\\data\\465.bin synced","bytes":476160}
+{"date":"2026-12-25T18:06:45.312153Z","log":"caf\u00e9 order 466 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.312154Z","level":"info","msg":"served request 467","status":200,"path":"/items/467"}
+{"date":"2026-12-25T18:06:45.312154Z","log":"E0468 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.312155Z","level":"info","msg":"file C:\\data\\469.bin synced","bytes":480256}
+{"date":"2026-12-25T18:06:45.312155Z","log":"request <id=470> took 3ms & returned https://example.com/a/b?x=470"}
+{"date":"2026-12-25T18:06:45.312156Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 471\"","ms":1671}
+{"date":"2026-12-25T18:06:45.312157Z","log":"user \"alice472\" logged in from 10.0.217.244"}
+{"date":"2026-12-25T18:06:45.312157Z","level":"error","msg":"panic: nil pointer\n\tat main.go:473\n\tat run.go:12","code":473}
+{"date":"2026-12-25T18:06:45.312158Z","log":"payload={\"k\":474,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.312158Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 475","user":{"id":475,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.312159Z","log":"payload={\"k\":476,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.312160Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 477\"","ms":1677}
+{"date":"2026-12-25T18:06:45.312160Z","log":"payload={\"k\":478,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.312161Z","level":"error","msg":"panic: nil pointer\n\tat main.go:479\n\tat run.go:12","code":479}
+{"date":"2026-12-25T18:06:45.312162Z","log":"E0480 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.312162Z","level":"info","msg":"served request 481","status":200,"path":"/items/481"}
+{"date":"2026-12-25T18:06:45.312163Z","log":"GET /api/v1/users/482 200 12ms"}
+{"date":"2026-12-25T18:06:45.312164Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 483\"","ms":1683}
+{"date":"2026-12-25T18:06:45.312164Z","log":"user \"alice484\" logged in from 10.0.229.73"}
+{"date":"2026-12-25T18:06:45.312165Z","level":"info","msg":"file C:\\data\\485.bin synced","bytes":496640}
+{"date":"2026-12-25T18:06:45.312166Z","log":"col1\tcol2\t486\tdone"}
+{"date":"2026-12-25T18:06:45.312166Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 487","user":{"id":487,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.312167Z","log":"user \"alice488\" logged in from 10.0.233.101"}
+{"date":"2026-12-25T18:06:45.312168Z","level":"error","msg":"panic: nil pointer\n\tat main.go:489\n\tat run.go:12","code":489}
+{"date":"2026-12-25T18:06:45.312168Z","log":"payload={\"k\":490,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.312169Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 491\"","ms":1691}
+{"date":"2026-12-25T18:06:45.312170Z","log":"caf\u00e9 order 492 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.312171Z","level":"error","msg":"panic: nil pointer\n\tat main.go:493\n\tat run.go:12","code":493}
+{"date":"2026-12-25T18:06:45.312175Z","log":"caf\u00e9 order 494 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.312176Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 495\"","ms":1695}
+{"date":"2026-12-25T18:06:45.312177Z","log":"connection to db-6.internal:5432 refused, retrying in 16s"}
+{"date":"2026-12-25T18:06:45.312178Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 497","user":{"id":497,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.312180Z","log":"C:\\Program Files\\App\\logs\\run-498.txt not found"}
+{"date":"2026-12-25T18:06:45.312181Z","level":"info","msg":"file C:\\data\\499.bin synced","bytes":510976}
+{"date":"2026-12-25T18:06:45.312182Z","log":"col1\tcol2\t500\tdone"}
+{"date":"2026-12-25T18:06:45.312184Z","level":"error","msg":"panic: nil pointer\n\tat main.go:501\n\tat run.go:12","code":501}
+{"date":"2026-12-25T18:06:45.312185Z","log":"request <id=502> took 3ms & returned https://example.com/a/b?x=502"}
+{"date":"2026-12-25T18:06:45.312186Z","level":"info","msg":"served request 503","status":200,"path":"/items/503"}
+{"date":"2026-12-25T18:06:45.312188Z","log":"col1\tcol2\t504\tdone"}
+{"date":"2026-12-25T18:06:45.312189Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 505\"","ms":1705}
+{"date":"2026-12-25T18:06:45.312190Z","log":"GET /api/v1/users/506 200 12ms"}
+{"date":"2026-12-25T18:06:45.312192Z","level":"info","msg":"file C:\\data\\507.bin synced","bytes":519168}
+{"date":"2026-12-25T18:06:45.312193Z","log":"caf\u00e9 order 508 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.312194Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 509","user":{"id":509,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.312196Z","log":"col1\tcol2\t510\tdone"}
+{"date":"2026-12-25T18:06:45.312197Z","level":"info","msg":"served request 511","status":200,"path":"/items/511"}
+{"date":"2026-12-25T18:06:45.312198Z","log":"worker 512 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314489Z","level":"info","msg":"file C:\\data\\513.bin synced","bytes":525312}
+{"date":"2026-12-25T18:06:45.314493Z","log":"request <id=514> took 3ms & returned https://example.com/a/b?x=514"}
+{"date":"2026-12-25T18:06:45.314495Z","level":"info","msg":"served request 515","status":200,"path":"/items/515"}
+{"date":"2026-12-25T18:06:45.314496Z","log":"GET /api/v1/users/516 200 12ms"}
+{"date":"2026-12-25T18:06:45.314497Z","level":"info","msg":"served request 517","status":200,"path":"/items/517"}
+{"date":"2026-12-25T18:06:45.314498Z","log":"C:\\Program Files\\App\\logs\\run-518.txt not found"}
+{"date":"2026-12-25T18:06:45.314499Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 519","user":{"id":519,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314501Z","log":"user \"alice520\" logged in from 10.0.10.70"}
+{"date":"2026-12-25T18:06:45.314502Z","level":"info","msg":"file C:\\data\\521.bin synced","bytes":533504}
+{"date":"2026-12-25T18:06:45.314503Z","log":"C:\\Program Files\\App\\logs\\run-522.txt not found"}
+{"date":"2026-12-25T18:06:45.314504Z","level":"info","msg":"file C:\\data\\523.bin synced","bytes":535552}
+{"date":"2026-12-25T18:06:45.314505Z","log":"E0524 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314506Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 525\"","ms":1725}
+{"date":"2026-12-25T18:06:45.314508Z","log":"request <id=526> took 3ms & returned https://example.com/a/b?x=526"}
+{"date":"2026-12-25T18:06:45.314509Z","level":"info","msg":"served request 527","status":200,"path":"/items/527"}
+{"date":"2026-12-25T18:06:45.314510Z","log":"request <id=528> took 3ms & returned https://example.com/a/b?x=528"}
+{"date":"2026-12-25T18:06:45.314511Z","level":"error","msg":"panic: nil pointer\n\tat main.go:529\n\tat run.go:12","code":529}
+{"date":"2026-12-25T18:06:45.314512Z","log":"GET /api/v1/users/530 200 12ms"}
+{"date":"2026-12-25T18:06:45.314514Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 531","user":{"id":531,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314515Z","log":"user \"alice532\" logged in from 10.0.22.154"}
+{"date":"2026-12-25T18:06:45.314516Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 533","user":{"id":533,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314517Z","log":"C:\\Program Files\\App\\logs\\run-534.txt not found"}
+{"date":"2026-12-25T18:06:45.314518Z","level":"error","msg":"panic: nil pointer\n\tat main.go:535\n\tat run.go:12","code":535}
+{"date":"2026-12-25T18:06:45.314519Z","log":"C:\\Program Files\\App\\logs\\run-536.txt not found"}
+{"date":"2026-12-25T18:06:45.314521Z","level":"info","msg":"file C:\\data\\537.bin synced","bytes":549888}
+{"date":"2026-12-25T18:06:45.314522Z","log":"GET /api/v1/users/538 200 12ms"}
+{"date":"2026-12-25T18:06:45.314523Z","level":"info","msg":"served request 539","status":200,"path":"/items/539"}
+{"date":"2026-12-25T18:06:45.314524Z","log":"request <id=540> took 3ms & returned https://example.com/a/b?x=540"}
+{"date":"2026-12-25T18:06:45.314525Z","level":"info","msg":"file C:\\data\\541.bin synced","bytes":553984}
+{"date":"2026-12-25T18:06:45.314526Z","log":"payload={\"k\":542,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314528Z","level":"info","msg":"file C:\\data\\543.bin synced","bytes":556032}
+{"date":"2026-12-25T18:06:45.314529Z","log":"payload={\"k\":544,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314530Z","level":"info","msg":"file C:\\data\\545.bin synced","bytes":558080}
+{"date":"2026-12-25T18:06:45.314531Z","log":"payload={\"k\":546,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314532Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 547\"","ms":1747}
+{"date":"2026-12-25T18:06:45.314533Z","log":"request <id=548> took 3ms & returned https://example.com/a/b?x=548"}
+{"date":"2026-12-25T18:06:45.314535Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 549\"","ms":1749}
+{"date":"2026-12-25T18:06:45.314536Z","log":"payload={\"k\":550,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314537Z","level":"error","msg":"panic: nil pointer\n\tat main.go:551\n\tat run.go:12","code":551}
+{"date":"2026-12-25T18:06:45.314538Z","log":"payload={\"k\":552,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314540Z","level":"error","msg":"panic: nil pointer\n\tat main.go:553\n\tat run.go:12","code":553}
+{"date":"2026-12-25T18:06:45.314541Z","log":"C:\\Program Files\\App\\logs\\run-554.txt not found"}
+{"date":"2026-12-25T18:06:45.314542Z","level":"info","msg":"file C:\\data\\555.bin synced","bytes":568320}
+{"date":"2026-12-25T18:06:45.314543Z","log":"col1\tcol2\t556\tdone"}
+{"date":"2026-12-25T18:06:45.314544Z","level":"error","msg":"panic: nil pointer\n\tat main.go:557\n\tat run.go:12","code":557}
+{"date":"2026-12-25T18:06:45.314545Z","log":"E0558 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314547Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 559","user":{"id":559,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314548Z","log":"worker 560 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314549Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 561\"","ms":1761}
+{"date":"2026-12-25T18:06:45.314550Z","log":"payload={\"k\":562,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314551Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 563","user":{"id":563,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314553Z","log":"payload={\"k\":564,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314554Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 565","user":{"id":565,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314555Z","log":"user \"alice566\" logged in from 10.0.56.137"}
+{"date":"2026-12-25T18:06:45.314557Z","level":"info","msg":"served request 567","status":200,"path":"/items/567"}
+{"date":"2026-12-25T18:06:45.314558Z","log":"connection to db-1.internal:5432 refused, retrying in 28s"}
+{"date":"2026-12-25T18:06:45.314560Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 569\"","ms":1769}
+{"date":"2026-12-25T18:06:45.314561Z","log":"payload={\"k\":570,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314562Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 571\"","ms":1771}
+{"date":"2026-12-25T18:06:45.314564Z","log":"connection to db-5.internal:5432 refused, retrying in 2s"}
+{"date":"2026-12-25T18:06:45.314565Z","level":"info","msg":"file C:\\data\\573.bin synced","bytes":586752}
+{"date":"2026-12-25T18:06:45.314567Z","log":"GET /api/v1/users/574 200 12ms"}
+{"date":"2026-12-25T18:06:45.314568Z","level":"info","msg":"file C:\\data\\575.bin synced","bytes":588800}
+{"date":"2026-12-25T18:06:45.314571Z","log":"connection to db-2.internal:5432 refused, retrying in 6s"}
+{"date":"2026-12-25T18:06:45.314572Z","level":"info","msg":"file C:\\data\\577.bin synced","bytes":590848}
+{"date":"2026-12-25T18:06:45.314574Z","log":"caf\u00e9 order 578 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314575Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 579\"","ms":1779}
+{"date":"2026-12-25T18:06:45.314576Z","log":"GET /api/v1/users/580 200 12ms"}
+{"date":"2026-12-25T18:06:45.314578Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 581","user":{"id":581,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314579Z","log":"GET /api/v1/users/582 200 12ms"}
+{"date":"2026-12-25T18:06:45.314581Z","level":"info","msg":"file C:\\data\\583.bin synced","bytes":596992}
+{"date":"2026-12-25T18:06:45.314582Z","log":"col1\tcol2\t584\tdone"}
+{"date":"2026-12-25T18:06:45.314584Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 585\"","ms":1785}
+{"date":"2026-12-25T18:06:45.314585Z","log":"GET /api/v1/users/586 200 12ms"}
+{"date":"2026-12-25T18:06:45.314587Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 587\"","ms":1787}
+{"date":"2026-12-25T18:06:45.314588Z","log":"worker 588 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314590Z","level":"info","msg":"file C:\\data\\589.bin synced","bytes":603136}
+{"date":"2026-12-25T18:06:45.314591Z","log":"user \"alice590\" logged in from 10.0.80.50"}
+{"date":"2026-12-25T18:06:45.314593Z","level":"info","msg":"served request 591","status":200,"path":"/items/591"}
+{"date":"2026-12-25T18:06:45.314594Z","log":"col1\tcol2\t592\tdone"}
+{"date":"2026-12-25T18:06:45.314596Z","level":"info","msg":"file C:\\data\\593.bin synced","bytes":607232}
+{"date":"2026-12-25T18:06:45.314597Z","log":"connection to db-6.internal:5432 refused, retrying in 24s"}
+{"date":"2026-12-25T18:06:45.314599Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 595","user":{"id":595,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314600Z","log":"E0596 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314601Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 597","user":{"id":597,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314603Z","log":"request <id=598> took 3ms & returned https://example.com/a/b?x=598"}
+{"date":"2026-12-25T18:06:45.314604Z","level":"error","msg":"panic: nil pointer\n\tat main.go:599\n\tat run.go:12","code":599}
+{"date":"2026-12-25T18:06:45.314606Z","log":"worker 600 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314607Z","level":"error","msg":"panic: nil pointer\n\tat main.go:601\n\tat run.go:12","code":601}
+{"date":"2026-12-25T18:06:45.314609Z","log":"C:\\Program Files\\App\\logs\\run-602.txt not found"}
+{"date":"2026-12-25T18:06:45.314610Z","level":"info","msg":"served request 603","status":200,"path":"/items/603"}
+{"date":"2026-12-25T18:06:45.314612Z","log":"worker 604 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314613Z","level":"error","msg":"panic: nil pointer\n\tat main.go:605\n\tat run.go:12","code":605}
+{"date":"2026-12-25T18:06:45.314615Z","log":"E0606 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314616Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 607\"","ms":1807}
+{"date":"2026-12-25T18:06:45.314625Z","log":"worker 608 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314626Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 609","user":{"id":609,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314627Z","log":"caf\u00e9 order 610 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314628Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 611","user":{"id":611,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314629Z","log":"col1\tcol2\t612\tdone"}
+{"date":"2026-12-25T18:06:45.314631Z","level":"error","msg":"panic: nil pointer\n\tat main.go:613\n\tat run.go:12","code":613}
+{"date":"2026-12-25T18:06:45.314632Z","log":"request <id=614> took 3ms & returned https://example.com/a/b?x=614"}
+{"date":"2026-12-25T18:06:45.314633Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 615\"","ms":1815}
+{"date":"2026-12-25T18:06:45.314634Z","log":"caf\u00e9 order 616 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314635Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 617","user":{"id":617,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314636Z","log":"C:\\Program Files\\App\\logs\\run-618.txt not found"}
+{"date":"2026-12-25T18:06:45.314638Z","level":"info","msg":"served request 619","status":200,"path":"/items/619"}
+{"date":"2026-12-25T18:06:45.314639Z","log":"C:\\Program Files\\App\\logs\\run-620.txt not found"}
+{"date":"2026-12-25T18:06:45.314640Z","level":"info","msg":"served request 621","status":200,"path":"/items/621"}
+{"date":"2026-12-25T18:06:45.314641Z","log":"user \"alice622\" logged in from 10.0.112.19"}
+{"date":"2026-12-25T18:06:45.314642Z","level":"info","msg":"served request 623","status":200,"path":"/items/623"}
+{"date":"2026-12-25T18:06:45.314643Z","log":"E0624 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314645Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 625","user":{"id":625,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314646Z","log":"request <id=626> took 3ms & returned https://example.com/a/b?x=626"}
+{"date":"2026-12-25T18:06:45.314647Z","level":"error","msg":"panic: nil pointer\n\tat main.go:627\n\tat run.go:12","code":627}
+{"date":"2026-12-25T18:06:45.314648Z","log":"GET /api/v1/users/628 200 12ms"}
+{"date":"2026-12-25T18:06:45.314649Z","level":"error","msg":"panic: nil pointer\n\tat main.go:629\n\tat run.go:12","code":629}
+{"date":"2026-12-25T18:06:45.314650Z","log":"col1\tcol2\t630\tdone"}
+{"date":"2026-12-25T18:06:45.314652Z","level":"error","msg":"panic: nil pointer\n\tat main.go:631\n\tat run.go:12","code":631}
+{"date":"2026-12-25T18:06:45.314653Z","log":"user \"alice632\" logged in from 10.0.122.89"}
+{"date":"2026-12-25T18:06:45.314654Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 633\"","ms":1833}
+{"date":"2026-12-25T18:06:45.314656Z","log":"user \"alice634\" logged in from 10.0.124.103"}
+{"date":"2026-12-25T18:06:45.314657Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 635\"","ms":1835}
+{"date":"2026-12-25T18:06:45.314659Z","log":"connection to db-6.internal:5432 refused, retrying in 6s"}
+{"date":"2026-12-25T18:06:45.314660Z","level":"error","msg":"panic: nil pointer\n\tat main.go:637\n\tat run.go:12","code":637}
+{"date":"2026-12-25T18:06:45.314664Z","log":"connection to db-1.internal:5432 refused, retrying in 8s"}
+{"date":"2026-12-25T18:06:45.314666Z","level":"info","msg":"file C:\\data\\639.bin synced","bytes":654336}
+{"date":"2026-12-25T18:06:45.314668Z","log":"E0640 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314670Z","level":"error","msg":"panic: nil pointer\n\tat main.go:641\n\tat run.go:12","code":641}
+{"date":"2026-12-25T18:06:45.314670Z","log":"GET /api/v1/users/642 200 12ms"}
+{"date":"2026-12-25T18:06:45.314671Z","level":"error","msg":"panic: nil pointer\n\tat main.go:643\n\tat run.go:12","code":643}
+{"date":"2026-12-25T18:06:45.314676Z","log":"connection to db-0.internal:5432 refused, retrying in 14s"}
+{"date":"2026-12-25T18:06:45.314677Z","level":"info","msg":"served request 645","status":200,"path":"/items/645"}
+{"date":"2026-12-25T18:06:45.314677Z","log":"request <id=646> took 3ms & returned https://example.com/a/b?x=646"}
+{"date":"2026-12-25T18:06:45.314678Z","level":"info","msg":"file C:\\data\\647.bin synced","bytes":662528}
+{"date":"2026-12-25T18:06:45.314678Z","log":"payload={\"k\":648,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314679Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 649\"","ms":1849}
+{"date":"2026-12-25T18:06:45.314680Z","log":"connection to db-6.internal:5432 refused, retrying in 20s"}
+{"date":"2026-12-25T18:06:45.314680Z","level":"error","msg":"panic: nil pointer\n\tat main.go:651\n\tat run.go:12","code":651}
+{"date":"2026-12-25T18:06:45.314681Z","log":"caf\u00e9 order 652 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314681Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 653","user":{"id":653,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314682Z","log":"payload={\"k\":654,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314683Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 655\"","ms":1855}
+{"date":"2026-12-25T18:06:45.314683Z","log":"worker 656 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314684Z","level":"info","msg":"served request 657","status":200,"path":"/items/657"}
+{"date":"2026-12-25T18:06:45.314685Z","log":"connection to db-0.internal:5432 refused, retrying in 28s"}
+{"date":"2026-12-25T18:06:45.314685Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 659","user":{"id":659,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314686Z","log":"payload={\"k\":660,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314688Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 661\"","ms":1861}
+{"date":"2026-12-25T18:06:45.314688Z","log":"worker 662 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314689Z","level":"error","msg":"panic: nil pointer\n\tat main.go:663\n\tat run.go:12","code":663}
+{"date":"2026-12-25T18:06:45.314689Z","log":"C:\\Program Files\\App\\logs\\run-664.txt not found"}
+{"date":"2026-12-25T18:06:45.314690Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 665\"","ms":1865}
+{"date":"2026-12-25T18:06:45.314691Z","log":"col1\tcol2\t666\tdone"}
+{"date":"2026-12-25T18:06:45.314691Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 667\"","ms":1867}
+{"date":"2026-12-25T18:06:45.314692Z","log":"user \"alice668\" logged in from 10.0.158.86"}
+{"date":"2026-12-25T18:06:45.314694Z","level":"info","msg":"served request 669","status":200,"path":"/items/669"}
+{"date":"2026-12-25T18:06:45.314695Z","log":"request <id=670> took 3ms & returned https://example.com/a/b?x=670"}
+{"date":"2026-12-25T18:06:45.314697Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 671\"","ms":1871}
+{"date":"2026-12-25T18:06:45.314699Z","log":"caf\u00e9 order 672 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314699Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 673","user":{"id":673,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314700Z","log":"C:\\Program Files\\App\\logs\\run-674.txt not found"}
+{"date":"2026-12-25T18:06:45.314701Z","level":"info","msg":"file C:\\data\\675.bin synced","bytes":691200}
+{"date":"2026-12-25T18:06:45.314702Z","log":"connection to db-4.internal:5432 refused, retrying in 16s"}
+{"date":"2026-12-25T18:06:45.314702Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 677","user":{"id":677,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314703Z","log":"E0678 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314703Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 679\"","ms":1879}
+{"date":"2026-12-25T18:06:45.314704Z","log":"E0680 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314705Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 681\"","ms":1881}
+{"date":"2026-12-25T18:06:45.314706Z","log":"col1\tcol2\t682\tdone"}
+{"date":"2026-12-25T18:06:45.314707Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 683","user":{"id":683,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314709Z","log":"worker 684 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314710Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 685\"","ms":1885}
+{"date":"2026-12-25T18:06:45.314711Z","log":"connection to db-0.internal:5432 refused, retrying in 26s"}
+{"date":"2026-12-25T18:06:45.314713Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 687\"","ms":1887}
+{"date":"2026-12-25T18:06:45.314714Z","log":"request <id=688> took 3ms & returned https://example.com/a/b?x=688"}
+{"date":"2026-12-25T18:06:45.314716Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 689","user":{"id":689,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314717Z","log":"payload={\"k\":690,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314719Z","level":"info","msg":"file C:\\data\\691.bin synced","bytes":707584}
+{"date":"2026-12-25T18:06:45.314720Z","log":"C:\\Program Files\\App\\logs\\run-692.txt not found"}
+{"date":"2026-12-25T18:06:45.314722Z","level":"info","msg":"served request 693","status":200,"path":"/items/693"}
+{"date":"2026-12-25T18:06:45.314723Z","log":"E0694 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314724Z","level":"info","msg":"file C:\\data\\695.bin synced","bytes":711680}
+{"date":"2026-12-25T18:06:45.314726Z","log":"user \"alice696\" logged in from 10.0.186.27"}
+{"date":"2026-12-25T18:06:45.314727Z","level":"error","msg":"panic: nil pointer\n\tat main.go:697\n\tat run.go:12","code":697}
+{"date":"2026-12-25T18:06:45.314728Z","log":"connection to db-5.internal:5432 refused, retrying in 8s"}
+{"date":"2026-12-25T18:06:45.314730Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 699\"","ms":1899}
+{"date":"2026-12-25T18:06:45.314731Z","log":"col1\tcol2\t700\tdone"}
+{"date":"2026-12-25T18:06:45.314732Z","level":"info","msg":"file C:\\data\\701.bin synced","bytes":717824}
+{"date":"2026-12-25T18:06:45.314733Z","log":"col1\tcol2\t702\tdone"}
+{"date":"2026-12-25T18:06:45.314734Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 703\"","ms":1903}
+{"date":"2026-12-25T18:06:45.314735Z","log":"col1\tcol2\t704\tdone"}
+{"date":"2026-12-25T18:06:45.314737Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 705","user":{"id":705,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314738Z","log":"connection to db-6.internal:5432 refused, retrying in 16s"}
+{"date":"2026-12-25T18:06:45.314739Z","level":"error","msg":"panic: nil pointer\n\tat main.go:707\n\tat run.go:12","code":707}
+{"date":"2026-12-25T18:06:45.314740Z","log":"request <id=708> took 3ms & returned https://example.com/a/b?x=708"}
+{"date":"2026-12-25T18:06:45.314741Z","level":"error","msg":"panic: nil pointer\n\tat main.go:709\n\tat run.go:12","code":709}
+{"date":"2026-12-25T18:06:45.314742Z","log":"caf\u00e9 order 710 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314743Z","level":"error","msg":"panic: nil pointer\n\tat main.go:711\n\tat run.go:12","code":711}
+{"date":"2026-12-25T18:06:45.314745Z","log":"caf\u00e9 order 712 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314751Z","level":"error","msg":"panic: nil pointer\n\tat main.go:713\n\tat run.go:12","code":713}
+{"date":"2026-12-25T18:06:45.314752Z","log":"request <id=714> took 3ms & returned https://example.com/a/b?x=714"}
+{"date":"2026-12-25T18:06:45.314754Z","level":"info","msg":"file C:\\data\\715.bin synced","bytes":732160}
+{"date":"2026-12-25T18:06:45.314755Z","log":"C:\\Program Files\\App\\logs\\run-716.txt not found"}
+{"date":"2026-12-25T18:06:45.314762Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 717","user":{"id":717,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314763Z","log":"GET /api/v1/users/718 200 12ms"}
+{"date":"2026-12-25T18:06:45.314765Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 719","user":{"id":719,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314766Z","log":"user \"alice720\" logged in from 10.0.210.195"}
+{"date":"2026-12-25T18:06:45.314771Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 721","user":{"id":721,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314771Z","log":"connection to db-1.internal:5432 refused, retrying in 2s"}
+{"date":"2026-12-25T18:06:45.314772Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 723","user":{"id":723,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314772Z","log":"col1\tcol2\t724\tdone"}
+{"date":"2026-12-25T18:06:45.314773Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 725\"","ms":1925}
+{"date":"2026-12-25T18:06:45.314774Z","log":"E0726 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314774Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 727\"","ms":1927}
+{"date":"2026-12-25T18:06:45.314775Z","log":"col1\tcol2\t728\tdone"}
+{"date":"2026-12-25T18:06:45.314775Z","level":"error","msg":"panic: nil pointer\n\tat main.go:729\n\tat run.go:12","code":729}
+{"date":"2026-12-25T18:06:45.314776Z","log":"connection to db-2.internal:5432 refused, retrying in 10s"}
+{"date":"2026-12-25T18:06:45.314777Z","level":"info","msg":"file C:\\data\\731.bin synced","bytes":748544}
+{"date":"2026-12-25T18:06:45.314778Z","log":"C:\\Program Files\\App\\logs\\run-732.txt not found"}
+{"date":"2026-12-25T18:06:45.314779Z","level":"info","msg":"file C:\\data\\733.bin synced","bytes":750592}
+{"date":"2026-12-25T18:06:45.314780Z","log":"user \"alice734\" logged in from 10.0.224.38"}
+{"date":"2026-12-25T18:06:45.314780Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 735\"","ms":1935}
+{"date":"2026-12-25T18:06:45.314781Z","log":"col1\tcol2\t736\tdone"}
+{"date":"2026-12-25T18:06:45.314782Z","level":"info","msg":"served request 737","status":200,"path":"/items/737"}
+{"date":"2026-12-25T18:06:45.314782Z","log":"C:\\Program Files\\App\\logs\\run-738.txt not found"}
+{"date":"2026-12-25T18:06:45.314783Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 739\"","ms":1939}
+{"date":"2026-12-25T18:06:45.314784Z","log":"GET /api/v1/users/740 200 12ms"}
+{"date":"2026-12-25T18:06:45.314784Z","level":"error","msg":"panic: nil pointer\n\tat main.go:741\n\tat run.go:12","code":741}
+{"date":"2026-12-25T18:06:45.314785Z","log":"C:\\Program Files\\App\\logs\\run-742.txt not found"}
+{"date":"2026-12-25T18:06:45.314786Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 743\"","ms":1943}
+{"date":"2026-12-25T18:06:45.314786Z","log":"GET /api/v1/users/744 200 12ms"}
+{"date":"2026-12-25T18:06:45.314787Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 745","user":{"id":745,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314787Z","log":"request <id=746> took 3ms & returned https://example.com/a/b?x=746"}
+{"date":"2026-12-25T18:06:45.314788Z","level":"error","msg":"panic: nil pointer\n\tat main.go:747\n\tat run.go:12","code":747}
+{"date":"2026-12-25T18:06:45.314789Z","log":"caf\u00e9 order 748 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314789Z","level":"info","msg":"file C:\\data\\749.bin synced","bytes":766976}
+{"date":"2026-12-25T18:06:45.314790Z","log":"connection to db-1.internal:5432 refused, retrying in 0s"}
+{"date":"2026-12-25T18:06:45.314790Z","level":"info","msg":"file C:\\data\\751.bin synced","bytes":769024}
+{"date":"2026-12-25T18:06:45.314791Z","log":"payload={\"k\":752,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314791Z","level":"info","msg":"file C:\\data\\753.bin synced","bytes":771072}
+{"date":"2026-12-25T18:06:45.314792Z","log":"C:\\Program Files\\App\\logs\\run-754.txt not found"}
+{"date":"2026-12-25T18:06:45.314793Z","level":"info","msg":"file C:\\data\\755.bin synced","bytes":773120}
+{"date":"2026-12-25T18:06:45.314793Z","log":"connection to db-0.internal:5432 refused, retrying in 6s"}
+{"date":"2026-12-25T18:06:45.314794Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 757","user":{"id":757,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314795Z","log":"col1\tcol2\t758\tdone"}
+{"date":"2026-12-25T18:06:45.314796Z","level":"error","msg":"panic: nil pointer\n\tat main.go:759\n\tat run.go:12","code":759}
+{"date":"2026-12-25T18:06:45.314796Z","log":"connection to db-4.internal:5432 refused, retrying in 10s"}
+{"date":"2026-12-25T18:06:45.314797Z","level":"info","msg":"file C:\\data\\761.bin synced","bytes":779264}
+{"date":"2026-12-25T18:06:45.314797Z","log":"caf\u00e9 order 762 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314798Z","level":"info","msg":"served request 763","status":200,"path":"/items/763"}
+{"date":"2026-12-25T18:06:45.314799Z","log":"connection to db-1.internal:5432 refused, retrying in 14s"}
+{"date":"2026-12-25T18:06:45.314799Z","level":"info","msg":"served request 765","status":200,"path":"/items/765"}
+{"date":"2026-12-25T18:06:45.314800Z","log":"worker 766 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314800Z","level":"info","msg":"served request 767","status":200,"path":"/items/767"}
+{"date":"2026-12-25T18:06:45.314801Z","log":"user \"alice768\" logged in from 10.0.3.21"}
+{"date":"2026-12-25T18:06:45.314802Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 769","user":{"id":769,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314802Z","log":"user \"alice770\" logged in from 10.0.5.35"}
+{"date":"2026-12-25T18:06:45.314803Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 771","user":{"id":771,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314803Z","log":"request <id=772> took 3ms & returned https://example.com/a/b?x=772"}
+{"date":"2026-12-25T18:06:45.314864Z","level":"error","msg":"panic: nil pointer\n\tat main.go:773\n\tat run.go:12","code":773}
+{"date":"2026-12-25T18:06:45.314865Z","log":"connection to db-4.internal:5432 refused, retrying in 24s"}
+{"date":"2026-12-25T18:06:45.314866Z","level":"info","msg":"served request 775","status":200,"path":"/items/775"}
+{"date":"2026-12-25T18:06:45.314867Z","log":"E0776 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314868Z","level":"info","msg":"served request 777","status":200,"path":"/items/777"}
+{"date":"2026-12-25T18:06:45.314870Z","log":"worker 778 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314871Z","level":"info","msg":"file C:\\data\\779.bin synced","bytes":797696}
+{"date":"2026-12-25T18:06:45.314872Z","log":"payload={\"k\":780,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314873Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 781","user":{"id":781,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314874Z","log":"caf\u00e9 order 782 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314876Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 783","user":{"id":783,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314877Z","log":"caf\u00e9 order 784 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314878Z","level":"info","msg":"served request 785","status":200,"path":"/items/785"}
+{"date":"2026-12-25T18:06:45.314879Z","log":"request <id=786> took 3ms & returned https://example.com/a/b?x=786"}
+{"date":"2026-12-25T18:06:45.314880Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 787","user":{"id":787,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314881Z","log":"E0788 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314883Z","level":"info","msg":"file C:\\data\\789.bin synced","bytes":807936}
+{"date":"2026-12-25T18:06:45.314884Z","log":"worker 790 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314885Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 791","user":{"id":791,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314886Z","log":"payload={\"k\":792,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314887Z","level":"info","msg":"served request 793","status":200,"path":"/items/793"}
+{"date":"2026-12-25T18:06:45.314888Z","log":"payload={\"k\":794,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314890Z","level":"info","msg":"served request 795","status":200,"path":"/items/795"}
+{"date":"2026-12-25T18:06:45.314891Z","log":"GET /api/v1/users/796 200 12ms"}
+{"date":"2026-12-25T18:06:45.314892Z","level":"error","msg":"panic: nil pointer\n\tat main.go:797\n\tat run.go:12","code":797}
+{"date":"2026-12-25T18:06:45.314893Z","log":"GET /api/v1/users/798 200 12ms"}
+{"date":"2026-12-25T18:06:45.314894Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 799\"","ms":1999}
+{"date":"2026-12-25T18:06:45.314896Z","log":"C:\\Program Files\\App\\logs\\run-800.txt not found"}
+{"date":"2026-12-25T18:06:45.314897Z","level":"info","msg":"served request 801","status":200,"path":"/items/801"}
+{"date":"2026-12-25T18:06:45.314898Z","log":"GET /api/v1/users/802 200 12ms"}
+{"date":"2026-12-25T18:06:45.314899Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 803\"","ms":2003}
+{"date":"2026-12-25T18:06:45.314900Z","log":"col1\tcol2\t804\tdone"}
+{"date":"2026-12-25T18:06:45.314902Z","level":"error","msg":"panic: nil pointer\n\tat main.go:805\n\tat run.go:12","code":805}
+{"date":"2026-12-25T18:06:45.314910Z","log":"caf\u00e9 order 806 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314911Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 807\"","ms":2007}
+{"date":"2026-12-25T18:06:45.314912Z","log":"GET /api/v1/users/808 200 12ms"}
+{"date":"2026-12-25T18:06:45.314913Z","level":"error","msg":"panic: nil pointer\n\tat main.go:809\n\tat run.go:12","code":809}
+{"date":"2026-12-25T18:06:45.314915Z","log":"user \"alice810\" logged in from 10.0.45.60"}
+{"date":"2026-12-25T18:06:45.314916Z","level":"error","msg":"panic: nil pointer\n\tat main.go:811\n\tat run.go:12","code":811}
+{"date":"2026-12-25T18:06:45.314917Z","log":"user \"alice812\" logged in from 10.0.47.74"}
+{"date":"2026-12-25T18:06:45.314918Z","level":"info","msg":"served request 813","status":200,"path":"/items/813"}
+{"date":"2026-12-25T18:06:45.314919Z","log":"request <id=814> took 3ms & returned https://example.com/a/b?x=814"}
+{"date":"2026-12-25T18:06:45.314920Z","level":"info","msg":"served request 815","status":200,"path":"/items/815"}
+{"date":"2026-12-25T18:06:45.314922Z","log":"connection to db-4.internal:5432 refused, retrying in 6s"}
+{"date":"2026-12-25T18:06:45.314923Z","level":"error","msg":"panic: nil pointer\n\tat main.go:817\n\tat run.go:12","code":817}
+{"date":"2026-12-25T18:06:45.314924Z","log":"col1\tcol2\t818\tdone"}
+{"date":"2026-12-25T18:06:45.314925Z","level":"error","msg":"panic: nil pointer\n\tat main.go:819\n\tat run.go:12","code":819}
+{"date":"2026-12-25T18:06:45.314926Z","log":"col1\tcol2\t820\tdone"}
+{"date":"2026-12-25T18:06:45.314927Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 821","user":{"id":821,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314929Z","log":"GET /api/v1/users/822 200 12ms"}
+{"date":"2026-12-25T18:06:45.314930Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 823","user":{"id":823,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314931Z","log":"caf\u00e9 order 824 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314932Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 825\"","ms":2025}
+{"date":"2026-12-25T18:06:45.314933Z","log":"C:\\Program Files\\App\\logs\\run-826.txt not found"}
+{"date":"2026-12-25T18:06:45.314934Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 827\"","ms":2027}
+{"date":"2026-12-25T18:06:45.314936Z","log":"GET /api/v1/users/828 200 12ms"}
+{"date":"2026-12-25T18:06:45.314937Z","level":"info","msg":"served request 829","status":200,"path":"/items/829"}
+{"date":"2026-12-25T18:06:45.314938Z","log":"GET /api/v1/users/830 200 12ms"}
+{"date":"2026-12-25T18:06:45.314939Z","level":"info","msg":"served request 831","status":200,"path":"/items/831"}
+{"date":"2026-12-25T18:06:45.314940Z","log":"E0832 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314941Z","level":"error","msg":"panic: nil pointer\n\tat main.go:833\n\tat run.go:12","code":833}
+{"date":"2026-12-25T18:06:45.314943Z","log":"GET /api/v1/users/834 200 12ms"}
+{"date":"2026-12-25T18:06:45.314944Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 835\"","ms":2035}
+{"date":"2026-12-25T18:06:45.314945Z","log":"col1\tcol2\t836\tdone"}
+{"date":"2026-12-25T18:06:45.314946Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 837\"","ms":2037}
+{"date":"2026-12-25T18:06:45.314947Z","log":"user \"alice838\" logged in from 10.0.73.1"}
+{"date":"2026-12-25T18:06:45.314948Z","level":"info","msg":"file C:\\data\\839.bin synced","bytes":859136}
+{"date":"2026-12-25T18:06:45.314950Z","log":"E0840 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314951Z","level":"info","msg":"file C:\\data\\841.bin synced","bytes":861184}
+{"date":"2026-12-25T18:06:45.314952Z","log":"E0842 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.314953Z","level":"error","msg":"panic: nil pointer\n\tat main.go:843\n\tat run.go:12","code":843}
+{"date":"2026-12-25T18:06:45.314954Z","log":"C:\\Program Files\\App\\logs\\run-844.txt not found"}
+{"date":"2026-12-25T18:06:45.314956Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 845\"","ms":2045}
+{"date":"2026-12-25T18:06:45.314957Z","log":"worker 846 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314958Z","level":"info","msg":"served request 847","status":200,"path":"/items/847"}
+{"date":"2026-12-25T18:06:45.314959Z","log":"col1\tcol2\t848\tdone"}
+{"date":"2026-12-25T18:06:45.314961Z","level":"error","msg":"panic: nil pointer\n\tat main.go:849\n\tat run.go:12","code":849}
+{"date":"2026-12-25T18:06:45.314962Z","log":"request <id=850> took 3ms & returned https://example.com/a/b?x=850"}
+{"date":"2026-12-25T18:06:45.314963Z","level":"error","msg":"panic: nil pointer\n\tat main.go:851\n\tat run.go:12","code":851}
+{"date":"2026-12-25T18:06:45.314965Z","log":"worker 852 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314966Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 853","user":{"id":853,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314967Z","log":"payload={\"k\":854,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314969Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 855","user":{"id":855,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314970Z","log":"user \"alice856\" logged in from 10.0.91.127"}
+{"date":"2026-12-25T18:06:45.314973Z","level":"info","msg":"file C:\\data\\857.bin synced","bytes":877568}
+{"date":"2026-12-25T18:06:45.314975Z","log":"GET /api/v1/users/858 200 12ms"}
+{"date":"2026-12-25T18:06:45.314976Z","level":"info","msg":"file C:\\data\\859.bin synced","bytes":879616}
+{"date":"2026-12-25T18:06:45.314978Z","log":"payload={\"k\":860,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.314979Z","level":"error","msg":"panic: nil pointer\n\tat main.go:861\n\tat run.go:12","code":861}
+{"date":"2026-12-25T18:06:45.314980Z","log":"GET /api/v1/users/862 200 12ms"}
+{"date":"2026-12-25T18:06:45.314980Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 863\"","ms":2063}
+{"date":"2026-12-25T18:06:45.314981Z","log":"connection to db-3.internal:5432 refused, retrying in 24s"}
+{"date":"2026-12-25T18:06:45.314981Z","level":"info","msg":"file C:\\data\\865.bin synced","bytes":885760}
+{"date":"2026-12-25T18:06:45.314982Z","log":"worker 866 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314983Z","level":"error","msg":"panic: nil pointer\n\tat main.go:867\n\tat run.go:12","code":867}
+{"date":"2026-12-25T18:06:45.314984Z","log":"C:\\Program Files\\App\\logs\\run-868.txt not found"}
+{"date":"2026-12-25T18:06:45.314984Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 869","user":{"id":869,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314985Z","log":"GET /api/v1/users/870 200 12ms"}
+{"date":"2026-12-25T18:06:45.314986Z","level":"info","msg":"served request 871","status":200,"path":"/items/871"}
+{"date":"2026-12-25T18:06:45.314986Z","log":"user \"alice872\" logged in from 10.0.107.239"}
+{"date":"2026-12-25T18:06:45.314987Z","level":"error","msg":"panic: nil pointer\n\tat main.go:873\n\tat run.go:12","code":873}
+{"date":"2026-12-25T18:06:45.314988Z","log":"caf\u00e9 order 874 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314989Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 875","user":{"id":875,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314990Z","log":"connection to db-1.internal:5432 refused, retrying in 6s"}
+{"date":"2026-12-25T18:06:45.314990Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 877","user":{"id":877,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.314991Z","log":"worker 878 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.314992Z","level":"error","msg":"panic: nil pointer\n\tat main.go:879\n\tat run.go:12","code":879}
+{"date":"2026-12-25T18:06:45.314992Z","log":"C:\\Program Files\\App\\logs\\run-880.txt not found"}
+{"date":"2026-12-25T18:06:45.314993Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 881\"","ms":2081}
+{"date":"2026-12-25T18:06:45.314994Z","log":"C:\\Program Files\\App\\logs\\run-882.txt not found"}
+{"date":"2026-12-25T18:06:45.314994Z","level":"info","msg":"file C:\\data\\883.bin synced","bytes":904192}
+{"date":"2026-12-25T18:06:45.314995Z","log":"caf\u00e9 order 884 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314996Z","level":"error","msg":"panic: nil pointer\n\tat main.go:885\n\tat run.go:12","code":885}
+{"date":"2026-12-25T18:06:45.314997Z","log":"connection to db-4.internal:5432 refused, retrying in 16s"}
+{"date":"2026-12-25T18:06:45.314998Z","level":"error","msg":"panic: nil pointer\n\tat main.go:887\n\tat run.go:12","code":887}
+{"date":"2026-12-25T18:06:45.314999Z","log":"caf\u00e9 order 888 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.314999Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 889","user":{"id":889,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.315000Z","log":"payload={\"k\":890,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.315001Z","level":"error","msg":"panic: nil pointer\n\tat main.go:891\n\tat run.go:12","code":891}
+{"date":"2026-12-25T18:06:45.315001Z","log":"user \"alice892\" logged in from 10.0.127.124"}
+{"date":"2026-12-25T18:06:45.315002Z","level":"info","msg":"file C:\\data\\893.bin synced","bytes":914432}
+{"date":"2026-12-25T18:06:45.315003Z","log":"payload={\"k\":894,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.315003Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 895\"","ms":2095}
+{"date":"2026-12-25T18:06:45.315004Z","log":"C:\\Program Files\\App\\logs\\run-896.txt not found"}
+{"date":"2026-12-25T18:06:45.315005Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 897\"","ms":2097}
+{"date":"2026-12-25T18:06:45.315006Z","log":"user \"alice898\" logged in from 10.0.133.166"}
+{"date":"2026-12-25T18:06:45.315006Z","level":"error","msg":"panic: nil pointer\n\tat main.go:899\n\tat run.go:12","code":899}
+{"date":"2026-12-25T18:06:45.315007Z","log":"connection to db-4.internal:5432 refused, retrying in 0s"}
+{"date":"2026-12-25T18:06:45.315008Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 901\"","ms":2101}
+{"date":"2026-12-25T18:06:45.315008Z","log":"E0902 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.315009Z","level":"info","msg":"served request 903","status":200,"path":"/items/903"}
+{"date":"2026-12-25T18:06:45.315010Z","log":"C:\\Program Files\\App\\logs\\run-904.txt not found"}
+{"date":"2026-12-25T18:06:45.315011Z","level":"error","msg":"panic: nil pointer\n\tat main.go:905\n\tat run.go:12","code":905}
+{"date":"2026-12-25T18:06:45.315011Z","log":"worker 906 heartbeat ok"}
+{"date":"2026-12-25T18:06:45.315012Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 907","user":{"id":907,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.315012Z","log":"user \"alice908\" logged in from 10.0.143.236"}
+{"date":"2026-12-25T18:06:45.315013Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 909\"","ms":2109}
+{"date":"2026-12-25T18:06:45.315014Z","log":"col1\tcol2\t910\tdone"}
+{"date":"2026-12-25T18:06:45.315014Z","level":"error","msg":"panic: nil pointer\n\tat main.go:911\n\tat run.go:12","code":911}
+{"date":"2026-12-25T18:06:45.315015Z","log":"request <id=912> took 3ms & returned https://example.com/a/b?x=912"}
+{"date":"2026-12-25T18:06:45.315015Z","level":"info","msg":"file C:\\data\\913.bin synced","bytes":934912}
+{"date":"2026-12-25T18:06:45.315016Z","log":"user \"alice914\" logged in from 10.0.149.23"}
+{"date":"2026-12-25T18:06:45.315017Z","level":"error","msg":"panic: nil pointer\n\tat main.go:915\n\tat run.go:12","code":915}
+{"date":"2026-12-25T18:06:45.315018Z","log":"connection to db-6.internal:5432 refused, retrying in 16s"}
+{"date":"2026-12-25T18:06:45.315018Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 917\"","ms":2117}
+{"date":"2026-12-25T18:06:45.315019Z","log":"E0918 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.315019Z","level":"info","msg":"served request 919","status":200,"path":"/items/919"}
+{"date":"2026-12-25T18:06:45.315020Z","log":"request <id=920> took 3ms & returned https://example.com/a/b?x=920"}
+{"date":"2026-12-25T18:06:45.315021Z","level":"info","msg":"file C:\\data\\921.bin synced","bytes":943104}
+{"date":"2026-12-25T18:06:45.315021Z","log":"connection to db-5.internal:5432 refused, retrying in 22s"}
+{"date":"2026-12-25T18:06:45.315022Z","level":"info","msg":"served request 923","status":200,"path":"/items/923"}
+{"date":"2026-12-25T18:06:45.315023Z","log":"E0924 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.315023Z","level":"info","msg":"file C:\\data\\925.bin synced","bytes":947200}
+{"date":"2026-12-25T18:06:45.315024Z","log":"connection to db-2.internal:5432 refused, retrying in 26s"}
+{"date":"2026-12-25T18:06:45.315024Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 927","user":{"id":927,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.315025Z","log":"C:\\Program Files\\App\\logs\\run-928.txt not found"}
+{"date":"2026-12-25T18:06:45.315026Z","level":"info","msg":"file C:\\data\\929.bin synced","bytes":951296}
+{"date":"2026-12-25T18:06:45.315026Z","log":"user \"alice930\" logged in from 10.0.165.135"}
+{"date":"2026-12-25T18:06:45.315027Z","level":"info","msg":"file C:\\data\\931.bin synced","bytes":953344}
+{"date":"2026-12-25T18:06:45.315028Z","log":"connection to db-1.internal:5432 refused, retrying in 2s"}
+{"date":"2026-12-25T18:06:45.315028Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 933","user":{"id":933,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.315029Z","log":"E0934 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.315030Z","level":"info","msg":"served request 935","status":200,"path":"/items/935"}
+{"date":"2026-12-25T18:06:45.315045Z","log":"request <id=936> took 3ms & returned https://example.com/a/b?x=936"}
+{"date":"2026-12-25T18:06:45.315045Z","level":"error","msg":"panic: nil pointer\n\tat main.go:937\n\tat run.go:12","code":937}
+{"date":"2026-12-25T18:06:45.315046Z","log":"E0938 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.315046Z","level":"error","msg":"panic: nil pointer\n\tat main.go:939\n\tat run.go:12","code":939}
+{"date":"2026-12-25T18:06:45.315047Z","log":"col1\tcol2\t940\tdone"}
+{"date":"2026-12-25T18:06:45.315048Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 941","user":{"id":941,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.315048Z","log":"caf\u00e9 order 942 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.315049Z","level":"info","msg":"file C:\\data\\943.bin synced","bytes":965632}
+{"date":"2026-12-25T18:06:45.315049Z","log":"col1\tcol2\t944\tdone"}
+{"date":"2026-12-25T18:06:45.315050Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 945\"","ms":2145}
+{"date":"2026-12-25T18:06:45.315051Z","log":"user \"alice946\" logged in from 10.0.181.247"}
+{"date":"2026-12-25T18:06:45.315051Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 947","user":{"id":947,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.315052Z","log":"user \"alice948\" logged in from 10.0.183.6"}
+{"date":"2026-12-25T18:06:45.315052Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 949\"","ms":2149}
+{"date":"2026-12-25T18:06:45.315053Z","log":"col1\tcol2\t950\tdone"}
+{"date":"2026-12-25T18:06:45.315054Z","level":"info","msg":"file C:\\data\\951.bin synced","bytes":973824}
+{"date":"2026-12-25T18:06:45.315054Z","log":"GET /api/v1/users/952 200 12ms"}
+{"date":"2026-12-25T18:06:45.315055Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 953","user":{"id":953,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.315056Z","log":"connection to db-2.internal:5432 refused, retrying in 24s"}
+{"date":"2026-12-25T18:06:45.315056Z","level":"info","msg":"file C:\\data\\955.bin synced","bytes":977920}
+{"date":"2026-12-25T18:06:45.315057Z","log":"E0956 regexp \\d+\\.\\d+ did not match 'value'"}
+{"date":"2026-12-25T18:06:45.315058Z","level":"error","msg":"panic: nil pointer\n\tat main.go:957\n\tat run.go:12","code":957}
+{"date":"2026-12-25T18:06:45.315058Z","log":"caf\u00e9 order 958 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.315059Z","level":"info","msg":"file C:\\data\\959.bin synced","bytes":982016}
+{"date":"2026-12-25T18:06:45.315060Z","log":"caf\u00e9 order 960 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.315060Z","level":"info","msg":"file C:\\data\\961.bin synced","bytes":984064}
+{"date":"2026-12-25T18:06:45.315061Z","log":"GET /api/v1/users/962 200 12ms"}
+{"date":"2026-12-25T18:06:45.315061Z","level":"error","msg":"panic: nil pointer\n\tat main.go:963\n\tat run.go:12","code":963}
+{"date":"2026-12-25T18:06:45.315062Z","log":"caf\u00e9 order 964 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.315063Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 965\"","ms":2165}
+{"date":"2026-12-25T18:06:45.315064Z","log":"C:\\Program Files\\App\\logs\\run-966.txt not found"}
+{"date":"2026-12-25T18:06:45.315064Z","level":"info","msg":"served request 967","status":200,"path":"/items/967"}
+{"date":"2026-12-25T18:06:45.315065Z","log":"col1\tcol2\t968\tdone"}
+{"date":"2026-12-25T18:06:45.315066Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 969","user":{"id":969,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.315066Z","log":"col1\tcol2\t970\tdone"}
+{"date":"2026-12-25T18:06:45.315067Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 971\"","ms":2171}
+{"date":"2026-12-25T18:06:45.315068Z","log":"request <id=972> took 3ms & returned https://example.com/a/b?x=972"}
+{"date":"2026-12-25T18:06:45.315068Z","level":"info","msg":"file C:\\data\\973.bin synced","bytes":996352}
+{"date":"2026-12-25T18:06:45.315069Z","log":"request <id=974> took 3ms & returned https://example.com/a/b?x=974"}
+{"date":"2026-12-25T18:06:45.315070Z","level":"info","msg":"file C:\\data\\975.bin synced","bytes":998400}
+{"date":"2026-12-25T18:06:45.315070Z","log":"C:\\Program Files\\App\\logs\\run-976.txt not found"}
+{"date":"2026-12-25T18:06:45.315071Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 977\"","ms":2177}
+{"date":"2026-12-25T18:06:45.315071Z","log":"user \"alice978\" logged in from 10.0.213.216"}
+{"date":"2026-12-25T18:06:45.315072Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 979","user":{"id":979,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.315072Z","log":"payload={\"k\":980,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.315073Z","level":"info","msg":"served request 981","status":200,"path":"/items/981"}
+{"date":"2026-12-25T18:06:45.315074Z","log":"C:\\Program Files\\App\\logs\\run-982.txt not found"}
+{"date":"2026-12-25T18:06:45.315074Z","level":"info","msg":"file C:\\data\\983.bin synced","bytes":1006592}
+{"date":"2026-12-25T18:06:45.315075Z","log":"caf\u00e9 order 984 \u2713 pr\u00eat \u00e0 livrer \ud83d\ude80"}
+{"date":"2026-12-25T18:06:45.315075Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 985","user":{"id":985,"name":"jos\u00e9"}}
+{"date":"2026-12-25T18:06:45.315076Z","log":"request <id=986> took 3ms & returned https://example.com/a/b?x=986"}
+{"date":"2026-12-25T18:06:45.315076Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 987\"","ms":2187}
+{"date":"2026-12-25T18:06:45.315077Z","log":"user \"alice988\" logged in from 10.0.223.31"}
+{"date":"2026-12-25T18:06:45.315078Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 989\"","ms":2189}
+{"date":"2026-12-25T18:06:45.315078Z","log":"connection to db-3.internal:5432 refused, retrying in 0s"}
+{"date":"2026-12-25T18:06:45.315079Z","level":"error","msg":"panic: nil pointer\n\tat main.go:991\n\tat run.go:12","code":991}
+{"date":"2026-12-25T18:06:45.315080Z","log":"user \"alice992\" logged in from 10.0.227.59"}
+{"date":"2026-12-25T18:06:45.315081Z","level":"warn","msg":"slow query \"SELECT * FROM t WHERE id = 993\"","ms":2193}
+{"date":"2026-12-25T18:06:45.315082Z","log":"C:\\Program Files\\App\\logs\\run-994.txt not found"}
+{"date":"2026-12-25T18:06:45.315082Z","level":"error","msg":"panic: nil pointer\n\tat main.go:995\n\tat run.go:12","code":995}
+{"date":"2026-12-25T18:06:45.315083Z","log":"request <id=996> took 3ms & returned https://example.com/a/b?x=996"}
+{"date":"2026-12-25T18:06:45.315084Z","level":"error","msg":"panic: nil pointer\n\tat main.go:997\n\tat run.go:12","code":997}
+{"date":"2026-12-25T18:06:45.315084Z","log":"payload={\"k\":998,\"path\":\"/tmp/x\"} accepted"}
+{"date":"2026-12-25T18:06:45.315085Z","level":"debug","msg":"\u65e5\u672c\u8a9e\u306e\u30ed\u30b0 999","user":{"id":999,"name":"jos\u00e9"}}

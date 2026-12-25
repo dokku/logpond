@@ -20,7 +20,7 @@ import (
 // window's sealed Parquet.
 
 func ev229(ts time.Time, raw string) ingest.Event {
-	return ingest.Event{Timestamp: ts, Source: "default", Level: "info", Attributes: map[string]any{}, Raw: raw}
+	return ingest.Event{Timestamp: ts, Source: "default", Level: "info", Attributes: map[string]any{}, Rest: raw}
 }
 
 // searchAll returns every raw line search finds in [from, to].

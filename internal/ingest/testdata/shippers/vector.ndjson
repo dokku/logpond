@@ -1,0 +1,1000 @@
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-0.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.062637600Z"}
+{"code":1,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:1\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.062782372Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 2 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.062789155Z"}
+{"code":3,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:3\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.062865697Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":4,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.062871999Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 5","path":"/items/5","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.062884559Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 6 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.062890382Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1207,"msg":"slow query \"SELECT * FROM t WHERE id = 7\"","source_type":"file","timestamp":"2026-12-25T18:06:45.062896453Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-8.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.062908624Z"}
+{"code":9,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:9\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.062916958Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=10> took 3ms & returned https://example.com/a/b?x=10","source_type":"file","timestamp":"2026-12-25T18:06:45.062924259Z"}
+{"bytes":11264,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\11.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.062930224Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-12.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.062935970Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 13","source_type":"file","timestamp":"2026-12-25T18:06:45.062941793Z","user":{"id":13,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=14> took 3ms & returned https://example.com/a/b?x=14","source_type":"file","timestamp":"2026-12-25T18:06:45.062955079Z"}
+{"bytes":15360,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\15.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.062962352Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-2.internal:5432 refused, retrying in 16s","source_type":"file","timestamp":"2026-12-25T18:06:45.062970540Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 17","source_type":"file","timestamp":"2026-12-25T18:06:45.062977692Z","user":{"id":17,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 18 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.062987303Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1219,"msg":"slow query \"SELECT * FROM t WHERE id = 19\"","source_type":"file","timestamp":"2026-12-25T18:06:45.062996796Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-20.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.063002900Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 21","path":"/items/21","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.063011483Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-22.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.063019182Z"}
+{"bytes":23552,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\23.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.063025740Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/24 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.063034962Z"}
+{"bytes":25600,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\25.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.063040997Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-26.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.063046530Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 27","source_type":"file","timestamp":"2026-12-25T18:06:45.063052569Z","user":{"id":27,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t28\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.063060285Z"}
+{"bytes":29696,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\29.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.063067653Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0030 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.063079274Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 31","path":"/items/31","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.063085348Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-4.internal:5432 refused, retrying in 2s","source_type":"file","timestamp":"2026-12-25T18:06:45.063109308Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1233,"msg":"slow query \"SELECT * FROM t WHERE id = 33\"","source_type":"file","timestamp":"2026-12-25T18:06:45.063118584Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=34> took 3ms & returned https://example.com/a/b?x=34","source_type":"file","timestamp":"2026-12-25T18:06:45.063127126Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1235,"msg":"slow query \"SELECT * FROM t WHERE id = 35\"","source_type":"file","timestamp":"2026-12-25T18:06:45.063139934Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/36 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.063152155Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 37","source_type":"file","timestamp":"2026-12-25T18:06:45.063160299Z","user":{"id":37,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=38> took 3ms & returned https://example.com/a/b?x=38","source_type":"file","timestamp":"2026-12-25T18:06:45.063168280Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 39","path":"/items/39","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.063174750Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 40 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.063184062Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 41","source_type":"file","timestamp":"2026-12-25T18:06:45.063190107Z","user":{"id":41,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":42,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.063195717Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1243,"msg":"slow query \"SELECT * FROM t WHERE id = 43\"","source_type":"file","timestamp":"2026-12-25T18:06:45.063201376Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-44.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.063206996Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1245,"msg":"slow query \"SELECT * FROM t WHERE id = 45\"","source_type":"file","timestamp":"2026-12-25T18:06:45.063212795Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=46> took 3ms & returned https://example.com/a/b?x=46","source_type":"file","timestamp":"2026-12-25T18:06:45.063224942Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1247,"msg":"slow query \"SELECT * FROM t WHERE id = 47\"","source_type":"file","timestamp":"2026-12-25T18:06:45.063237304Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-6.internal:5432 refused, retrying in 18s","source_type":"file","timestamp":"2026-12-25T18:06:45.063243668Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1249,"msg":"slow query \"SELECT * FROM t WHERE id = 49\"","source_type":"file","timestamp":"2026-12-25T18:06:45.063249474Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/50 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.063255020Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1251,"msg":"slow query \"SELECT * FROM t WHERE id = 51\"","source_type":"file","timestamp":"2026-12-25T18:06:45.063263813Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t52\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.063269569Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 53","source_type":"file","timestamp":"2026-12-25T18:06:45.063276574Z","user":{"id":53,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 54 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.063289608Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 55","path":"/items/55","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.063295704Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0056 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.063304417Z"}
+{"bytes":58368,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\57.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.063310745Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/58 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.063316365Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 59","source_type":"file","timestamp":"2026-12-25T18:06:45.063323564Z","user":{"id":59,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0060 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.063331240Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1261,"msg":"slow query \"SELECT * FROM t WHERE id = 61\"","source_type":"file","timestamp":"2026-12-25T18:06:45.063337306Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t62\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.063353492Z"}
+{"code":63,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:63\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.063359535Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-64.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.063366566Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 65","source_type":"file","timestamp":"2026-12-25T18:06:45.063374686Z","user":{"id":65,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=66> took 3ms & returned https://example.com/a/b?x=66","source_type":"file","timestamp":"2026-12-25T18:06:45.063381611Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1267,"msg":"slow query \"SELECT * FROM t WHERE id = 67\"","source_type":"file","timestamp":"2026-12-25T18:06:45.064046909Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-5.internal:5432 refused, retrying in 8s","source_type":"file","timestamp":"2026-12-25T18:06:45.064170968Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 69","path":"/items/69","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.064181688Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 70 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.064189705Z"}
+{"bytes":72704,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\71.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.064195912Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=72> took 3ms & returned https://example.com/a/b?x=72","source_type":"file","timestamp":"2026-12-25T18:06:45.064201724Z"}
+{"code":73,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:73\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.064211843Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":74,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.064218451Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 75","path":"/items/75","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.064224202Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-76.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.064248102Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 77","source_type":"file","timestamp":"2026-12-25T18:06:45.064254127Z","user":{"id":77,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-78.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.064259783Z"}
+{"code":79,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:79\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.064272521Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t80\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.064278313Z"}
+{"bytes":82944,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\81.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.064284414Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t82\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.064291112Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 83","source_type":"file","timestamp":"2026-12-25T18:06:45.064296768Z","user":{"id":83,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 84 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.064323650Z"}
+{"code":85,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:85\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.064331330Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 86 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.064336958Z"}
+{"code":87,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:87\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.064342733Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice88\" logged in from 10.0.88.106","source_type":"file","timestamp":"2026-12-25T18:06:45.064350509Z"}
+{"bytes":91136,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\89.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.064363176Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t90\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.064369940Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1291,"msg":"slow query \"SELECT * FROM t WHERE id = 91\"","source_type":"file","timestamp":"2026-12-25T18:06:45.064375712Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/92 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.064381454Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 93","source_type":"file","timestamp":"2026-12-25T18:06:45.064403343Z","user":{"id":93,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 94 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.064413925Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 95","source_type":"file","timestamp":"2026-12-25T18:06:45.064429347Z","user":{"id":95,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 96 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.064435132Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1297,"msg":"slow query \"SELECT * FROM t WHERE id = 97\"","source_type":"file","timestamp":"2026-12-25T18:06:45.064440776Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-0.internal:5432 refused, retrying in 8s","source_type":"file","timestamp":"2026-12-25T18:06:45.064448263Z"}
+{"bytes":101376,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\99.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.064454350Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":100,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.064463104Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 101","path":"/items/101","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.064504788Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 102 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.064520069Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 103","source_type":"file","timestamp":"2026-12-25T18:06:45.064525889Z","user":{"id":103,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t104\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.064531419Z"}
+{"code":105,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:105\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.064545398Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t106\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.064552017Z"}
+{"bytes":109568,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\107.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.064608119Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 108 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.064613798Z"}
+{"bytes":111616,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\109.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.064619752Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":110,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.064625495Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1311,"msg":"slow query \"SELECT * FROM t WHERE id = 111\"","source_type":"file","timestamp":"2026-12-25T18:06:45.064653913Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t112\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.064661466Z"}
+{"bytes":115712,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\113.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.064670481Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=114> took 3ms & returned https://example.com/a/b?x=114","source_type":"file","timestamp":"2026-12-25T18:06:45.064676664Z"}
+{"bytes":117760,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\115.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.064682190Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice116\" logged in from 10.0.116.47","source_type":"file","timestamp":"2026-12-25T18:06:45.064691198Z"}
+{"code":117,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:117\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.064697165Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/118 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.064704559Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 119","path":"/items/119","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.064712003Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-120.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.064739972Z"}
+{"bytes":123904,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\121.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.064749935Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":122,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.064757527Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1323,"msg":"slow query \"SELECT * FROM t WHERE id = 123\"","source_type":"file","timestamp":"2026-12-25T18:06:45.064765880Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t124\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.064771842Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 125","path":"/items/125","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.064777695Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-0.internal:5432 refused, retrying in 6s","source_type":"file","timestamp":"2026-12-25T18:06:45.064783431Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1327,"msg":"slow query \"SELECT * FROM t WHERE id = 127\"","source_type":"file","timestamp":"2026-12-25T18:06:45.064825205Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-2.internal:5432 refused, retrying in 8s","source_type":"file","timestamp":"2026-12-25T18:06:45.064834555Z"}
+{"bytes":132096,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\129.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.064840362Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 130 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.064846439Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1331,"msg":"slow query \"SELECT * FROM t WHERE id = 131\"","source_type":"file","timestamp":"2026-12-25T18:06:45.064852025Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0132 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.064996758Z"}
+{"bytes":136192,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\133.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.065008282Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":134,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.065014510Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 135","path":"/items/135","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.065020124Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=136> took 3ms & returned https://example.com/a/b?x=136","source_type":"file","timestamp":"2026-12-25T18:06:45.065025764Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 137","source_type":"file","timestamp":"2026-12-25T18:06:45.065151897Z","user":{"id":137,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 138 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.065159758Z"}
+{"code":139,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:139\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.065169385Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice140\" logged in from 10.0.140.215","source_type":"file","timestamp":"2026-12-25T18:06:45.065175536Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 141","path":"/items/141","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.065181268Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-2.internal:5432 refused, retrying in 22s","source_type":"file","timestamp":"2026-12-25T18:06:45.065187513Z"}
+{"bytes":146432,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\143.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.065202035Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=144> took 3ms & returned https://example.com/a/b?x=144","source_type":"file","timestamp":"2026-12-25T18:06:45.065208494Z"}
+{"bytes":148480,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\145.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.065214207Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/146 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.065220419Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 147","path":"/items/147","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.065226230Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice148\" logged in from 10.0.148.16","source_type":"file","timestamp":"2026-12-25T18:06:45.065340346Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1349,"msg":"slow query \"SELECT * FROM t WHERE id = 149\"","source_type":"file","timestamp":"2026-12-25T18:06:45.065346792Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":150,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.065352506Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1351,"msg":"slow query \"SELECT * FROM t WHERE id = 151\"","source_type":"file","timestamp":"2026-12-25T18:06:45.065363927Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t152\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.065371098Z"}
+{"code":153,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:153\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.065380337Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 154 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.065386198Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1355,"msg":"slow query \"SELECT * FROM t WHERE id = 155\"","source_type":"file","timestamp":"2026-12-25T18:06:45.065487185Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 156 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.065495971Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1357,"msg":"slow query \"SELECT * FROM t WHERE id = 157\"","source_type":"file","timestamp":"2026-12-25T18:06:45.065509142Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-158.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.065515090Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 159","path":"/items/159","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.065526671Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 160 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.065532639Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1361,"msg":"slow query \"SELECT * FROM t WHERE id = 161\"","source_type":"file","timestamp":"2026-12-25T18:06:45.065541301Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":162,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.065657349Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1363,"msg":"slow query \"SELECT * FROM t WHERE id = 163\"","source_type":"file","timestamp":"2026-12-25T18:06:45.065670627Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":164,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.065687826Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 165","source_type":"file","timestamp":"2026-12-25T18:06:45.065695641Z","user":{"id":165,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=166> took 3ms & returned https://example.com/a/b?x=166","source_type":"file","timestamp":"2026-12-25T18:06:45.065702669Z"}
+{"code":167,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:167\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.065708593Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-0.internal:5432 refused, retrying in 18s","source_type":"file","timestamp":"2026-12-25T18:06:45.065714240Z"}
+{"code":169,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:169\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.066003111Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0170 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.066010998Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 171","path":"/items/171","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.066015850Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 172 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.066021384Z"}
+{"code":173,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:173\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.066026113Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t174\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.066031607Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 175","path":"/items/175","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.066162987Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=176> took 3ms & returned https://example.com/a/b?x=176","source_type":"file","timestamp":"2026-12-25T18:06:45.066171579Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 177","path":"/items/177","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.066180944Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0178 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.066186908Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 179","path":"/items/179","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.066191612Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":180,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.066199724Z"}
+{"bytes":185344,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\181.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.066204701Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0182 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.066343121Z"}
+{"code":183,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:183\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.066348507Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-184.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.066353467Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 185","source_type":"file","timestamp":"2026-12-25T18:06:45.066366591Z","user":{"id":185,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":186,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.066371771Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 187","source_type":"file","timestamp":"2026-12-25T18:06:45.066376783Z","user":{"id":187,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 188 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.066381286Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 189","source_type":"file","timestamp":"2026-12-25T18:06:45.066751727Z","user":{"id":189,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=190> took 3ms & returned https://example.com/a/b?x=190","source_type":"file","timestamp":"2026-12-25T18:06:45.066758723Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 191","path":"/items/191","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.066774884Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":192,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.066780250Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1393,"msg":"slow query \"SELECT * FROM t WHERE id = 193\"","source_type":"file","timestamp":"2026-12-25T18:06:45.066785196Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t194\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.066795339Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 195","path":"/items/195","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.066802197Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/196 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.066831777Z"}
+{"code":197,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:197\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.066837563Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 198 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.066843448Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 199","path":"/items/199","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.066850431Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 200 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.066855911Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1401,"msg":"slow query \"SELECT * FROM t WHERE id = 201\"","source_type":"file","timestamp":"2026-12-25T18:06:45.066865822Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-202.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.066951751Z"}
+{"bytes":207872,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\203.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.066957265Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-204.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.066963170Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1405,"msg":"slow query \"SELECT * FROM t WHERE id = 205\"","source_type":"file","timestamp":"2026-12-25T18:06:45.066968952Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=206> took 3ms & returned https://example.com/a/b?x=206","source_type":"file","timestamp":"2026-12-25T18:06:45.066974458Z"}
+{"bytes":211968,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\207.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.066987774Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice208\" logged in from 10.0.208.181","source_type":"file","timestamp":"2026-12-25T18:06:45.066993186Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 209","source_type":"file","timestamp":"2026-12-25T18:06:45.066998617Z","user":{"id":209,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":210,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.067031559Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 211","source_type":"file","timestamp":"2026-12-25T18:06:45.067036950Z","user":{"id":211,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 212 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.067049909Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 213","source_type":"file","timestamp":"2026-12-25T18:06:45.067055052Z","user":{"id":213,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 214 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.067061643Z"}
+{"bytes":220160,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\215.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.067073190Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-216.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.067078150Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 217","path":"/items/217","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.067126004Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":218,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.067135427Z"}
+{"code":219,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:219\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.067151642Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-3.internal:5432 refused, retrying in 10s","source_type":"file","timestamp":"2026-12-25T18:06:45.067158553Z"}
+{"code":221,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:221\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.067164946Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=222> took 3ms & returned https://example.com/a/b?x=222","source_type":"file","timestamp":"2026-12-25T18:06:45.067170224Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 223","source_type":"file","timestamp":"2026-12-25T18:06:45.067184846Z","user":{"id":223,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-224.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.067208748Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 225","source_type":"file","timestamp":"2026-12-25T18:06:45.067214315Z","user":{"id":225,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice226\" logged in from 10.0.226.52","source_type":"file","timestamp":"2026-12-25T18:06:45.067219981Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 227","path":"/items/227","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.067225065Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t228\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.067236235Z"}
+{"code":229,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:229\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.067241633Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-6.internal:5432 refused, retrying in 20s","source_type":"file","timestamp":"2026-12-25T18:06:45.067250169Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 231","path":"/items/231","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.067255390Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 232 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.067264335Z"}
+{"code":233,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:233\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.067295556Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0234 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.067381643Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 235","path":"/items/235","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.067387529Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-236.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.067392386Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 237","path":"/items/237","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.067406628Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":238,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.067414505Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 239","source_type":"file","timestamp":"2026-12-25T18:06:45.067448832Z","user":{"id":239,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-2.internal:5432 refused, retrying in 0s","source_type":"file","timestamp":"2026-12-25T18:06:45.067456649Z"}
+{"bytes":246784,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\241.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.067462453Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-242.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.067468268Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 243","path":"/items/243","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.067473881Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/244 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.067483872Z"}
+{"code":245,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:245\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.067491613Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-246.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.067498859Z"}
+{"bytes":252928,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\247.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.067506101Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t248\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.067534249Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 249","source_type":"file","timestamp":"2026-12-25T18:06:45.067544493Z","user":{"id":249,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-250.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.067550258Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1451,"msg":"slow query \"SELECT * FROM t WHERE id = 251\"","source_type":"file","timestamp":"2026-12-25T18:06:45.067558348Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=252> took 3ms & returned https://example.com/a/b?x=252","source_type":"file","timestamp":"2026-12-25T18:06:45.067563921Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1453,"msg":"slow query \"SELECT * FROM t WHERE id = 253\"","source_type":"file","timestamp":"2026-12-25T18:06:45.067569592Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 254 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.067575301Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 255","path":"/items/255","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.067622028Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/256 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.067630508Z"}
+{"bytes":263168,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\257.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.067636201Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=258> took 3ms & returned https://example.com/a/b?x=258","source_type":"file","timestamp":"2026-12-25T18:06:45.067643852Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1459,"msg":"slow query \"SELECT * FROM t WHERE id = 259\"","source_type":"file","timestamp":"2026-12-25T18:06:45.067649596Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":260,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.067687242Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 261","path":"/items/261","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.067697447Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=262> took 3ms & returned https://example.com/a/b?x=262","source_type":"file","timestamp":"2026-12-25T18:06:45.067704911Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 263","path":"/items/263","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.067719321Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/264 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.067724857Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 265","path":"/items/265","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.067763150Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 266 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.067777402Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1467,"msg":"slow query \"SELECT * FROM t WHERE id = 267\"","source_type":"file","timestamp":"2026-12-25T18:06:45.067891647Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-268.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.067897200Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1469,"msg":"slow query \"SELECT * FROM t WHERE id = 269\"","source_type":"file","timestamp":"2026-12-25T18:06:45.067902539Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/270 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.067907952Z"}
+{"code":271,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:271\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.067923486Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-6.internal:5432 refused, retrying in 2s","source_type":"file","timestamp":"2026-12-25T18:06:45.067928507Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1473,"msg":"slow query \"SELECT * FROM t WHERE id = 273\"","source_type":"file","timestamp":"2026-12-25T18:06:45.067933078Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/274 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.067938225Z"}
+{"code":275,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:275\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.067944742Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-276.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.067973895Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 277","source_type":"file","timestamp":"2026-12-25T18:06:45.067978826Z","user":{"id":277,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice278\" logged in from 10.0.23.161","source_type":"file","timestamp":"2026-12-25T18:06:45.067983606Z"}
+{"bytes":285696,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\279.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.067988323Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=280> took 3ms & returned https://example.com/a/b?x=280","source_type":"file","timestamp":"2026-12-25T18:06:45.067993842Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1481,"msg":"slow query \"SELECT * FROM t WHERE id = 281\"","source_type":"file","timestamp":"2026-12-25T18:06:45.068029673Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 282 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.068044292Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 283","source_type":"file","timestamp":"2026-12-25T18:06:45.068049697Z","user":{"id":283,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-4.internal:5432 refused, retrying in 14s","source_type":"file","timestamp":"2026-12-25T18:06:45.068054216Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 285","source_type":"file","timestamp":"2026-12-25T18:06:45.068064300Z","user":{"id":285,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice286\" logged in from 10.0.31.217","source_type":"file","timestamp":"2026-12-25T18:06:45.068069847Z"}
+{"bytes":293888,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\287.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.068084701Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":288,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.068114163Z"}
+{"bytes":295936,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\289.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.068119754Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 290 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.068124787Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 291","source_type":"file","timestamp":"2026-12-25T18:06:45.068129967Z","user":{"id":291,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/292 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.068140827Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 293","path":"/items/293","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.068147069Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-0.internal:5432 refused, retrying in 24s","source_type":"file","timestamp":"2026-12-25T18:06:45.068153501Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1495,"msg":"slow query \"SELECT * FROM t WHERE id = 295\"","source_type":"file","timestamp":"2026-12-25T18:06:45.068160439Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 296 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.068165195Z"}
+{"code":297,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:297\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.068198455Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t298\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.068207277Z"}
+{"code":299,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:299\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.068211766Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/300 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.068309925Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 301","source_type":"file","timestamp":"2026-12-25T18:06:45.068317671Z","user":{"id":301,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice302\" logged in from 10.0.47.74","source_type":"file","timestamp":"2026-12-25T18:06:45.068322419Z"}
+{"bytes":310272,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\303.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.068362366Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0304 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.068372089Z"}
+{"bytes":312320,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\305.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.068378028Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-5.internal:5432 refused, retrying in 6s","source_type":"file","timestamp":"2026-12-25T18:06:45.068386082Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1507,"msg":"slow query \"SELECT * FROM t WHERE id = 307\"","source_type":"file","timestamp":"2026-12-25T18:06:45.068393085Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-0.internal:5432 refused, retrying in 8s","source_type":"file","timestamp":"2026-12-25T18:06:45.068403372Z"}
+{"code":309,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:309\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.068412258Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice310\" logged in from 10.0.55.130","source_type":"file","timestamp":"2026-12-25T18:06:45.068418419Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 311","source_type":"file","timestamp":"2026-12-25T18:06:45.068448066Z","user":{"id":311,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 312 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.068456405Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 313","path":"/items/313","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.068469725Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-314.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.068475721Z"}
+{"code":315,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:315\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.068481230Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=316> took 3ms & returned https://example.com/a/b?x=316","source_type":"file","timestamp":"2026-12-25T18:06:45.068486758Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 317","source_type":"file","timestamp":"2026-12-25T18:06:45.068492290Z","user":{"id":317,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 318 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.068501736Z"}
+{"bytes":326656,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\319.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.068529268Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 320 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.068538173Z"}
+{"bytes":328704,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\321.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.068545744Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=322> took 3ms & returned https://example.com/a/b?x=322","source_type":"file","timestamp":"2026-12-25T18:06:45.068557454Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1523,"msg":"slow query \"SELECT * FROM t WHERE id = 323\"","source_type":"file","timestamp":"2026-12-25T18:06:45.068567410Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 324 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.068639855Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1525,"msg":"slow query \"SELECT * FROM t WHERE id = 325\"","source_type":"file","timestamp":"2026-12-25T18:06:45.068646016Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice326\" logged in from 10.0.71.242","source_type":"file","timestamp":"2026-12-25T18:06:45.068651357Z"}
+{"code":327,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:327\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.068656644Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice328\" logged in from 10.0.73.1","source_type":"file","timestamp":"2026-12-25T18:06:45.068663702Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 329","path":"/items/329","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.068672452Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 330 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.068677029Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1531,"msg":"slow query \"SELECT * FROM t WHERE id = 331\"","source_type":"file","timestamp":"2026-12-25T18:06:45.068681640Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-3.internal:5432 refused, retrying in 2s","source_type":"file","timestamp":"2026-12-25T18:06:45.068706447Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1533,"msg":"slow query \"SELECT * FROM t WHERE id = 333\"","source_type":"file","timestamp":"2026-12-25T18:06:45.068787623Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0334 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.068795319Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 335","source_type":"file","timestamp":"2026-12-25T18:06:45.068834440Z","user":{"id":335,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/336 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.068841677Z"}
+{"bytes":345088,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\337.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.068846129Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":338,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.068851306Z"}
+{"bytes":347136,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\339.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.068855879Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=340> took 3ms & returned https://example.com/a/b?x=340","source_type":"file","timestamp":"2026-12-25T18:06:45.068868771Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1541,"msg":"slow query \"SELECT * FROM t WHERE id = 341\"","source_type":"file","timestamp":"2026-12-25T18:06:45.068874074Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-342.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.068878352Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 343","source_type":"file","timestamp":"2026-12-25T18:06:45.068883019Z","user":{"id":343,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t344\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.068887486Z"}
+{"bytes":353280,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\345.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.068927200Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/346 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.068937730Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 347","path":"/items/347","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.068942361Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice348\" logged in from 10.0.93.141","source_type":"file","timestamp":"2026-12-25T18:06:45.068946972Z"}
+{"bytes":357376,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\349.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.068960078Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0350 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.068964860Z"}
+{"code":351,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:351\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.069013358Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t352\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.069021616Z"}
+{"code":353,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:353\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.069026769Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 354 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.069037060Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 355","source_type":"file","timestamp":"2026-12-25T18:06:45.069044912Z","user":{"id":355,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice356\" logged in from 10.0.101.197","source_type":"file","timestamp":"2026-12-25T18:06:45.069057962Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 357","path":"/items/357","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.069064523Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=358> took 3ms & returned https://example.com/a/b?x=358","source_type":"file","timestamp":"2026-12-25T18:06:45.069101839Z"}
+{"code":359,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:359\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.069109392Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 360 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.069114359Z"}
+{"code":361,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:361\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.069128291Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-5.internal:5432 refused, retrying in 2s","source_type":"file","timestamp":"2026-12-25T18:06:45.069138057Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1563,"msg":"slow query \"SELECT * FROM t WHERE id = 363\"","source_type":"file","timestamp":"2026-12-25T18:06:45.069148573Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/364 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.069176792Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1565,"msg":"slow query \"SELECT * FROM t WHERE id = 365\"","source_type":"file","timestamp":"2026-12-25T18:06:45.069182613Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-2.internal:5432 refused, retrying in 6s","source_type":"file","timestamp":"2026-12-25T18:06:45.069254154Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 367","path":"/items/367","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.069266998Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-4.internal:5432 refused, retrying in 8s","source_type":"file","timestamp":"2026-12-25T18:06:45.069274427Z"}
+{"bytes":377856,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\369.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.069286870Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-6.internal:5432 refused, retrying in 10s","source_type":"file","timestamp":"2026-12-25T18:06:45.069292951Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 371","path":"/items/371","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.069299243Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0372 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.069309607Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1573,"msg":"slow query \"SELECT * FROM t WHERE id = 373\"","source_type":"file","timestamp":"2026-12-25T18:06:45.069374044Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0374 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.069381064Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 375","path":"/items/375","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.069386448Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 376 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.069417461Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 377","path":"/items/377","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.069431969Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=378> took 3ms & returned https://example.com/a/b?x=378","source_type":"file","timestamp":"2026-12-25T18:06:45.069440394Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1579,"msg":"slow query \"SELECT * FROM t WHERE id = 379\"","source_type":"file","timestamp":"2026-12-25T18:06:45.069448123Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=380> took 3ms & returned https://example.com/a/b?x=380","source_type":"file","timestamp":"2026-12-25T18:06:45.069455911Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 381","path":"/items/381","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.069463683Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-4.internal:5432 refused, retrying in 22s","source_type":"file","timestamp":"2026-12-25T18:06:45.069471379Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 383","source_type":"file","timestamp":"2026-12-25T18:06:45.069505232Z","user":{"id":383,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0384 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.069542405Z"}
+{"code":385,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:385\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.069550378Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/386 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.069558557Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1587,"msg":"slow query \"SELECT * FROM t WHERE id = 387\"","source_type":"file","timestamp":"2026-12-25T18:06:45.069607231Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-3.internal:5432 refused, retrying in 28s","source_type":"file","timestamp":"2026-12-25T18:06:45.069618222Z"}
+{"code":389,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:389\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.069623999Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0390 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.069629935Z"}
+{"code":391,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:391\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.069635512Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-0.internal:5432 refused, retrying in 2s","source_type":"file","timestamp":"2026-12-25T18:06:45.069641366Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 393","path":"/items/393","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.069670277Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=394> took 3ms & returned https://example.com/a/b?x=394","source_type":"file","timestamp":"2026-12-25T18:06:45.069676436Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1595,"msg":"slow query \"SELECT * FROM t WHERE id = 395\"","source_type":"file","timestamp":"2026-12-25T18:06:45.069687264Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-396.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.069693268Z"}
+{"code":397,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:397\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.069797513Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t398\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.069839379Z"}
+{"bytes":408576,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\399.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.069852724Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=400> took 3ms & returned https://example.com/a/b?x=400","source_type":"file","timestamp":"2026-12-25T18:06:45.069858546Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 401","source_type":"file","timestamp":"2026-12-25T18:06:45.069865943Z","user":{"id":401,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-3.internal:5432 refused, retrying in 12s","source_type":"file","timestamp":"2026-12-25T18:06:45.069876718Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 403","path":"/items/403","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.069885864Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=404> took 3ms & returned https://example.com/a/b?x=404","source_type":"file","timestamp":"2026-12-25T18:06:45.069911899Z"}
+{"bytes":414720,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\405.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.069918012Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 406 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.069923820Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 407","path":"/items/407","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.069929527Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 408 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.069935196Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1609,"msg":"slow query \"SELECT * FROM t WHERE id = 409\"","source_type":"file","timestamp":"2026-12-25T18:06:45.069947584Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice410\" logged in from 10.0.155.65","source_type":"file","timestamp":"2026-12-25T18:06:45.069953524Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1611,"msg":"slow query \"SELECT * FROM t WHERE id = 411\"","source_type":"file","timestamp":"2026-12-25T18:06:45.069959108Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice412\" logged in from 10.0.157.79","source_type":"file","timestamp":"2026-12-25T18:06:45.069964687Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 413","path":"/items/413","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.069992089Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-1.internal:5432 refused, retrying in 24s","source_type":"file","timestamp":"2026-12-25T18:06:45.069998317Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 415","path":"/items/415","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.070009436Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-416.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.070015146Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1617,"msg":"slow query \"SELECT * FROM t WHERE id = 417\"","source_type":"file","timestamp":"2026-12-25T18:06:45.070020722Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":418,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.070026498Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 419","source_type":"file","timestamp":"2026-12-25T18:06:45.070032032Z","user":{"id":419,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=420> took 3ms & returned https://example.com/a/b?x=420","source_type":"file","timestamp":"2026-12-25T18:06:45.070063535Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 421","source_type":"file","timestamp":"2026-12-25T18:06:45.070070933Z","user":{"id":421,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/422 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.070076539Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1623,"msg":"slow query \"SELECT * FROM t WHERE id = 423\"","source_type":"file","timestamp":"2026-12-25T18:06:45.070082077Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice424\" logged in from 10.0.169.163","source_type":"file","timestamp":"2026-12-25T18:06:45.070087665Z"}
+{"code":425,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:425\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.070097504Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-426.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.070103408Z"}
+{"bytes":437248,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\427.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.070108879Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 428 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.070115634Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 429","path":"/items/429","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.070126523Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 430 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.070194201Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1631,"msg":"slow query \"SELECT * FROM t WHERE id = 431\"","source_type":"file","timestamp":"2026-12-25T18:06:45.070208923Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t432\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.070232263Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1633,"msg":"slow query \"SELECT * FROM t WHERE id = 433\"","source_type":"file","timestamp":"2026-12-25T18:06:45.070238122Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 434 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.070243813Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1635,"msg":"slow query \"SELECT * FROM t WHERE id = 435\"","source_type":"file","timestamp":"2026-12-25T18:06:45.070250797Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t436\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.070261664Z"}
+{"bytes":447488,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\437.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.070267712Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 438 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.070273733Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1639,"msg":"slow query \"SELECT * FROM t WHERE id = 439\"","source_type":"file","timestamp":"2026-12-25T18:06:45.070281591Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t440\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.070288379Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 441","source_type":"file","timestamp":"2026-12-25T18:06:45.070325606Z","user":{"id":441,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/442 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.070331986Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 443","path":"/items/443","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.070337455Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/444 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.070343080Z"}
+{"bytes":455680,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\445.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.070348700Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice446\" logged in from 10.0.191.62","source_type":"file","timestamp":"2026-12-25T18:06:45.070360973Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 447","source_type":"file","timestamp":"2026-12-25T18:06:45.070394317Z","user":{"id":447,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0448 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.070406899Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 449","path":"/items/449","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.070412650Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-2.internal:5432 refused, retrying in 0s","source_type":"file","timestamp":"2026-12-25T18:06:45.070421843Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 451","source_type":"file","timestamp":"2026-12-25T18:06:45.070427529Z","user":{"id":451,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-452.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.070439592Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 453","path":"/items/453","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.070445343Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/454 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.070451062Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 455","path":"/items/455","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.070473138Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0456 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.070478851Z"}
+{"code":457,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:457\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.070490107Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":458,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.070495931Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 459","path":"/items/459","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.070501796Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=460> took 3ms & returned https://example.com/a/b?x=460","source_type":"file","timestamp":"2026-12-25T18:06:45.070507429Z"}
+{"code":461,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:461\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.070514111Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice462\" logged in from 10.0.207.174","source_type":"file","timestamp":"2026-12-25T18:06:45.070521665Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 463","path":"/items/463","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.070595620Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 464 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.070602412Z"}
+{"bytes":476160,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\465.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.070608116Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 466 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.070632065Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 467","path":"/items/467","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.070637884Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0468 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.070652700Z"}
+{"bytes":480256,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\469.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.070663960Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=470> took 3ms & returned https://example.com/a/b?x=470","source_type":"file","timestamp":"2026-12-25T18:06:45.070670243Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1671,"msg":"slow query \"SELECT * FROM t WHERE id = 471\"","source_type":"file","timestamp":"2026-12-25T18:06:45.070679954Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice472\" logged in from 10.0.217.244","source_type":"file","timestamp":"2026-12-25T18:06:45.070686986Z"}
+{"code":473,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:473\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.070721574Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":474,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.070727467Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 475","source_type":"file","timestamp":"2026-12-25T18:06:45.070731665Z","user":{"id":475,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":476,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.070735964Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1677,"msg":"slow query \"SELECT * FROM t WHERE id = 477\"","source_type":"file","timestamp":"2026-12-25T18:06:45.070740986Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":478,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.070745099Z"}
+{"code":479,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:479\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.070757790Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0480 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.070762072Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 481","path":"/items/481","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.070766949Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/482 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.070790719Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1683,"msg":"slow query \"SELECT * FROM t WHERE id = 483\"","source_type":"file","timestamp":"2026-12-25T18:06:45.070797154Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice484\" logged in from 10.0.229.73","source_type":"file","timestamp":"2026-12-25T18:06:45.070835081Z"}
+{"bytes":496640,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\485.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.070844070Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t486\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.070854538Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 487","source_type":"file","timestamp":"2026-12-25T18:06:45.070859285Z","user":{"id":487,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice488\" logged in from 10.0.233.101","source_type":"file","timestamp":"2026-12-25T18:06:45.070864103Z"}
+{"code":489,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:489\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.070872630Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":490,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.070879866Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1691,"msg":"slow query \"SELECT * FROM t WHERE id = 491\"","source_type":"file","timestamp":"2026-12-25T18:06:45.070884958Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 492 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.070889285Z"}
+{"code":493,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:493\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.070893867Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 494 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.070918811Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1695,"msg":"slow query \"SELECT * FROM t WHERE id = 495\"","source_type":"file","timestamp":"2026-12-25T18:06:45.070948393Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-6.internal:5432 refused, retrying in 16s","source_type":"file","timestamp":"2026-12-25T18:06:45.070959691Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 497","source_type":"file","timestamp":"2026-12-25T18:06:45.070963656Z","user":{"id":497,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-498.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.070968291Z"}
+{"bytes":510976,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\499.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.070972430Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t500\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.071042437Z"}
+{"code":501,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:501\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.071048371Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=502> took 3ms & returned https://example.com/a/b?x=502","source_type":"file","timestamp":"2026-12-25T18:06:45.071054950Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 503","path":"/items/503","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.071059685Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t504\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.071104045Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1705,"msg":"slow query \"SELECT * FROM t WHERE id = 505\"","source_type":"file","timestamp":"2026-12-25T18:06:45.071116371Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/506 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.071124219Z"}
+{"bytes":519168,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\507.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.071131630Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 508 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.071138863Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 509","source_type":"file","timestamp":"2026-12-25T18:06:45.071169088Z","user":{"id":509,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t510\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.071173762Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 511","path":"/items/511","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.071186079Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 512 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.071193763Z"}
+{"bytes":525312,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\513.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.071198322Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=514> took 3ms & returned https://example.com/a/b?x=514","source_type":"file","timestamp":"2026-12-25T18:06:45.071203386Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 515","path":"/items/515","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.071208180Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/516 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.071217764Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 517","path":"/items/517","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.071243759Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-518.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.071252101Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 519","source_type":"file","timestamp":"2026-12-25T18:06:45.071257215Z","user":{"id":519,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice520\" logged in from 10.0.10.70","source_type":"file","timestamp":"2026-12-25T18:06:45.071262063Z"}
+{"bytes":533504,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\521.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.071271995Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-522.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.071281735Z"}
+{"bytes":535552,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\523.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.071290839Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0524 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.071296167Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1725,"msg":"slow query \"SELECT * FROM t WHERE id = 525\"","source_type":"file","timestamp":"2026-12-25T18:06:45.071301490Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=526> took 3ms & returned https://example.com/a/b?x=526","source_type":"file","timestamp":"2026-12-25T18:06:45.071328104Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 527","path":"/items/527","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.071341106Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=528> took 3ms & returned https://example.com/a/b?x=528","source_type":"file","timestamp":"2026-12-25T18:06:45.071347849Z"}
+{"code":529,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:529\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.071352479Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/530 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.071367816Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 531","source_type":"file","timestamp":"2026-12-25T18:06:45.071375Z","user":{"id":531,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice532\" logged in from 10.0.22.154","source_type":"file","timestamp":"2026-12-25T18:06:45.071386003Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 533","source_type":"file","timestamp":"2026-12-25T18:06:45.071489179Z","user":{"id":533,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-534.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.071494893Z"}
+{"code":535,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:535\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.071500640Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-536.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.071507870Z"}
+{"bytes":549888,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\537.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.071517446Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/538 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.071523930Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 539","path":"/items/539","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.071529533Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=540> took 3ms & returned https://example.com/a/b?x=540","source_type":"file","timestamp":"2026-12-25T18:06:45.071535190Z"}
+{"bytes":553984,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\541.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.071567947Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":542,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.071574920Z"}
+{"bytes":556032,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\543.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.071587188Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":544,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.071593360Z"}
+{"bytes":558080,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\545.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.071601177Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":546,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.071608705Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1747,"msg":"slow query \"SELECT * FROM t WHERE id = 547\"","source_type":"file","timestamp":"2026-12-25T18:06:45.071613357Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=548> took 3ms & returned https://example.com/a/b?x=548","source_type":"file","timestamp":"2026-12-25T18:06:45.071641944Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1749,"msg":"slow query \"SELECT * FROM t WHERE id = 549\"","source_type":"file","timestamp":"2026-12-25T18:06:45.071652033Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":550,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.071658075Z"}
+{"code":551,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:551\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.071663968Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":552,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.071669541Z"}
+{"code":553,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:553\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.071678995Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-554.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.071684886Z"}
+{"bytes":568320,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\555.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.071690900Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t556\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.071696498Z"}
+{"code":557,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:557\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.071724998Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0558 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.071731169Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 559","source_type":"file","timestamp":"2026-12-25T18:06:45.071751331Z","user":{"id":559,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 560 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.071758576Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1761,"msg":"slow query \"SELECT * FROM t WHERE id = 561\"","source_type":"file","timestamp":"2026-12-25T18:06:45.071765577Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":562,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.071772899Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 563","source_type":"file","timestamp":"2026-12-25T18:06:45.071899365Z","user":{"id":563,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":564,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.071910427Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 565","source_type":"file","timestamp":"2026-12-25T18:06:45.071916331Z","user":{"id":565,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice566\" logged in from 10.0.56.137","source_type":"file","timestamp":"2026-12-25T18:06:45.071924638Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 567","path":"/items/567","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.071930398Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-1.internal:5432 refused, retrying in 28s","source_type":"file","timestamp":"2026-12-25T18:06:45.071938133Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1769,"msg":"slow query \"SELECT * FROM t WHERE id = 569\"","source_type":"file","timestamp":"2026-12-25T18:06:45.071964098Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":570,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.071972153Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1771,"msg":"slow query \"SELECT * FROM t WHERE id = 571\"","source_type":"file","timestamp":"2026-12-25T18:06:45.071977802Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-5.internal:5432 refused, retrying in 2s","source_type":"file","timestamp":"2026-12-25T18:06:45.071983595Z"}
+{"bytes":586752,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\573.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.071995061Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/574 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.072020110Z"}
+{"bytes":588800,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\575.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.072031771Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-2.internal:5432 refused, retrying in 6s","source_type":"file","timestamp":"2026-12-25T18:06:45.072051867Z"}
+{"bytes":590848,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\577.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.072058743Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 578 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.072067744Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1779,"msg":"slow query \"SELECT * FROM t WHERE id = 579\"","source_type":"file","timestamp":"2026-12-25T18:06:45.072073429Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/580 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.072084558Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 581","source_type":"file","timestamp":"2026-12-25T18:06:45.072090182Z","user":{"id":581,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/582 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.072098901Z"}
+{"bytes":596992,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\583.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.072104395Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t584\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.072109931Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1785,"msg":"slow query \"SELECT * FROM t WHERE id = 585\"","source_type":"file","timestamp":"2026-12-25T18:06:45.072118675Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/586 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.072124409Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1787,"msg":"slow query \"SELECT * FROM t WHERE id = 587\"","source_type":"file","timestamp":"2026-12-25T18:06:45.072129929Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 588 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.072155948Z"}
+{"bytes":603136,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\589.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.072162283Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice590\" logged in from 10.0.80.50","source_type":"file","timestamp":"2026-12-25T18:06:45.072167763Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 591","path":"/items/591","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.072179110Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t592\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.072184760Z"}
+{"bytes":607232,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\593.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.072190237Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-6.internal:5432 refused, retrying in 24s","source_type":"file","timestamp":"2026-12-25T18:06:45.072195959Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 595","source_type":"file","timestamp":"2026-12-25T18:06:45.072204871Z","user":{"id":595,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0596 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.072216705Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 597","source_type":"file","timestamp":"2026-12-25T18:06:45.072222348Z","user":{"id":597,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=598> took 3ms & returned https://example.com/a/b?x=598","source_type":"file","timestamp":"2026-12-25T18:06:45.072234386Z"}
+{"code":599,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:599\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.072240Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 600 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.072245473Z"}
+{"code":601,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:601\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.072254404Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-602.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.072260045Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 603","path":"/items/603","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.072266576Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 604 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.072272107Z"}
+{"code":605,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:605\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.072327596Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0606 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.072333993Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1807,"msg":"slow query \"SELECT * FROM t WHERE id = 607\"","source_type":"file","timestamp":"2026-12-25T18:06:45.072350860Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 608 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.072358007Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 609","source_type":"file","timestamp":"2026-12-25T18:06:45.072365001Z","user":{"id":609,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 610 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.072372512Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 611","source_type":"file","timestamp":"2026-12-25T18:06:45.072378169Z","user":{"id":611,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t612\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.072387336Z"}
+{"code":613,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:613\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.072395903Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=614> took 3ms & returned https://example.com/a/b?x=614","source_type":"file","timestamp":"2026-12-25T18:06:45.072404165Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1815,"msg":"slow query \"SELECT * FROM t WHERE id = 615\"","source_type":"file","timestamp":"2026-12-25T18:06:45.072409822Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 616 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.072415319Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 617","source_type":"file","timestamp":"2026-12-25T18:06:45.072424096Z","user":{"id":617,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-618.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.072429778Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 619","path":"/items/619","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.072435359Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-620.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.072440834Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 621","path":"/items/621","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.072446451Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice622\" logged in from 10.0.112.19","source_type":"file","timestamp":"2026-12-25T18:06:45.072451978Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 623","path":"/items/623","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.072465141Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0624 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.072470970Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 625","source_type":"file","timestamp":"2026-12-25T18:06:45.072481952Z","user":{"id":625,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=626> took 3ms & returned https://example.com/a/b?x=626","source_type":"file","timestamp":"2026-12-25T18:06:45.072487713Z"}
+{"code":627,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:627\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.072493207Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/628 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.072512170Z"}
+{"code":629,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:629\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.072517859Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t630\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.072594808Z"}
+{"code":631,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:631\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.072608212Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice632\" logged in from 10.0.122.89","source_type":"file","timestamp":"2026-12-25T18:06:45.072621267Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1833,"msg":"slow query \"SELECT * FROM t WHERE id = 633\"","source_type":"file","timestamp":"2026-12-25T18:06:45.072633178Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice634\" logged in from 10.0.124.103","source_type":"file","timestamp":"2026-12-25T18:06:45.072640884Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1835,"msg":"slow query \"SELECT * FROM t WHERE id = 635\"","source_type":"file","timestamp":"2026-12-25T18:06:45.072648080Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-6.internal:5432 refused, retrying in 6s","source_type":"file","timestamp":"2026-12-25T18:06:45.072653692Z"}
+{"code":637,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:637\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.072660956Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-1.internal:5432 refused, retrying in 8s","source_type":"file","timestamp":"2026-12-25T18:06:45.072668247Z"}
+{"bytes":654336,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\639.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.072687447Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0640 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.072692889Z"}
+{"code":641,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:641\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.072697680Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/642 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.072702358Z"}
+{"code":643,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:643\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.072706385Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-0.internal:5432 refused, retrying in 14s","source_type":"file","timestamp":"2026-12-25T18:06:45.072714650Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 645","path":"/items/645","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.072719885Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=646> took 3ms & returned https://example.com/a/b?x=646","source_type":"file","timestamp":"2026-12-25T18:06:45.072724081Z"}
+{"bytes":662528,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\647.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.072729262Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":648,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.072735031Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1849,"msg":"slow query \"SELECT * FROM t WHERE id = 649\"","source_type":"file","timestamp":"2026-12-25T18:06:45.072746935Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-6.internal:5432 refused, retrying in 20s","source_type":"file","timestamp":"2026-12-25T18:06:45.072755200Z"}
+{"code":651,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:651\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.072767392Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 652 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.072772443Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 653","source_type":"file","timestamp":"2026-12-25T18:06:45.072777845Z","user":{"id":653,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":654,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.072782958Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1855,"msg":"slow query \"SELECT * FROM t WHERE id = 655\"","source_type":"file","timestamp":"2026-12-25T18:06:45.072795359Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 656 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.072800801Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 657","path":"/items/657","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.072835522Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-0.internal:5432 refused, retrying in 28s","source_type":"file","timestamp":"2026-12-25T18:06:45.072841153Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 659","source_type":"file","timestamp":"2026-12-25T18:06:45.072845510Z","user":{"id":659,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":660,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.072854439Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1861,"msg":"slow query \"SELECT * FROM t WHERE id = 661\"","source_type":"file","timestamp":"2026-12-25T18:06:45.072861576Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 662 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.072992440Z"}
+{"code":663,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:663\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.073001250Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-664.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.073007556Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1865,"msg":"slow query \"SELECT * FROM t WHERE id = 665\"","source_type":"file","timestamp":"2026-12-25T18:06:45.073017134Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t666\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.073022877Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1867,"msg":"slow query \"SELECT * FROM t WHERE id = 667\"","source_type":"file","timestamp":"2026-12-25T18:06:45.073027265Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice668\" logged in from 10.0.158.86","source_type":"file","timestamp":"2026-12-25T18:06:45.073039985Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 669","path":"/items/669","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.073048829Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=670> took 3ms & returned https://example.com/a/b?x=670","source_type":"file","timestamp":"2026-12-25T18:06:45.073053698Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1871,"msg":"slow query \"SELECT * FROM t WHERE id = 671\"","source_type":"file","timestamp":"2026-12-25T18:06:45.073068793Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 672 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.073073783Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 673","source_type":"file","timestamp":"2026-12-25T18:06:45.073078321Z","user":{"id":673,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-674.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.073083025Z"}
+{"bytes":691200,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\675.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.073087529Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-4.internal:5432 refused, retrying in 16s","source_type":"file","timestamp":"2026-12-25T18:06:45.073099881Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 677","source_type":"file","timestamp":"2026-12-25T18:06:45.073104655Z","user":{"id":677,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0678 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.073109324Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1879,"msg":"slow query \"SELECT * FROM t WHERE id = 679\"","source_type":"file","timestamp":"2026-12-25T18:06:45.073113785Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0680 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.073118184Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1881,"msg":"slow query \"SELECT * FROM t WHERE id = 681\"","source_type":"file","timestamp":"2026-12-25T18:06:45.073126771Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t682\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.073134199Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 683","source_type":"file","timestamp":"2026-12-25T18:06:45.073138672Z","user":{"id":683,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 684 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.073144886Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1885,"msg":"slow query \"SELECT * FROM t WHERE id = 685\"","source_type":"file","timestamp":"2026-12-25T18:06:45.073152442Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-0.internal:5432 refused, retrying in 26s","source_type":"file","timestamp":"2026-12-25T18:06:45.073162612Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1887,"msg":"slow query \"SELECT * FROM t WHERE id = 687\"","source_type":"file","timestamp":"2026-12-25T18:06:45.073177009Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=688> took 3ms & returned https://example.com/a/b?x=688","source_type":"file","timestamp":"2026-12-25T18:06:45.073181932Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 689","source_type":"file","timestamp":"2026-12-25T18:06:45.073186523Z","user":{"id":689,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":690,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.073192005Z"}
+{"bytes":707584,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\691.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.073198015Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-692.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.073207266Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 693","path":"/items/693","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.073212446Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0694 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.073217635Z"}
+{"bytes":711680,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\695.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.073331368Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice696\" logged in from 10.0.186.27","source_type":"file","timestamp":"2026-12-25T18:06:45.073340698Z"}
+{"code":697,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:697\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.073353542Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-5.internal:5432 refused, retrying in 8s","source_type":"file","timestamp":"2026-12-25T18:06:45.073360797Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1899,"msg":"slow query \"SELECT * FROM t WHERE id = 699\"","source_type":"file","timestamp":"2026-12-25T18:06:45.073460423Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t700\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.073466365Z"}
+{"bytes":717824,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\701.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.073472156Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t702\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.073477852Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1903,"msg":"slow query \"SELECT * FROM t WHERE id = 703\"","source_type":"file","timestamp":"2026-12-25T18:06:45.073490579Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t704\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.073498476Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 705","source_type":"file","timestamp":"2026-12-25T18:06:45.073514622Z","user":{"id":705,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-6.internal:5432 refused, retrying in 16s","source_type":"file","timestamp":"2026-12-25T18:06:45.073523798Z"}
+{"code":707,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:707\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.073529458Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=708> took 3ms & returned https://example.com/a/b?x=708","source_type":"file","timestamp":"2026-12-25T18:06:45.073541104Z"}
+{"code":709,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:709\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.073546977Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 710 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.073552636Z"}
+{"code":711,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:711\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.073558182Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 712 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.073563699Z"}
+{"code":713,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:713\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.073572284Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=714> took 3ms & returned https://example.com/a/b?x=714","source_type":"file","timestamp":"2026-12-25T18:06:45.073578119Z"}
+{"bytes":732160,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\715.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.073583600Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-716.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.073589333Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 717","source_type":"file","timestamp":"2026-12-25T18:06:45.073596144Z","user":{"id":717,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/718 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.073602266Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 719","source_type":"file","timestamp":"2026-12-25T18:06:45.073633243Z","user":{"id":719,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice720\" logged in from 10.0.210.195","source_type":"file","timestamp":"2026-12-25T18:06:45.073640036Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 721","source_type":"file","timestamp":"2026-12-25T18:06:45.073645591Z","user":{"id":721,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-1.internal:5432 refused, retrying in 2s","source_type":"file","timestamp":"2026-12-25T18:06:45.073651697Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 723","source_type":"file","timestamp":"2026-12-25T18:06:45.073657250Z","user":{"id":723,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t724\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.073668826Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1925,"msg":"slow query \"SELECT * FROM t WHERE id = 725\"","source_type":"file","timestamp":"2026-12-25T18:06:45.073674562Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0726 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.073680109Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1927,"msg":"slow query \"SELECT * FROM t WHERE id = 727\"","source_type":"file","timestamp":"2026-12-25T18:06:45.073736725Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t728\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.073744288Z"}
+{"code":729,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:729\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.073752941Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-2.internal:5432 refused, retrying in 10s","source_type":"file","timestamp":"2026-12-25T18:06:45.073759879Z"}
+{"bytes":748544,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\731.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.073850941Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-732.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.073857047Z"}
+{"bytes":750592,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\733.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.073862167Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice734\" logged in from 10.0.224.38","source_type":"file","timestamp":"2026-12-25T18:06:45.073866491Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1935,"msg":"slow query \"SELECT * FROM t WHERE id = 735\"","source_type":"file","timestamp":"2026-12-25T18:06:45.073882454Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t736\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.073887511Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 737","path":"/items/737","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.073893079Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-738.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.073900007Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1939,"msg":"slow query \"SELECT * FROM t WHERE id = 739\"","source_type":"file","timestamp":"2026-12-25T18:06:45.073927556Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/740 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.073941404Z"}
+{"code":741,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:741\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.073946607Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-742.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.073955032Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1943,"msg":"slow query \"SELECT * FROM t WHERE id = 743\"","source_type":"file","timestamp":"2026-12-25T18:06:45.073961549Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/744 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.073969872Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 745","source_type":"file","timestamp":"2026-12-25T18:06:45.073978490Z","user":{"id":745,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=746> took 3ms & returned https://example.com/a/b?x=746","source_type":"file","timestamp":"2026-12-25T18:06:45.073983198Z"}
+{"code":747,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:747\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.074010283Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 748 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.074015115Z"}
+{"bytes":766976,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\749.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.074019394Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-1.internal:5432 refused, retrying in 0s","source_type":"file","timestamp":"2026-12-25T18:06:45.074023893Z"}
+{"bytes":769024,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\751.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.074036096Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":752,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.074040885Z"}
+{"bytes":771072,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\753.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.074045470Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-754.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.074055120Z"}
+{"bytes":773120,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\755.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.074059776Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-0.internal:5432 refused, retrying in 6s","source_type":"file","timestamp":"2026-12-25T18:06:45.074067950Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 757","source_type":"file","timestamp":"2026-12-25T18:06:45.074072899Z","user":{"id":757,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t758\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.074081030Z"}
+{"code":759,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:759\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.074086008Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-4.internal:5432 refused, retrying in 10s","source_type":"file","timestamp":"2026-12-25T18:06:45.074145222Z"}
+{"bytes":779264,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\761.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.074155157Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 762 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.074161716Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 763","path":"/items/763","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.074184225Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-1.internal:5432 refused, retrying in 14s","source_type":"file","timestamp":"2026-12-25T18:06:45.074189202Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 765","path":"/items/765","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.074196609Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 766 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.074202315Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 767","path":"/items/767","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.074217371Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice768\" logged in from 10.0.3.21","source_type":"file","timestamp":"2026-12-25T18:06:45.074221985Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 769","source_type":"file","timestamp":"2026-12-25T18:06:45.074226575Z","user":{"id":769,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice770\" logged in from 10.0.5.35","source_type":"file","timestamp":"2026-12-25T18:06:45.074231758Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 771","source_type":"file","timestamp":"2026-12-25T18:06:45.074235975Z","user":{"id":771,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=772> took 3ms & returned https://example.com/a/b?x=772","source_type":"file","timestamp":"2026-12-25T18:06:45.074245535Z"}
+{"code":773,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:773\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.074250050Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-4.internal:5432 refused, retrying in 24s","source_type":"file","timestamp":"2026-12-25T18:06:45.074254955Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 775","path":"/items/775","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.074259262Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0776 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.074263747Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 777","path":"/items/777","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.074272480Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 778 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.074281506Z"}
+{"bytes":797696,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\779.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.074297481Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":780,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.074302826Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 781","source_type":"file","timestamp":"2026-12-25T18:06:45.074307932Z","user":{"id":781,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 782 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.074312732Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 783","source_type":"file","timestamp":"2026-12-25T18:06:45.074323463Z","user":{"id":783,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 784 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.074327692Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 785","path":"/items/785","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.074332164Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=786> took 3ms & returned https://example.com/a/b?x=786","source_type":"file","timestamp":"2026-12-25T18:06:45.074337052Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 787","source_type":"file","timestamp":"2026-12-25T18:06:45.074341545Z","user":{"id":787,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0788 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.074350171Z"}
+{"bytes":807936,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\789.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.074354838Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 790 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.074359144Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 791","source_type":"file","timestamp":"2026-12-25T18:06:45.074363450Z","user":{"id":791,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":792,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.074368230Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 793","path":"/items/793","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.074476911Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":794,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.074482321Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 795","path":"/items/795","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.074488798Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/796 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.074493173Z"}
+{"code":797,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:797\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.074501553Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/798 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.074506392Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":1999,"msg":"slow query \"SELECT * FROM t WHERE id = 799\"","source_type":"file","timestamp":"2026-12-25T18:06:45.074517954Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-800.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.074522683Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 801","path":"/items/801","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.074527442Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/802 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.074532376Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2003,"msg":"slow query \"SELECT * FROM t WHERE id = 803\"","source_type":"file","timestamp":"2026-12-25T18:06:45.074536781Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t804\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.074545908Z"}
+{"code":805,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:805\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.074551949Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 806 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.074556496Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2007,"msg":"slow query \"SELECT * FROM t WHERE id = 807\"","source_type":"file","timestamp":"2026-12-25T18:06:45.074561044Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/808 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.074565535Z"}
+{"code":809,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:809\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.074573986Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice810\" logged in from 10.0.45.60","source_type":"file","timestamp":"2026-12-25T18:06:45.074578330Z"}
+{"code":811,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:811\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.074582362Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice812\" logged in from 10.0.47.74","source_type":"file","timestamp":"2026-12-25T18:06:45.074586543Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 813","path":"/items/813","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.074598132Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=814> took 3ms & returned https://example.com/a/b?x=814","source_type":"file","timestamp":"2026-12-25T18:06:45.074602997Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 815","path":"/items/815","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.074618323Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-4.internal:5432 refused, retrying in 6s","source_type":"file","timestamp":"2026-12-25T18:06:45.074623472Z"}
+{"code":817,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:817\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.074627764Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t818\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.074632650Z"}
+{"code":819,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:819\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.074636972Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t820\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.074645586Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 821","source_type":"file","timestamp":"2026-12-25T18:06:45.074650294Z","user":{"id":821,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/822 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.074655001Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 823","source_type":"file","timestamp":"2026-12-25T18:06:45.074659659Z","user":{"id":823,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 824 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.074664201Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2025,"msg":"slow query \"SELECT * FROM t WHERE id = 825\"","source_type":"file","timestamp":"2026-12-25T18:06:45.074672018Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-826.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.074755804Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2027,"msg":"slow query \"SELECT * FROM t WHERE id = 827\"","source_type":"file","timestamp":"2026-12-25T18:06:45.074761573Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/828 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.074769237Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 829","path":"/items/829","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.074774615Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/830 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.074784317Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 831","path":"/items/831","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.074799251Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0832 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.074910773Z"}
+{"code":833,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:833\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.074923818Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/834 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.074934815Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2035,"msg":"slow query \"SELECT * FROM t WHERE id = 835\"","source_type":"file","timestamp":"2026-12-25T18:06:45.074939932Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t836\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.074952414Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2037,"msg":"slow query \"SELECT * FROM t WHERE id = 837\"","source_type":"file","timestamp":"2026-12-25T18:06:45.074961005Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice838\" logged in from 10.0.73.1","source_type":"file","timestamp":"2026-12-25T18:06:45.074965363Z"}
+{"bytes":859136,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\839.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.074972644Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0840 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.074981992Z"}
+{"bytes":861184,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\841.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.074990624Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0842 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.074995914Z"}
+{"code":843,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:843\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075000899Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-844.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.075005257Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2045,"msg":"slow query \"SELECT * FROM t WHERE id = 845\"","source_type":"file","timestamp":"2026-12-25T18:06:45.075009589Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 846 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.075013945Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 847","path":"/items/847","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.075032309Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t848\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.075037076Z"}
+{"code":849,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:849\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075045333Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=850> took 3ms & returned https://example.com/a/b?x=850","source_type":"file","timestamp":"2026-12-25T18:06:45.075052084Z"}
+{"code":851,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:851\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075056917Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 852 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.075069349Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 853","source_type":"file","timestamp":"2026-12-25T18:06:45.075074315Z","user":{"id":853,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":854,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.075079121Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 855","source_type":"file","timestamp":"2026-12-25T18:06:45.075084053Z","user":{"id":855,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice856\" logged in from 10.0.91.127","source_type":"file","timestamp":"2026-12-25T18:06:45.075108245Z"}
+{"bytes":877568,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\857.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.075120717Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/858 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.075127967Z"}
+{"bytes":879616,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\859.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.075135443Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":860,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.075209896Z"}
+{"code":861,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:861\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075217009Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/862 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.075223296Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2063,"msg":"slow query \"SELECT * FROM t WHERE id = 863\"","source_type":"file","timestamp":"2026-12-25T18:06:45.075237914Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-3.internal:5432 refused, retrying in 24s","source_type":"file","timestamp":"2026-12-25T18:06:45.075242852Z"}
+{"bytes":885760,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\865.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.075247783Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 866 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.075254539Z"}
+{"code":867,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:867\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075259596Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-868.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.075268440Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 869","source_type":"file","timestamp":"2026-12-25T18:06:45.075272849Z","user":{"id":869,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/870 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.075282835Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 871","path":"/items/871","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.075287601Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice872\" logged in from 10.0.107.239","source_type":"file","timestamp":"2026-12-25T18:06:45.075293389Z"}
+{"code":873,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:873\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075303988Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 874 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.075308604Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 875","source_type":"file","timestamp":"2026-12-25T18:06:45.075312709Z","user":{"id":875,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-1.internal:5432 refused, retrying in 6s","source_type":"file","timestamp":"2026-12-25T18:06:45.075317058Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 877","source_type":"file","timestamp":"2026-12-25T18:06:45.075321848Z","user":{"id":877,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 878 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.075326272Z"}
+{"code":879,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:879\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075338077Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-880.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.075344198Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2081,"msg":"slow query \"SELECT * FROM t WHERE id = 881\"","source_type":"file","timestamp":"2026-12-25T18:06:45.075352900Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-882.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.075358204Z"}
+{"bytes":904192,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\883.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.075362627Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 884 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.075370471Z"}
+{"code":885,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:885\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075375528Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-4.internal:5432 refused, retrying in 16s","source_type":"file","timestamp":"2026-12-25T18:06:45.075381835Z"}
+{"code":887,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:887\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075389455Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 888 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.075400667Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 889","source_type":"file","timestamp":"2026-12-25T18:06:45.075411877Z","user":{"id":889,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":890,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.075419399Z"}
+{"code":891,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:891\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075425847Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice892\" logged in from 10.0.127.124","source_type":"file","timestamp":"2026-12-25T18:06:45.075487094Z"}
+{"bytes":914432,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\893.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.075493100Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":894,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.075498651Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2095,"msg":"slow query \"SELECT * FROM t WHERE id = 895\"","source_type":"file","timestamp":"2026-12-25T18:06:45.075512295Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-896.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.075518164Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2097,"msg":"slow query \"SELECT * FROM t WHERE id = 897\"","source_type":"file","timestamp":"2026-12-25T18:06:45.075523703Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice898\" logged in from 10.0.133.166","source_type":"file","timestamp":"2026-12-25T18:06:45.075529421Z"}
+{"code":899,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:899\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075535023Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-4.internal:5432 refused, retrying in 0s","source_type":"file","timestamp":"2026-12-25T18:06:45.075543896Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2101,"msg":"slow query \"SELECT * FROM t WHERE id = 901\"","source_type":"file","timestamp":"2026-12-25T18:06:45.075549645Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0902 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.075555352Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 903","path":"/items/903","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.075561164Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-904.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.075566806Z"}
+{"code":905,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:905\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075575647Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"worker 906 heartbeat ok","source_type":"file","timestamp":"2026-12-25T18:06:45.075582668Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 907","source_type":"file","timestamp":"2026-12-25T18:06:45.075593231Z","user":{"id":907,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice908\" logged in from 10.0.143.236","source_type":"file","timestamp":"2026-12-25T18:06:45.075602813Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2109,"msg":"slow query \"SELECT * FROM t WHERE id = 909\"","source_type":"file","timestamp":"2026-12-25T18:06:45.075608156Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t910\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.075613447Z"}
+{"code":911,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:911\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075625829Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=912> took 3ms & returned https://example.com/a/b?x=912","source_type":"file","timestamp":"2026-12-25T18:06:45.075630264Z"}
+{"bytes":934912,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\913.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.075634494Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice914\" logged in from 10.0.149.23","source_type":"file","timestamp":"2026-12-25T18:06:45.075638853Z"}
+{"code":915,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:915\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075646680Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-6.internal:5432 refused, retrying in 16s","source_type":"file","timestamp":"2026-12-25T18:06:45.075654813Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2117,"msg":"slow query \"SELECT * FROM t WHERE id = 917\"","source_type":"file","timestamp":"2026-12-25T18:06:45.075659022Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0918 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.075663112Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 919","path":"/items/919","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.075667146Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=920> took 3ms & returned https://example.com/a/b?x=920","source_type":"file","timestamp":"2026-12-25T18:06:45.075671323Z"}
+{"bytes":943104,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\921.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.075679604Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-5.internal:5432 refused, retrying in 22s","source_type":"file","timestamp":"2026-12-25T18:06:45.075684053Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 923","path":"/items/923","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.075687986Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0924 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.075733207Z"}
+{"bytes":947200,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\925.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.075741664Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-2.internal:5432 refused, retrying in 26s","source_type":"file","timestamp":"2026-12-25T18:06:45.075745889Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 927","source_type":"file","timestamp":"2026-12-25T18:06:45.075766504Z","user":{"id":927,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-928.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.075772331Z"}
+{"bytes":951296,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\929.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.075776350Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice930\" logged in from 10.0.165.135","source_type":"file","timestamp":"2026-12-25T18:06:45.075780723Z"}
+{"bytes":953344,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\931.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.075784942Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-1.internal:5432 refused, retrying in 2s","source_type":"file","timestamp":"2026-12-25T18:06:45.075796132Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 933","source_type":"file","timestamp":"2026-12-25T18:06:45.075800433Z","user":{"id":933,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0934 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.075804764Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 935","path":"/items/935","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.075825032Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=936> took 3ms & returned https://example.com/a/b?x=936","source_type":"file","timestamp":"2026-12-25T18:06:45.075829410Z"}
+{"code":937,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:937\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075838289Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0938 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.075842989Z"}
+{"code":939,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:939\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075848079Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t940\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.075853857Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 941","source_type":"file","timestamp":"2026-12-25T18:06:45.075859373Z","user":{"id":941,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 942 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.075864578Z"}
+{"bytes":965632,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\943.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.075882138Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t944\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.075889462Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2145,"msg":"slow query \"SELECT * FROM t WHERE id = 945\"","source_type":"file","timestamp":"2026-12-25T18:06:45.075896793Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice946\" logged in from 10.0.181.247","source_type":"file","timestamp":"2026-12-25T18:06:45.075904401Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 947","source_type":"file","timestamp":"2026-12-25T18:06:45.075911090Z","user":{"id":947,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice948\" logged in from 10.0.183.6","source_type":"file","timestamp":"2026-12-25T18:06:45.075920116Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2149,"msg":"slow query \"SELECT * FROM t WHERE id = 949\"","source_type":"file","timestamp":"2026-12-25T18:06:45.075927542Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t950\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.075934790Z"}
+{"bytes":973824,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\951.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.075942026Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/952 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.075949313Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 953","source_type":"file","timestamp":"2026-12-25T18:06:45.075961132Z","user":{"id":953,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-2.internal:5432 refused, retrying in 24s","source_type":"file","timestamp":"2026-12-25T18:06:45.075968817Z"}
+{"bytes":977920,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\955.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.075975744Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"E0956 regexp \\d+\\.\\d+ did not match 'value'","source_type":"file","timestamp":"2026-12-25T18:06:45.075983284Z"}
+{"code":957,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:957\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.075991395Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 958 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.076055422Z"}
+{"bytes":982016,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\959.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.076072710Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 960 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.076079719Z"}
+{"bytes":984064,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\961.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.076097577Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"GET /api/v1/users/962 200 12ms","source_type":"file","timestamp":"2026-12-25T18:06:45.076110999Z"}
+{"code":963,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:963\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.076120766Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 964 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.076134929Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2165,"msg":"slow query \"SELECT * FROM t WHERE id = 965\"","source_type":"file","timestamp":"2026-12-25T18:06:45.076142521Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-966.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.076151359Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 967","path":"/items/967","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.076157531Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t968\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.076163164Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 969","source_type":"file","timestamp":"2026-12-25T18:06:45.076175074Z","user":{"id":969,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"col1\tcol2\t970\tdone","source_type":"file","timestamp":"2026-12-25T18:06:45.076180760Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2171,"msg":"slow query \"SELECT * FROM t WHERE id = 971\"","source_type":"file","timestamp":"2026-12-25T18:06:45.076186340Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=972> took 3ms & returned https://example.com/a/b?x=972","source_type":"file","timestamp":"2026-12-25T18:06:45.076191946Z"}
+{"bytes":996352,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\973.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.076199096Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=974> took 3ms & returned https://example.com/a/b?x=974","source_type":"file","timestamp":"2026-12-25T18:06:45.076205660Z"}
+{"bytes":998400,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\975.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.076217669Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-976.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.076223729Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2177,"msg":"slow query \"SELECT * FROM t WHERE id = 977\"","source_type":"file","timestamp":"2026-12-25T18:06:45.076229340Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice978\" logged in from 10.0.213.216","source_type":"file","timestamp":"2026-12-25T18:06:45.076235781Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 979","source_type":"file","timestamp":"2026-12-25T18:06:45.076243023Z","user":{"id":979,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":980,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.076258040Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"served request 981","path":"/items/981","source_type":"file","status":200,"timestamp":"2026-12-25T18:06:45.076265784Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-982.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.076271449Z"}
+{"bytes":1006592,"file":"/in/app.log","host":"logpond-bench-a","level":"info","msg":"file C:\\data\\983.bin synced","source_type":"file","timestamp":"2026-12-25T18:06:45.076280434Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"café order 984 ✓ prêt à livrer 🚀","source_type":"file","timestamp":"2026-12-25T18:06:45.076285966Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 985","source_type":"file","timestamp":"2026-12-25T18:06:45.076297539Z","user":{"id":985,"name":"josé"}}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=986> took 3ms & returned https://example.com/a/b?x=986","source_type":"file","timestamp":"2026-12-25T18:06:45.076305300Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2187,"msg":"slow query \"SELECT * FROM t WHERE id = 987\"","source_type":"file","timestamp":"2026-12-25T18:06:45.076311010Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice988\" logged in from 10.0.223.31","source_type":"file","timestamp":"2026-12-25T18:06:45.076316488Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2189,"msg":"slow query \"SELECT * FROM t WHERE id = 989\"","source_type":"file","timestamp":"2026-12-25T18:06:45.076321921Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"connection to db-3.internal:5432 refused, retrying in 0s","source_type":"file","timestamp":"2026-12-25T18:06:45.076327483Z"}
+{"code":991,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:991\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.076340100Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"user \"alice992\" logged in from 10.0.227.59","source_type":"file","timestamp":"2026-12-25T18:06:45.076345814Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"warn","ms":2193,"msg":"slow query \"SELECT * FROM t WHERE id = 993\"","source_type":"file","timestamp":"2026-12-25T18:06:45.076351439Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"C:\\Program Files\\App\\logs\\run-994.txt not found","source_type":"file","timestamp":"2026-12-25T18:06:45.076357329Z"}
+{"code":995,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:995\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.076364021Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"request <id=996> took 3ms & returned https://example.com/a/b?x=996","source_type":"file","timestamp":"2026-12-25T18:06:45.076372606Z"}
+{"code":997,"file":"/in/app.log","host":"logpond-bench-a","level":"error","msg":"panic: nil pointer\n\tat main.go:997\n\tat run.go:12","source_type":"file","timestamp":"2026-12-25T18:06:45.076378198Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","message":"payload={\"k\":998,\"path\":\"/tmp/x\"} accepted","source_type":"file","timestamp":"2026-12-25T18:06:45.076386599Z"}
+{"file":"/in/app.log","host":"logpond-bench-a","level":"debug","msg":"日本語のログ 999","source_type":"file","timestamp":"2026-12-25T18:06:45.076392247Z","user":{"id":999,"name":"josé"}}

@@ -145,7 +145,7 @@ func FuzzRebuildLine(f *testing.F) {
 }
 
 func TestEvent_RawLine(t *testing.T) {
-	if got := (Event{Raw: `{"a":1}`}).RawLine(); got != `{"a":1}` {
+	if got := (Event{Rest: `{"a":1}`}).RawLine(); got != `{"a":1}` {
 		t.Errorf("RawLine: %q", got)
 	}
 }

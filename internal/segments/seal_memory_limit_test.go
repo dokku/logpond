@@ -60,7 +60,7 @@ func holdTestManager(t *testing.T) (*Manager, *activeSegment, *time.Time) {
 
 func holdTestFlush(t *testing.T, m *Manager, ts time.Time) {
 	t.Helper()
-	ev := ingest.Event{Timestamp: ts, Source: "default", Attributes: map[string]any{}, Raw: `{}`}
+	ev := ingest.Event{Timestamp: ts, Source: "default", Attributes: map[string]any{}, Rest: `{}`}
 	if err := m.Flush(context.Background(), []ingest.Event{ev}); err != nil {
 		t.Fatalf("flush: %v", err)
 	}

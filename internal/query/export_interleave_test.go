@@ -159,7 +159,7 @@ func TestExport_UnsortedParquet(t *testing.T) {
 	}
 	shuffled := path + ".shuffled"
 	if _, err := conn.DB().ExecContext(e.ctx, fmt.Sprintf(
-		`COPY (SELECT * FROM read_parquet('%s') ORDER BY hash(raw)) TO '%s' (FORMAT PARQUET)`, path, shuffled)); err != nil {
+		`COPY (SELECT * FROM read_parquet('%s') ORDER BY hash(rest)) TO '%s' (FORMAT PARQUET)`, path, shuffled)); err != nil {
 		t.Fatal(err)
 	}
 	_ = conn.Close()

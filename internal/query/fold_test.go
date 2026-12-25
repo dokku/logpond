@@ -30,7 +30,7 @@ func tiedEvents(h, n int) []ingest.Event {
 		evs[i] = ingest.Event{
 			Timestamp: hm(h, 0).Add(time.Duration(i/5) * time.Second),
 			Service:   []string{"api", "web", "db"}[i%3], Level: []string{"info", "warn"}[i%2], Host: fmt.Sprintf("h%d", i%4),
-			Source: "default", Message: msg, Raw: msg,
+			Source: "default", Message: msg, Rest: msg,
 			Attributes: map[string]any{"k": fmt.Sprintf("v%d", i%6)},
 		}
 	}

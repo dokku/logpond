@@ -38,7 +38,7 @@ func TestTailEventID_Resolves(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: event %d: %v", state, i, err)
 			}
-			if res.Event.Raw != evs[i].Raw || res.Matches != 1 {
+			if res.Event.Raw != evs[i].RawLine() || res.Matches != 1 {
 				t.Errorf("%s: event %d: raw %q, matches %d", state, i, res.Event.Raw, res.Matches)
 			}
 		}

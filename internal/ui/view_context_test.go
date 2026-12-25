@@ -31,7 +31,7 @@ func ctxEvent(offset time.Duration, service, host, message string) ingest.Event 
 		Message:    message,
 		Source:     "default",
 		Attributes: map[string]any{},
-		Raw:        `{"message":"` + message + `"}`,
+		Rest:       `{"message":"` + message + `"}`,
 	}
 }
 

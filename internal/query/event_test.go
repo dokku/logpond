@@ -31,7 +31,7 @@ func bigEvent(t *testing.T, offset time.Duration, message, raw string) ingest.Ev
 	t.Helper()
 	ev := mkEvent(t, "2026-05-12T13:30:00Z", "api", "info", message, map[string]any{"stack": strings.Repeat("s", 9000), "n": 7})
 	ev.Timestamp = ev.Timestamp.Add(offset)
-	ev.Raw = raw
+	ev.Rest = raw
 	return ev
 }
 

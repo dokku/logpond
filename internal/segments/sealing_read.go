@@ -527,6 +527,7 @@ func (m *Manager) newSealingReader(ctx context.Context, s *activeSegment, gate S
 	}
 	o := duckdb.ReaderOptions{
 		TempDir: tmp, MemoryLimit: sealingReaderFloor, Threads: 1, MaxTempBytes: 0,
+		Legacy: s.conn.LegacyFiles(),
 		OnHeldReads: func(open int, d time.Duration) {
 			m.logger.Warn("closing a sealing segment's reader: reads still hold it open", "id", s.id, "open", open, "waited", d)
 		},

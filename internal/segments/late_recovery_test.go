@@ -38,8 +38,8 @@ func plantB(t *testing.T, dir, id string, n int) string {
 		"PRAGMA disable_checkpoint_on_shutdown",
 		"ATTACH '" + path + "' AS x",
 		strings.Replace(duckdb.SchemaSQL, "EXISTS events", "EXISTS x.events", 1),
-		fmt.Sprintf(`INSERT INTO x.events SELECT TIMESTAMP '2026-05-12 13:40:00' + to_milliseconds(i), NULL, 'info', NULL, NULL, 'default', '{}', 'b-' || i FROM range(%d) t(i)`, n),
-		`INSERT INTO x.events VALUES (TIMESTAMP '2026-05-12 13:41:00', NULL, 'info', NULL, NULL, 'default', '{"logpond_late":true,"logpond_intended_segment":"202605121200"}', 'already-late')`,
+		fmt.Sprintf(`INSERT INTO x.events ("timestamp", service, level, message, host, source, attributes, rest) SELECT TIMESTAMP '2026-05-12 13:40:00' + to_milliseconds(i), NULL, 'info', NULL, NULL, 'default', '{}', 'b-' || i FROM range(%d) t(i)`, n),
+		`INSERT INTO x.events ("timestamp", service, level, message, host, source, attributes, rest) VALUES (TIMESTAMP '2026-05-12 13:41:00', NULL, 'info', NULL, NULL, 'default', '{"logpond_late":true,"logpond_intended_segment":"202605121200"}', 'already-late')`,
 	} {
 		if _, err := raw.Conn().ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -53,7 +53,7 @@ func plantB(t *testing.T, dir, id string, n int) string {
 func sealWindow(t *testing.T, mgr *segments.Manager, clock *fakeClock) {
 	t.Helper()
 	ctx := context.Background()
-	if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: time.Date(2026, 5, 12, 13, 30, 0, 0, time.UTC), Source: "default", Attributes: map[string]any{}, Raw: "a-0"}}); err != nil {
+	if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: time.Date(2026, 5, 12, 13, 30, 0, 0, time.UTC), Source: "default", Attributes: map[string]any{}, Rest: "a-0"}}); err != nil {
 		t.Fatal(err)
 	}
 	clock.Set(time.Date(2026, 5, 12, 14, 30, 0, 0, time.UTC))
@@ -87,7 +87,7 @@ func parquetRows(t *testing.T, path string) map[string]string {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	rows, err := r.Conn().QueryContext(ctx, "SELECT raw, attributes::VARCHAR FROM read_parquet('"+path+"')")
+	rows, err := r.Conn().QueryContext(ctx, "SELECT rest, attributes::VARCHAR FROM read_parquet('"+path+"')")
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
@@ -197,6 +197,11 @@ func TestRecover_LateSealsB(t *testing.T) {
 			late, err := cat.GetSegment(ctx, lateWindow+"-late-1")
 			if err != nil || late.State != catalog.StateSealed || late.RowCount != 21 {
 				t.Errorf("late row = %+v, %v", late, err)
+			}
+			// A late Parquet is a version 2 file, and its row says so,
+			// so an archive writes a version 2 manifest for it (#394).
+			if onDisk, err := segments.ParquetSchemaVersion(late.LocalPath.String); err != nil || onDisk != segments.SchemaVersion2 || late.Schema() != onDisk {
+				t.Errorf("late row schema %d, file %d, %v", late.Schema(), onDisk, err)
 			}
 			win, err := cat.GetSegment(ctx, lateWindow)
 			switch {

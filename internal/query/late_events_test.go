@@ -40,7 +40,7 @@ func TestLateEvents_SearchSyntaxExamples(t *testing.T) {
 	t.Cleanup(func() { _ = mgr.Close() })
 
 	ev := func(ts time.Time, raw string) ingest.Event {
-		return ingest.Event{Timestamp: ts, Source: "default", Level: "info", Attributes: map[string]any{}, Raw: raw}
+		return ingest.Event{Timestamp: ts, Source: "default", Level: "info", Attributes: map[string]any{}, Rest: raw}
 	}
 	if err := mgr.Flush(ctx, []ingest.Event{
 		ev(time.Date(2026, 5, 12, 15, 5, 0, 0, time.UTC), "on-time"),

@@ -59,7 +59,7 @@ func fillSegment(t testing.TB, c *duckdb.Connection, start time.Time, n, eventBy
 				"user_id":     rng.IntN(10000),
 				"detail":      pad,
 			},
-			Raw: fmt.Sprintf(`{"timestamp":%q,"service":%q,"level":%q,"message":%q,"http":{"endpoint":%q,"status_code":%d},"duration_ms":%d,"detail":%q}`,
+			Rest: fmt.Sprintf(`{"timestamp":%q,"service":%q,"level":%q,"message":%q,"http":{"endpoint":%q,"status_code":%d},"duration_ms":%d,"detail":%q}`,
 				ts.Format(time.RFC3339Nano), svc, lvl, msg, ep, status, dur, pad),
 		})
 		if len(batch) == perBatch || i == n-1 {

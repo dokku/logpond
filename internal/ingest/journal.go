@@ -1315,7 +1315,9 @@ func readRecords(f *os.File, fn func(typ byte, payload []byte) error) (int64, er
 // timestamp as Unix seconds and nanoseconds, then seven length-prefixed
 // byte fields. Strings are kept byte for byte (ingest has made them
 // valid UTF-8 since #323; decodeEvent repairs older records), and
-// attributes are the exact JSON the segment would store.
+// attributes are the exact JSON the segment would store. The sixth
+// field is the event's whole line, as before #143, so the format is
+// unchanged and a replayed event is a whole-line event.
 func encodeEvent(seq uint64, ev Event) []byte {
 	attrs := EncodeAttributes(ev.Attributes)
 	fields := [7]string{ev.Service, ev.Level, ev.Message, ev.Host, ev.Source, ev.RawLine(), attrs}
@@ -1325,6 +1327,8 @@ func encodeEvent(seq uint64, ev Event) []byte {
 	}
 	b := make([]byte, 0, n)
 	b = binary.LittleEndian.AppendUint64(b, seq)
+	// A replayed event is a whole-line event, and its size is the same:
+	// an event is charged its whole line either way (#143).
 	b = binary.LittleEndian.AppendUint64(b, uint64(EventSize(ev)))
 	b = binary.LittleEndian.AppendUint64(b, uint64(ev.Timestamp.Unix()))
 	b = binary.LittleEndian.AppendUint32(b, uint32(ev.Timestamp.Nanosecond()))
@@ -1388,7 +1392,7 @@ func decodeEvent(p []byte) (Event, error) {
 		Message:   fix(f[2]),
 		Host:      fix(f[3]),
 		Source:    fix(f[4]),
-		Raw:       fix(f[5]),
+		Rest:      fix(f[5]),
 	}
 	if a := f[6]; !bytes.Equal(a, []byte("{}")) {
 		dec := json.NewDecoder(bytes.NewReader(a))

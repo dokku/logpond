@@ -3,6 +3,7 @@ package query
 import (
 	"crypto/md5"
 	"encoding/hex"
+	"fmt"
 	"strconv"
 )
 
@@ -52,9 +53,14 @@ func LayoutOf(columns map[string]string) Layout {
 	return l
 }
 
+// openLayout is the layout of an open segment: no promoted columns,
+// and version 2 rows. A file from before #143 is read through a
+// projection that gives it the same columns (duckdb.SchemaSQL), so
+// every open segment has this layout.
+var openLayout = Layout{layoutSchemaKey: strconv.Itoa(SchemaV2)}
+
 // SchemaVersion is the row schema version of the segment the layout
-// describes. A layout that names none, the nil layout of an open
-// segment included, is version 1.
+// describes. A layout that names none is version 1.
 func (l Layout) SchemaVersion() int {
 	if l[layoutSchemaKey] == strconv.Itoa(SchemaV2) {
 		return SchemaV2
@@ -92,6 +98,54 @@ func (l Layout) lineColumn() string {
 	}
 	return colRaw
 }
+
+// wholeLineSQL is true for a version 2 row that stores its line whole.
+const wholeLineSQL = "(" + atSQL + " IS NULL OR " + atSQL + " < 0)"
+
+// atSQL is a row's message_at as the reader takes it. Logpond writes an
+// INTEGER, on which the cast does nothing; an imported file's column can
+// be any integer type (#411), and a value no line can have is read as
+// none, a whole-line row.
+const atSQL = "TRY_CAST(message_at AS INTEGER)"
+
+// lineSQL is the SQL for a row's line as it was sent, which a filter on
+// raw compares (PRD §7.3.4): raw on a version 1 segment. On a version 2
+// segment a whole-line row's line is rest, and a split row's is rebuilt
+// as ingest.RebuildLine does: rest cut at the byte offset message_at
+// (through BLOB, since the offset counts bytes) with the message put
+// back in the canonical encoding.
+func (l Layout) lineSQL() string {
+	if l.SchemaVersion() < SchemaV2 {
+		return colRaw
+	}
+	// An offset inside a character, which only an imported file can
+	// have, leaves bytes that are no text; they are read escaped rather
+	// than fail the statement.
+	part := func(slice string) string { return blobText("encode(rest)[" + slice + "]") }
+	return "CASE WHEN " + wholeLineSQL + " THEN rest ELSE " + part("1:"+atSQL) + " || '\"' || " +
+		canonicalBodySQL + " || '\"' || " + part(atSQL+" + 1:") + " END"
+}
+
+// canonicalBodySQL is the message as the canonical encoding writes it
+// between its quotes (ingest.AppendCanonicalString): `\` and `"` take
+// a backslash, the five short escapes their letters, and every other
+// byte below 0x20 `\u00` and two lowercase hex digits. Those last are
+// rare, so their 25 replaces run only for a message that holds one.
+var canonicalBodySQL = func() string {
+	short := "coalesce(message, '')"
+	for _, e := range [][2]string{{`'\'`, `'\\'`}, {`'"'`, `'\"'`}, {"chr(8)", `'\b'`}, {"chr(12)", `'\f'`}, {"chr(10)", `'\n'`}, {"chr(13)", `'\r'`}, {"chr(9)", `'\t'`}} {
+		short = "replace(" + short + ", " + e[0] + ", " + e[1] + ")"
+	}
+	all := short
+	for b := 0; b < 0x20; b++ {
+		switch b {
+		case 8, 9, 10, 12, 13:
+			continue
+		}
+		all = fmt.Sprintf(`replace(%s, chr(%d), '\u00%02x')`, all, b, b)
+	}
+	return `CASE WHEN regexp_matches(coalesce(message, ''), '[\x00-\x07\x0b\x0e-\x1f]') THEN ` + all + " ELSE " + short + " END"
+}()
 
 // timeSumSQL is the SQL for the sum a time id carries (PRD §13.32), as
 // hex text. A version 1 row's is md5(raw). A version 2 whole-line

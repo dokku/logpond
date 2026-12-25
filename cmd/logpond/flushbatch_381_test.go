@@ -57,7 +57,7 @@ func TestIngest_BacklogStoredInCappedBatches(t *testing.T) {
 	for i := range in {
 		in[i] = ingest.Event{
 			Timestamp: h.clock.Add(time.Duration(i) * time.Microsecond), Level: "info", Source: "default",
-			Message: fmt.Sprintf("e%d", i), Raw: fmt.Sprintf(`{"msg":"e%d"}`, i),
+			Message: fmt.Sprintf("e%d", i), Rest: fmt.Sprintf(`{"msg":"e%d"}`, i),
 		}
 	}
 	buf := ingest.NewBuffer(64 << 20)

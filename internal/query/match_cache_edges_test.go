@@ -258,7 +258,7 @@ func TestMatchCache_PagesSplitAMillisecond(t *testing.T) {
 		}
 		evs = append(evs, ingest.Event{
 			Timestamp: hm(10, 0).Add(time.Duration(i/6)*time.Millisecond + time.Duration(i%6)*137*time.Microsecond),
-			Service:   "api", Level: "info", Source: "default", Message: msg, Raw: msg,
+			Service:   "api", Level: "info", Source: "default", Message: msg, Rest: msg,
 			Attributes: map[string]any{"k": "v"},
 		})
 	}

@@ -54,7 +54,7 @@ func schema2Events() []ingest.Event {
 			Host:       "h1",
 			Source:     "default",
 			Attributes: map[string]any{"row": i, "user": fmt.Sprintf("u%d", i%3)},
-			Raw:        line,
+			Rest:       line,
 		})
 	}
 	return out
@@ -92,7 +92,12 @@ func schema2Fixture(t *testing.T, mode *schema2test.Mode) *query.Executor {
 	if err != nil || seg.State != catalog.StateSealed {
 		t.Fatalf("segment: %+v, %v", seg, err)
 	}
-	if mode != nil {
+	if mode == nil {
+		// The version 1 file an older build sealed.
+		if err := schema2test.Version1(ctx, seg.LocalPath.String); err != nil {
+			t.Fatal(err)
+		}
+	} else {
 		split, err := schema2test.Rewrite(ctx, seg.LocalPath.String, *mode)
 		if err != nil {
 			t.Fatal(err)
@@ -334,16 +339,16 @@ func TestSchema2_TimeIDs(t *testing.T) {
 	for name, mode := range map[string]*schema2test.Mode{"version 1": nil, "whole-line": ptr(schema2test.WholeLine)} {
 		exec := schema2Fixture(t, mode)
 		for i, ev := range events {
-			if raw, err := resolve(exec, query.TailEventID(ev)); err != nil || raw != ev.Raw {
+			if raw, err := resolve(exec, query.TailEventID(ev)); err != nil || raw != ev.RawLine() {
 				t.Errorf("%s row %d: %v, line %q", name, i, err, clip(raw))
 			}
 		}
 	}
 	exec := schema2Fixture(t, ptr(schema2test.Split))
 	for i, ev := range events {
-		rest, at, ok := schema2test.SplitLine(ev.Raw, ev.Message)
+		rest, at, ok := schema2test.SplitLine(ev.RawLine(), ev.Message)
 		id := query.TimeIDForTest(ev.Timestamp, ev.Source, query.TimeSum(ev.Message, rest, at))
-		if raw, err := resolve(exec, id); err != nil || raw != ev.Raw {
+		if raw, err := resolve(exec, id); err != nil || raw != ev.RawLine() {
 			t.Errorf("split row %d: %v, line %q", i, err, clip(raw))
 		}
 		if !ok {

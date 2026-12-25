@@ -33,7 +33,7 @@ func rewriteLegacy(t *testing.T, path string) {
 	}
 	defer conn.Close()
 	tmp := path + ".legacy"
-	stmt := fmt.Sprintf(`COPY (SELECT CAST("timestamp" AS TIMESTAMP) AS "timestamp", service, level, message, host, source, CAST(attributes AS VARCHAR) AS attributes, raw FROM read_parquet('%s') ORDER BY "timestamp") TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL 3)`, path, tmp)
+	stmt := fmt.Sprintf(`COPY (SELECT CAST("timestamp" AS TIMESTAMP) AS "timestamp", service, level, message, host, source, CAST(attributes AS VARCHAR) AS attributes, rest AS raw FROM read_parquet('%s') ORDER BY "timestamp") TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL 3)`, path, tmp)
 	if _, err := conn.DB().ExecContext(ctx, stmt); err != nil {
 		t.Fatalf("rewrite legacy: %v", err)
 	}

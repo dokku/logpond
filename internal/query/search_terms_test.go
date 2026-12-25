@@ -204,7 +204,7 @@ func TestSearchPatterns(t *testing.T) {
 func TestSearchTermsAllocateNothing(t *testing.T) {
 	ev := ingest.Event{
 		Message: "GET /users/42 returned 500 after 30ms: connection refused",
-		Raw:     `{"msg":"GET /users/42 returned 500","café":"naïve"}`,
+		Rest:    `{"msg":"GET /users/42 returned 500","café":"naïve"}`,
 	}
 	search := `returned "connection refused" café NAÏVE 500`
 	q := PrepareSearch(search)
@@ -217,7 +217,7 @@ func TestSearchTermsAllocateNothing(t *testing.T) {
 		t.Errorf("%v allocations a match, want 0", allocs)
 	}
 	long := strings.Repeat("u?", 100) // two words of state
-	ev2 := ingest.Event{Message: strings.Repeat("ux", 200) + " ok", Raw: "{}"}
+	ev2 := ingest.Event{Message: strings.Repeat("ux", 200) + " ok", Rest: "{}"}
 	wq := PrepareSearch(`ret*ed c?nn**used ` + long + ` caf? naï*`)
 	ev.Message += " " + ev2.Message
 	allocs = testing.AllocsPerRun(100, func() {
@@ -234,8 +234,8 @@ func BenchmarkSearchTerms(b *testing.B) {
 	words := []string{"lorem", "ipsum", "dolor", "amet", "consectetur", "adipiscing", "elit", "sed"}
 	for _, size := range []int{1 << 10, 32 << 10} {
 		msg := strings.Repeat("lorem ipsum dolor sit amet consectetur adipiscing elit sed ", size/59+1)[:size]
-		ev := ingest.Event{Message: msg, Raw: `{"msg":"` + msg + `"}`}
-		nonASCII := ingest.Event{Message: strings.Repeat("ошибка ", size/13+1)[:size], Raw: "{}"}
+		ev := ingest.Event{Message: msg, Rest: `{"msg":"` + msg + `"}`}
+		nonASCII := ingest.Event{Message: strings.Repeat("ошибка ", size/13+1)[:size], Rest: "{}"}
 		for _, n := range []int{1, 2, 4, 8} {
 			// Every term matches near the end, so each is read in full.
 			terms := make([]string, n)
@@ -245,11 +245,11 @@ func BenchmarkSearchTerms(b *testing.B) {
 				wild[i] = words[i][:2] + "*X"
 			}
 			tail := " " + strings.Join(terms, " ")
-			e := ingest.Event{Message: ev.Message + tail, Raw: ev.Raw}
+			e := ingest.Event{Message: ev.Message + tail, Rest: ev.RawLine()}
 			q := PrepareSearch(strings.Join(terms, " "))
 			b.Run(sizeName(size)+"/ascii/"+strconv.Itoa(n), func(b *testing.B) {
 				b.ReportAllocs()
-				b.SetBytes(int64(len(e.Message) + len(e.Raw)))
+				b.SetBytes(int64(len(e.Message) + len(e.RawLine())))
 				for range b.N {
 					if !q.Match(e) {
 						b.Fatal("no match")
@@ -259,7 +259,7 @@ func BenchmarkSearchTerms(b *testing.B) {
 			wq := PrepareSearch(strings.Join(wild, " "))
 			b.Run(sizeName(size)+"/wildcard/"+strconv.Itoa(n), func(b *testing.B) {
 				b.ReportAllocs()
-				b.SetBytes(int64(len(e.Message) + len(e.Raw)))
+				b.SetBytes(int64(len(e.Message) + len(e.RawLine())))
 				for range b.N {
 					if !wq.Match(e) {
 						b.Fatal("no match")
@@ -270,11 +270,11 @@ func BenchmarkSearchTerms(b *testing.B) {
 			for i := range nt {
 				nt[i] = "ошибкаЯ" + strconv.Itoa(i)
 			}
-			ne := ingest.Event{Message: nonASCII.Message + " " + strings.Join(nt, " "), Raw: nonASCII.Raw}
+			ne := ingest.Event{Message: nonASCII.Message + " " + strings.Join(nt, " "), Rest: nonASCII.RawLine()}
 			nq := PrepareSearch(strings.Join(nt, " "))
 			b.Run(sizeName(size)+"/nonascii/"+strconv.Itoa(n), func(b *testing.B) {
 				b.ReportAllocs()
-				b.SetBytes(int64(len(ne.Message) + len(ne.Raw)))
+				b.SetBytes(int64(len(ne.Message) + len(ne.RawLine())))
 				for range b.N {
 					if !nq.Match(ne) {
 						b.Fatal("no match")

@@ -32,7 +32,7 @@ func wide(prefix string, n int, offset time.Duration) []ingest.Event {
 			Timestamp:  twoFileStart.Add(time.Duration(i)*time.Millisecond + offset),
 			Source:     "default",
 			Attributes: map[string]any{},
-			Raw:        fmt.Sprintf("%s-%d %s", prefix, i, filler),
+			Rest:       fmt.Sprintf("%s-%d %s", prefix, i, filler),
 		}
 	}
 	return out
@@ -861,7 +861,7 @@ func TestTwoFiles_OpensSingleFileDatabase(t *testing.T) {
 	for _, stmt := range []string{
 		"ATTACH '" + path + "' AS old",
 		strings.Replace(duckdb.SchemaSQL, "EXISTS events", "EXISTS old.events", 1),
-		`INSERT INTO old.events SELECT TIMESTAMP '2026-05-12 14:00:00' + to_milliseconds(i), NULL, NULL, NULL, NULL, 'default', '{}', 'x' FROM range(250) t(i)`,
+		`INSERT INTO old.events ("timestamp", service, level, message, host, source, attributes, rest) SELECT TIMESTAMP '2026-05-12 14:00:00' + to_milliseconds(i), NULL, NULL, NULL, NULL, 'default', '{}', 'x' FROM range(250) t(i)`,
 		"DETACH old",
 	} {
 		if _, err := raw.Conn().ExecContext(ctx, stmt); err != nil {
@@ -891,7 +891,7 @@ func TestInMemoryConnectionUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if _, err := c.Conn().ExecContext(ctx, `INSERT INTO events VALUES (TIMESTAMP '2026-05-12 14:00:00', NULL, NULL, NULL, NULL, 'default', '{}', 'x')`); err != nil {
+	if _, err := c.Conn().ExecContext(ctx, `INSERT INTO events ("timestamp", service, level, message, host, source, attributes, rest) VALUES (TIMESTAMP '2026-05-12 14:00:00', NULL, NULL, NULL, NULL, 'default', '{}', 'x')`); err != nil {
 		t.Fatalf("INSERT INTO events: %v", err)
 	}
 	mustInsert(t, c, wide("one", 5, 0))
@@ -949,7 +949,7 @@ func TestFoldWAL(t *testing.T) {
 		"PRAGMA disable_checkpoint_on_shutdown",
 		"ATTACH '" + path + "' AS x",
 		strings.Replace(duckdb.SchemaSQL, "EXISTS events", "EXISTS x.events", 1),
-		`INSERT INTO x.events SELECT TIMESTAMP '2026-05-12 14:00:00', NULL, NULL, NULL, NULL, 'default', '{}', 'x' FROM range(100)`,
+		`INSERT INTO x.events ("timestamp", service, level, message, host, source, attributes, rest) SELECT TIMESTAMP '2026-05-12 14:00:00', NULL, NULL, NULL, NULL, 'default', '{}', 'x' FROM range(100)`,
 	} {
 		if _, err := raw.Conn().ExecContext(ctx, stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)

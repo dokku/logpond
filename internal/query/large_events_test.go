@@ -53,7 +53,7 @@ func openTestSegment(t *testing.T, cpus, waiting int) (*catalog.Catalog, *segmen
 				msg = msg[:900] + " " + largeTerm + " " + msg[911:]
 			}
 			evs[i].Message = msg
-			evs[i].Raw = randomText(r, 2100)
+			evs[i].Rest = randomText(r, 2100)
 		}
 		if err := mgr.Flush(ctx, evs); err != nil {
 			t.Fatal(err)

@@ -27,7 +27,7 @@ import (
 // attribute.
 func largeEvent(offset time.Duration, message string) ingest.Event {
 	ev := ctxEvent(offset, "api", "h1", message)
-	ev.Raw = `{"msg":"` + message + `","pad":"` + strings.Repeat("r", 6000) + `"}`
+	ev.Rest = `{"msg":"` + message + `","pad":"` + strings.Repeat("r", 6000) + `"}`
 	ev.Attributes = map[string]any{"stack": "line one\nline two", "user_id": 42}
 	return ev
 }

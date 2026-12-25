@@ -44,7 +44,7 @@ func keyedRows(t *testing.T, q querier) []string {
 	return out
 }
 
-const keyedSQL = `SELECT lp_file, lp_row, raw FROM events_keyed ORDER BY lp_file, lp_row`
+const keyedSQL = `SELECT lp_file, lp_row, rest FROM events_keyed ORDER BY lp_file, lp_row`
 
 // twoFileConn opens a segment with rows in both files and a WAL left on
 // the second, so the reader sees both a checkpointed file and a WAL.
@@ -129,7 +129,7 @@ func TestReader_SameRowsAndKeysAsWriter(t *testing.T) {
 			scanned++
 		}
 		return rows.Err()
-	}, "SELECT raw FROM events"); err != nil || scanned != 5400 {
+	}, "SELECT rest FROM events"); err != nil || scanned != 5400 {
 		t.Fatalf("QueryUnordered = %d rows, %v; want 5400", scanned, err)
 	}
 	if _, err := r.Query(ctx, "INSERT INTO a.main.events (timestamp, source) VALUES (now(), 'x')"); err == nil {
@@ -365,7 +365,7 @@ func TestReader_CloseDrains(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := openReader(t, c, filepath.Join(dir, "r"))
-	rows, err := r.Query(ctx, "SELECT raw FROM events")
+	rows, err := r.Query(ctx, "SELECT rest FROM events")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +460,7 @@ func TestFreeze_AsTheStatementReturns(t *testing.T) {
 			}
 		})
 	})()
-	rows, err := c.Query(ctx, "SELECT raw FROM events")
+	rows, err := c.Query(ctx, "SELECT rest FROM events")
 	if !errors.Is(err, duckdb.ErrFrozenRead) || rows != nil {
 		t.Fatalf("read = %v, %v; want no rows and ErrFrozenRead", rows, err)
 	}
@@ -502,7 +502,7 @@ func TestFreeze_ReadDuringAFrozenReopen(t *testing.T) {
 	go func() { reopened <- c.Reopen(ctx) }()
 	<-inAttach
 	start := time.Now()
-	if _, err := c.Query(ctx, "SELECT raw FROM events"); !errors.Is(err, duckdb.ErrFrozenRead) {
+	if _, err := c.Query(ctx, "SELECT rest FROM events"); !errors.Is(err, duckdb.ErrFrozenRead) {
 		t.Errorf("query during the frozen reopen = %v, want ErrFrozenRead", err)
 	}
 	if _, err := c.CountUnordered(ctx, "SELECT count(*) FROM events"); !errors.Is(err, duckdb.ErrFrozenRead) {

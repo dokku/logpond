@@ -98,7 +98,7 @@ func TestTailEvent_RowExpandsLikeSearch(t *testing.T) {
 	r := htmlStreamRenderer{tmpl: tmpl}
 	ev := ingest.Event{
 		Timestamp: time.Date(2026, 5, 12, 15, 0, 0, 0, time.UTC), Service: "api", Source: "default",
-		Message: strings.Repeat("m", 10_000), Raw: `{"secret_raw":"` + strings.Repeat("r", 100) + `"}`,
+		Message: strings.Repeat("m", 10_000), Rest: `{"secret_raw":"` + strings.Repeat("r", 100) + `"}`,
 		Attributes: map[string]any{"secret_attr": "v"},
 	}
 	out := string(r.Event(ws.EventFrame{Event: ev, ID: "ev1.abc"}))

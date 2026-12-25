@@ -97,7 +97,7 @@ func histogramUIServer(t *testing.T) http.Handler {
 	for i, lvl := range []string{"error", "info", "error"} {
 		evs = append(evs, ingest.Event{
 			Timestamp: now.Add(-time.Duration(i+1) * time.Minute), Service: "api", Level: lvl,
-			Message: "m", Source: "default", Attributes: map[string]any{}, Raw: "{}",
+			Message: "m", Source: "default", Attributes: map[string]any{}, Rest: "{}",
 		})
 	}
 	if err := mgr.Flush(ctx, evs); err != nil {

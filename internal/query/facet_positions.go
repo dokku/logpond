@@ -339,7 +339,7 @@ func (e *Executor) openFacetPositions(ctx context.Context, i int, s catalog.Segm
 	if facetPositionsOff {
 		return true, nil
 	}
-	sqlText, args, err := buildFacetPositions("events", nil, false, exact, approx, promoted, base, 0)
+	sqlText, args, err := buildFacetPositions("events", openLayout, false, exact, approx, promoted, base, 0)
 	if err != nil {
 		return false, err
 	}

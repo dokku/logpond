@@ -663,7 +663,7 @@ func (e *Executor) openFacetScan(ctx context.Context, i int, s catalog.Segment, 
 	if b < 1 {
 		return e.openFacetPositions(ctx, i, s, base, promoted, exact, approx)
 	}
-	sqlText, args, err := buildFacetScan("events", nil, exact, approx, promoted, base, b+1, nil, 0)
+	sqlText, args, err := buildFacetScan("events", openLayout, exact, approx, promoted, base, b+1, nil, 0)
 	if err != nil {
 		return false, err
 	}

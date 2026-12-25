@@ -34,12 +34,21 @@ const (
 	containerOverhead    = 48
 )
 
-// EventSize estimates the heap bytes an Event holds: the raw line, the
-// extracted core fields, and the decoded attributes (which are a second
-// copy of most of the raw line's content), plus fixed overheads.
+// EventSize is what an Event is charged against a byte cap: its whole
+// line, the extracted core fields, and the decoded attributes (which
+// are a second copy of most of the line's content), plus fixed
+// overheads.
+//
+// A split event (#143) holds its message once, so its heap bytes are
+// below this by about the message's length. It is charged its whole
+// line all the same, as before the split, because the ingest journal
+// writes the line and the message for every event and its cap is sized
+// from the ring buffer's: an event charged less would be accepted and
+// then not fit the journal at a stop (#394). Every record the journal
+// writes is within its event's charge, whatever the message's escapes.
 func EventSize(ev Event) int64 {
 	n := int64(eventOverheadBytes)
-	n += int64(len(ev.Raw) + len(ev.Message) + len(ev.Service) + len(ev.Level) + len(ev.Host) + len(ev.Source))
+	n += int64(ev.LineBytes() + len(ev.Message) + len(ev.Service) + len(ev.Level) + len(ev.Host) + len(ev.Source))
 	if ev.Attributes != nil {
 		n += valueSize(ev.Attributes)
 	}

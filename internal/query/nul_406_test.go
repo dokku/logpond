@@ -40,8 +40,8 @@ func nulEvents(t *testing.T, at time.Time) []ingest.Event {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ev.Raw != l {
-			t.Fatalf("raw %q, want %q", ev.Raw, l)
+		if ev.RawLine() != l {
+			t.Fatalf("raw %q, want %q", ev.RawLine(), l)
 		}
 		out[i] = ev
 	}
@@ -61,7 +61,7 @@ func checkNULRow(t *testing.T, where string, got query.ResultEvent, want ingest.
 		{"host", got.Host.String, want.Host},
 		{"level", got.Level.String, want.Level},
 		{"source", got.Source, want.Source},
-		{"raw", got.Raw, want.Raw},
+		{"raw", got.Raw, want.RawLine()},
 	} {
 		if c[1] != c[2] {
 			t.Errorf("%s: %s = %q, want %q", where, c[0], c[1], c[2])
@@ -112,7 +112,7 @@ func TestNUL_StoredAndFoundWhole(t *testing.T) {
 			case "level":
 				values[ev.Level] = true
 			case "raw":
-				values[ev.Raw] = true
+				values[ev.RawLine()] = true
 			default:
 				values[v] = true
 			}
@@ -154,7 +154,7 @@ func TestNUL_StoredAndFoundWhole(t *testing.T) {
 		}
 		for _, ev := range evs {
 			if match(ev) {
-				want = append(want, ev.Raw)
+				want = append(want, ev.RawLine())
 			}
 		}
 		if !reflect.DeepEqual(got, want) {
@@ -220,8 +220,8 @@ func TestNUL_StoredAndFoundWhole(t *testing.T) {
 				}
 			}
 			for _, ev := range evs {
-				if seen[ev.Raw] != 1 {
-					t.Errorf("%s: paging by %s returned %q %d times", state, field, ev.Raw, seen[ev.Raw])
+				if seen[ev.RawLine()] != 1 {
+					t.Errorf("%s: paging by %s returned %q %d times", state, field, ev.RawLine(), seen[ev.RawLine()])
 				}
 			}
 		}

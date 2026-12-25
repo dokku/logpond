@@ -104,6 +104,10 @@ func nodeReads(n Node, promoted promote.Snapshot, layout Layout) readSet {
 			r = r.add(colMessage, readFilter).add(colRaw, readFilter)
 		case x.Field == colMessage || x.Field == colRaw:
 			r = r.add(x.Field, readFilter)
+			if x.Field == colRaw && layout.SchemaVersion() >= SchemaV2 {
+				// The line of a split row is rebuilt from both (#143).
+				r = r.add(colMessage, readFilter)
+			}
 		case strings.HasPrefix(x.Field, AttributePrefix):
 			if f, ok := promoted.Lookup(x.Field); ok && layout[f.Name] == f.Type.SQLType() {
 				return r

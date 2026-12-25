@@ -52,7 +52,7 @@ func raceSetup(t *testing.T, early int) (*segments.Manager, *catalog.Catalog, st
 }
 
 func raceEvent(ts time.Time, raw string) ingest.Event {
-	return ingest.Event{Timestamp: ts, Source: "default", Level: "info", Attributes: map[string]any{}, Raw: raw}
+	return ingest.Event{Timestamp: ts, Source: "default", Level: "info", Attributes: map[string]any{}, Rest: raw}
 }
 
 // waitFor fails the test when ch is not closed within a few seconds.
@@ -83,12 +83,12 @@ func storedCounts(t *testing.T, mgr *segments.Manager, dir, raw string) (sealed,
 			t.Fatal(err)
 		}
 		defer conn.Close()
-		if err := conn.DB().QueryRowContext(ctx, "SELECT count(*) FROM read_parquet(?) WHERE raw = ?", sealedPath(dir), raw).Scan(&sealed); err != nil {
+		if err := conn.DB().QueryRowContext(ctx, "SELECT count(*) FROM read_parquet(?) WHERE rest = ?", sealedPath(dir), raw).Scan(&sealed); err != nil {
 			t.Fatalf("reading parquet: %v", err)
 		}
 	}
 	rows, open, err := mgr.QueryActive(ctx, raceCurrentID,
-		`SELECT count(*), coalesce(max(json_extract_string(attributes, '$.logpond_intended_segment')), '') FROM events WHERE raw = ?`, raw)
+		`SELECT count(*), coalesce(max(json_extract_string(attributes, '$.logpond_intended_segment')), '') FROM events WHERE rest = ?`, raw)
 	if err != nil || !open {
 		t.Fatalf("querying current segment: open=%v err=%v", open, err)
 	}
@@ -405,7 +405,7 @@ func TestSeal_LateEventsRaceSeal(t *testing.T) {
 				t.Errorf("catalog row_count %d, Parquet holds %d rows", seg.RowCount, parquetRows)
 			}
 			counts := map[string]int{}
-			r, err := conn.DB().QueryContext(ctx, "SELECT raw FROM read_parquet(?)", sealedPath(dir))
+			r, err := conn.DB().QueryContext(ctx, "SELECT rest FROM read_parquet(?)", sealedPath(dir))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -418,7 +418,7 @@ func TestSeal_LateEventsRaceSeal(t *testing.T) {
 			}
 			r.Close()
 			cr, open, err := mgr.QueryActive(ctx, raceCurrentID,
-				`SELECT raw, coalesce(json_extract_string(attributes, '$.logpond_intended_segment'), '') FROM events`)
+				`SELECT rest, coalesce(json_extract_string(attributes, '$.logpond_intended_segment'), '') FROM events`)
 			if err != nil || !open {
 				t.Fatalf("querying current segment: open=%v err=%v", open, err)
 			}
@@ -526,7 +526,7 @@ func TestSeal_RerouteBookkeeping(t *testing.T) {
 		if !errors.As(err, &fe) || !errors.Is(err, injected) {
 			t.Fatalf("flush returned %v, want a FlushError for the injected error", err)
 		}
-		if len(fe.Stored) != 1 || fe.Stored[0].Raw != "late" || len(fe.Unstored) != 1 || fe.Unstored[0].Raw != "current" {
+		if len(fe.Stored) != 1 || fe.Stored[0].RawLine() != "late" || len(fe.Unstored) != 1 || fe.Unstored[0].RawLine() != "current" {
 			t.Fatalf("stored %v, unstored %v; want late stored and current unstored", fe.Stored, fe.Unstored)
 		}
 		if err := mgr.Flush(ctx, fe.Unstored); err != nil {

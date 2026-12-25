@@ -35,6 +35,7 @@ func exposedLogpondMetrics(t *testing.T) map[string]string {
 	// Vectors without a series are left out of the exposition; create
 	// one for each vector that does not create its own.
 	m.IngestEventsTotal.WithLabelValues("default")
+	m.IngestWholeLineEventsTotal.WithLabelValues("default")
 	m.IngestSkippedLinesTotal.WithLabelValues("default", "parse_error")
 	m.IngestTimestampOutOfRangeTotal.WithLabelValues("default")
 	m.IngestAuthFailuresTotal.WithLabelValues("default")

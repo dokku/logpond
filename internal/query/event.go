@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/dokku/logpond/internal/ingest"
 	"hash/fnv"
 	"strings"
 	"time"
@@ -296,7 +297,17 @@ func rawSumOf(ev ResultEvent) ([rawSumBytes]byte, bool) {
 	if !ev.mint.rawWhole {
 		return out, false
 	}
-	return TimeSum("", ev.Raw, -1), true
+	at := ev.mint.splitAt
+	if at < 0 {
+		return TimeSum("", ev.Raw, -1), true
+	}
+	// A split row's sum is made of its rest: the line without the
+	// message's encoding.
+	end := at + ingest.CanonicalStringLen(ev.Message.String)
+	if at > len(ev.Raw) || end > len(ev.Raw) {
+		return out, false
+	}
+	return TimeSum(ev.Message.String, ev.Raw[:at]+ev.Raw[end:], at), true
 }
 
 // PlaceKey names where ev is stored: its segment and its position
@@ -660,7 +671,7 @@ func (e *Executor) openCandidates(ctx context.Context, id eventID, s catalog.Seg
 	}
 	ts := time.UnixMicro(id.ts).UTC()
 	file, row := quoteIdent(duckdb.KeyFileColumn), quoteIdent(duckdb.KeyRowColumn)
-	q := "SELECT " + file + ", " + row + ", " + candidateCols(id, nil) + " FROM " + duckdb.KeyedEventsView + ` WHERE "timestamp" = ?`
+	q := "SELECT " + file + ", " + row + ", " + candidateCols(id, openLayout) + " FROM " + duckdb.KeyedEventsView + ` WHERE "timestamp" = ?`
 	args := []any{ts}
 	if id.kind == idTime {
 		q += " AND source = ?"

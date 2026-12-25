@@ -29,14 +29,14 @@ func windowID(h int) string { return fmt.Sprintf("20260512%02d00", h) }
 func (e *diskEnv) flushAt(t *testing.T, ts time.Time, raw string) {
 	t.Helper()
 	e.clock.Set(ts)
-	if err := e.mgr.Flush(context.Background(), []ingest.Event{{Timestamp: ts, Source: "default", Attributes: map[string]any{}, Raw: raw}}); err != nil {
+	if err := e.mgr.Flush(context.Background(), []ingest.Event{{Timestamp: ts, Source: "default", Attributes: map[string]any{}, Rest: raw}}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 // tryFlush writes one event at the clock's time.
 func (e *diskEnv) tryFlush(raw string) error {
-	return e.mgr.Flush(context.Background(), []ingest.Event{{Timestamp: e.clock.Now(), Source: "default", Attributes: map[string]any{}, Raw: raw}})
+	return e.mgr.Flush(context.Background(), []ingest.Event{{Timestamp: e.clock.Now(), Source: "default", Attributes: map[string]any{}, Rest: raw}})
 }
 
 // queuedEnv writes one event into each of the windows at hours closed

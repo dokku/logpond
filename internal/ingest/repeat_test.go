@@ -70,9 +70,9 @@ func TestRepeat_SameMessageTenPerSecond(t *testing.T) {
 
 	const rows = 30
 	for i := range rows {
-		bad := Event{Source: "web", Message: fmt.Sprintf("U-p2-%d", i), Raw: fmt.Sprintf(`{"bad":%d}`, i),
+		bad := Event{Source: "web", Message: fmt.Sprintf("U-p2-%d", i), Rest: fmt.Sprintf(`{"bad":%d}`, i),
 			Timestamp: time.Date(2026, 5, 12, 11, 0, 0, i, time.UTC)}
-		good := Event{Source: "web", Message: fmt.Sprintf("g-p2-%d", i), Raw: fmt.Sprintf(`{"good":%d}`, i),
+		good := Event{Source: "web", Message: fmt.Sprintf("g-p2-%d", i), Rest: fmt.Sprintf(`{"good":%d}`, i),
 			Timestamp: time.Date(2026, 5, 12, 11, 0, 1, i, time.UTC)}
 		if err := b.Append([]Event{bad, good}); err != nil {
 			t.Fatalf("append %d refused: %v", i, err)

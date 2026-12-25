@@ -677,7 +677,7 @@ func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, w *segme
 		if e.active == nil {
 			return 0, nil
 		}
-		where, err := w.forLayout(nil)
+		where, err := w.forLayout(openLayout)
 		if err != nil {
 			return 0, err
 		}
@@ -838,7 +838,7 @@ func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segme
 		if e.active == nil {
 			return nil, 0, nil
 		}
-		where, err := w.forLayout(nil)
+		where, err := w.forLayout(openLayout)
 		if err != nil {
 			return nil, 0, err
 		}

@@ -27,7 +27,7 @@ func nonASCIIBenchEvent(r *rand.Rand, size int, extra []string, every int) inges
 	}
 	msg := sb.String()
 	raw, _ := json.Marshal(map[string]any{"timestamp": "2026-01-01T00:00:00Z", "service": "api", "level": "info", "message": msg})
-	return ingest.Event{Message: msg, Raw: string(raw)}
+	return ingest.Event{Message: msg, Rest: string(raw)}
 }
 
 // BenchmarkSearchNonASCII is #316's cases: a 32KB event, one term,
@@ -53,11 +53,11 @@ func BenchmarkSearchNonASCII(b *testing.B) {
 		ev := nonASCIIBenchEvent(r, 32768, tx.extra, tx.every)
 		for _, term := range terms {
 			q := PrepareSearch(`"` + term + `"`)
-			if q.Match(ev) != (lowerContains(ev.Message, term) || lowerContains(ev.Raw, term)) {
+			if q.Match(ev) != (lowerContains(ev.Message, term) || lowerContains(ev.RawLine(), term)) {
 				b.Fatalf("%s/%s: wrong answer", tx.name, term)
 			}
 			b.Run(tx.name+"/"+term, func(b *testing.B) {
-				b.SetBytes(int64(len(ev.Message) + len(ev.Raw)))
+				b.SetBytes(int64(len(ev.Message) + len(ev.RawLine())))
 				for range b.N {
 					q.Match(ev)
 				}

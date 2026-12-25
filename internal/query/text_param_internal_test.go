@@ -47,7 +47,7 @@ func TestFacetCandidates_NUL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if _, err := conn.Conn().ExecContext(ctx, `INSERT INTO events(timestamp, source, attributes, raw, service)
+	if _, err := conn.Conn().ExecContext(ctx, `INSERT INTO events(timestamp, source, attributes, rest, service)
 		SELECT now(), 's', '{}', '', v FROM (VALUES ('a'), ('a' || chr(0) || 'b'), ('a' || chr(0) || 'b'), ('c')) t(v)`); err != nil {
 		t.Fatal(err)
 	}

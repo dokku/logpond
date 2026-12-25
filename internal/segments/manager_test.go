@@ -76,7 +76,7 @@ func TestManager_FlushOpensCurrentSegment(t *testing.T) {
 		Source:     "default",
 		Level:      "info",
 		Attributes: map[string]any{},
-		Raw:        `{}`,
+		Rest:       `{}`,
 	}
 	if err := mgr.Flush(ctx, []ingest.Event{ev}); err != nil {
 		t.Fatalf("flush: %v", err)
@@ -102,7 +102,7 @@ func TestManager_WindowRolloverCreatesNewSegment(t *testing.T) {
 	mgr, _, dir := newTestManager(t, clock)
 
 	if err := mgr.Flush(ctx, []ingest.Event{{
-		Timestamp: clock.Now(), Source: "default", Level: "info", Raw: "{}",
+		Timestamp: clock.Now(), Source: "default", Level: "info", Rest: "{}",
 	}}); err != nil {
 		t.Fatalf("flush 1: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestManager_WindowRolloverCreatesNewSegment(t *testing.T) {
 	// Advance into the next window.
 	clock.Set(time.Date(2026, 5, 12, 15, 5, 0, 0, time.UTC))
 	if err := mgr.Flush(ctx, []ingest.Event{{
-		Timestamp: clock.Now(), Source: "default", Level: "info", Raw: "{}",
+		Timestamp: clock.Now(), Source: "default", Level: "info", Rest: "{}",
 	}}); err != nil {
 		t.Fatalf("flush 2: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestManager_LateArrivalFlagged(t *testing.T) {
 	// First, write and seal a segment for the 13:00 window.
 	clock.Set(time.Date(2026, 5, 12, 13, 30, 0, 0, time.UTC))
 	if err := mgr.Flush(ctx, []ingest.Event{{
-		Timestamp: clock.Now(), Source: "default", Level: "info", Raw: "{}",
+		Timestamp: clock.Now(), Source: "default", Level: "info", Rest: "{}",
 	}}); err != nil {
 		t.Fatalf("flush old: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestManager_LateArrivalFlagged(t *testing.T) {
 		Source:     "default",
 		Level:      "info",
 		Attributes: map[string]any{},
-		Raw:        `{}`,
+		Rest:       `{}`,
 	}
 	if err := mgr.Flush(ctx, []ingest.Event{late}); err != nil {
 		t.Fatalf("flush late: %v", err)
@@ -192,7 +192,7 @@ func TestManager_SealOnceProducesParquet(t *testing.T) {
 			Source:     "default",
 			Level:      "info",
 			Attributes: map[string]any{},
-			Raw:        `{}`,
+			Rest:       `{}`,
 		})
 	}
 	if err := mgr.Flush(ctx, events); err != nil {
@@ -266,7 +266,7 @@ func TestManager_EmptySegmentDroppedOnSeal(t *testing.T) {
 	// after sealing nothing remains. This still has a row though, so
 	// instead we manually open a segment with no inserts.
 	if err := mgr.Flush(ctx, []ingest.Event{{
-		Timestamp: clock.Now(), Source: "default", Level: "info", Raw: "{}",
+		Timestamp: clock.Now(), Source: "default", Level: "info", Rest: "{}",
 	}}); err != nil {
 		t.Fatalf("seed flush: %v", err)
 	}
@@ -294,7 +294,7 @@ func TestManager_CatalogUsesNullForEmptyLocalPath(t *testing.T) {
 	clock.Set(time.Date(2026, 5, 12, 13, 30, 0, 0, time.UTC))
 	mgr, cat, _ := newTestManager(t, clock)
 	if err := mgr.Flush(ctx, []ingest.Event{{
-		Timestamp: clock.Now(), Source: "default", Level: "info", Raw: "{}",
+		Timestamp: clock.Now(), Source: "default", Level: "info", Rest: "{}",
 	}}); err != nil {
 		t.Fatalf("flush: %v", err)
 	}

@@ -141,8 +141,8 @@ func (e *sealedEnv) flushOpen(evs []ingest.Event) {
 	e.now = hm(12, 30)
 	for i := range evs {
 		evs[i].Timestamp = hm(12, 0).Add(time.Duration(i) * time.Second)
-		if evs[i].Raw == "" {
-			evs[i].Raw = evs[i].Message
+		if evs[i].RawLine() == "" {
+			evs[i].Rest = evs[i].Message
 		}
 	}
 	if err := e.mgr.Flush(e.ctx, evs); err != nil {

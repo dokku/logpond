@@ -199,7 +199,7 @@ func prep(events []ingest.Event) []prepped {
 	for i := range events {
 		ev := &events[i]
 		out[i] = prepped{ev.Timestamp.UTC(), nullableString(ev.Service), nullableString(ev.Level), nullableString(ev.Message),
-			nullableString(ev.Host), ev.Source, ingest.EncodeAttributes(ev.Attributes), ev.Raw}
+			nullableString(ev.Host), ev.Source, ingest.EncodeAttributes(ev.Attributes), ev.RawLine()}
 	}
 	return out
 }
@@ -224,7 +224,7 @@ func (c *Connection) insertPhased(ctx context.Context, events []ingest.Event, ph
 	t2 := time.Now()
 	for i := range rows {
 		p := &rows[i]
-		if err := a.AppendRow(p.ts, p.svc, p.lvl, p.msg, p.host, p.src, p.attrs, p.raw); err != nil {
+		if err := a.AppendRow(p.ts, p.svc, p.lvl, p.msg, p.host, p.src, p.attrs, p.raw, nil, nil, nil, nil, nil); err != nil {
 			return err
 		}
 	}
@@ -303,7 +303,7 @@ func (c *Connection) insertPar(ctx context.Context, events []ingest.Event, conns
 			for j := range chunk {
 				ev := &chunk[j]
 				if err := a.AppendRow(ev.Timestamp.UTC(), nullableString(ev.Service), nullableString(ev.Level), nullableString(ev.Message),
-					nullableString(ev.Host), ev.Source, ingest.EncodeAttributes(ev.Attributes), ev.Raw); err != nil {
+					nullableString(ev.Host), ev.Source, ingest.EncodeAttributes(ev.Attributes), ev.RawLine(), nil, nil, nil, nil, nil); err != nil {
 					errs[i] = err
 					return
 				}

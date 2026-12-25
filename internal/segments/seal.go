@@ -313,6 +313,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 		TimeStart:      timeStart,
 		TimeEnd:        timeEnd,
 		Counts:         counts,
+		SchemaVersion:  SchemaVersion2,
 	})
 	if m.hooks.markSealed != nil {
 		err = m.hooks.markSealed(id, err)

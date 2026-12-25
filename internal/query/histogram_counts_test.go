@@ -47,7 +47,7 @@ var countsLevels = []string{"info", "info", "warn", "error", "ERROR", "", "debug
 func countsEvent(ts time.Time, i int) ingest.Event {
 	return ingest.Event{
 		Timestamp: ts.UTC(), Service: []string{"api", "web"}[i%2], Level: countsLevels[i%len(countsLevels)],
-		Message: fmt.Sprintf("m%d", i), Source: "default", Attributes: map[string]any{}, Raw: fmt.Sprintf("r%d", i),
+		Message: fmt.Sprintf("m%d", i), Source: "default", Attributes: map[string]any{}, Rest: fmt.Sprintf("r%d", i),
 	}
 }
 

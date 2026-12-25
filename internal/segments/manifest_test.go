@@ -118,7 +118,7 @@ func TestParquetZstdLevel(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if err := c.InsertBatch(ctx, []ingest.Event{{Timestamp: time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC), Source: "default", Raw: "{}"}}); err != nil {
+	if err := c.InsertBatch(ctx, []ingest.Event{{Timestamp: time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC), Source: "default", Rest: "{}"}}); err != nil {
 		t.Fatal(err)
 	}
 	sealed := filepath.Join(dir, "segment-sealed.parquet")

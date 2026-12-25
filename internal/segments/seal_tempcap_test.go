@@ -103,7 +103,7 @@ func TestSeal_TempCapRetriedAtOpenLimit(t *testing.T) {
 					n := b*5000 + i
 					p := pad()
 					evs[i] = ingest.Event{Timestamp: time.Date(2026, 5, 12, 13, 59, 0, 0, time.UTC).Add(-time.Duration(n) * time.Millisecond),
-						Source: "default", Attributes: map[string]any{"pad": p, "n": n}, Raw: fmt.Sprintf("r%d-%s", n, p)}
+						Source: "default", Attributes: map[string]any{"pad": p, "n": n}, Rest: fmt.Sprintf("r%d-%s", n, p)}
 				}
 				if err := mgr.Flush(context.Background(), evs); err != nil {
 					t.Fatal(err)

@@ -42,7 +42,7 @@ func orderEvent(ms, seq int) ingest.Event {
 		Host:       "h",
 		Source:     "default",
 		Attributes: map[string]any{"seq": seq},
-		Raw:        fmt.Sprintf(`{"seq":%d,"ts":%q}`, seq, ts.Format(time.RFC3339Nano)),
+		Rest:       fmt.Sprintf(`{"seq":%d,"ts":%q}`, seq, ts.Format(time.RFC3339Nano)),
 	}
 }
 
@@ -114,8 +114,8 @@ func checkSealedRows(t *testing.T, c *duckdb.Connection, out string) {
 		t.Errorf("%d rows out of timestamp order", outOfOrder)
 	}
 	ctx := context.Background()
-	src := `SELECT CAST("timestamp" AS TIMESTAMPTZ) AS ts, service, level, message, host, source, attributes, raw FROM events`
-	dst := fmt.Sprintf(`SELECT "timestamp" AS ts, service, level, message, host, source, CAST(attributes AS VARCHAR), raw FROM read_parquet('%s')`, out)
+	src := `SELECT CAST("timestamp" AS TIMESTAMPTZ) AS ts, service, level, message, host, source, attributes, rest FROM events`
+	dst := fmt.Sprintf(`SELECT "timestamp" AS ts, service, level, message, host, source, CAST(attributes AS VARCHAR), rest FROM read_parquet('%s')`, out)
 	for _, q := range []string{
 		fmt.Sprintf(`SELECT count(*) FROM (%s EXCEPT ALL %s)`, src, dst),
 		fmt.Sprintf(`SELECT count(*) FROM (%s EXCEPT ALL %s)`, dst, src),

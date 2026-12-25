@@ -26,7 +26,7 @@ func TestManager_ShrinksClosedSegment(t *testing.T) {
 	mgr, _, _ := newTestManager(t, clock)
 	flush := func() {
 		t.Helper()
-		ev := ingest.Event{Timestamp: clock.Now(), Source: "default", Attributes: map[string]any{}, Raw: `{}`}
+		ev := ingest.Event{Timestamp: clock.Now(), Source: "default", Attributes: map[string]any{}, Rest: `{}`}
 		if err := mgr.Flush(ctx, []ingest.Event{ev}); err != nil {
 			t.Fatalf("flush: %v", err)
 		}
@@ -100,7 +100,7 @@ func TestManager_SealWideEventsFallsBack(t *testing.T) {
 			Source:     "default",
 			Message:    fmt.Sprintf("event %d", i),
 			Attributes: map[string]any{"i": i},
-			Raw:        fmt.Sprintf(`{"i":%d,"pad":%q}`, i, pad),
+			Rest:       fmt.Sprintf(`{"i":%d,"pad":%q}`, i, pad),
 		})
 		if len(batch) == cap(batch) {
 			if err := mgr.Flush(ctx, batch); err != nil {

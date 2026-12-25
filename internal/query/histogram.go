@@ -194,7 +194,7 @@ func (e *Executor) histogramSegmentWith(ctx context.Context, s catalog.Segment, 
 		if e.active == nil {
 			return nil
 		}
-		where, err := w.forLayout(nil)
+		where, err := w.forLayout(openLayout)
 		if err != nil {
 			return err
 		}

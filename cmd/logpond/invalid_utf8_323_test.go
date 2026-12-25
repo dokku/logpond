@@ -58,18 +58,19 @@ func (h *utf8Harness) journalOptions(logger *slog.Logger) ingest.JournalOptions 
 // storedRaw returns the raw column of every stored row, sorted.
 func (h *utf8Harness) storedRaw(mgr *segments.Manager) []string {
 	h.t.Helper()
-	rows, ok, err := mgr.QueryActive(context.Background(), mgr.SegmentID(h.clock), "SELECT raw FROM events")
+	rows, ok, err := mgr.QueryActive(context.Background(), mgr.SegmentID(h.clock), "SELECT coalesce(message, ''), rest, coalesce(message_at, -1) FROM events")
 	if err != nil || !ok {
 		h.t.Fatalf("query: ok=%v err=%v", ok, err)
 	}
 	defer rows.Close()
 	var out []string
 	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
+		var message, rest string
+		var at int
+		if err := rows.Scan(&message, &rest, &at); err != nil {
 			h.t.Fatal(err)
 		}
-		out = append(out, s)
+		out = append(out, ingest.RebuildLine(message, rest, at))
 	}
 	sort.Strings(out)
 	return out
@@ -118,7 +119,7 @@ func TestIngest_InvalidUTF8StoredWithItsBatch(t *testing.T) {
 	for range batch {
 		select {
 		case ev := <-tail.Events:
-			tailRaw = append(tailRaw, ev.Raw)
+			tailRaw = append(tailRaw, ev.RawLine())
 		case <-time.After(2 * time.Minute):
 			t.Fatalf("live tail got %d of %d events; the batch was not stored", len(tailRaw), len(batch))
 		}
@@ -130,7 +131,7 @@ func TestIngest_InvalidUTF8StoredWithItsBatch(t *testing.T) {
 	}
 	select {
 	case ev := <-tail.Events:
-		tailRaw = append(tailRaw, ev.Raw)
+		tailRaw = append(tailRaw, ev.RawLine())
 	case <-time.After(2 * time.Minute):
 		t.Fatal("the later batch was not stored")
 	}
@@ -172,8 +173,8 @@ func TestRestart_InvalidUTF8JournalRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := []ingest.Event{
-		{Timestamp: h.clock, Level: "info", Source: "default", Message: "good", Raw: `{"msg":"good"}`},
-		{Timestamp: h.clock, Level: "info", Source: "default", Message: "bad �", Raw: "{\"msg\":\"bad \xff\"}"},
+		{Timestamp: h.clock, Level: "info", Source: "default", Message: "good", Rest: `{"msg":"good"}`},
+		{Timestamp: h.clock, Level: "info", Source: "default", Message: "bad �", Rest: "{\"msg\":\"bad \xff\"}"},
 	}
 	if dropped, err := j.Append(old); err != nil || len(dropped) > 0 {
 		t.Fatalf("journalling the batch: %v, dropped %d", err, len(dropped))
@@ -198,7 +199,7 @@ func TestRestart_InvalidUTF8JournalRecovers(t *testing.T) {
 	done := make(chan struct{})
 	go func() { fl.Run(runCtx); close(done) }()
 	waitFor(t, "the journal replayed", sig.ch(replayedMsg))
-	after := ingest.Event{Timestamp: h.clock, Level: "info", Source: "default", Message: "after", Raw: `{"msg":"after"}`}
+	after := ingest.Event{Timestamp: h.clock, Level: "info", Source: "default", Message: "after", Rest: `{"msg":"after"}`}
 	if err := buf.Append([]ingest.Event{after}); err != nil {
 		t.Fatal(err)
 	}
