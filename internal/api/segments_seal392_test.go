@@ -508,7 +508,7 @@ func TestSealSegments415_CallerShares(t *testing.T) {
 	fake := &callerSealer{}
 	off.srv.sealer = fake
 	for _, addr := range []string{"203.0.113.7:1000", "203.0.113.7:2000", "203.0.113.8:1000"} {
-		req := httptest.NewRequest("POST", "http://logpond.test/api/admin/segments/seal", nil)
+		req := httptest.NewRequest("POST", "http://localhost/api/admin/segments/seal", nil)
 		req.RemoteAddr = addr
 		off.srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
 	}
