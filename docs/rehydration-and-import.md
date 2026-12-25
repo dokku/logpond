@@ -150,7 +150,7 @@ curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api
 
 The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
-The multipart request takes a `parquet` part and a `manifest` part. The manifest must be the JSON shape Logpond produces during sealing (see [Archival](archival.md#what-gets-archived)). Manifest versions `1` and `2` are accepted; any other `manifest_version` or `schema_version` is refused with `manifest_invalid`, and so is a manifest that names a bodies file. Logpond validates the manifest's schema version, refuses a `schema_version` that does not match the Parquet's columns, checks that the Parquet's SHA-256 matches the manifest's `parquet_sha256`, and verifies the file actually starts with the Parquet magic header (`PAR1`).
+The multipart request takes a `parquet` part and a `manifest` part. The manifest must be the JSON shape Logpond produces during sealing (see [Archival](archival.md#what-gets-archived)). Manifest versions `1` and `2` are accepted; any other `manifest_version` or `schema_version` is refused with `manifest_invalid`, and so is a manifest that names a bodies file. Logpond validates the manifest's schema version, refuses a `schema_version` that does not match the Parquet's columns, refuses a Parquet whose [required columns](#columns) are missing or have the wrong type, checks that the Parquet's SHA-256 matches the manifest's `parquet_sha256`, and verifies the file actually starts with the Parquet magic header (`PAR1`).
 
 The imported segment takes the manifest's `window_start` and `window_end` as its window, the time range shown on the Segments tab and used to order segments under `max_size`. A manifest without them, such as one written before they were added, takes the window its segment ID names at the configured `segment_window`; one whose ID names no window takes its `time_start` and `time_end`. This applies to the HTTP endpoint, the Admin view's import form and the watched directory alike.
 
@@ -217,6 +217,8 @@ All three files must be regular files. A symbolic link, a named pipe or a folder
 
 If Logpond stops after it has stored a segment but before it has moved the marker, the next start recognizes the triplet by its hash and finishes the import. For the same reason, dropping a triplet again while its segment is still there counts as imported. Logpond reads both the dropped Parquet and the stored one in full to be sure, only in this case, and moves the triplet to `failed/` when the segment or its stored file is no longer the same. While it reads the stored file, a second or two per GB on an SSD, evicting that segment answers `409` and a rehydrate of it waits; searches go on.
 
+A triplet whose segment is busy, for example because it is being rehydrated, stays in `import/` and is tried again on the next scan, while the other triplets are imported. So does one whose result the catalog could not confirm. One whose Parquet could not be checked for a passing reason, such as too many open files, is tried again after a minute, and then after twice as long each time, up to an hour, or at once when its files change. When Logpond itself ends twice during the check of a Parquet, the triplet moves to `failed/` at the next start.
+
 On failure:
 
 ```
@@ -226,13 +228,113 @@ import/failed/segment-202604120100/segment-202604120100.ready
 import/failed/segment-202604120100/error.txt
 ```
 
-The folder is named after the files. `error.txt` contains the rejection reason - typically a SHA-256 mismatch between the manifest's `parquet_sha256` and the actual file. It does not give the file's hash, which is in Logpond's log (`parquet sha mismatch`). Recompute it and compare:
+The folder is named after the files. When `failed/` already has something by that name, such as an earlier attempt, the new one goes next to it with the time in UTC added, `import/failed/segment-202604120100-20260512T143000Z/`, so every attempt keeps its own files and reason. Logpond never deletes these folders.
+
+`error.txt` contains the rejection reason - typically a SHA-256 mismatch between the manifest's `parquet_sha256` and the actual file. It does not give the file's hash, which is in Logpond's log (`parquet sha mismatch`). Recompute it and compare:
 
 ```bash
 sha256sum segment-202604120100.parquet
 ```
 
 The watched path is more forgiving than the HTTP endpoint: it does not enforce the multipart upload limits, so locally-produced Parquet from any tool is accepted as long as it parses, the schema matches, and the SHA-256 is right.
+
+### Columns
+
+An import refuses a Parquet that searches could not read as it is, and names each column at fault, for example `the Parquet cannot be searched: column "host" is DOUBLE and must be a string`, with the type as DuckDB names it. The columns it needs are:
+
+| Column | Type |
+| --- | --- |
+| `timestamp` | A timestamp of any unit, with or without a time zone (without one it is read as UTC), or a date |
+| `service`, `level`, `message`, `host`, `source`, `raw` | A string, including dictionary, categorical and `ENUM` columns |
+| `attributes` | A string of JSON, or the Parquet `JSON` type |
+
+The order of the columns, the case of their names, further columns, the compression and the Parquet version do not matter. A string column that is always null may have no type at all, as pyarrow writes it. A segment of [schema version](reading-segments.md#schema-versions) 2 has `rest`, a string, and `message_at` and `line_bytes`, integers, in place of `raw`.
+
+An import also refuses a Parquet that:
+
+- has a damaged footer, or one with more than one schema
+- has a column named `file_row_number`, in any case, which searches use themselves
+- has a footer with a size, a row count or an offset that cannot be right: a negative one, compressed data that is larger than the file or lies outside it, or more than 1TiB or 2^40 rows in one row group
+- has more than 10,000 columns, nested ones included, or columns nested more than 100 deep
+- has a footer that takes more than about 120MiB of memory to read, which is about 9,000 row groups with the columns above, and fewer with more columns or longer texts in them: write it with larger row groups. The message gives the estimate and the limit
+
+Two causes are common. pandas writes a string column whose every value is `NaN` as numbers: use `None`, or convert it with `astype("string")`. A column written as binary needs a cast to a string.
+
+Versions up to v0.1.4 did not check this, and what they imported stays:
+
+- A segment without one of the text columns or `attributes`, or with one of another type, is still read. A missing column is empty in every event, as if the file held `NULL` there, a number or binary column is read as text, and a list, a struct or a map as JSON. Filters, sorts and facets on the column work, and there is no warning. An import of the same file is refused, so that whoever makes it can put it right.
+- A segment that cannot be read is skipped: `timestamp` is missing or is no timestamp, a column is named `file_row_number`, `message_at` or `line_bytes` of schema version 2 is missing or no integer, or the footer is damaged or over a limit above (256MiB of memory rather than 120MiB, for segments that are already stored). The search page and the API's `segment_unavailable` warning name it with the reason, and an alert whose time range covers it keeps its state. Before, most searches that read such a segment failed; one with a column named `file_row_number` still answered counts and histograms, which it no longer does. [Repair it](#repairing-a-segment-searches-skip) to get its events back.
+
+### Repairing a segment searches skip
+
+The Parquet in `rehydrated/` may be the only copy: evicting an import that has no archive copy deletes it, and the watched directory removes what it imported. So evict the segment last. Here the segment is `old-import`, its `timestamp` is text such as `2026-04-12T01:10:00Z`, and its corrected copy gets the ID `old-import-fixed`.
+
+1. Copy the Parquet and its manifest out of `rehydrated/`:
+
+   ```bash
+   cp /data/rehydrated/segment-old-import.* .
+   ```
+
+2. Write a corrected Parquet, here with the [DuckDB command line](https://duckdb.org/docs/stable/clients/cli/overview):
+
+   ```bash
+   duckdb -c "SET TimeZone = 'UTC'; COPY (
+     SELECT * REPLACE (timestamp::TIMESTAMPTZ AS timestamp)
+     FROM 'segment-old-import.parquet'
+   ) TO 'fixed.parquet' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 8192)"
+   ```
+
+   `ROW_GROUP_SIZE` is in events. DuckDB's default is so large that searches would skip the segment as [too large to read](troubleshooting.md#search-warns-that-a-segment-is-too-large-to-read). Go lower for large events: 4096 at about 1KB each, 2048 from 2KB.
+
+   `SET TimeZone` makes a time without a zone UTC, rather than the time zone of the machine. What to select depends on the reason in the warning:
+
+   | Reason | Select |
+   | --- | --- |
+   | `timestamp` is text | `* REPLACE (timestamp::TIMESTAMPTZ AS timestamp)` |
+   | `timestamp` is a number of seconds | `* REPLACE (to_timestamp(timestamp) AS timestamp)` |
+   | `timestamp` is a number of milliseconds | `* REPLACE (to_timestamp(timestamp / 1000) AS timestamp)` |
+   | Another column of another type | `* REPLACE (host::VARCHAR AS host)` |
+   | A binary column that holds text | `* REPLACE (decode(host) AS host)` |
+   | A struct, a list or a map | `* REPLACE (to_json(host)::VARCHAR AS host)` |
+   | A missing column other than `timestamp` | `*, NULL::VARCHAR AS host` |
+   | A column named `file_row_number` | `* EXCLUDE (file_row_number)` |
+
+   A Parquet whose footer takes too much memory needs larger row groups or fewer columns: select `*`, and take a larger `ROW_GROUP_SIZE` than the file has, up to the sizes above.
+
+   A Parquet with a damaged footer has nothing to cast. Write it again from where its events came from, or fetch another copy of it.
+
+3. Write a manifest with the new ID, hash and size:
+
+   ```bash
+   jq --arg sha "$(sha256sum fixed.parquet | cut -d ' ' -f 1)" --argjson size "$(wc -c < fixed.parquet)" \
+     '.segment_id = "old-import-fixed" | .parquet_filename = "segment-old-import-fixed.parquet"
+      | .parquet_sha256 = $sha | .size_bytes = $size | .size_compressed = $size' \
+     segment-old-import.manifest.json > fixed.manifest.json
+   ```
+
+4. Import it:
+
+   ```bash
+   curl -X POST http://localhost:8080/api/import \
+     -F 'parquet=@fixed.parquet' \
+     -F 'manifest=@fixed.manifest.json'
+   ```
+
+5. Search its time range and check that the events are there. Then evict the old segment, with **Evict** on the Admin view's Segments tab or:
+
+   ```bash
+   curl -X DELETE http://localhost:8080/api/rehydrated/old-import
+   ```
+
+With sign-in on, add `-H "Authorization: Bearer $LOGPOND_TOKEN"` to the `curl` commands. An import gets a time limit unless you [pin it](#extending-or-pinning-a-rehydrated-segment), so keep `fixed.parquet` or pin the segment.
+
+### Existing segments and files
+
+An import never replaces a segment or a file. When the segment ID is in the catalog, in any state, the import is refused as already existing (`409 segment_conflict` from the endpoint). Of several imports of one ID at the same time, through any mix of the endpoint, the Admin view and the watched directory, one is stored and the others are refused this way. Imports of other IDs do not wait for them.
+
+On a disk that ignores the case of file names, as macOS does by default, `Prod-1` and `prod-1` would share a file, so the second is refused; on other disks they are two segments.
+
+A process that stopped in the middle of an import can leave a file in `rehydrated/` that belongs to no segment. Importing the same Parquet again takes its place. A file with any other content is left alone and the import is refused, with a message that names it (`segment-prod-1.parquet already exists in rehydrated/ and holds something else than this import, though it belongs to no segment`): move the file out of `rehydrated/`, then import again.
 
 ### Segment IDs
 

@@ -22,6 +22,7 @@ import (
 
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/parquettest"
 	"github.com/dokku/logpond/internal/segments"
 )
 
@@ -118,7 +119,7 @@ func TestAdminSegments410_ButtonsStayOnTheirRoute(t *testing.T) {
 // refuses negative counts and an oversized manifest.
 func TestAdminImport410_Sizes(t *testing.T) {
 	e := newRH156(t, 0)
-	parquet := []byte("PAR1payloadPAR1")
+	parquet := parquettest.Bytes("payload")
 	sum := sha256.Sum256(parquet)
 	at := time.Date(2026, 4, 12, 1, 0, 0, 0, time.UTC)
 	post := func(ctx context.Context, m segments.Manifest) string {

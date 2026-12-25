@@ -265,9 +265,33 @@ scripts/verify-parquet.sh path/to/segment.parquet
 
 The script tries DuckDB, pyarrow, and pandas and reports per-tool success. If none of them can read the file, fix the file before retrying the upload.
 
+### An import is refused with `the Parquet cannot be searched: column ... is ... and must be ...`
+
+A required column is missing or has a type an import does not accept. Write the file again with the [types an import accepts](rehydration-and-import.md#columns), and see [Repairing a segment searches skip](rehydration-and-import.md#repairing-a-segment-searches-skip) for a cast.
+
+### An import is refused with `the Parquet cannot be searched: its footer is damaged`
+
+The file is cut short, or is not a Parquet. Write or copy it again. The other limits on a footer are under [Columns](rehydration-and-import.md#columns).
+
+### A refused import's `error.txt` says `Logpond stopped 2 times while it checked this file`
+
+Logpond ended twice while it read the footer of this Parquet, so it does not read it a third time. The file may be what ended it, for example by taking more memory than the container has. If Logpond ended for another reason, move the three files back from `import/failed/` to `import/`, the `.ready` file last.
+
+### An import answers `the Parquet could not be checked now`
+
+Something that can pass kept Logpond from reading the file, such as too many open files or a very busy host. The log has the reason. Send the import again. The watched directory tries again by itself, after a minute at first and at most an hour, or at once when the files change.
+
+### A search says `segment ... cannot be searched: ...`
+
+An older version imported a file that searches cannot read, for the reason the message gives. Searches skip that segment and return the other segments' events. Don't evict it first: the Parquet in `rehydrated/` may be the only copy. Copy it out, import a corrected file under another segment ID, check that one, and then evict the old segment (see [Repairing a segment searches skip](rehydration-and-import.md#repairing-a-segment-searches-skip)). A saved query's alert whose time range covers the segment keeps its state until then, with this message as its error.
+
+### An import is refused with `... already exists in rehydrated/ ...`
+
+A file with the name the import needs is in `rehydrated/`, belongs to no segment and has other content than the import. Move it out of `rehydrated/` and import again. See [Existing segments and files](rehydration-and-import.md#existing-segments-and-files).
+
 ### Watched-import dropped a triplet into `import/failed/<id>/`
 
-Look at `error.txt` in that directory. The most common cause is a `parquet_sha256` mismatch between the manifest and the file - the SHA-256 in the manifest does not match the actual Parquet's hash. Recompute manually:
+Look at `error.txt` in that directory. A later attempt with the same file names is in `import/failed/<id>-<time>/`, with its own `error.txt`. The most common cause is a `parquet_sha256` mismatch between the manifest and the file - the SHA-256 in the manifest does not match the actual Parquet's hash. Recompute manually:
 
 ```bash
 sha256sum segment-202604120100.parquet
@@ -279,7 +303,7 @@ Compare with `parquet_sha256` in the manifest JSON. If they disagree, either the
 
 ### `the folder "import/failed" cannot take files from import/` in the log
 
-`import/failed` or `import/imported` (or a folder in one of them) is a link that leads out of `import/`, a mount, a file, or a folder Logpond cannot write to. Nothing is imported meanwhile, or, for a folder in one of them, that triplet is not. Replace it with a plain folder, or remove it and Logpond creates it; the triplets in `import/` are then picked up on the next scan. See [Watched directory](rehydration-and-import.md#via-the-watched-directory).
+`import/failed` or `import/imported` (or a folder in `import/imported`) is a link that leads out of `import/`, a mount, a file, or a folder Logpond cannot write to. Nothing is imported meanwhile, or, for a folder in `imported/`, that triplet is not. Replace it with a plain folder, or remove it and Logpond creates it; the triplets in `import/` are then picked up on the next scan. See [Watched directory](rehydration-and-import.md#via-the-watched-directory).
 
 ### `not deleting a segment's local file` in the log
 

@@ -187,8 +187,8 @@ func (e *Executor) samplePromoteSealed(ctx context.Context, s catalog.Segment, s
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: formSample, threadCap: 1, aggJSON: true,
 		reads: func(Layout) readSet { return readSet{colAttributes: readJSON} },
-		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, _ *footer) (bool, error) {
-			src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(seg.LocalPath.String))
+		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
+			src := f.source(seg.LocalPath.String)
 			return false, conn.QueryRowContext(ctx, sqlFor(src)).Scan(n, notNum, notBool)
 		},
 	})

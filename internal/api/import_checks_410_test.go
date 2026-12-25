@@ -442,8 +442,16 @@ func TestImportWatcher410_Links(t *testing.T) {
 		t.Errorf("good: %v", err)
 	}
 	got := tree410(t, real)
-	if !strings.Contains(got["failed/bad/error.txt"], "segment_id") {
-		t.Errorf("error.txt %q", got["failed/bad/error.txt"])
+	// failed/bad and failed/worse are taken, so each has a new name (#411).
+	for _, stem := range []string{"bad", "worse"} {
+		reasons, _ := filepath.Glob(filepath.Join(real, "failed", stem+"-*", "error.txt"))
+		if len(reasons) != 1 {
+			t.Errorf("%s: %v", stem, reasons)
+			continue
+		}
+		if b, err := os.ReadFile(reasons[0]); err != nil || !strings.Contains(string(b), "segment_id") {
+			t.Errorf("%s: %q, %v", stem, b, err)
+		}
 	}
 	for name := range got {
 		if strings.HasPrefix(name, "good") || strings.HasPrefix(name, "bad") {

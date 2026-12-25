@@ -59,8 +59,10 @@ type HistogramResult struct {
 	Buckets    []HistogramBucket
 	Total      int64
 	DurationMs int64
-	// Unavailable lists the open segments skipped (#144).
-	Unavailable []string
+	// Unavailable lists the segments skipped as unreadable (#144), and
+	// WrongColumns why, as in Response (#411).
+	Unavailable  []string
+	WrongColumns map[string]string
 	// TooLarge lists the sealed segments skipped as too large (#173).
 	TooLarge []TooLargeSegment
 }
@@ -74,7 +76,7 @@ func (e *Executor) Histogram(ctx context.Context, req Request) (HistogramResult,
 	ctx, done := e.withSession(ctx)
 	defer done()
 	out, err := e.histogram(ctx, req)
-	out.Unavailable = un.IDs()
+	out.Unavailable, out.WrongColumns = un.IDs(), un.WrongColumns()
 	out.TooLarge = un.TooLarge()
 	return out, err
 }
@@ -172,7 +174,7 @@ func (e *Executor) histogramSegmentWith(ctx context.Context, s catalog.Segment, 
 	// literal %.
 	sqlFor := func(src string, where Compiled) string {
 		return fmt.Sprintf(`SELECT epoch_ms("timestamp") // %d AS b, COUNT(*) FROM `, ivMs) + src +
-			" WHERE " + where.SQL + " GROUP BY b"
+			" WHERE " + where.SQL + " GROUP BY 1"
 	}
 	collect := func(rows *sql.Rows) (map[int64]int64, error) {
 		got := map[int64]int64{}
@@ -224,7 +226,7 @@ func (e *Executor) histogramSegmentWith(ctx context.Context, s catalog.Segment, 
 				if err != nil {
 					return false, err
 				}
-				src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(seg.LocalPath.String))
+				src := f.source(seg.LocalPath.String)
 				r, err := conn.QueryContext(ctx, sqlFor(src, where), where.Args...)
 				if err != nil {
 					return false, err

@@ -23,6 +23,7 @@ import (
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/jobs"
 	"github.com/dokku/logpond/internal/pathparam"
+	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/rehydration"
 	"github.com/dokku/logpond/internal/retention"
 	"github.com/dokku/logpond/internal/segmentlock"
@@ -917,8 +918,12 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
-	if err := segments.CheckManifestSchema(manifest, parquetTmp); err != nil {
+	if err := query.CheckImport(r.Context(), manifest, parquetTmp); err != nil {
 		view.Error = "manifest invalid: " + err.Error()
+		if unchecked := (*query.CheckError)(nil); errors.As(err, &unchecked) {
+			view.Error = unchecked.Error()
+			s.logger.Warn("import: the Parquet could not be checked", "segment_id", manifest.SegmentID, "err", unchecked.Cause)
+		}
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
@@ -941,13 +946,6 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 			TimeRange: o.TimeStart.UTC().Format("15:04") + "–" + o.TimeEnd.UTC().Format("15:04"),
 		})
 	}
-	final := segments.LocalFilesIn(rehydratedDir, manifest.SegmentID)
-	parquetFinal := final.Parquet
-	if err := (segments.LocalFiles{Parquet: parquetTmp, Manifest: manifestTmp}).MoveTo(final); err != nil {
-		view.Error = err.Error()
-		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
-		return
-	}
 	importPersistent := persistent || manifest.Persistent
 	var evict *time.Time
 	if !importPersistent {
@@ -962,22 +960,28 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 	}
 	manifest = manifest.WithFileSize(size, s.logger)
 	windowStart, windowEnd := segments.ImportWindow(manifest, s.segmentWindow)
-	if err := segments.RegisterImport(r.Context(), s.catalog, catalog.ImportedSegment{
-		ID:             manifest.SegmentID,
-		TimeStart:      manifest.TimeStart,
-		TimeEnd:        manifest.TimeEnd,
-		WindowStart:    windowStart,
-		WindowEnd:      windowEnd,
-		RowCount:       manifest.RowCount,
-		SizeBytes:      manifest.SizeBytes,
-		SizeCompressed: manifest.SizeCompressed,
-		LocalPath:      parquetFinal,
-		ParquetSHA256:  manifest.ParquetSHA256,
-		SourceNames:    sourcesJSON,
-		EvictAfter:     evict,
-		SchemaVersion:  manifest.SchemaVersion,
-	}, final.Manifest); err != nil {
+	if err := segments.PlaceImport(r.Context(), s.catalog, segments.ImportPlacement{
+		Dir:    rehydratedDir,
+		Staged: segments.LocalFiles{Parquet: parquetTmp, Manifest: manifestTmp},
+		Segment: catalog.ImportedSegment{
+			ID:             manifest.SegmentID,
+			TimeStart:      manifest.TimeStart,
+			TimeEnd:        manifest.TimeEnd,
+			WindowStart:    windowStart,
+			WindowEnd:      windowEnd,
+			RowCount:       manifest.RowCount,
+			SizeBytes:      manifest.SizeBytes,
+			SizeCompressed: manifest.SizeCompressed,
+			ParquetSHA256:  manifest.ParquetSHA256,
+			SourceNames:    sourcesJSON,
+			EvictAfter:     evict,
+			SchemaVersion:  manifest.SchemaVersion,
+		},
+	}); err != nil {
 		view.Error = err.Error()
+		if errors.Is(err, segments.ErrImportExists) {
+			view.Error = "segment already exists: " + manifest.SegmentID
+		}
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}

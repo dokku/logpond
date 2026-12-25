@@ -653,7 +653,7 @@ func (e *Executor) retryFacetQuery(ctx context.Context, s catalog.Segment, base 
 
 // execFacetQuery runs q on a sealed segment's statement connection.
 func (e *Executor) execFacetQuery(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer, q *facetQuery) error {
-	src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(seg.LocalPath.String))
+	src := f.source(seg.LocalPath.String)
 	sqlText, args, err := q.build(src, f.layout)
 	if err != nil {
 		return err

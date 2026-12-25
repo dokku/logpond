@@ -232,6 +232,10 @@ func (e *MemoryError) Error() string {
 	return fmt.Sprintf("%s: reading it needs a memory limit of at least %s; --memory-limit is %s", e.Path, formatKB(e.Need), e.Limit)
 }
 
+// mostNeed is a need no file has, 64TiB. A footer can claim chunks of up to
+// 2^63 bytes (#411), which would lift the memory limit, or overflow it.
+const mostNeed = 1 << 46
+
 // sizeMemory sizes the memory limit from the files' footers (#173): a
 // derived limit grows to Threads times the largest one-thread need, a
 // set one too small for one thread is an error. The need includes the
@@ -245,6 +249,9 @@ func (r *Reader) sizeMemory(ctx context.Context, explicit bool) error {
 		n, _, err := query.SealedNeed(ctx, r.conn.DB(), f.Path)
 		if err != nil {
 			return &InputError{Path: f.Path, Msg: err.Error()}
+		}
+		if n > mostNeed {
+			return &InputError{Path: f.Path, Msg: "its footer gives column sizes that cannot be right"}
 		}
 		n += f.footerBytes
 		if n > need {

@@ -10,8 +10,11 @@ import (
 	"strings"
 	"sync"
 
+	driver "github.com/marcboeker/go-duckdb/v2"
+
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/promote"
+	"github.com/dokku/logpond/internal/segments"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
@@ -145,11 +148,19 @@ type footer struct {
 	// stats is the file's column statistics, which rule a statement's
 	// file out (#305).
 	stats *FileStats
+	// wrong is why searches cannot read the file, or "" (#411). refused is
+	// what an import refuses it for: wrong, or the columns that casts give
+	// a type searches can read, and those missing that adds fill in.
+	wrong, refused string
+	casts, adds    []string
+	// stat is the state the file was in when any of these is set, so that
+	// one put right in place is read again.
+	stat string
 }
 
 // readNeed is a statement of need n's one-thread need with its file's
 // footer, which DuckDB reads under memory_limit (#304).
-func (f *footer) readNeed(n int64) int64 { return n + f.footerBytes }
+func (f *footer) readNeed(n int64) int64 { return addNeed(n, f.footerBytes) }
 
 // tooLarge reports whether a statement of need n cannot be read in a
 // pool of limit: its need with the footer is over it. The footer's
@@ -182,18 +193,18 @@ func (f *footer) need(r readSet) int64 {
 	filterOnly := true
 	for c, k := range r {
 		ch := f.chunks[c]
-		n += int64(k) * (pow2(ch[0]) + pow2(ch[1]))
+		n = addNeed(n, mulNeed(addNeed(pow2(ch[0]), pow2(ch[1])), int64(k)))
 		if k == readFilter {
-			vectors += f.vectorBytes(ch[0])
+			vectors = addNeed(vectors, f.vectorBytes(ch[0]))
 			widest = max(widest, ch[0])
 		} else {
 			filterOnly = false
 		}
 	}
 	if filterOnly {
-		return n + 2*f.vectorBytes(widest)
+		vectors = mulNeed(f.vectorBytes(widest), 2)
 	}
-	return n + vectors
+	return addNeed(n, vectors)
 }
 
 // peak is a statement's one-thread peak at a row-group boundary, when it
@@ -218,13 +229,13 @@ func (f *footer) peak(r readSet) int64 {
 		ch := f.chunks[c]
 		if k == readFilter {
 			filter = true
-			p += 2 * pow2(ch[0])
+			p = addNeed(p, mulNeed(pow2(ch[0]), 2))
 			z = max(z, pow2(ch[1]))
 		} else {
-			p += int64(k) * (pow2(ch[0]) + pow2(ch[1]))
+			p = addNeed(p, mulNeed(addNeed(pow2(ch[0]), pow2(ch[1])), int64(k)))
 		}
 	}
-	p += z
+	p = addNeed(p, z)
 	if !filter || p <= f.need(r) {
 		return 0
 	}
@@ -254,10 +265,14 @@ func (f *footer) vectorRoom(limit int64, r readSet, n int64) int64 {
 func (f *footer) vectors(r readSet) int64 {
 	var v int64
 	for c := range r {
-		v += f.vectorBytes(f.chunks[c][0])
+		v = addNeed(v, f.vectorBytes(f.chunks[c][0]))
 	}
 	return v
 }
+
+// maxRowBytes is the most a column's bytes a row count as: more than any
+// pool holds.
+const maxRowBytes = 1 << 40
 
 // vectorSize is DuckDB's STANDARD_VECTOR_SIZE, the rows a scan decodes
 // at a time.
@@ -273,6 +288,11 @@ func (f *footer) vectorBytes(u int64) int64 {
 	per := f.rows / int64(f.rowGroups)
 	if per <= vectorSize {
 		return u
+	}
+	// Rounded up to a whole byte a row only where the product would
+	// overflow.
+	if u > maxNeed/vectorSize {
+		return mulNeed(u/per+1, vectorSize)
 	}
 	return u * vectorSize / per
 }
@@ -290,13 +310,38 @@ func (f *footer) eventBytes() int64 {
 	return f.chunks[colRaw][0] / per
 }
 
-// pow2 is the smallest power of two at least n (0 for n <= 0).
+// maxNeed is where every size worked out from a footer's stops. A
+// footer can claim sizes up to 2^63 (#411): one that overflowed would come
+// out small or negative, and the statement would run as if it needed
+// nothing.
+const maxNeed = int64(1) << 62
+
+// addNeed and mulNeed are a + b and a × b of sizes, at least 0 and at most
+// maxNeed.
+func addNeed(a, b int64) int64 {
+	a, b = max(a, 0), min(max(b, 0), maxNeed)
+	if a > maxNeed-b {
+		return maxNeed
+	}
+	return a + b
+}
+
+func mulNeed(a, b int64) int64 {
+	a, b = max(a, 0), max(b, 0)
+	if b > 0 && a > maxNeed/b {
+		return maxNeed
+	}
+	return a * b
+}
+
+// pow2 is the smallest power of two at least n (0 for n <= 0), and at
+// most maxNeed.
 func pow2(n int64) int64 {
 	if n <= 0 {
 		return 0
 	}
 	p := int64(1)
-	for p < n {
+	for p < n && p < maxNeed {
 		p <<= 1
 	}
 	return p
@@ -347,9 +392,12 @@ func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
 		return nil, err
 	}
 	f.layout = LayoutOf(types)
+	if err := f.judgeColumns(ctx, db, src, types); err != nil {
+		return nil, err
+	}
 	line := f.layout.lineColumn()
 	q := `SELECT path_in_schema, max(total_uncompressed_size), max(total_compressed_size), count(DISTINCT row_group_id), max(row_group_num_rows),
-		max(ceil(total_uncompressed_size / greatest(row_group_num_rows, 1)))::BIGINT, ` + fileStatsAggs + `
+		least(max(ceil(total_uncompressed_size / greatest(row_group_num_rows, 1))), 1e15)::BIGINT, ` + fileStatsAggs + `
 		FROM parquet_metadata('` + src + `') GROUP BY path_in_schema`
 	mrows, err := db.QueryContext(ctx, q)
 	if err != nil {
@@ -365,18 +413,28 @@ func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
 			return nil, fmt.Errorf("scanning segment footer: %w", err)
 		}
 		stats.add(name, sr)
-		switch name {
-		case colMessage, colAttributes:
-			f.chunks[name] = [2]int64{u, z}
-		case line:
-			f.chunks[colRaw] = [2]int64{u, z}
+		if !strings.HasPrefix(name, AttributePrefix) {
+			name = asciiLower(name)
 		}
-		f.perRow[name] = perRow
+		// A nested column is its leaves: "raw, list, element".
+		if top, _, nested := strings.Cut(name, ", "); nested && (top == colMessage || top == colAttributes || top == line) {
+			name = top
+		}
+		body := name
+		if name == line {
+			body = colRaw
+		}
+		if name == line || name == colMessage || name == colAttributes {
+			c := f.chunks[body]
+			f.chunks[body] = [2]int64{addNeed(c[0], u), addNeed(c[1], z)}
+		}
+		// Facets add up the widths of their columns.
+		f.perRow[name] = min(addNeed(f.perRow[name], perRow), maxRowBytes)
 		if int(groups) > f.rowGroups {
 			f.rowGroups = int(groups)
 		}
-		if name == line {
-			f.rows = perGroup * groups
+		if name == colTimestamp {
+			f.rows = mulNeed(perGroup, groups)
 		}
 	}
 	if err := mrows.Err(); err != nil {
@@ -441,8 +499,9 @@ func footerKey(s catalog.Segment) (string, error) {
 // is gone: it is skipped as removed.
 var errSegmentGone = errors.New("segment removed")
 
-// footerOf returns segment s's footer, from the cache or read on the
-// footer instance. A miss holds the segment for the read only.
+// footerOf returns segment s's footer, or its *WrongColumnsError, from
+// the cache or read on the footer instance. A miss holds the segment for
+// the read only.
 func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, error) {
 	key, err := footerKey(s)
 	if err != nil {
@@ -452,11 +511,8 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 		return nil, err
 	}
 	c := &e.footers
-	c.mu.Lock()
-	ent, ok := c.entries[key]
-	c.mu.Unlock()
-	if ok {
-		return ent.f, nil
+	if f, ok := c.lookup(key, s.LocalPath.String); ok {
+		return f.searchable(s.ID)
 	}
 	release := e.acquireSegment(s.ID)
 	defer release()
@@ -470,12 +526,18 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 	// Requests that missed together wait here for one read: the first
 	// puts the footer in the cache before it unlocks, so the rest find
 	// it (#355).
-	c.mu.Lock()
-	ent, ok = c.entries[key]
-	c.mu.Unlock()
-	if ok {
+	if f, ok := c.lookup(key, s.LocalPath.String); ok {
 		c.dbMu.Unlock()
-		return ent.f, nil
+		return f.searchable(s.ID)
+	}
+	c.mu.Lock()
+	_, changed := c.entries[key]
+	delete(c.entries, key)
+	c.mu.Unlock()
+	if changed {
+		// Put right in place: positions kept from the file before it are
+		// not this one's.
+		e.forgetMatches(s.ID)
 	}
 	if c.db == nil {
 		db, err := duckdb.Open(ctx, "", duckdbBytes(footerReaderLimit))
@@ -505,7 +567,18 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 	// all (#304: 7,143 row groups, a 19.2MiB footer, against 16MB). The
 	// least limit measured is the footer plus 4MiB; a footer that needs
 	// more than 16MB is read at the footer plus 16MiB.
+	// The footer of an import is looked at before DuckDB reads it: one
+	// from an older version can be damaged, or end the process (#411).
+	imported := s.State == catalog.StateRehydrated
+	stat := statKey(s.LocalPath.String)
 	fb, err := duckdb.ParquetFooterBytes(s.LocalPath.String)
+	if imported && err == nil {
+		err = segments.GuardParquetFooter(s.LocalPath.String, segments.StoredFooterBudget)
+	}
+	if wrong := guardProblem(err); imported && wrong != "" {
+		defer c.dbMu.Unlock()
+		return e.keepDamaged(s.ID, key, stat, wrong, err)
+	}
 	if err != nil {
 		c.dbMu.Unlock()
 		if os.IsNotExist(err) {
@@ -536,14 +609,65 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 			c.closeReaderLocked()
 		}
 	}
+	if isErrorType(err, driver.ErrorTypeInternal, driver.ErrorTypeFatal) {
+		// The instance is of no use to the next file.
+		c.closeReaderLocked()
+	}
+	if imported && footerDamaged(ctx, err) {
+		defer c.dbMu.Unlock()
+		return e.keepDamaged(s.ID, key, stat, damagedFooter, err)
+	}
 	if err != nil {
 		c.dbMu.Unlock()
 		return nil, err
 	}
+	if !imported {
+		// Logpond wrote it: a column it lacks is an error, not a skip.
+		f.wrong = ""
+	}
 	f.footerBytes = fb
 	f.key = key
+	if f.refused != "" {
+		f.stat = stat
+	}
 	defer c.dbMu.Unlock()
+	c.keep(key, s.ID, f)
+	return f.searchable(s.ID)
+}
+
+// lookup is the cached footer of the file at path, whose key is key.
+func (c *footerCache) lookup(key, path string) (*footer, bool) {
 	c.mu.Lock()
+	ent, ok := c.entries[key]
+	c.mu.Unlock()
+	if !ok || ent.f.stat != "" && ent.f.stat != statKey(path) {
+		return nil, false
+	}
+	return ent.f, true
+}
+
+// statKey tells one state of the file at path from another.
+func statKey(path string) string {
+	st, err := os.Stat(path)
+	if err != nil {
+		return "gone"
+	}
+	return fmt.Sprintf("%d|%d", st.Size(), st.ModTime().UnixNano())
+}
+
+// keepDamaged caches that segment id's file, an import with the stat
+// given, cannot be read, and logs why once.
+func (e *Executor) keepDamaged(id, key, stat, wrong string, cause error) (*footer, error) {
+	e.logger.Warn("an imported segment's Parquet cannot be read; searches skip it", "id", id, "err", cause)
+	f := &footer{key: key, wrong: wrong, stat: stat}
+	e.footers.keep(key, id, f)
+	return f.searchable(id)
+}
+
+// keep caches f, read from segment id's file, under key.
+func (c *footerCache) keep(key, id string, f *footer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.entries == nil {
 		c.entries = map[string]footerEntry{}
 	}
@@ -559,9 +683,7 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 			skip--
 		}
 	}
-	c.entries[key] = footerEntry{f: f, id: s.ID}
-	c.mu.Unlock()
-	return f, nil
+	c.entries[key] = footerEntry{f: f, id: id}
 }
 
 // forgetFooters drops the cached footers of segment id, when it is

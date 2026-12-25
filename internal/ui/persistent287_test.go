@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dokku/logpond/internal/parquettest"
 	"github.com/dokku/logpond/internal/segments"
 )
 
@@ -20,7 +21,7 @@ import (
 // builds it.
 func importFormBody(t *testing.T, id string, fields map[string]string) (*bytes.Buffer, string) {
 	t.Helper()
-	parquet := []byte("PAR1payloadPAR1")
+	parquet := parquettest.Bytes("payload")
 	sum := sha256.Sum256(parquet)
 	w := time.Date(2026, 4, 12, 1, 0, 0, 0, time.UTC)
 	m := segments.Manifest{

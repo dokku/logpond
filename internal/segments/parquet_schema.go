@@ -11,7 +11,7 @@ import (
 
 // #143: the row schema version of a Parquet file is told by its
 // columns. The code that registers a file without having written it
-// (recovery, an import) reads the column names from the footer here,
+// (recovery) reads the column names from the footer here,
 // in Go: no DuckDB instance is opened and no more than
 // parquetSchemaRead bytes of the footer are read, so the check costs
 // the same for a file of any size.
@@ -45,20 +45,6 @@ func ParquetSchemaVersion(path string) (int, error) {
 		return SchemaVersion2, nil
 	}
 	return SchemaVersion1, nil
-}
-
-// CheckManifestSchema refuses a manifest whose schema_version is not
-// the one the Parquet's columns tell. A Parquet whose footer cannot be
-// read is not checked: it is refused or fails where it did before.
-func CheckManifestSchema(m Manifest, parquetPath string) error {
-	v, err := ParquetSchemaVersion(parquetPath)
-	if err != nil {
-		return nil
-	}
-	if v != m.Schema() {
-		return fmt.Errorf("schema_version %d does not match the Parquet, whose columns are schema version %d", m.Schema(), v)
-	}
-	return nil
 }
 
 // ParquetColumns is the names of the top-level columns of the Parquet

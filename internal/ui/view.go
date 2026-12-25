@@ -303,6 +303,9 @@ type resultsView struct {
 	// Unavailable lists the open segments the search skipped because
 	// they cannot be read while the disk is full (#144).
 	Unavailable []string
+	// Wrong says which segments the search skipped because their columns
+	// cannot be read, and why (#411).
+	Wrong string
 	// TooLarge lists the sealed segments the search skipped because
 	// reading them needs more than memory_limits.sealed_reads (#173).
 	TooLarge []string

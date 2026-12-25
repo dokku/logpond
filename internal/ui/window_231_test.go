@@ -16,6 +16,7 @@ import (
 
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/parquettest"
 	"github.com/dokku/logpond/internal/segments"
 )
 
@@ -52,7 +53,7 @@ func TestSortSegmentsByTimeDesc_ByWindow(t *testing.T) {
 func TestAdminImport_Window(t *testing.T) {
 	e := newRH156(t, 0)
 	e.srv.segmentWindow = 30 * time.Minute
-	parquet := []byte("PAR1payloadPAR1")
+	parquet := parquettest.Bytes("payload")
 	sum := sha256.Sum256(parquet)
 	w := time.Date(2026, 4, 12, 1, 0, 0, 0, time.UTC)
 	m := segments.Manifest{

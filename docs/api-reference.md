@@ -204,6 +204,16 @@ An open segment that cannot be read while the disk is full is skipped, and the r
 }
 ```
 
+An imported segment that searches cannot read, which versions up to v0.1.4 accepted, is skipped with a `segment_unavailable` warning of its own, whose message gives the reason: a `timestamp` that is missing or no timestamp, a column with a name Logpond uses itself, or a damaged Parquet footer (see [Repairing a segment searches skip](rehydration-and-import.md#repairing-a-segment-searches-skip)):
+
+```json
+{
+  "code": "segment_unavailable",
+  "message": "segment old-import cannot be searched: column \"timestamp\" is VARCHAR and must be a timestamp. The events are missing from these results: copy the segment's Parquet out of rehydrated/, import a corrected file under another segment_id, and only then evict the segment",
+  "segments": ["old-import"]
+}
+```
+
 A sealed segment that needs more memory to read than `memory_limits.sealed_reads` holds is skipped the same way, with a `segment_too_large` warning whose message names the memory it needs and the size of its events. A segment the filter rules out by its column statistics is not read at all and gets no warning:
 
 ```json
@@ -293,7 +303,7 @@ X-Logpond-Export-Truncated: false
 X-Logpond-Export-Row-Cap: 10000
 ```
 
-An open segment that cannot be read while the disk is full when the export starts is skipped and named in a header, `X-Logpond-Warning: segment_unavailable; segments=202605121300`. One that becomes unreadable during the export fails it like any other read error.
+An open segment that cannot be read while the disk is full when the export starts is skipped and named in a header, `X-Logpond-Warning: segment_unavailable; segments=202605121300`. So is an imported segment that searches cannot read. One that becomes unreadable during the export fails it like any other read error.
 
 `X-Logpond-Export-Truncated` is `true` when the search matched more than 10,000 rows, so the file holds only the first 10,000 in sort order. It is worked out before the first row is sent, from the rows stored when the export started: rows ingested while it runs are not exported and do not change it. A segment that retention or a rehydrated delete removes in the moment before the export reads it is left out; once the export reads a segment, the segment is kept until the export ends.
 
@@ -543,7 +553,7 @@ Sideload a Parquet plus its manifest as a rehydrated segment.
 }
 ```
 
-**Errors:** `400 manifest_invalid` (including a `segment_id` that is not 1 to 128 letters, digits, `-`, `_` and `.`, starting with a letter or a digit, a negative `row_count` or size, and a manifest over 1MiB), `400 bad_request` (missing PAR1 header or SHA mismatch), `409` (segment ID already present), `413 payload_too_large` (a `Content-Length` over 5GB, refused before the body is read), `429 disk_full` with `Retry-After: 30` (free disk space is at the reserve, or the upload's `Content-Length` would take it below the reserve plus the next seal's need, checked before anything is written; or the disk reached the reserve while the body was read, in which case nothing is kept). A refused upload with a `Content-Length` is read to its end and discarded before the answer is sent, so a client that sends its whole body before reading the answer gets it; the rest must arrive within 5 minutes plus 4 seconds per remaining MiB, or the connection is closed. A client that sends `Expect: 100-continue` gets the refusal before it sends the body.
+**Errors:** `400 manifest_invalid` (including a `segment_id` that is not 1 to 128 letters, digits, `-`, `_` and `.`, starting with a letter or a digit, a negative `row_count` or size, and a manifest over 1MiB), `400 bad_request` (missing PAR1 header or SHA mismatch), `409 segment_conflict` (segment ID already present, or a file with its name that belongs to something else; the message says which), `413 payload_too_large` (a `Content-Length` over 5GB, refused before the body is read), `429 disk_full` with `Retry-After: 30` (free disk space is at the reserve, or the upload's `Content-Length` would take it below the reserve plus the next seal's need, checked before anything is written; or the disk reached the reserve while the body was read, in which case nothing is kept). A refused upload with a `Content-Length` is read to its end and discarded before the answer is sent, so a client that sends its whole body before reading the answer gets it; the rest must arrive within 5 minutes plus 4 seconds per remaining MiB, or the connection is closed. A client that sends `Expect: 100-continue` gets the refusal before it sends the body.
 
 ## `POST /api/saved-queries`
 

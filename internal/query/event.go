@@ -395,7 +395,7 @@ func (e *Executor) eventByPlace(ctx context.Context, id eventID) (EventResult, b
 // id's file.
 func (e *Executor) placeRow(ctx context.Context, id eventID, seg catalog.Segment) (EventResult, bool, error) {
 	f, err := e.footerOf(ctx, seg)
-	if errors.Is(err, errSegmentGone) {
+	if errors.Is(err, errSegmentGone) || skipWrongColumns(nil, err) {
 		return EventResult{}, false, nil
 	}
 	if err != nil {
@@ -628,7 +628,7 @@ func (e *Executor) sealedCandidates(ctx context.Context, id eventID, s catalog.S
 		skipped: func(*footer) { out = nil },
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			out = nil
-			q := "SELECT file_row_number, " + candidateCols(id, f.layout) + " FROM " + parquetSource(seg.LocalPath.String) +
+			q := "SELECT file_row_number, " + candidateCols(id, f.layout) + " FROM " + f.positions(seg.LocalPath.String) +
 				" WHERE " + where.SQL + " ORDER BY file_row_number"
 			rows, err := conn.QueryContext(ctx, q, where.Args...)
 			if err != nil {
@@ -648,7 +648,7 @@ func (e *Executor) sealedCandidates(ctx context.Context, id eventID, s catalog.S
 			return false, rows.Err()
 		},
 	})
-	if errors.Is(err, errSegmentGone) {
+	if errors.Is(err, errSegmentGone) || skipWrongColumns(nil, err) {
 		return nil, nil
 	}
 	return out, err

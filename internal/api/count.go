@@ -118,7 +118,7 @@ func (s *Server) handleQueryCount(w http.ResponseWriter, r *http.Request) {
 		Count:      count,
 		Exact:      exact,
 		DurationMs: durationMs,
-		Warnings:   s.segmentWarnings(unavailable.IDs(), unavailable.TooLarge()),
+		Warnings:   s.segmentWarnings(unavailable.IDs(), unavailable.WrongColumns(), unavailable.TooLarge()),
 	}
 	if !exact {
 		out.Count = countLimitGuard - 1

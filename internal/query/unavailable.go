@@ -18,13 +18,15 @@ import (
 type unavailableKey struct{}
 
 // Unavailable collects the ids of the segments a request skipped, with
-// the reason: an open segment unreadable while the disk is full, or a
-// sealed one too large for memory_limits.sealed_reads (#173).
+// the reason: an open segment unreadable while the disk is full, a
+// sealed one too large for memory_limits.sealed_reads (#173), or one
+// whose columns searches cannot read (#411).
 type Unavailable struct {
 	mu       sync.Mutex
 	ids      map[string]bool
 	seed     map[string]bool // for an export: the ids known unavailable when it started
 	tooLarge map[string]TooLargeSegment
+	wrong    map[string]string // of ids, those skipped for their columns (#411)
 }
 
 // WithUnavailable returns ctx carrying a collector, or the one ctx
@@ -82,10 +84,10 @@ func UnavailableFrom(ctx context.Context) *Unavailable {
 
 // skipSealed reports whether a sealed statement's err skips its
 // segment rather than fail the request: a segment removed while the
-// statement waited, or one too large for the pool, which is recorded
-// on ctx's collector.
+// statement waited, or one too large for the pool or with the wrong
+// columns (#411), which is recorded on ctx's collector.
 func skipSealed(ctx context.Context, err error) bool {
-	if errors.Is(err, errSegmentGone) {
+	if errors.Is(err, errSegmentGone) || skipWrongColumns(UnavailableFrom(ctx), err) {
 		return true
 	}
 	var tl *TooLargeError

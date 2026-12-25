@@ -138,7 +138,8 @@ func (s *Server) buildResultsView(resp query.Response, req query.Request) result
 		NextCursor:  resp.NextCursor,
 		Stats:       resp.Stats,
 		Sidebar:     sidebar,
-		Unavailable: resp.Unavailable,
+		Unavailable: query.ReadableLater(resp.Unavailable, resp.WrongColumns),
+		Wrong:       query.WrongColumnsMessage(resp.WrongColumns),
 		TooLarge:    tooLargeIDs(resp.TooLarge),
 	}
 	if resp.NextCursor != "" {

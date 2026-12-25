@@ -11,10 +11,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
+	"unicode/utf8"
 
 	"github.com/dokku/logpond/internal/diskspace"
+	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/segments"
 )
 
@@ -47,6 +52,65 @@ func removeWatchStages(dir string) error {
 		}
 	}
 	return err
+}
+
+// importNow is the watcher's clock.
+var importNow = time.Now
+
+// checkNotePrefix starts the names of the notes in rehydrated/ of a
+// check that has started, one for each triplet.
+const checkNotePrefix = ".check-"
+
+// checkTries is how often the check of one triplet may end with the
+// process: twice, since the first can be a restart, or a host that ran
+// out of memory for another reason.
+const checkTries = 2
+
+// check is query.CheckImport with a note on disk while it runs (#411). A
+// footer that got past the guard and still ended the process would do so
+// again at each start, because the triplet stays in import/. The note is
+// removed however the check ends, so one that is found was left by a
+// process that ended during it. The second time the triplet is refused.
+func (w *ImportWatcher) check(ctx context.Context, root *os.Root, stem string, m segments.Manifest, parquet, dir string) error {
+	sum := sha256.Sum256([]byte(stem))
+	note := filepath.Join(dir, checkNotePrefix+hex.EncodeToString(sum[:16]))
+	sig := signature(root, stem)
+	tries := 0
+	if b, err := os.ReadFile(note); err == nil {
+		// A changed triplet starts over.
+		if n, old, ok := strings.Cut(string(b), " "); ok && old == sig {
+			tries, _ = strconv.Atoi(n)
+		}
+	}
+	if tries >= checkTries {
+		_ = os.Remove(note)
+		return fmt.Errorf("the Parquet may be damaged: Logpond stopped %d times while it checked this file. To try again, move the three files back to import/", tries)
+	}
+	if err := os.WriteFile(note, fmt.Appendf(nil, "%d %s", tries+1, sig), 0o600); err != nil {
+		return fmt.Errorf("%w: %w", segments.ErrImportRetry, err)
+	}
+	defer os.Remove(note)
+	if w.checking != nil {
+		w.checking(stem)
+	}
+	return query.CheckImport(ctx, m, parquet)
+}
+
+// removeCheckNotes removes the notes of triplets that are no longer in
+// import/.
+func removeCheckNotes(dir string, ready map[string]bool) {
+	notes, _ := filepath.Glob(filepath.Join(dir, checkNotePrefix+"*"))
+	if len(notes) == 0 {
+		return
+	}
+	for stem := range ready {
+		sum := sha256.Sum256([]byte(stem))
+		own := checkNotePrefix + hex.EncodeToString(sum[:16])
+		notes = slices.DeleteFunc(notes, func(n string) bool { return filepath.Base(n) == own })
+	}
+	for _, n := range notes {
+		_ = os.Remove(n)
+	}
 }
 
 // part is what a message calls a file of a triplet: the suffix alone,
@@ -247,6 +311,46 @@ func checkChild(root *os.Root, dir string) error {
 	return checkMoveDir(root, dir)
 }
 
+// failedNow is the clock makeFailedDir names folders by.
+var failedNow = time.Now
+
+// makeFailedDir makes the folder of failed/ a refused triplet goes to
+// (#411): failed/<stem>, or, when an earlier refusal or anything else
+// has that name, failed/<stem>-<time>, the time being UTC to the second,
+// with -2 and so on after it when that is taken as well. It never uses a
+// folder that is there, so no refusal touches another's files or reason.
+func makeFailedDir(root *os.Root, stem string) (string, error) {
+	at := ""
+	for n := 1; ; n++ {
+		suffix := at
+		if n > 2 {
+			suffix += fmt.Sprintf("-%d", n-1)
+		}
+		dir := filepath.Join("failed", cutName(stem, maxName-len(suffix))+suffix)
+		err := root.Mkdir(dir, 0o755)
+		if err == nil || !errors.Is(err, fs.ErrExist) {
+			return dir, err
+		}
+		if at == "" {
+			at = failedNow().UTC().Format("-20060102T150405Z")
+		}
+	}
+}
+
+// maxName is the longest file name file systems allow, in bytes.
+const maxName = 255
+
+// cutName is name cut to at most n bytes, between characters.
+func cutName(name string, n int) string {
+	if len(name) <= n {
+		return name
+	}
+	for n > 0 && !utf8.RuneStart(name[n]) {
+		n--
+	}
+	return name[:n]
+}
+
 // signature tells whether the triplet stem has changed since it was last
 // looked at: the size, time and mode of its files.
 func signature(root *os.Root, stem string) string {
@@ -288,13 +392,4 @@ func (c ctxReader) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	return c.r.Read(p)
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
 }

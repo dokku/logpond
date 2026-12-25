@@ -165,7 +165,7 @@ func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, exact, a
 		}
 		mask := strconv.FormatInt(int64(1)<<positionsBlockShift-1, 10)
 		ctes = append(ctes, "lp_k AS MATERIALIZED (SELECT file_row_number >> "+strconv.Itoa(positionsBlockShift)+" AS lp_k, bitstring_agg(file_row_number & "+mask+", 0, "+mask+
-			") AS lp_b, COUNT(*) AS lp_kn"+kt0+" FROM "+src+where+" GROUP BY lp_k)",
+			") AS lp_b, COUNT(*) AS lp_kn"+kt0+" FROM "+src+where+" GROUP BY 1)",
 			"lp_bm AS MATERIALIZED (SELECT COALESCE(SUM(lp_kn), 0)::BIGINT AS lp_n"+t0+" FROM lp_k)")
 		args = append(args, whereArgs...)
 	}
@@ -290,10 +290,10 @@ func (e *Executor) logPositionsOOM(id string, err error) {
 func (e *Executor) execFacetPositions(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, mb *matchBuilder) (*facetScanBuf, error) {
 	jobs := append(append([]*facetJob{}, exact...), approx...)
 	bitmap := positionsBitmap(base.reads(f.layout), jobsReads(jobs, promoted, f.layout), f.rows)
-	src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(seg.LocalPath.String))
+	src := f.source(seg.LocalPath.String)
 	var match int64
 	if bitmap {
-		src = parquetSource(seg.LocalPath.String)
+		src = f.positions(seg.LocalPath.String)
 		match = mb.cap(f)
 	}
 	sqlText, args, err := buildFacetPositions(src, f.layout, bitmap, exact, approx, promoted, base, match)

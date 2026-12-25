@@ -900,10 +900,10 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 // session's instance (its lock is held) and gives errFacetScanReset;
 // the rows are thrown away.
 func (e *Executor) execFacetScan(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer, exact, approx []*facetJob, promoted promote.Snapshot, base *segmentWhere, b int64, keys *foldKeys, match int64) (*facetScanBuf, error) {
-	src := fmt.Sprintf("read_parquet('%s')", escapeSingleQuotes(seg.LocalPath.String))
+	src := f.source(seg.LocalPath.String)
 	form := formFacetScan
 	if keys != nil || match > 0 {
-		src = parquetSource(seg.LocalPath.String)
+		src = f.positions(seg.LocalPath.String)
 	}
 	if keys != nil {
 		form = formFold

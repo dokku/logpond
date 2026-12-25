@@ -320,6 +320,22 @@ func TestMonitor_FastSamplingNearWatermark(t *testing.T) {
 	}
 }
 
+// #411: a job's size can come from a manifest, and one near the largest
+// number must not wrap around and fit.
+func TestMonitor_JobFitsAnySize(t *testing.T) {
+	m, _ := newFake(t, 50*gib, Terms{ExpectedGrowth: 1e6})
+	defer m.HoldBytes(49 * gib)()
+	for n, want := range map[int64]bool{math.MinInt64: false, 1 << 62: false, math.MaxInt64 - 1: false, math.MaxInt64: false} {
+		if d := m.JobFits(n); d.OK != want {
+			t.Errorf("%d bytes: %v", n, d.OK)
+		}
+	}
+	defer m.HoldBytes(20 * gib)()
+	if m.JobFits(math.MaxInt64).OK {
+		t.Error("the largest size fits when more is reserved than free")
+	}
+}
+
 func TestMonitor_Reservations(t *testing.T) {
 	m, _ := newFake(t, 50*gib, Terms{ExpectedGrowth: 1e6})
 	written := int64(0)

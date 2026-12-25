@@ -177,7 +177,7 @@ func TestImportWatcher410_UnusableFolders(t *testing.T) {
 	parquet := parquetBytes("payload")
 	outside := t.TempDir()
 	for _, c := range []struct{ dir, id string }{
-		{"failed", "bad"}, {"imported", "one"}, {"failed/one", "bad"}, {"imported/one", "one"},
+		{"failed", "bad"}, {"imported", "one"}, {"imported/one", "one"},
 	} {
 		for _, kind := range []string{"link", "file"} {
 			t.Run(c.dir+" "+kind, func(t *testing.T) {

@@ -702,7 +702,9 @@ func (m *Monitor) JobFits(n int64) Decision {
 	}
 	s := m.Sample()
 	wm := max(s.SealWatermark, s.LowWatermark, s.Reserve)
-	ok := s.Level != LevelFlood && s.Free-s.Reserved-n >= wm
+	// n can come from a manifest: it is compared, not subtracted, so that
+	// none is large enough to wrap around.
+	ok := s.Level != LevelFlood && max(n, 0) <= s.Free-s.Reserved-wm
 	seal, what := s.sealFor()
 	return Decision{OK: ok, Need: n, Free: s.Free, Reserved: s.Reserved, Reserve: s.Reserve, SealNeed: seal, Seal: what, Snapshot: s}
 }

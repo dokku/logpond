@@ -14,13 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dokku/logpond/internal/parquettest"
 	"github.com/dokku/logpond/internal/segments"
 )
 
 // #410: the Admin import form refuses a segment id that is not a plain
 // file name before it writes anything, and takes the ids Logpond writes.
 func TestAdminImport410_SegmentIDs(t *testing.T) {
-	parquet := []byte("PAR1payloadPAR1")
+	parquet := parquettest.Bytes("payload")
 	sum := sha256.Sum256(parquet)
 	w := time.Date(2026, 4, 12, 1, 0, 0, 0, time.UTC)
 	for id, ok := range map[string]bool{
