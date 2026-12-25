@@ -59,6 +59,8 @@ type sourceDTO struct {
 	Tokens              []ingestTokenDTO `json:"tokens"`
 	ConfigTokens        []configTokenDTO `json:"config_tokens"`
 	Revoked             []ingestTokenDTO `json:"revoked"`
+	// Extract is the source's extraction rules (#159).
+	Extract *extractDTO `json:"extract,omitempty"`
 }
 
 type createdIngestTokenDTO struct {
@@ -146,8 +148,19 @@ func (s *Server) handleListSources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := []sourceDTO{}
+	seen := map[string]bool{}
 	for _, v := range s.ingestTokens.List() {
-		out = append(out, toSourceDTO(v))
+		seen[v.Name] = true
+		out = append(out, s.sourceWithExtract(v))
+	}
+	// #159: a source that left the config with stored extraction rules
+	// and no tokens is listed too, so its rules can be deleted.
+	if s.extraction != nil {
+		for _, name := range s.extraction.Orphans() {
+			if !seen[name] {
+				out = append(out, s.orphanSource(name))
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sources": out})
 }
@@ -156,12 +169,12 @@ func (s *Server) handleGetSource(w http.ResponseWriter, r *http.Request) {
 	if !s.ingestTokensOn(w) {
 		return
 	}
-	v, ok := s.ingestTokens.Source(chi.URLParam(r, "source"))
+	d, ok := s.sourceByName(chi.URLParam(r, "source"))
 	if !ok {
 		writeIngestTokenError(w, ingesttoken.ErrUnknownSource)
 		return
 	}
-	writeJSON(w, http.StatusOK, toSourceDTO(v))
+	writeJSON(w, http.StatusOK, d)
 }
 
 type patchSourceRequest struct {
@@ -188,7 +201,7 @@ func (s *Server) handlePatchSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ingesttoken.RecordSourceUpdate(r.Context(), source, was, *req.RequireToken)
-	writeJSON(w, http.StatusOK, toSourceDTO(v))
+	writeJSON(w, http.StatusOK, s.sourceWithExtract(v))
 }
 
 type ingestTokenLabelRequest struct {

@@ -97,7 +97,7 @@ func (s *Server) buildAdminPage(r *http.Request, tab string) adminPage {
 	case adminTabAudit:
 		body.Audit = s.buildAuditPane(r)
 	case adminTabSources:
-		body.Sources = s.buildSourcesPane(r.URL.Query().Get("source"))
+		body.Sources = s.buildSourcesPaneTab(r.URL.Query().Get("source"), r.URL.Query().Get("tab"))
 	}
 	return body
 }

@@ -92,7 +92,7 @@ Scripts and other tools use API tokens: `Authorization: Bearer lp_...`. Create o
   <img alt="The Account page's API tokens card showing a newly created token once, with a Copy button" src="images/account-tokens-light.webp">
 </picture>
 
-Token creation, user management writes, ingest token writes (creating, renaming, revoking, restoring or deleting an ingest token, and the Require a token switch on the Sources tab) and retention policy changes (saving or resetting the policy; reading it and previewing a change work with a token) need a browser sign-in: a request with a bearer token gets `403 session_required`. Admin tokens can still read users, sources and the audit log, revoke API tokens, and do the other admin work.
+Token creation, user management writes, ingest token writes (creating, renaming, revoking, restoring or deleting an ingest token, and the Require a token switch on the Sources tab), extraction rule writes (saving, resetting, restoring or deleting a source's rules on the Sources tab) and retention policy changes (saving or resetting the policy; reading it and previewing a change work with a token) need a browser sign-in: a request with a bearer token gets `403 session_required`. Previewing extraction rules is a read, so an admin token can run it, a read-only one included. Admin tokens can still read users, sources and the audit log, revoke API tokens, and do the other admin work.
 
 Admins create tokens for service accounts from the account's detail on the Users tab, and can list and revoke a person's tokens there. Each user has at most 50 tokens.
 

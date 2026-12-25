@@ -34,10 +34,26 @@
           <h2 id="src-detail-title" class="mono">{{.Name}}</h2>
           <p class="muted mono small">{{.Endpoint}}</p>
         </div>
+        {{- if eq .Tab "rules"}}
+        {{- if eq .Rules.Mode "view"}}<button type="button" class="btn btn-primary" hx-get="/ui/admin/sources/{{.Name}}/extract/edit" hx-target="#sources-pane" hx-swap="outerHTML">Edit rules</button>{{end}}
+        {{- else}}
         <button type="button" class="btn btn-primary" x-on:click="openCreate($event)">+ Create token</button>
+        {{- end}}
       </div>
       <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+      {{- if .Rules}}
+      <nav class="src-tabs" aria-label="Source sections">
+        <a class="src-tab{{if ne .Tab "rules"}} active{{end}}" href="/admin/sources?source={{.Name}}"{{if ne .Tab "rules"}} aria-current="page"{{end}}
+          hx-get="/ui/admin/sources/{{.Name}}" hx-target="#sources-pane" hx-swap="outerHTML">Tokens <span class="muted">{{.ActiveTokens}}</span></a>
+        <a class="src-tab{{if eq .Tab "rules"}} active{{end}}" href="/admin/sources?source={{.Name}}&tab=rules"{{if eq .Tab "rules"}} aria-current="page"{{end}}
+          hx-get="/ui/admin/sources/{{.Name}}?tab=rules" hx-target="#sources-pane" hx-swap="outerHTML">Extraction rules
+          {{- if .Rules.Conflicts}} <span class="role-badge role-readonly">{{if eq .Rules.Conflicts 1}}1 conflict{{else}}{{.Rules.Conflicts}} conflicts{{end}}</span>{{end}}</a>
+      </nav>
+      {{- end}}
 
+      {{- if eq .Tab "rules"}}
+      {{template "fragments/sources_extract.html" .Rules}}
+      {{- else}}
       {{- if .Locked}}
       <div class="src-require src-require-locked">
         <button type="button" role="switch" aria-checked="true" aria-disabled="true" class="src-switch" aria-labelledby="src-require-label"><span class="src-switch-knob"></span></button>
@@ -140,16 +156,18 @@
       </table>
       </div>
       {{- end}}
+      {{- end}}
     </section>
     {{- else}}
     <section class="card src-detail src-orphan" aria-labelledby="src-detail-title" data-auth-form>
       <div class="src-detail-head">
         <div>
           <h2 id="src-detail-title" class="mono">{{.Name}} <span class="role-badge">not in config</span></h2>
-          <p class="muted small">Its tokens don't work while the source isn't configured.</p>
+          <p class="muted small">{{if and .Rules .Rules.UIRules}}Its tokens and rules don't apply while the source isn't configured. Put the source back in the config and they apply again.{{else}}Its tokens don't work while the source isn't configured.{{end}}</p>
         </div>
       </div>
       <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+      {{- if or .Tokens .Revoked}}
       <div class="src-table-wrap">
       <table class="meta-table src-table">
         <thead><tr><th>Label</th><th>Token</th><th>Last used</th><th class="actions"><span class="auth-sr">Actions</span></th></tr></thead>
@@ -159,6 +177,8 @@
         </tbody>
       </table>
       </div>
+      {{- end}}
+      {{- if and .Rules .Rules.UIRules}}{{template "fragments/sources_extract_orphan.html" .Rules}}{{end}}
     </section>
     {{- end}}
 

@@ -6,6 +6,13 @@
 # of one of default's UI tokens into public's config, so it shows "also
 # in config on public". /tmp/ready marks the end of setup for the
 # compose healthcheck.
+#
+# For the extraction rules spec and capture (#159) the first start also
+# sends events with a few shapes to default and apps, and saves two
+# versions of UI rules on default (the config sets its timestamp and
+# message; the UI sets service and level). It saves a host rule on
+# public too, and the second start's config sets public's host, so that
+# rule is stored and ignored: a conflict.
 set -euo pipefail
 
 export LOGPOND_CONFIG=/opt/sources160/config.yaml
@@ -39,9 +46,34 @@ send() {
     -d "{\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"message\":\"sources160\"}"
 }
 
+# send_line SOURCE TOKEN JSON sends one event; TOKEN may be empty.
+send_line() {
+  curl -fsS -o /dev/null -X POST "$API/ingest/$1" ${2:+-H "Authorization: Bearer $2"} \
+    -H 'Content-Type: application/x-ndjson' -d "$3"
+}
+
+# put_rules SOURCE JSON saves UI extraction rules.
+put_rules() {
+  curl -fsS -o /dev/null -X PUT "$API/api/admin/sources/$1/extract" \
+    -H 'Content-Type: application/json' -d "$2"
+}
+
 logpond &
 pid=$!
 wait_healthy "$pid"
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+for i in 1 2 3 4; do
+  send_line default lpk_live_configdefaulttoken0000000000000 \
+    "{\"timestamp\":\"$now\",\"message\":\"request $i done\",\"level\":\"info\",\"app\":\"api\",\"kubernetes\":{\"host\":\"node-$i\"}}"
+  send_line apps "" \
+    "{\"timestamp\":\"$now\",\"message\":\"GET /orders/$i\",\"level\":\"info\",\"app\":\"shop\",\"kubernetes\":{\"labels\":{\"app.kubernetes.io/name\":\"shop\"}}}"
+done
+send_line default lpk_live_configdefaulttoken0000000000000 \
+  "{\"timestamp\":\"$now\",\"message\":\"disk at 91%\",\"severity\":\"warn\",\"service\":\"backup\"}"
+send_line apps "" "{\"timestamp\":\"$now\",\"message\":\"worker started\",\"severity\":\"warn\",\"svc\":\"worker\"}"
+put_rules default '{"revision":0,"fields":{"service":["app"]}}'
+put_rules default '{"revision":1,"fields":{"service":["app","service"],"level":["level"]}}'
+put_rules public '{"revision":0,"fields":{"host":["node"]}}'
 fluent=$(create default fluent-bit)
 shared=$(create default vector-edge)
 create default old-collector >/dev/null
@@ -60,6 +92,7 @@ wait "$pid" || true
 
 sed -e '/- name: staging/,$d' "$LOGPOND_CONFIG" > /tmp/sources160.yaml
 sed -i "s|  - name: public|  - name: public\n    ingest_tokens: [$shared]|" /tmp/sources160.yaml
+sed -i '/- name: public/,/message:/ s|^      message: \[message\]$|      message: [message]\n      host: [hostname]|' /tmp/sources160.yaml
 export LOGPOND_CONFIG=/tmp/sources160.yaml
 logpond &
 pid=$!

@@ -201,6 +201,51 @@ sources:
 
 The `container_name` field is not part of the core five, so it remains in `attributes`. You can still filter on it with `@container_name:web*` in the search bar, and you can promote it to a sidebar facet by declaring it as a custom facet. See [Dokku Deployment](dokku-deployment.md) for the full Vector-plus-Logpond integration.
 
+## Editing extraction rules from the Sources tab
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/admin-sources-rules-dark.webp">
+  <img alt="The Extraction rules tab of the default source in the edit form: a path added to level, hit counts beside each path, and a preview of the latest stored events with the changed one tinted" src="images/admin-sources-rules-light.webp">
+</picture>
+
+**Admin > Sources** shows each configured source's rules under **Extraction rules**, and lets an admin change them without editing the config or restarting. For each of the five fields the tab lists the paths in order, who set them, and how many of the source's latest 20 stored events they match.
+
+### Which rule applies
+
+Each field is decided on its own, in this order:
+
+1. The config. A field that `sources[].extract` (or `LOGPOND_SOURCES_JSON`) sets is read-only in the tab.
+2. A rule saved in the tab ("UI").
+3. The built-in paths, on the `default` source Logpond creates when the config has no `sources` at all.
+4. Nothing: `timestamp` falls back to the ingest time, `level` to `info`, and the others stay empty.
+
+So the tab sets the fields the config leaves out. If the config later starts to set a field that has a UI rule, the config wins: the UI rule is kept, ignored and marked as a conflict, with a button to delete it. If the config stops setting the field, the UI rule applies again.
+
+### Editing and the preview
+
+**Edit rules** opens a form with a row for each path: type a path, reorder with the arrows, remove with the cross, and **+ Add path**. A field takes up to 16 paths of up to 256 characters each, in the grammar described under [Paths](#paths). **Reset** removes a field's UI rule, so it goes back to the built-in paths or to nothing.
+
+Under the form, the preview runs the rules as typed, before anything is saved, on:
+
+- the source's latest 20 stored events, from the last 24 hours, or the last 7 days when there are fewer than 20. The same events are used for the whole edit until you press **Refresh**. An event whose line is over 64KiB is listed as too large to preview.
+- any lines you paste, one JSON object per line: up to 50 lines and 256KiB.
+
+Each path shows how many of those events it matched, each field shows its count next to the count under the rules in effect, and the table shows each event's values with the path that gave them, the old value struck through when it changed. Events that changed or missed a field come first; an event misses a field when the field has paths and none of them matched, so a field with no paths never counts. Opening an event shows its JSON; choosing a key there adds that key's path to a field. A path with a mistake is named under its input and the save is held until it is fixed.
+
+Samples are read with an ordinary search. Nothing from a stored event or a pasted line is written to the catalog, the audit log or the server log.
+
+### Saving, history and undo
+
+**Save rules** asks first, with what changes, then stores a new version. New events on the source use the rules from the next request; a request already in progress finishes with the old rules, and stored events are never rewritten. If someone else saved while you were editing, the save is refused and nothing is stored: load the current version and make the change again.
+
+**History** lists the last 10 versions with who saved each and what changed. **Preview** shows what a version would do to the latest events, and **Restore** saves it again as a new version; the versions after it stay in the history. The notice after a save has an **Undo** that restores the version before.
+
+**Copy as YAML** copies the UI rules as an `extract:` block, for moving them into the config file.
+
+When a source is removed from the config, its rules stay, listed under **Not in config**. They don't apply while the source isn't configured, and putting the source back makes them apply again. There they can be copied as YAML or deleted.
+
+The tab works with sign-in off. With sign-in on it needs an admin, and saving, resetting, restoring and deleting need a browser session: an admin API token gets `403 session_required`. Reading the rules, the versions and running a preview work with an admin API token, a read-only one included. Changes are in the audit log as `source.extract.update`, `source.extract.reset`, `source.extract.restore` and `source.extract.delete`, with the paths before and after; a very large change records the number of paths for each field instead of the lists. See [API Reference](api-reference.md#extraction-rules).
+
 ## Authenticating ingest with bearer tokens
 
 Sources accept unauthenticated POSTs by default - the assumption is that Vector lives on the same host and reaches Logpond over an internal address. If you want to expose `/ingest/<source>` publicly, give the source tokens and require them. A token can come from three places:
@@ -218,7 +263,7 @@ A source requires a token when its config has tokens or when its **Require a tok
   <img alt="The Sources tab with the default source selected: Require a token locked on by config tokens, two UI tokens, two config tokens and a revoked token" src="images/admin-sources-light.webp">
 </picture>
 
-**Admin > Sources** lists every configured source with its status, then any sources that are no longer in the config but still have tokens. For the selected source it shows:
+**Admin > Sources** lists every configured source with its status, then any sources that are no longer in the config but still have tokens or extraction rules. The selected source has two sections, **Tokens** and **Extraction rules** (see [Editing extraction rules from the Sources tab](#editing-extraction-rules-from-the-sources-tab)). Tokens shows:
 
 - **Require a token**. Turning it on asks first and lists the active tokens with their last use, so you can check every sender has one. When the config has tokens for the source, the switch is always on; a second line says whether it stays on if those config tokens are removed.
 - **Tokens**, created here: label, prefix, who created it, and last use. **+ Create token** asks for a label (1-200 characters, unique on this source) and shows the secret once, with a Copy button. Logpond keeps only its hash. A source can have 50 active tokens.
@@ -290,7 +335,7 @@ curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api
 
 The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
 
-The response's `changed_fields` lists `sources` when the file's sources changed. New sources accept events from the next request, and removed sources answer `404 unknown_source`. A source whose `LOGPOND_INGEST_TOKEN__<source>` env var is set cannot be removed by a reload: the whole reload is refused, the running config stays as it was, and the error names the variable. Remove the source from the file and unset the variable, which takes a restart. A request already in progress finishes with the old rules. Existing segments are not rewritten - the source's old field-extraction rules are baked into rows already stored, so changing `extract` only affects events ingested from this moment on.
+The response's `changed_fields` lists `sources` when the file's sources changed. New sources accept events from the next request, and removed sources answer `404 unknown_source`. A source whose `LOGPOND_INGEST_TOKEN__<source>` env var is set cannot be removed by a reload: the whole reload is refused, the running config stays as it was, and the error names the variable. Remove the source from the file and unset the variable, which takes a restart. A request already in progress finishes with the old rules. Existing segments are not rewritten - the source's old field-extraction rules are baked into rows already stored, so changing `extract` only affects events ingested from this moment on. Rules saved in the Sources tab survive a reload; a field the reloaded config sets wins over a UI rule for it (see [Which rule applies](#which-rule-applies)).
 
 `LOGPOND_SOURCES_JSON` replaces the file's sources and, like every env var, changes only with a restart; while it is set, editing the sources in the file changes nothing. See [What a reload changes](configuration.md#what-a-reload-changes).
 

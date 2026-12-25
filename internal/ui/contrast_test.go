@@ -227,6 +227,12 @@ func TestThemeContrast(t *testing.T) {
 		pairs = append(pairs, contrastPair{fg: "--level-" + lv + "-text", bg: "--level-" + lv + "-bg", base: "--bg-page", min: text})
 	}
 	pairs = append(pairs, contrastPair{fg: "--accent-on", bg: "--status-failing", min: text})
+	// #159: a changed row of the rules preview is tinted green (14%);
+	// it holds body text, the struck old value and the path in muted
+	// text, a miss in the warn colour and the event's link.
+	for _, fg := range []string{"--text-body", "--text-muted", "--text-warn", "--link"} {
+		pairs = append(pairs, contrastPair{fg: fg, bg: "--status-healthy", base: "--bg-surface", tint: 0.14, min: text})
+	}
 	// Level badges, on a row and on a hovered row.
 	for _, lv := range []string{"debug", "info", "warn", "error"} {
 		for _, base := range []string{"--bg-surface", "--bg-row-hover"} {
