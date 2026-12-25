@@ -33,6 +33,12 @@ type readGate struct {
 	running int           // reads inside the gate
 	held    chan struct{} // non-nil while an eviction holds the gate; closed when it lets go
 	idle    chan struct{} // closed when running reaches 0 while held
+	// frozen is set while a freeze holds the gate (#209): unlike an
+	// eviction's hold, reads arriving then are refused at once with
+	// ErrFrozenRead rather than made to wait. frozenIdle is closed when
+	// running reaches 0 while frozen.
+	frozen     bool
+	frozenIdle chan struct{}
 }
 
 // enter waits while an eviction holds the gate, then counts the caller
@@ -40,6 +46,10 @@ type readGate struct {
 func (g *readGate) enter(ctx context.Context) error {
 	for {
 		g.mu.Lock()
+		if g.frozen {
+			g.mu.Unlock()
+			return ErrFrozenRead
+		}
 		if g.held == nil {
 			g.running++
 			g.mu.Unlock()
@@ -63,6 +73,48 @@ func (g *readGate) leave() {
 	if g.running == 0 && g.idle != nil {
 		close(g.idle)
 		g.idle = nil
+	}
+	if g.running == 0 && g.frozenIdle != nil {
+		close(g.frozenIdle)
+		g.frozenIdle = nil
+	}
+}
+
+// holdFrozen is the freeze's hold (#209): from now on enter refuses
+// with ErrFrozenRead, and holdFrozen waits, with no bound but ctx, for
+// the reads running to leave; the freeze has already cancelled their
+// statements. The gate stays frozen whatever it returns, until
+// releaseFrozen. It takes no lock but the gate's own, and the caller
+// holds none (the gate's lock order).
+func (g *readGate) holdFrozen(ctx context.Context) error {
+	g.mu.Lock()
+	g.frozen = true
+	if g.running == 0 {
+		g.mu.Unlock()
+		return nil
+	}
+	if g.frozenIdle == nil {
+		g.frozenIdle = make(chan struct{})
+	}
+	ch := g.frozenIdle
+	g.mu.Unlock()
+	select {
+	case <-ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// releaseFrozen ends the freeze's hold.
+func (g *readGate) releaseFrozen() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.frozen = false
+	if g.frozenIdle != nil {
+		// A holdFrozen still waiting returns: nothing is held now.
+		close(g.frozenIdle)
+		g.frozenIdle = nil
 	}
 }
 

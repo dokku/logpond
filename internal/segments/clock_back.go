@@ -49,7 +49,7 @@ func (m *Manager) currentTarget(ctx context.Context) (*activeSegment, error) {
 	}
 	reason := ""
 	switch {
-	case m.sealing[window] != nil, m.sealUnresolved[window] != nil, m.reopenPending[window] != nil:
+	case m.sealing[window] != nil, m.sealUnresolved[window] != nil, m.reopenPending[window] != nil, m.retired[window] != nil:
 		reason = "sealing"
 	case m.queued[window]:
 		reason = "queued"
@@ -185,6 +185,9 @@ func (m *Manager) lateIDFree(lid string, known, sealed map[string]string) bool {
 		return false
 	}
 	if _, ok := m.sealUnresolved[lid]; ok {
+		return false
+	}
+	if _, ok := m.retired[lid]; ok {
 		return false
 	}
 	return !m.openPending[lid] && !m.queued[lid]

@@ -35,7 +35,7 @@ Pass any mix of:
 - **Manifests**, such as `segment-202605121400.manifest.json`, which name the Parquet file next to them.
 - **Glob patterns** in quotes, such as `'archive/segments/2026/05/12/*/*.parquet'`, when your shell does not expand them.
 
-The active segment (the DuckDB file still taking writes) is not read; only sealed segments are. A segment seals about a minute after its window closes.
+The active segment (the DuckDB file still taking writes) is not read; only sealed segments are. A segment seals about a minute after its window closes. Do not open an active segment's files with the DuckDB CLI while Logpond runs (see [troubleshooting](troubleshooting.md)).
 
 Manifests are optional. When a manifest sits next to a Parquet file (`segment-<id>.manifest.json`, as in the data dir and the S3 archive, or `manifest.json`, as in an import folder), `read` uses its time range to skip files outside `--from`/`--to` without opening them. Without one, it reads the time range from the Parquet file's own statistics.
 

@@ -97,6 +97,13 @@ type Options struct {
 	// SealCopyObserver, when set, is told the threads each seal's final
 	// copy finished on and whether it fell back to one (#141).
 	SealCopyObserver SealCopyObserver
+	// SealingReadThreads is the most threads a statement on a sealing
+	// segment's reader runs on (#209): max(1, MaxThreads - t_s -
+	// ceil(u_i)). 0 is one.
+	SealingReadThreads int
+	// SealingReadObserver, when set, counts the reads of sealing
+	// segments and their waits (#209).
+	SealingReadObserver SealingReadObserver
 }
 
 // SealCopyObserver receives one call per finished seal export (#141).
@@ -184,7 +191,17 @@ type Manager struct {
 	// (duckdb.Connection.Freeze), until the seal ends. They take no
 	// writes, and openOrCreate refuses their ids (#208).
 	sealing map[string]*activeSegment
-	closing bool // set during Close to refuse new writes
+	// retired holds the segments whose seal has committed, read through
+	// their reader until no query holds them or retiredMax has passed
+	// (#209). Their writer is closed; the reaper closes the reader and
+	// removes the files.
+	retired map[string]*activeSegment
+	// sealingGate, sealingObs and sealingThreads are the sealing reads'
+	// pool, observer and thread cap (#209).
+	sealingGate    SealingReadGate
+	sealingObs     SealingReadObserver
+	sealingThreads int
+	closing        bool // set during Close to refuse new writes
 	// stores counts the writes stored into each segment id the manager
 	// holds, for the flusher's evidence that a segment stores other rows
 	// than one it refuses (#326). An entry goes when its segment leaves
@@ -269,6 +286,17 @@ type activeSegment struct {
 	// reopenErr is why its reopen after a failed seal failed, while it
 	// waits in reopenPending; guarded by Manager.mu (#233).
 	reopenErr error
+
+	// #209, guarded by Manager.mu: where it is read (rstate), the
+	// channel closed at its next state change, the queries that hold it
+	// (Lease), and when it was retired.
+	rstate    readerState
+	changed   chan struct{}
+	leases    int
+	retiredAt time.Time
+	// rd is its reader while it seals or is retired; it has its own
+	// lock.
+	rd sealingReader
 }
 
 // unboundedHi is the upper bound of a segment whose event times could
@@ -326,7 +354,11 @@ func New(opts Options) (*Manager, error) {
 		clockObs:    opts.ClockObserver,
 		active:      map[string]*activeSegment{},
 		sealing:     map[string]*activeSegment{},
+		retired:     map[string]*activeSegment{},
 		stores:      map[string]uint64{},
+
+		sealingObs:     opts.SealingReadObserver,
+		sealingThreads: opts.SealingReadThreads,
 
 		disk:           opts.Disk,
 		retentionPass:  opts.RetentionPass,
@@ -539,14 +571,14 @@ func (m *Manager) widenFor(seg *activeSegment, rows []ingest.Event) {
 }
 
 // ActiveBounds returns the event-time bounds of a segment the manager
-// holds: open, sealing, waiting for a reopen, or with an unresolved
-// seal. Search selects such a segment by these bounds rather than its
+// holds: open, sealing, waiting for a reopen, with an unresolved seal,
+// or retired (#209). Search selects such a segment by these bounds rather than its
 // catalog row's window, so late events stored in it are found by their
 // own time (#210). ok is false for any other id.
 func (m *Manager) ActiveBounds(id string) (lo, hi time.Time, ok bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, set := range []map[string]*activeSegment{m.active, m.sealing, m.reopenPending, m.sealUnresolved} {
+	for _, set := range []map[string]*activeSegment{m.active, m.sealing, m.reopenPending, m.sealUnresolved, m.retired} {
 		if s, found := set[id]; found {
 			return s.lo, s.hi, true
 		}
@@ -825,6 +857,10 @@ func (m *Manager) lookupOpen(id string) (*activeSegment, bool, error) {
 	if _, ok := m.sealing[id]; ok {
 		return nil, true, fmt.Errorf("opening segment %s: %w", id, errSealing)
 	}
+	// A retired segment's reader still has its files open (#209).
+	if _, ok := m.retired[id]; ok {
+		return nil, true, fmt.Errorf("opening segment %s: %w", id, errSealing)
+	}
 	return nil, false, nil
 }
 
@@ -889,42 +925,20 @@ func (m *Manager) Close() error {
 	m.unresolved = map[string]unresolvedSeal{}
 	m.mu.Unlock()
 	m.shrinkWG.Wait()
+	// Retired segments' seals have committed: their files go (#209).
+	m.reapRetired(true)
 
 	var firstErr error
 	for _, s := range segs {
+		m.closeReader(s)
+		m.mu.Lock()
+		s.setStateLocked(readerNone)
+		m.mu.Unlock()
 		if err := s.conn.Close(); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("closing segment %s: %w", s.id, err)
 		}
 	}
 	return firstErr
-}
-
-// QueryActive runs a SQL statement against the active segment with id.
-// Returns (rows, true, nil) on success and (nil, false, nil) if the
-// segment is not currently open as active — callers fall back to a
-// catalog-based lookup in that case (it may have just sealed).
-//
-// Each segment's DuckDB pool keeps three connections for readers next
-// to the writer's and the checkpointer's, so concurrent reader queries
-// don't wait on either.
-//
-// A segment whose reopen failed on a full disk, or was deferred for
-// one, returns an error wrapping ErrSegmentUnavailable; callers skip it
-// and report it (#144). A reopen in progress is waited for, up to
-// duckdb's maxReopenWait, past which the error wraps
-// ErrSegmentReopening; a reopen that failed for another reason returns
-// an error wrapping duckdb.ErrBroken (#233). Errors do not name the
-// segment's file; the log does.
-func (m *Manager) QueryActive(ctx context.Context, id, sqlText string, args ...any) (*sql.Rows, bool, error) {
-	seg, open, err := m.activeForRead(id)
-	if seg == nil {
-		return nil, open, err
-	}
-	rows, err := seg.conn.Query(ctx, sqlText, args...)
-	if err != nil {
-		return nil, true, readError(seg, id, err)
-	}
-	return rows, true, nil
 }
 
 // ErrSegmentUnavailable is what QueryActive returns for an open segment
@@ -1047,6 +1061,7 @@ func (m *Manager) sealableLocked(now time.Time) []string {
 // A current window's due leftover job runs before each seal, and the
 // pass stops when ctx is done (#221).
 func (m *Manager) SealOnce(ctx context.Context) ([]string, error) {
+	m.reapRetired(false)
 	m.resolveSeals(ctx)
 	m.retryReopens(ctx)
 	m.retryRemovals()

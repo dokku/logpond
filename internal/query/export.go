@@ -30,22 +30,35 @@ const (
 )
 
 // ErrSegmentSealing is the error of an export that cannot read an open
-// segment because it is sealing: it was sealing when the export
-// started, or it started sealing during the export. Its rows cannot be
-// read until the seal ends, so the export fails, to be retried, rather
-// than leave them out (#217, #230).
+// segment because of its seal. Since #209 an open segment is read
+// through its seal and the switch to its Parquet, so this is left for
+// a sealing segment whose reader cannot open, and for an export still
+// reading a segment 15 minutes after its seal committed. Its rows
+// cannot be read then, so the export fails, to be retried, rather than
+// leave them out (#217, #230).
 var ErrSegmentSealing = errors.New("segment is sealing")
 
 // errSealedDuringExport is the error of an export whose open segment
-// started sealing after the export started.
+// the segment manager stopped holding during the export: its seal
+// finished more than 15 minutes ago (#209).
 func errSealedDuringExport(id string) error {
-	return fmt.Errorf("segment %s started sealing during the export; retry the export once the seal has finished: %w", id, ErrSegmentSealing)
+	return fmt.Errorf("segment %s finished sealing during the export; retry the export: %w", id, ErrSegmentSealing)
 }
 
 // errSealingAtStart is the error of an export that starts while an open
-// segment in its range is sealing.
+// segment in its range cannot be read because of its seal.
 func errSealingAtStart(id string) error {
-	return fmt.Errorf("segment %s is sealing; retry the export once the seal has finished: %w", id, ErrSegmentSealing)
+	return fmt.Errorf("segment %s is sealing and cannot be read now; retry the export once the seal has finished: %w", id, ErrSegmentSealing)
+}
+
+// exportReadErr is the error of an export's failed read of the open
+// segment id: ErrSegmentSealing for a sealing segment whose reader
+// cannot open (#209), else err.
+func exportReadErr(id string, err error) error {
+	if errors.Is(err, duckdb.ErrReaderUnavailable) {
+		return errSealingAtStart(id)
+	}
+	return fmt.Errorf("segment %s: %w", id, err)
 }
 
 var (
@@ -288,6 +301,9 @@ func (x *Export) Close() {
 		if x.closeSess != nil {
 			x.closeSess()
 		}
+		if x.snap.release != nil {
+			x.snap.release()
+		}
 	})
 }
 
@@ -449,7 +465,7 @@ func (x *Export) segmentKeys(ctx context.Context, s *exportSegment, idx int32, n
 			if skipForExport(ctx, id, err) {
 				return nil, errSkipSegment
 			}
-			return nil, fmt.Errorf("segment %s: %w", id, err)
+			return nil, exportReadErr(id, err)
 		}
 		if !open {
 			return nil, errSealedDuringExport(id)
@@ -1014,7 +1030,7 @@ func (x *Export) fetchOpen(ctx context.Context, cols StreamColumns, s *exportSeg
 	evs, missing, open, err := x.e.fetchActivePage(ctx, id, cols, rks)
 	exportQueryHook("fetch", id)
 	if err != nil {
-		return nil, fmt.Errorf("segment %s: %w", id, err)
+		return nil, exportReadErr(id, err)
 	}
 	if !open {
 		return nil, errSealedDuringExport(id)
@@ -1177,6 +1193,9 @@ func scanStream(rows *sql.Rows, segmentID string, cols StreamColumns, fn func(Re
 // a rehydrated delete) before the export holds it is left out.
 type snapshot struct {
 	segs []snapSegment
+	// release ends the leases segmentsFor took on its open segments
+	// (#209); Close runs it.
+	release func()
 	// skipped names the open segments left out because the segment
 	// manager does not hold them (#230).
 	skipped []string
@@ -1195,11 +1214,14 @@ type snapSegment struct {
 // takeSnapshot fills snap for req: the segments in range, and the marks
 // of each open one. An open segment's bounds are widened to the rows
 // under its marks, which a late event written after the segment list
-// was read can reach. An open segment that is sealing is
-// ErrSegmentSealing; one whose seal finished since the list was read is
-// read as the sealed segment it now is.
+// was read can reach. An open segment is leased (#209): one that is
+// sealing gives its marks from its reader, and its keys stay valid
+// there through the switch to its Parquet. One whose seal finished
+// before its lease is read as the sealed segment it now is. A sealing
+// segment whose reader cannot open is ErrSegmentSealing.
 func (e *Executor) takeSnapshot(ctx context.Context, req Request, snap *snapshot) error {
-	segs, err := e.segmentsFor(ctx, req.From, req.To)
+	segs, release, err := e.segmentsFor(ctx, req.From, req.To)
+	snap.release = release
 	if err != nil {
 		return fmt.Errorf("listing segments: %w", err)
 	}
@@ -1211,7 +1233,7 @@ func (e *Executor) takeSnapshot(ctx context.Context, req Request, snap *snapshot
 			switch {
 			case err != nil:
 				if !skipForExport(ctx, s.ID, err) {
-					return fmt.Errorf("segment %s: %w", s.ID, err)
+					return exportReadErr(s.ID, err)
 				}
 			case open:
 				ss.marked, ss.marks = true, marks
@@ -1238,11 +1260,11 @@ func (e *Executor) takeSnapshot(ctx context.Context, req Request, snap *snapshot
 					return fmt.Errorf("segment %s: %w", s.ID, err)
 				}
 				if cur.State == catalog.StateActive {
-					// The manager still has bounds for a segment that is
-					// sealing or waiting for a reopen: its rows can be
-					// read once that ends. One it does not hold at all
-					// (recovery deferred on a full disk) is left out and
-					// named, as a search leaves it out.
+					// The manager still has bounds for a segment it holds
+					// but cannot read now: its rows can be read once that
+					// ends. One it does not hold at all (recovery
+					// deferred on a full disk) is left out and named, as
+					// a search leaves it out.
 					if b, ok := e.active.(activeBounds); ok {
 						if _, _, ok := b.ActiveBounds(s.ID); ok {
 							return errSealingAtStart(s.ID)
@@ -1308,7 +1330,7 @@ func (e *Executor) streamActive(ctx context.Context, id string, w *segmentWhere,
 		if skipForExport(ctx, id, err) {
 			return 0, nil
 		}
-		return 0, fmt.Errorf("segment %s: %w", id, err)
+		return 0, exportReadErr(id, err)
 	}
 	if !open {
 		return 0, errSealedDuringExport(id)
@@ -1322,7 +1344,7 @@ func (e *Executor) streamActive(ctx context.Context, id string, w *segmentWhere,
 	for start := 0; start < len(rks); start += activeExportPage {
 		evs, missing, open, err := e.fetchActivePage(ctx, id, cols, rks[start:min(start+activeExportPage, len(rks))])
 		if err != nil {
-			return n, fmt.Errorf("segment %s: %w", id, err)
+			return n, exportReadErr(id, err)
 		}
 		if !open {
 			return n, errSealedDuringExport(id)

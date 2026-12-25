@@ -39,9 +39,6 @@ const (
 	fileIDBytes   = 6
 	rawSumBytes   = 12
 	checkBytes    = 8
-	// sealHandoffWait is how long a lookup waits for an open segment
-	// whose seal has started before it looks by time.
-	sealHandoffWait = time.Second
 	// formEvent names the lookup's statements for the test hook.
 	formEvent stmtForm = "event"
 )
@@ -320,10 +317,11 @@ func (ev ResultEvent) PlaceKey() string {
 // other id, or a row that no longer fits, is found by time: the stored
 // events at its timestamp, in the segments that cover it, whose check
 // fits. When none does, an archived covering segment gives an
-// *ArchivedError, otherwise ErrEventNotFound. An open segment that may
-// hold the event but cannot be read now gives ErrSegmentSealing while
-// its seal runs, or diskspace.ErrSegmentUnavailable while the disk is
-// full: both can be asked again.
+// *ArchivedError, otherwise ErrEventNotFound. An open segment is read
+// through its seal (#209). One that may hold the event but cannot be
+// read now gives ErrSegmentSealing when its seal's reader cannot open,
+// or diskspace.ErrSegmentUnavailable while the disk is full: both can be
+// asked again.
 func (e *Executor) Event(ctx context.Context, raw string) (EventResult, error) {
 	id, err := parseEventID(raw)
 	if err != nil {
@@ -356,53 +354,44 @@ func isArchived(s catalog.Segment) bool {
 
 // eventByPlace reads the id's row where the id says it is. ok is false
 // when it is not there, so the lookup goes on by time.
+//
+// It reads the segment's catalog row without a lease (#209): a seal that
+// finishes between the row and the read makes the read answer not open,
+// and the lookup by time, which leases, finds the row in the Parquet.
 func (e *Executor) eventByPlace(ctx context.Context, id eventID) (EventResult, bool, error) {
-	for attempt := 0; ; attempt++ {
-		seg, err := e.cat.GetSegment(ctx, id.segment)
-		if errors.Is(err, sql.ErrNoRows) {
-			return EventResult{}, false, nil
-		}
-		if err != nil {
-			return EventResult{}, false, fmt.Errorf("reading segment %s: %w", id.segment, err)
-		}
-		if id.kind == idPlace {
-			if isArchived(seg) {
-				// The id's own file is in the archive: say so, rather
-				// than find a lookalike elsewhere by time (#142 r2 N3).
-				return EventResult{}, false, &ArchivedError{Segments: []string{seg.ID}, From: seg.TimeStart.UTC(), To: seg.TimeEnd.UTC()}
-			}
-			if seg.State == catalog.StateActive || !hasLocalFile(seg) {
-				return EventResult{}, false, nil
-			}
-			return e.placeRow(ctx, id, seg)
-		}
-		if !id.hint || seg.State != catalog.StateActive || e.active == nil {
-			return EventResult{}, false, nil
-		}
-		evs, miss, open, err := e.fetchActivePage(ctx, seg.ID, StreamAll, []rowKey{{id.file, id.row}})
-		if err != nil {
-			if skipUnavailable(ctx, seg.ID, err) {
-				return EventResult{}, false, nil
-			}
-			return EventResult{}, false, err
-		}
-		if open {
-			if miss == nil && len(evs) == 1 && timeFits(id, evs[0]) {
-				return EventResult{Event: finishEvent(evs[0]), Matches: 1}, true, nil
-			}
-			return EventResult{}, false, nil
-		}
-		// The segment's seal has started: its rows are readable again
-		// once it is sealed.
-		if attempt > 0 {
-			return EventResult{}, false, nil
-		}
-		select {
-		case <-ctx.Done():
-			return EventResult{}, false, ctx.Err()
-		case <-time.After(sealHandoffWait):
-		}
+	seg, err := e.cat.GetSegment(ctx, id.segment)
+	if errors.Is(err, sql.ErrNoRows) {
+		return EventResult{}, false, nil
 	}
+	if err != nil {
+		return EventResult{}, false, fmt.Errorf("reading segment %s: %w", id.segment, err)
+	}
+	if id.kind == idPlace {
+		if isArchived(seg) {
+			// The id's own file is in the archive: say so, rather
+			// than find a lookalike elsewhere by time (#142 r2 N3).
+			return EventResult{}, false, &ArchivedError{Segments: []string{seg.ID}, From: seg.TimeStart.UTC(), To: seg.TimeEnd.UTC()}
+		}
+		if seg.State == catalog.StateActive || !hasLocalFile(seg) {
+			return EventResult{}, false, nil
+		}
+		return e.placeRow(ctx, id, seg)
+	}
+	if !id.hint || seg.State != catalog.StateActive || e.active == nil {
+		return EventResult{}, false, nil
+	}
+	// A sealing segment is read through its reader (#209).
+	evs, miss, open, err := e.fetchActivePage(ctx, seg.ID, StreamAll, []rowKey{{id.file, id.row}})
+	if err != nil {
+		if errors.Is(err, duckdb.ErrReaderUnavailable) || skipUnavailable(ctx, seg.ID, err) {
+			return EventResult{}, false, nil
+		}
+		return EventResult{}, false, err
+	}
+	if open && miss == nil && len(evs) == 1 && timeFits(id, evs[0]) {
+		return EventResult{Event: finishEvent(evs[0]), Matches: 1}, true, nil
+	}
+	return EventResult{}, false, nil
 }
 
 // placeRow reads a place id's row from seg's file, if it is still the
@@ -483,13 +472,14 @@ type openState int
 
 const (
 	openRead        openState = iota // read
-	openSealing                      // its seal has started: readable again once it is sealed
+	openSealing                      // sealing, and its reader cannot open (#209): readable again once it is sealed
 	openUnavailable                  // the disk is full
 )
 
 func (e *Executor) eventByTimeOnce(ctx context.Context, id eventID) (EventResult, error) {
 	ts := time.UnixMicro(id.ts).UTC()
-	segs, err := e.segmentsFor(ctx, ts, ts)
+	segs, release, err := e.segmentsFor(ctx, ts, ts)
+	defer release()
 	if err != nil {
 		return EventResult{}, fmt.Errorf("listing segments: %w", err)
 	}
@@ -559,6 +549,9 @@ func (e *Executor) eventByTimeOnce(ctx context.Context, id eventID) (EventResult
 	if first.seg.State == catalog.StateActive {
 		evs, miss, open, err := e.fetchActivePage(ctx, first.seg.ID, StreamAll, []rowKey{{first.file, first.pos}})
 		if err != nil {
+			if errors.Is(err, duckdb.ErrReaderUnavailable) {
+				return EventResult{}, fmt.Errorf("segment %s is sealing; retry once the seal has finished: %w", first.seg.ID, ErrSegmentSealing)
+			}
 			if skipUnavailable(ctx, first.seg.ID, err) {
 				return EventResult{}, fmt.Errorf("segment %s: %w", first.seg.ID, err)
 			}
@@ -679,12 +672,17 @@ func (e *Executor) openCandidates(ctx context.Context, id eventID, s catalog.Seg
 	q += " ORDER BY " + file + ", " + row
 	rows, open, err := e.active.QueryActive(ctx, s.ID, q, args...)
 	if err != nil {
+		if errors.Is(err, duckdb.ErrReaderUnavailable) {
+			return nil, openSealing, nil
+		}
 		if skipUnavailable(ctx, s.ID, err) {
 			return nil, openUnavailable, nil
 		}
 		return nil, openRead, err
 	}
 	if !open {
+		// The segment closed under its lease, 15 minutes after its seal
+		// committed (#209): asked again, the lookup reads its Parquet.
 		return nil, openSealing, nil
 	}
 	defer rows.Close()

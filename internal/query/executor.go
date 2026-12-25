@@ -222,20 +222,66 @@ type activeBounds interface {
 	ActiveBounds(id string) (lo, hi time.Time, ok bool)
 }
 
-// segmentsFor returns the segments a query over [from, to] reads. An
-// active segment is selected by the event times its manager tracks,
-// which take in late events stored in it, rather than its catalog
-// window, and its TimeStart/TimeEnd in the result are those bounds
-// (#210). Sealed segments' catalog rows already hold their events' min
-// and max.
-func (e *Executor) segmentsFor(ctx context.Context, from, to time.Time) ([]catalog.Segment, error) {
+// activeLeaser is implemented by an ActiveSegmentSource that keeps a
+// segment readable for a query across its seal (segments.Manager,
+// #209): while the lease lasts, a segment whose seal commits stays
+// readable through its reader, so the query reads the copy it chose.
+type activeLeaser interface {
+	Lease(id string) (release func(), ok bool)
+}
+
+// segmentsForHook, when set by a test, runs in segmentsFor between the
+// catalog read and each active segment's lease.
+var segmentsForHook func(id string)
+
+// segmentsFor returns the segments a query over [from, to] reads, and
+// the function that ends the query's hold on them, which the caller
+// runs once it has read them. An active segment is selected by the
+// event times its manager tracks, which take in late events stored in
+// it, rather than its catalog window, and its TimeStart/TimeEnd in the
+// result are those bounds (#210). Sealed segments' catalog rows already
+// hold their events' min and max.
+//
+// Each active segment is leased (#209), so it is read from its frozen
+// files through its seal and the switch to its Parquet. A segment whose
+// lease fails is no longer held by the manager: its row is read again,
+// and a segment that has sealed is read as the sealed segment it now
+// is; one whose empty seal removed its row is dropped.
+func (e *Executor) segmentsFor(ctx context.Context, from, to time.Time) ([]catalog.Segment, func(), error) {
 	segs, err := e.cat.SegmentsForSearch(ctx, from, to)
 	if err != nil {
-		return nil, err
+		return nil, func() {}, err
 	}
 	b, _ := e.active.(activeBounds)
+	l, _ := e.active.(activeLeaser)
+	var releases []func()
+	release := func() {
+		for _, r := range releases {
+			r()
+		}
+	}
 	out := segs[:0]
 	for _, s := range segs {
+		if s.State == catalog.StateActive && l != nil {
+			if segmentsForHook != nil {
+				segmentsForHook(s.ID)
+			}
+			if rel, ok := l.Lease(s.ID); ok {
+				releases = append(releases, rel)
+			} else {
+				row, err := e.cat.GetSegment(ctx, s.ID)
+				switch {
+				case errors.Is(err, sql.ErrNoRows):
+					continue
+				case err != nil:
+					release()
+					return nil, func() {}, err
+				case row.State == catalog.StateLost:
+					continue
+				}
+				s = row
+			}
+		}
 		if s.State == catalog.StateActive && b != nil {
 			if lo, hi, ok := b.ActiveBounds(s.ID); ok {
 				s.TimeStart, s.TimeEnd = lo, hi
@@ -246,7 +292,7 @@ func (e *Executor) segmentsFor(ctx context.Context, from, to time.Time) ([]catal
 		}
 		out = append(out, s)
 	}
-	return out, nil
+	return out, release, nil
 }
 
 // Executor orchestrates a single query across active and sealed
@@ -428,7 +474,8 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 		return Response{}, err
 	}
 
-	segs, err := e.segmentsFor(ctx, req.From, req.To)
+	segs, release, err := e.segmentsFor(ctx, req.From, req.To)
+	defer release()
 	if err != nil {
 		return Response{}, fmt.Errorf("listing segments: %w", err)
 	}
@@ -575,7 +622,8 @@ func (e *Executor) Count(ctx context.Context, req Request, limitGuard int) (int6
 		return 0, false, 0, 0, err
 	}
 
-	segs, err := e.segmentsFor(ctx, req.From, req.To)
+	segs, release, err := e.segmentsFor(ctx, req.From, req.To)
+	defer release()
 	if err != nil {
 		return 0, false, 0, 0, fmt.Errorf("listing segments: %w", err)
 	}

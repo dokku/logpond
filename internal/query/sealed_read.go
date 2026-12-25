@@ -170,6 +170,9 @@ type sealedReads struct {
 	pool *grantPool
 	// matches is the match cache (#269).
 	matches *matchCache
+	// replaySpill is what sealing segments' readers hold spilled from
+	// their WAL replays (#209), taken out of S_spill before it is shared.
+	replaySpill atomic.Int64
 }
 
 // SetSealedReads gives the executor its sealed-read pool. Without it
@@ -872,6 +875,18 @@ func (e *Executor) refooter(ctx context.Context, st sealedStmt, cur catalog.Segm
 	return nf, nn, false, nil
 }
 
+// spillShare is a statement's share of the spill for a grant of grant
+// bytes: S_spill, less what sealing readers' WAL replays hold (#209),
+// in proportion to the grant's share of L_read; 0 when no spill is
+// allowed.
+func (e *Executor) spillShare(grant int64) int64 {
+	sr := e.sealed
+	if !e.spillAllowed() {
+		return 0
+	}
+	return max(0, sr.opts.SpillBytes-sr.replaySpill.Load()) * grant / sr.opts.Limit
+}
+
 // spillAllowed reports whether statements may spill now.
 func (e *Executor) spillAllowed() bool {
 	if e.sealed == nil || e.sealed.opts.SpillAllowed == nil {
@@ -893,10 +908,7 @@ func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt
 	}
 	conn := db.Conn()
 	sr := e.sealed
-	spill := sr.opts.SpillBytes * grant / sr.opts.Limit
-	if !e.spillAllowed() {
-		spill = 0
-	}
+	spill := e.spillShare(grant)
 	limit := grant
 	if threads == 1 && grant == sr.opts.Limit {
 		limit = f.vectorRoom(limit, st.reads(f.layout), n)

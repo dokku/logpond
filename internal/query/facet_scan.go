@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/promote"
+	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
 // A request's first facet pass in one statement per segment (#240).
@@ -551,32 +551,8 @@ func sealedFacetWidth(field string, promoted promote.Snapshot, f *footer) int64 
 }
 
 // parseDuckDBSize parses a size as current_setting('memory_limit')
-// gives it ("122.0 MiB", "1.0 GiB", "976.5 KiB", "512 bytes"). A size of
-// 0 or one that does not parse is an error.
-func parseDuckDBSize(s string) (int64, error) {
-	fields := strings.Fields(s)
-	if len(fields) != 2 {
-		return 0, fmt.Errorf("unrecognized size %q", s)
-	}
-	n, err := strconv.ParseFloat(fields[0], 64)
-	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
-		return 0, fmt.Errorf("unrecognized size %q", s)
-	}
-	units := map[string]float64{
-		"bytes": 1, "byte": 1, "B": 1,
-		"KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40,
-		"KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12,
-	}
-	u, ok := units[fields[1]]
-	if !ok {
-		return 0, fmt.Errorf("unrecognized size %q", s)
-	}
-	v := int64(n * u)
-	if v <= 0 {
-		return 0, fmt.Errorf("size %q is not positive", s)
-	}
-	return v, nil
-}
+// gives it (duckdb.ParseSettingSize).
+func parseDuckDBSize(s string) (int64, error) { return duckdb.ParseSettingSize(s) }
 
 // scanCols is the jobs' columns of m for layout.
 func scanCols(jobs []*facetJob, promoted promote.Snapshot, layout Layout) ([]scanCol, error) {
@@ -730,8 +706,21 @@ func (e *Executor) openFacetScan(ctx context.Context, i int, s catalog.Segment, 
 	return false, nil
 }
 
-// openLimit is the open segment's memory_limit, in bytes.
+// activeLimiter is implemented by an ActiveSegmentSource that knows the
+// memory_limit a statement on an active segment runs under
+// (segments.Manager, #209): on a sealing segment that is its next
+// grant, which the reader's own setting, its floor between statements,
+// does not show.
+type activeLimiter interface {
+	OpenLimit(ctx context.Context, id string) (int64, bool, error)
+}
+
+// openLimit is the memory_limit a statement on the open segment runs
+// under, in bytes.
 func (e *Executor) openLimit(ctx context.Context, id string) (int64, bool, error) {
+	if l, ok := e.active.(activeLimiter); ok {
+		return l.OpenLimit(ctx, id)
+	}
 	rows, open, err := e.active.QueryActive(ctx, id, "SELECT current_setting('memory_limit')::VARCHAR")
 	if err != nil || !open {
 		return 0, open, err
