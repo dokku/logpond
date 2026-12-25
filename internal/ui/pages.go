@@ -30,8 +30,9 @@ const (
 	adminTabOverview = "overview"
 	adminTabSegments = "segments"
 	adminTabFacets   = "facets"
-	adminTabUsers    = "users" // #157, only with sign-in on
-	adminTabAudit    = "audit" // #157
+	adminTabUsers    = "users"   // #157, only with sign-in on
+	adminTabAudit    = "audit"   // #157
+	adminTabSources  = "sources" // #160
 )
 
 // adminTabs is the tab strip, in display order. The Alerts tab moved
@@ -40,6 +41,7 @@ var adminTabs = []struct{ Key, Label, URL string }{
 	{adminTabOverview, "Overview", "/admin"},
 	{adminTabSegments, "Segments", "/admin/segments"},
 	{adminTabFacets, "Facets", "/admin/facets"},
+	{adminTabSources, "Sources", "/admin/sources"},
 	{adminTabUsers, "Users", "/admin/users"},
 	{adminTabAudit, "Audit log", "/admin/audit"},
 }
@@ -47,9 +49,9 @@ var adminTabs = []struct{ Key, Label, URL string }{
 // adminTabHandler serves one Admin tab.
 func (s *Server) adminTabHandler(tab string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if tab == adminTabUsers || tab == adminTabAudit {
-			// Keep user lists and audit entries out of the back/forward
-			// cache after sign-out (#157).
+		if tab == adminTabUsers || tab == adminTabAudit || tab == adminTabSources {
+			// Keep user lists, audit entries and ingest tokens out of
+			// the back/forward cache after sign-out (#157, #160).
 			noStore(w)
 		}
 		body := s.buildAdminPage(r, tab)
@@ -97,6 +99,8 @@ func (s *Server) buildAdminPage(r *http.Request, tab string) adminPage {
 		body.Users = s.buildUsersPane(r, r.URL.Query().Get("user"))
 	case adminTabAudit:
 		body.Audit = s.buildAuditPane(r)
+	case adminTabSources:
+		body.Sources = s.buildSourcesPane(r.URL.Query().Get("source"))
 	}
 	return body
 }

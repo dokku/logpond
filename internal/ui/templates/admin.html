@@ -163,6 +163,9 @@
           </div>
         </section>
         {{template "slot/admin-facets" $}}
+      {{- else if eq .Tab "sources"}}
+        {{template "fragments/sources_pane.html" .Sources}}
+        {{template "slot/admin-sources" $}}
       {{- else if eq .Tab "users"}}
         {{template "fragments/users_pane.html" .Users}}
         {{template "slot/admin-users" $}}

@@ -112,6 +112,7 @@ A slot is a named place in a host template that renders every fragment in `inter
 | `admin-overview` | `admin.html` | at the end of the Admin Overview tab (`/admin`), after Archive backend | `pageData` (`.Page` is `adminPage`) |
 | `admin-segments` | `admin.html` | at the end of the Admin Segments tab (`/admin/segments`), after the Segments section | `pageData` |
 | `admin-facets` | `admin.html` | at the end of the Admin Facets tab (`/admin/facets`), after the Facets section | `pageData` |
+| `admin-sources` | `admin.html` | at the end of the Admin Sources tab (`/admin/sources`, #160), after the sources pane | `pageData` |
 | `admin-users` | `admin.html` | at the end of the Admin Users tab (`/admin/users`, shown only with sign-in on), after the users pane | `pageData` |
 | `admin-audit` | `admin.html` | at the end of the Admin Audit log tab (`/admin/audit`), after the audit pane | `pageData` |
 | `alerts-page` | `alerts.html` | the body of the Alerts page (`/alerts`); #80's Alerts list is its only fragment (#157 moved it from the Admin Alerts tab) | `pageData` (`.Page` is `alertsPage`) |

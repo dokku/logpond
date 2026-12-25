@@ -1,0 +1,27 @@
+# Test-only Logpond for the Sources tab e2e and capture (#160), see
+# entrypoint.sh. default has a config token and an env token (the
+# entrypoint sets LOGPOND_INGEST_TOKEN__default), public and web are
+# open, and staging (kept last) is removed on the second start.
+port: 8080
+data_dir: /data/sources160
+segment_window: 1h
+sealing_interval: 60s
+
+sources:
+  - name: default
+    ingest_tokens: [lpk_live_configdefaulttoken0000000000000]
+    extract:
+      timestamp: [timestamp]
+      message: [message]
+  - name: public
+    extract:
+      timestamp: [timestamp]
+      message: [message]
+  - name: web
+    extract:
+      timestamp: [timestamp]
+      message: [message]
+  - name: staging
+    extract:
+      timestamp: [timestamp]
+      message: [message]

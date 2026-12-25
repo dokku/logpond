@@ -368,6 +368,17 @@ const SHOTS = {
       await page.locator("#audit-entry-title").waitFor();
     },
   },
+  // #160 the Admin Sources tab, against the logpond-sources160 stack
+  // (`baseURL`): config, env and UI tokens on default, with a conflict
+  // and a revoked token.
+  "admin-sources": {
+    baseURL: process.env.SOURCES_URL,
+    viewport: { width: 1440, height: 1000 },
+    async prepare(page) {
+      await page.goto("/admin/sources?source=default");
+      await page.locator("#sources-pane .src-table").first().waitFor();
+    },
+  },
 };
 
 // The users the #157 shots show. A rerun answers 409; they are there.
@@ -426,6 +437,7 @@ for (const theme of themes) {
         if (shot.viewport) test.use({ viewport: shot.viewport });
         if (shot.timezone) test.use({ timezoneId: shot.timezone });
         if (shot.auth) test.use({ baseURL: AUTH_URL });
+        if (shot.baseURL) test.use({ baseURL: shot.baseURL });
         test(name, async ({ page }) => {
           try {
             await shot.prepare(page);

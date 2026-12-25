@@ -12,8 +12,10 @@ import (
 	"testing"
 
 	"github.com/dokku/logpond/internal/api"
+	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/ingesttoken"
 	"github.com/dokku/logpond/internal/metrics"
 )
 
@@ -57,15 +59,24 @@ func setup197(t *testing.T, yaml string) *reload197 {
 	logger := slog.New(slog.DiscardHandler)
 	h.r = newReloader(h.path, cfg, nil, logger)
 	h.buf = ingest.NewBuffer(1 << 20)
+	cat, err := catalog.Open(context.Background(), filepath.Join(dir, "catalog.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cat.Close() })
+	tokens := ingesttoken.NewRegistry(cat, logger, nil)
+	if err := tokens.Load(context.Background(), cfg, buildExtractors(cfg)); err != nil {
+		t.Fatal(err)
+	}
 	h.srv = api.New(api.Options{
-		Logger:       logger,
-		Buffer:       h.buf,
-		Metrics:      metrics.New(metrics.Options{FillRatio: h.buf.FillRatio}),
-		Extractors:   buildExtractors(cfg),
-		IngestTokens: buildTokenMap(cfg),
-		Reload:       h.r.HandleReload,
+		Logger:     logger,
+		Buffer:     h.buf,
+		Metrics:    metrics.New(metrics.Options{FillRatio: h.buf.FillRatio}),
+		IngestAuth: tokens.Published(),
+		Reload:     h.r.HandleReload,
 	})
-	h.r.sourceSink = h.srv.SetSources
+	tokens.SetSink(h.srv.SetSources)
+	h.r.sourceSink = tokens.ApplyConfig
 	return h
 }
 

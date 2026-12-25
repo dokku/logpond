@@ -27,6 +27,7 @@ import (
 	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/ingesttoken"
 	"github.com/dokku/logpond/internal/jobs"
 	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/metrics"
@@ -60,9 +61,10 @@ type Server struct {
 	buffer   *ingest.Buffer
 	inflight *ingest.InflightLimiter
 	metrics  *Metrics
-	// sources is the configured sources' extractors and ingest tokens,
-	// swapped as one by SetSources on reload (#197).
-	sources         atomic.Pointer[sourceSet]
+	// sources is the configured sources' extractors and ingest auth,
+	// swapped as one by SetSources (#197, #160).
+	sources         atomic.Pointer[ingesttoken.Published]
+	ingestTokens    *ingesttoken.Registry
 	executor        *query.Executor
 	facets          *facets.Registry
 	promoted        *promote.Set
@@ -147,10 +149,13 @@ type Options struct {
 	StartTime time.Time
 	// Version is reported by /healthz.
 	Version string
-	// IngestTokens is the initial source-name -> token-list map used by
-	// the per-source bearer-token check on /ingest. An empty map (or a
-	// nil value) means every source accepts unauthenticated POSTs (PRD §7.1.5).
-	IngestTokens map[string][]string
+	// IngestAuth is the first published set of extractors and ingest
+	// tokens (#160); later ones come through SetSources. Nil uses
+	// Extractors with every source open.
+	IngestAuth *ingesttoken.Published
+	// IngestTokens manages ingest tokens from the API (#160). Nil leaves
+	// the /api/admin/sources endpoints answering 503.
+	IngestTokens *ingesttoken.Registry
 	// Alerts sends saved-query alert test notifications (§13.29). Nil
 	// leaves the alert endpoints storing rules but unable to send.
 	Alerts *alerts.Evaluator
@@ -235,13 +240,18 @@ func New(opts Options) *Server {
 		exportSlot:      make(chan struct{}, 1),
 		disk:            opts.Disk,
 		limits:          opts.Limits,
+		ingestTokens:    opts.IngestTokens,
 	}
 	s.config.Store(opts.Config)
 	if s.auditReader == nil {
 		s.auditReader = opts.Catalog
 	}
 	s.SetRehydrationTTLDays(int(opts.RehydrationTTL / rehydration.Day))
-	s.SetSources(opts.Extractors, opts.IngestTokens)
+	if opts.IngestAuth != nil {
+		s.SetSources(opts.IngestAuth)
+	} else {
+		s.SetSources(ingesttoken.StaticPublished(opts.Extractors, nil))
+	}
 
 	r.Get("/healthz", s.handleHealthz)
 	if opts.Metrics != nil && opts.Metrics.Registry != nil {
@@ -298,22 +308,14 @@ func (s *Server) Handler() http.Handler { return s.router }
 // package to import the ui package.
 func (s *Server) Router() chi.Router { return s.router }
 
-// sourceSet is one config's sources: an extractor per source and the
-// tokens of those that need one. handleIngest reads both from the same
-// set, so a reload never pairs a source's extractor from one config
-// with its tokens from another (#197).
-type sourceSet struct {
-	extractors map[string]*ingest.Extractor
-	tokens     tokenMap
-}
-
 // SetSources replaces the configured sources: the extractor for each
-// source, and the token list of each source that needs one (a source
-// with none accepts unauthenticated requests, PRD §7.1.5). Called at
-// startup and after a successful config reload; requests that started
+// source and the ingest auth (#160), published together so a request
+// never pairs a source's extractor from one config with its tokens
+// from another (#197). Called at startup and by the ingest token
+// registry after a reload or an admin write; requests that started
 // earlier finish with the previous set.
-func (s *Server) SetSources(extractors map[string]*ingest.Extractor, tokens map[string][]string) {
-	s.sources.Store(&sourceSet{extractors: extractors, tokens: tokenMap(tokens)})
+func (s *Server) SetSources(p *ingesttoken.Published) {
+	s.sources.Store(p)
 }
 
 // healthzResponse mirrors PRD §13.24's success body. On 503 we add a
@@ -358,13 +360,13 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	sourceName := chi.URLParam(r, "source_name")
 	// One load: the extractor and the tokens come from the same config.
 	src := s.sources.Load()
-	ex, ok := src.extractors[sourceName]
+	ex, ok := src.Extractors[sourceName]
 	if !ok {
 		writeError(w, http.StatusNotFound, "unknown_source", fmt.Sprintf("source %q is not configured", sourceName), nil)
 		return
 	}
 
-	if s.auth != nil && !s.auth.check(w, r, sourceName, src.tokens[sourceName]) {
+	if s.auth != nil && !s.auth.check(w, r, sourceName, src.Auth.Source(sourceName)) {
 		return
 	}
 

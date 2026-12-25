@@ -20,6 +20,7 @@ import (
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/facets"
+	"github.com/dokku/logpond/internal/ingesttoken"
 	"github.com/dokku/logpond/internal/jobs"
 	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/query"
@@ -39,6 +40,7 @@ type Server struct {
 	facets          *facets.Registry
 	promoted        *promote.Set
 	promotions      *promote.Registry
+	ingestTokens    *ingesttoken.Registry
 	jobs            *jobs.Manager
 	catalog         *catalog.Catalog
 	retention       *retention.Evaluator
@@ -126,6 +128,9 @@ type Options struct {
 	// Promotions is the promoted attribute registry (#154): the facet
 	// menu offers Promote only for fields it doesn't know.
 	Promotions *promote.Registry
+	// IngestTokens backs the Admin Sources tab (#160). Nil hides the
+	// tab's actions behind a 503.
+	IngestTokens *ingesttoken.Registry
 	// Auth is sign-in (#157); nil means auth off with no banner.
 	Auth *auth.Service
 	// Audit and AuditReader back the Audit log tab (#157). AuditReader
@@ -182,6 +187,7 @@ func New(opts Options) (*Server, error) {
 		facets:          opts.Facets,
 		promoted:        opts.Promoted,
 		promotions:      opts.Promotions,
+		ingestTokens:    opts.IngestTokens,
 		jobs:            opts.Jobs,
 		catalog:         opts.Catalog,
 		retention:       opts.Retention,

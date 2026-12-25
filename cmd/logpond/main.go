@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -39,6 +37,7 @@ import (
 	"github.com/dokku/logpond/internal/datadirlock"
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/ingesttoken"
 	"github.com/dokku/logpond/internal/jobs"
 	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/metrics"
@@ -191,7 +190,22 @@ func run() error {
 	m.SetLimits(lim)
 
 	extractors := buildExtractors(cfg)
-	initialTokens := buildTokenMap(cfg)
+	// #160: config, env and UI ingest tokens, and each one's last use.
+	ingestTokens := ingesttoken.NewRegistry(cat, logger, nil)
+	if err := ingestTokens.Load(ctx, cfg, extractors); err != nil {
+		return fmt.Errorf("loading ingest tokens: %w", err)
+	}
+	// The last flush of last-used times. Registered after the catalog
+	// opens, so it runs before cat.Close on every return, and after
+	// httpServer.Shutdown on the normal path, once the last requests are
+	// done. Defers registered later run before it.
+	defer func() {
+		fctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := ingestTokens.Flush(fctx); err != nil {
+			logger.Warn("writing ingest token last-used times at shutdown", "err", err)
+		}
+	}()
 
 	window, err := config.ParseDuration(cfg.SegmentWindow)
 	if err != nil {
@@ -456,7 +470,8 @@ func run() error {
 		Reload:           reloader.HandleReload,
 		StartTime:        startTime,
 		Version:          version,
-		IngestTokens:     initialTokens,
+		IngestAuth:       ingestTokens.Published(),
+		IngestTokens:     ingestTokens,
 		Alerts:           alertEval,
 		Auth:             authSvc,
 		Audit:            recorder,
@@ -485,11 +500,14 @@ func run() error {
 		Audit:            recorder,
 		AuditReader:      auditReader,
 		Disk:             diskMon,
+		IngestTokens:     ingestTokens,
 	}, LiveTailLimits: liveTailLimits})
 	if err != nil {
 		return err
 	}
-	reloader.sourceSink = srv.SetSources
+	ingestTokens.SetSink(srv.SetSources)
+	ingestTokens.SetAudit(recorder.Record)
+	reloader.sourceSink = ingestTokens.ApplyConfig
 	reloader.liveTail = liveTailLimits
 	wireConfig(reloader, srv)
 	watcherTTLDays := wireRehydrationTTL(reloader, srv, uiSrv)
@@ -578,6 +596,12 @@ func run() error {
 	go func() {
 		defer wg.Done()
 		evictor.Run(ctx, 5*time.Minute)
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ingestTokens.Run(ctx)
 	}()
 
 	wg.Add(1)
@@ -1041,12 +1065,15 @@ func wireConfig(r *reloader, apiSrv *api.Server) {
 // reloadable:"true" are allowed to differ; non-reloadable diffs cause
 // the reload to fail with 422 (field_not_reloadable).
 type reloader struct {
-	mu         sync.Mutex
-	path       string
-	current    *config.Config
-	facets     *facets.Registry
-	logger     *slog.Logger
-	sourceSink func(map[string]*ingest.Extractor, map[string][]string)
+	mu      sync.Mutex
+	path    string
+	current *config.Config
+	facets  *facets.Registry
+	logger  *slog.Logger
+	// sourceSink publishes the new sources' extractors and ingest
+	// tokens together (#197, #160): the ingest token registry's
+	// ApplyConfig.
+	sourceSink func(*config.Config, map[string]*ingest.Extractor)
 	// promotions re-merges UI promotions with the new config list.
 	promotions *promote.Registry
 	// audit gets the new audit.retention and records SIGHUP reloads
@@ -1230,7 +1257,7 @@ func (r *reloader) reload(ctx context.Context, dryRun bool) ([]string, []string,
 	if r.sourceSink != nil {
 		// One swap for extractors and tokens, so a removed source is
 		// never left with an extractor and no tokens (#197).
-		r.sourceSink(extractors, buildTokenMap(next))
+		r.sourceSink(next, extractors)
 	}
 	if added, removed, changedSrc := sourceChanges(r.current, next); len(added)+len(removed)+len(changedSrc) > 0 {
 		r.logger.Info("sources reloaded", "added", added, "removed", removed, "changed", changedSrc)
@@ -1404,25 +1431,6 @@ func sourceChanges(cur, next *config.Config) (added, removed, changed []string) 
 	return added, removed, changed
 }
 
-// buildTokenMap projects the source-list config into the per-source
-// token map the API server's auth checker consumes. Sources without
-// any tokens are omitted so the checker treats them as unauthenticated.
-func buildTokenMap(cfg *config.Config) map[string][]string {
-	if cfg == nil || len(cfg.Sources) == 0 {
-		return nil
-	}
-	out := make(map[string][]string, len(cfg.Sources))
-	for _, src := range cfg.Sources {
-		if len(src.IngestTokens) == 0 {
-			continue
-		}
-		tokens := make([]string, len(src.IngestTokens))
-		copy(tokens, src.IngestTokens)
-		out[src.Name] = tokens
-	}
-	return out
-}
-
 type reloadViolation struct {
 	fields []string
 }
@@ -1482,11 +1490,11 @@ func runGenToken(args []string) error {
 	if *bytesN <= 0 {
 		return fmt.Errorf("gen-token: -bytes must be > 0")
 	}
-	buf := make([]byte, *bytesN)
-	if _, err := rand.Read(buf); err != nil {
-		return fmt.Errorf("gen-token: reading random bytes: %w", err)
+	tok, err := ingesttoken.Generate(*prefix, *bytesN)
+	if err != nil {
+		return fmt.Errorf("gen-token: %w", err)
 	}
-	fmt.Println(*prefix + base64.RawURLEncoding.EncodeToString(buf))
+	fmt.Println(tok)
 	return nil
 }
 

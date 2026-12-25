@@ -10,7 +10,7 @@ Every config below is an instance of the same contract, described in full in [AP
 
 - `POST /ingest/<source>` with a body of one JSON object per line. The source must exist in `logpond.yaml`, or the request gets `404 unknown_source`.
 - `Content-Encoding: gzip` is accepted. The decompressed body is capped at 32 MB.
-- When the source has `ingest_tokens`, the request needs `Authorization: Bearer <token>`. Ingest tokens are separate from sign-in: ingest never needs a user session, and a source without tokens is open.
+- When the source requires a token (it has `ingest_tokens`, or Require a token is on in Admin > Sources), the request needs `Authorization: Bearer <token>`. Ingest tokens are separate from sign-in: ingest never needs a user session, and a source that doesn't require a token is open.
 - A request is answered with `202` and `{"accepted": N, "skipped": M}`. When the buffer is full, Logpond answers `429` with `Retry-After: 1`, and when its disk is nearly full, `429 disk_full` with `Retry-After: 30`.
 - Each line's timestamp must be RFC 3339 or a Unix timestamp in seconds, milliseconds, microseconds or nanoseconds (see [`timestamp`](sources-and-extraction.md#timestamp)).
 
@@ -25,7 +25,7 @@ The same `http` output block is used in every example. Each setting, and why it 
 | `json_date_key`                  | `date`                               | The key Fluent Bit writes each record's time into. Map it with `timestamp: [date]` in the source.            |
 | `json_date_format`               | `iso8601`                            | Writes RFC 3339 times that Logpond parses. The default `double` (Unix seconds with a fraction, kept to the microsecond) also works, but is harder to read in `raw`. |
 | `compress`                       | `gzip`                               | Compresses each request. Logpond decompresses it.                                                            |
-| `header`                         | `Authorization Bearer <token>`       | Only needed when the source has `ingest_tokens`. Read the token from an environment variable.                |
+| `header`                         | `Authorization Bearer <token>`       | Only needed when the source requires a token. Read the token from an environment variable.                   |
 | `retry_limit`                    | `false`                              | Retry without limit when Logpond or the network is down, instead of dropping after one retry.                |
 | `throttle`, `throttle.base`, `throttle.cap` | `on`, `1`, `30`           | Fluent Bit 5.2 or later. Treats `429` as a slow-down signal and honors Logpond's `Retry-After`. See [Retries](#retries-and-backpressure). |
 | `tls`                            | `on`                                 | When shipping to a public hostname. Leave it off on a private network.                                       |
