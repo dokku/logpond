@@ -272,10 +272,13 @@ type activeSegment struct {
 	timeStart time.Time
 	timeEnd   time.Time
 	conn      *duckdb.Connection
-	shrunk    bool // shrinkClosed has run on it; guarded by Manager.mu
-	// aheadShrunk is set when shrinkClosed shrank it because its window
-	// starts after the clock (the clock went back); its limit is put
-	// back once the clock reaches its window (#229). Guarded by
+	// shrunk is set when a flush picks the segment for shrinkClosed,
+	// before its memory is released, and when a failed seal reopens it
+	// under the cap. Guarded by Manager.mu.
+	shrunk bool
+	// aheadShrunk is set with shrunk when the segment is picked because
+	// its window starts after the clock (the clock went back); its limit
+	// is put back once the clock reaches its window (#229). Guarded by
 	// Manager.mu.
 	aheadShrunk bool
 	// lo and hi are the segment's event-time bounds: its window widened
@@ -588,46 +591,43 @@ func (m *Manager) ActiveBounds(id string) (lo, hi time.Time, ok bool) {
 
 // startShrinkClosed runs shrinkClosed in the background, unless a pass
 // is already running, so a flush never waits for a closed segment's
-// checkpoints (#204).
+// checkpoints (#204). It picks the segments before it returns: listed
+// in the background with the flush's time, the next window's segment,
+// opened by a later flush, looked ahead of the clock (#405).
 func (m *Manager) startShrinkClosed(ctx context.Context) {
-	if !m.shrinking.CompareAndSwap(false, true) {
+	limit := m.capLimit()
+	if limit == "" || !m.shrinking.CompareAndSwap(false, true) {
 		return
 	}
-	// Close waits for the pass; it is not started once Close has begun.
 	m.mu.Lock()
-	if m.closing {
+	var segs []*activeSegment
+	// Close waits for the pass; it is not started once Close has begun.
+	if !m.closing {
+		segs = m.takeShrinkableLocked(m.now().UTC())
+	}
+	if len(segs) == 0 {
 		m.mu.Unlock()
 		m.shrinking.Store(false)
 		return
 	}
 	m.shrinkWG.Add(1)
 	m.mu.Unlock()
-	// The flush's time decides which windows have closed, so the pass
-	// does not read the clock after Flush has returned.
-	now := m.now().UTC()
+	beforeShrink := m.hooks.beforeShrink
 	go func() {
 		defer m.shrinkWG.Done()
 		defer m.shrinking.Store(false)
-		m.shrinkClosed(context.WithoutCancel(ctx), now)
+		if beforeShrink != nil {
+			beforeShrink()
+		}
+		m.shrinkClosed(context.WithoutCancel(ctx), limit, segs)
 	}()
 }
 
-// shrinkClosed releases the memory of segments whose window has closed
-// but which are not sealed yet (#116). Such a segment stays open for the
-// seal grace period and until the next seal pass, a minute or two, next
-// to the new window's segment, and its database still caches up to its
-// whole memory limit of blocks (about 90MB at the end of an hour at
-// 1,000 events a second). Each one is shrunk once: checkpointed, emptied
-// of cached blocks, and capped at the seal limit, so it only takes what
-// late events and the seal need. A failure is logged and leaves the
-// segment as it was. now is the flush's time.
-func (m *Manager) shrinkClosed(ctx context.Context, now time.Time) {
-	limit := m.capLimit()
-	if limit == "" {
-		return
-	}
+// takeShrinkableLocked marks and returns the open segments to shrink at
+// now: those whose window has closed, or is ahead of the clock. m.mu is
+// held.
+func (m *Manager) takeShrinkableLocked(now time.Time) []*activeSegment {
 	var segs []*activeSegment
-	m.mu.Lock()
 	for _, s := range m.active {
 		// A window ahead of the clock (it went back) takes only stray
 		// events until the clock catches up, and is put back on its
@@ -639,7 +639,19 @@ func (m *Manager) shrinkClosed(ctx context.Context, now time.Time) {
 			segs = append(segs, s)
 		}
 	}
-	m.mu.Unlock()
+	return segs
+}
+
+// shrinkClosed releases the memory of segments whose window has closed
+// but which are not sealed yet (#116). Such a segment stays open for the
+// seal grace period and until the next seal pass, a minute or two, next
+// to the new window's segment, and its database still caches up to its
+// whole memory limit of blocks (about 90MB at the end of an hour at
+// 1,000 events a second). Each one is shrunk once: checkpointed, emptied
+// of cached blocks, and capped at the seal limit, so it only takes what
+// late events and the seal need. A failure is logged and leaves the
+// segment as it was. segs are the ones takeShrinkableLocked marked.
+func (m *Manager) shrinkClosed(ctx context.Context, limit string, segs []*activeSegment) {
 	for _, s := range segs {
 		start := time.Now()
 		rel := func() error { return s.conn.ReleaseMemory(ctx, limit) }

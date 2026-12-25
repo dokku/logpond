@@ -41,6 +41,8 @@ func jumpBack(t *testing.T) (*diskEnv, *syncBuffer) {
 	if sealed, err := e.mgr.SealOnce(context.Background()); err != nil || fmt.Sprint(sealed) != "["+w13+"]" {
 		t.Fatalf("first seal: %v %v", sealed, err)
 	}
+	// A pass still running would make the next flush skip its own (#405).
+	segments.WaitForShrink(e.mgr)
 	e.clock.Set(at(13, 40, 0))
 	return e, buf
 }

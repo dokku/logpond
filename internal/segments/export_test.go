@@ -22,6 +22,9 @@ type TestHooks struct {
 	// TimeRangeFails runs as an open reads the segment's event times;
 	// an error fails that read (#210).
 	TimeRangeFails func(id string) error
+	// BeforeShrink runs at the start of each background shrink pass a
+	// Flush starts after it is set (#405).
+	BeforeShrink func()
 }
 
 // WaitForShrink waits for a shrinkClosed pass that Flush started in
@@ -39,6 +42,7 @@ func SetTestHooks(m *Manager, h TestHooks) {
 		afterExport:      h.AfterExport,
 		beforeCheckpoint: h.BeforeCheckpoint,
 		timeRange:        h.TimeRangeFails,
+		beforeShrink:     h.BeforeShrink,
 	}
 }
 

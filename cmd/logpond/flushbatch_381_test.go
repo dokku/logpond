@@ -13,25 +13,33 @@ import (
 	"github.com/dokku/logpond/internal/metrics"
 )
 
-// sizeRecorder is a segmentFlusher that records each batch's size
-// before handing it to the real segment manager.
+// sizeRecorder is a segmentFlusher that records the size of each batch
+// it hands to the real segment manager, and counts the events of the
+// batches whose Flush has stored them.
 type sizeRecorder struct {
-	next  segmentFlusher
-	mu    sync.Mutex
-	sizes []int
+	next   segmentFlusher
+	mu     sync.Mutex
+	sizes  []int
+	stored int
 }
 
 func (s *sizeRecorder) Flush(ctx context.Context, events []ingest.Event) error {
 	s.mu.Lock()
 	s.sizes = append(s.sizes, len(events))
 	s.mu.Unlock()
-	return s.next.Flush(ctx, events)
+	if err := s.next.Flush(ctx, events); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.stored += len(events)
+	s.mu.Unlock()
+	return nil
 }
 
-func (s *sizeRecorder) snapshot() []int {
+func (s *sizeRecorder) snapshot() (sizes []int, stored int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]int(nil), s.sizes...)
+	return append([]int(nil), s.sizes...), s.stored
 }
 
 // TestIngest_BacklogStoredInCappedBatches guards #381 end to end: a
@@ -64,19 +72,16 @@ func TestIngest_BacklogStoredInCappedBatches(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
-		total := 0
-		for _, s := range rec.snapshot() {
-			total += s
-		}
-		if total == n {
+		_, stored := rec.snapshot()
+		if stored >= n {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out: %d of %d events reached the segment manager", total, n)
+			t.Fatalf("timed out: %d of %d events stored", stored, n)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	sizes := rec.snapshot()
+	sizes, _ := rec.snapshot()
 	for i, s := range sizes {
 		if s > capEvents {
 			t.Fatalf("batch %d held %d events, cap %d", i, s, capEvents)
