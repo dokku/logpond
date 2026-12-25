@@ -229,7 +229,7 @@ To download the results you are looking at, open **Export** at the right end of 
 </picture>
 
 - **NDJSON** - one event per line, with the same fields as the [API](api-reference.md#get-apiqueryexport): `timestamp`, `service`, `level`, `message`, `host`, `source`, `attributes` and `raw`.
-- **CSV** - the core fields `timestamp`, `level`, `service`, `host`, `source` and `message`, then one `attributes.<path>` column for each attribute in the export. Nested attributes are flattened to dotted paths such as `attributes.http.status_code`.
+- **CSV** - the core fields `timestamp`, `level`, `service`, `host`, `source` and `message`, then one `attributes.<path>` column for each attribute in the export. Nested attributes are flattened to dotted paths such as `attributes.http.status_code`. When one event in the export holds a key that contains dots and the same path nested, such as `{"a.b": 1, "a": {"b": 2}}`, the export has a column for each, named as the search bar writes it: `attributes."a.b"` for the key with the dot and `attributes.a.b` for the nested path (see [Keys that contain dots](search-syntax.md#keys-that-contain-dots)).
 
 The download uses the query, time range and sort of the results being shown. A preset such as "Last 1 hour" is exported as the exact hour the results cover, not the hour before you click, and the file is named after that window, for example `logpond-20260512T133500Z-20260512T143500Z.csv`.
 

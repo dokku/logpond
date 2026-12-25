@@ -9,11 +9,11 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/dokku/logpond/internal/flatattrs"
 	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/query/parser"
 	"github.com/go-chi/chi/v5"
@@ -139,7 +139,7 @@ func (s *Server) handleQueryExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer x.Close()
-	var attrKeys []string
+	var attrKeys *flatattrs.Columns
 	if format == "csv" {
 		attrKeys, err = exportCSVKeys(r, x)
 		if err != nil {
@@ -200,7 +200,7 @@ func (s *Server) handleQueryExport(w http.ResponseWriter, r *http.Request) {
 	if format == "csv" {
 		cw = csv.NewWriter(bw)
 		header := append([]string{}, exportCoreColumns...)
-		for _, k := range attrKeys {
+		for _, k := range attrKeys.Names() {
 			header = append(header, "attributes."+k)
 		}
 		if err := cw.Write(header); err != nil {
@@ -258,69 +258,30 @@ func (s *Server) abortExport(err error) {
 var afterCSVKeys func()
 
 // exportCSVKeys is the CSV export's first pass: it reads the attributes
-// of the rows the export holds, in no particular order, and returns the
-// sorted union of their flattened attribute keys.
-func exportCSVKeys(r *http.Request, x *query.Export) ([]string, error) {
-	seen := map[string]bool{}
+// of the rows the export holds, in no particular order, and returns
+// their attribute columns (see flatattrs for how they are named).
+func exportCSVKeys(r *http.Request, x *query.Export) (*flatattrs.Columns, error) {
+	c := flatattrs.NewCollector()
 	err := x.EachAttributes(r.Context(), func(ev query.ResultEvent) error {
-		for k := range exportFlatAttributes(ev.Attributes) {
-			seen[k] = true
-		}
+		c.Add(ev.Attributes)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	keys := make([]string, 0, len(seen))
-	for k := range seen {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys, nil
-}
-
-// exportFlatAttributes flattens an attributes object into dotted paths
-// (`{"http":{"status":500}}` becomes `http.status`), the way the result
-// rows show them. Leaf values are kept as decoded (json.Number for
-// numbers). Arrays are leaves. Invalid JSON yields no attributes.
-func exportFlatAttributes(raw string) map[string]any {
-	out := map[string]any{}
-	dec := json.NewDecoder(strings.NewReader(raw))
-	dec.UseNumber()
-	var attrs map[string]any
-	if err := dec.Decode(&attrs); err != nil {
-		return out
-	}
-	var walk func(prefix string, m map[string]any)
-	walk = func(prefix string, m map[string]any) {
-		for k, v := range m {
-			if child, ok := v.(map[string]any); ok && len(child) > 0 {
-				walk(prefix+k+".", child)
-				continue
-			}
-			out[prefix+k] = v
-		}
-	}
-	walk("", attrs)
-	return out
+	return c.Columns(), nil
 }
 
 // exportCSVRecord fills record with one row: the core columns, then one
-// column per attribute key (empty when the row lacks it).
-func exportCSVRecord(record []string, ev query.ResultEvent, keys []string) {
+// cell per attribute column (empty when the row lacks it).
+func exportCSVRecord(record []string, ev query.ResultEvent, cols *flatattrs.Columns) {
 	record[0] = ev.Timestamp.UTC().Format(time.RFC3339Nano)
 	record[1] = exportCSVText(ev.Level.String)
 	record[2] = exportCSVText(ev.Service.String)
 	record[3] = exportCSVText(ev.Host.String)
 	record[4] = exportCSVText(ev.Source)
 	record[5] = exportCSVText(ev.Message.String)
-	if len(keys) == 0 {
-		return
-	}
-	attrs := exportFlatAttributes(ev.Attributes)
-	for i, k := range keys {
-		record[len(exportCoreColumns)+i] = exportCSVValue(attrs[k])
-	}
+	cols.Fill(record[len(exportCoreColumns):], ev.Attributes, exportCSVValue)
 }
 
 // exportCSVValue renders one attribute value as a CSV cell: strings as
