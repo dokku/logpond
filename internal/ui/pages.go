@@ -80,12 +80,9 @@ func (s *Server) buildAdminPage(r *http.Request, tab string) adminPage {
 	}
 	switch tab {
 	case adminTabOverview:
-		info := s.RetentionInfo()
 		body.Retention = retentionView{
-			MaxAge:              info.MaxAge,
-			MaxSize:             info.MaxSize,
-			ArchiveBeforeDelete: info.ArchiveBeforeDelete,
-			LastResult:          s.snapshotAdmin().lastRetention,
+			Policy:     s.buildRetentionPolicy(retentionPolicyState{}),
+			LastResult: s.snapshotAdmin().lastRetention,
 		}
 		body.Archive = s.buildArchiveView()
 		body.Storage = s.computeStorage(r)

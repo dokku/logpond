@@ -15,6 +15,7 @@ First release candidate. The 16-phase implementation plan has landed in tree; th
 - Cross-tool Parquet output verified against DuckDB, pyarrow, pandas (PRD §8.5).
 - Multi-arch container (`linux/amd64`, `linux/arm64`); bats integration suite that boots Dokku + MinIO + a local registry under docker compose.
 - Ingest tokens managed from Admin > Sources and `/api/admin/sources`: create, rename, revoke and restore a source's tokens, see each token's last use, and turn on Require a token without editing the config. Tokens in the config file and `LOGPOND_INGEST_TOKEN__<source>` keep working and show there read-only (#160).
+- The retention policy can be changed from Admin > Overview and `/api/admin/retention/policy`: set `max_age`, `max_size` and `archive_before_delete` for the fields config leaves unset, review what the next pass would archive and delete before saving, and reset to config. A value in the config file or an env var wins, field by field. Logpond no longer refuses to start when an archive backend is configured with `archive_before_delete` on and neither limit set; it logs a warning instead, since a limit can now be set from the Admin page (#158).
 
 ### Fixes
 

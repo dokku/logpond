@@ -14,6 +14,7 @@ import (
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/facets"
+	"github.com/dokku/logpond/internal/retention"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -35,9 +36,9 @@ func newAdminServer(t *testing.T) (*Server, *catalog.Catalog) {
 		Catalog: cat,
 		Facets:  reg,
 		Archive: ArchiveInfo{Kind: "s3", Detail: "s3://logs", Bucket: "logs"},
-		RetentionInfo: RetentionInfo{
-			MaxAge: "30d", MaxSize: "20GB", ArchiveBeforeDelete: true,
-		},
+		RetentionPolicy: retention158Manager(t, cat, retention.ConfigLayer{
+			MaxAge: "30d", MaxAgeSource: retention.SourceFile, MaxSize: "20GB", MaxSizeSource: retention.SourceFile,
+		}, nil),
 		FacetSampleSize: 24,
 	})
 	if err != nil {
@@ -216,10 +217,10 @@ func TestAdminPage_ScriptBackendVariant(t *testing.T) {
 	reg := facets.New(facets.Options{Catalog: cat})
 	_ = reg.Load(context.Background(), config.Defaults())
 	s, err := New(Options{
-		Catalog:       cat,
-		Facets:        reg,
-		Archive:       ArchiveInfo{Kind: "script", Detail: "/etc/logpond/archive.sh", Path: "/etc/logpond/archive.sh", Timeout: "10m"},
-		RetentionInfo: RetentionInfo{MaxAge: "30d"},
+		Catalog:         cat,
+		Facets:          reg,
+		Archive:         ArchiveInfo{Kind: "script", Detail: "/etc/logpond/archive.sh", Path: "/etc/logpond/archive.sh", Timeout: "10m"},
+		RetentionPolicy: retention158Manager(t, cat, retention.ConfigLayer{MaxAge: "30d", MaxAgeSource: retention.SourceFile}, nil),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

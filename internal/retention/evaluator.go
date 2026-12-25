@@ -462,12 +462,45 @@ func (e *Evaluator) archiveThenDelete(ctx context.Context, backend archive.Backe
 }
 
 func (e *Evaluator) plan(ctx context.Context, snap snapshot) (Result, error) {
-	p := snap.policy
-	segs, err := e.opts.Catalog.ListLocalSegments(ctx)
+	segs, now, err := e.ListForPlan(ctx)
 	if err != nil {
 		return Result{}, err
 	}
-	now := e.opts.Now().UTC()
+	return e.PlanSegments(segs, now, snap.policy, PlanOptions{}), nil
+}
+
+// ListForPlan reads what a plan works from: the local segments, oldest
+// window first, and the clock. A policy preview (#158) reads once and
+// plans several times from it, so its plans agree on which segments
+// exist.
+func (e *Evaluator) ListForPlan(ctx context.Context) ([]catalog.Segment, time.Time, error) {
+	segs, err := e.opts.Catalog.ListLocalSegments(ctx)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return segs, e.opts.Now().UTC(), nil
+}
+
+// PlanOptions change how PlanSegments plans. The zero value is what a
+// pass uses.
+type PlanOptions struct {
+	// IgnoreProtected plans segments sealed within the protected window
+	// too: what follows once their hour is up.
+	IgnoreProtected bool
+	// Exclude leaves these segment ids out of the candidates and out of
+	// the size total, as if a pass had already removed them.
+	Exclude map[string]bool
+}
+
+// BackendActive reports whether an archive backend is configured.
+func (e *Evaluator) BackendActive() bool { return e.opts.BackendActive }
+
+// Now is the evaluator's clock.
+func (e *Evaluator) Now() time.Time { return e.opts.Now().UTC() }
+
+// PlanSegments computes the actions policy p takes on segs at now. It
+// reads nothing and changes nothing.
+func (e *Evaluator) PlanSegments(segs []catalog.Segment, now time.Time, p Policy, o PlanOptions) Result {
 	protectedUntil := now.Add(-e.opts.ProtectedWindow)
 
 	type candidate struct {
@@ -477,8 +510,11 @@ func (e *Evaluator) plan(ctx context.Context, snap snapshot) (Result, error) {
 	}
 	candidates := make([]candidate, 0, len(segs))
 	for _, s := range segs {
+		if o.Exclude[s.ID] {
+			continue
+		}
 		c := candidate{seg: s}
-		if s.State == catalog.StateSealed && s.SealedAt.Valid && s.SealedAt.Time.After(protectedUntil) {
+		if !o.IgnoreProtected && s.State == catalog.StateSealed && s.SealedAt.Valid && s.SealedAt.Time.After(protectedUntil) {
 			c.protected = true
 		}
 		// Rehydrated segments are exempt from max_age: they were brought
@@ -551,9 +587,9 @@ func (e *Evaluator) plan(ctx context.Context, snap snapshot) (Result, error) {
 	}
 
 	return Result{
-		Evaluated: len(segs),
+		Evaluated: len(candidates),
 		Actions:   actions,
-	}, nil
+	}
 }
 
 // decide returns the verb and next state for a selected segment.

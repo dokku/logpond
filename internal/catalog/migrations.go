@@ -125,6 +125,7 @@ func CoreMigrations() []Migration {
 		segmentCountsMigration(),      // v10, #130 (segment_counts.go)
 		freeTextCheckMigration(),      // v11, #321 (free_text_check.go)
 		ingestTokensMigration(),       // v12, #160 (ingest_tokens.go)
+		retentionSettingsMigration(),  // v13, #158 (retention_settings.go)
 	}
 }
 

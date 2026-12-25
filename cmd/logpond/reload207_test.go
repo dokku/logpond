@@ -32,6 +32,7 @@ type reload207 struct {
 	dir, path string
 	r         *reloader
 	eval      *retention.Evaluator
+	mgr       *retention.Manager
 	uiSrv     *ui.Server
 	live      *archive.Live
 	cat       *catalog.Catalog
@@ -60,11 +61,11 @@ func setup207(t *testing.T, extra string) *reload207 {
 		t.Fatal(err)
 	}
 	h.live = archive.NewLive(be)
-	h.eval, err = buildRetention(cfg, h.cat, h.live, nil, logger)
+	h.mgr, h.eval, err = buildRetention(ctx, cfg, h.path, h.cat, h.live, nil, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.uiSrv, err = ui.New(ui.Options{Logger: logger, RetentionInfo: retentionInfo(cfg), Archive: describeArchive(cfg, be)})
+	h.uiSrv, err = ui.New(ui.Options{Logger: logger, RetentionPolicy: h.mgr, Archive: describeArchive(cfg, be)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func setup207(t *testing.T, extra string) *reload207 {
 	runCtx, cancel := context.WithCancel(ctx)
 	h.cancelRun = cancel
 	h.r.runCtx = runCtx
-	wireRetention(h.r, h.eval, h.uiSrv)
+	h.r.retention = h.mgr
 	wireArchive(h.r, h.live, lock, nil, h.uiSrv)
 	t.Cleanup(func() {
 		cancel()
@@ -123,7 +124,7 @@ func TestReload_RetentionPolicyApplies(t *testing.T) {
 	if p := h.eval.Policy(); p.MaxSize != want || p.Interval != time.Minute || p.ArchiveBeforeDelete {
 		t.Fatalf("policy = %+v", p)
 	}
-	if got := h.uiSrv.RetentionInfo().MaxSize; got != "1KB" {
+	if got := h.mgr.View().Field(retention.FieldMaxSize).Value; got != "1KB" {
 		t.Fatalf("Admin max_size = %q", got)
 	}
 	res, err := h.eval.Run(context.Background(), false)
@@ -145,7 +146,7 @@ func TestReload_RetentionPolicyApplies(t *testing.T) {
 	if _, _, err := h.r.Reload(context.Background(), false); err == nil {
 		t.Fatal("invalid max_size reloaded")
 	}
-	if h.eval.Policy() != before || h.uiSrv.RetentionInfo().MaxSize != "" {
+	if h.eval.Policy() != before || h.mgr.View().Field(retention.FieldMaxSize).Value != "" {
 		t.Fatal("a failed reload changed the policy")
 	}
 }
@@ -535,7 +536,7 @@ func TestHandleReload_DryRun(t *testing.T) {
 	if resp["reloaded"] != false || resp["dry_run"] != true || len(changed) != 2 || resp["warnings"] == nil {
 		t.Fatalf("dry run response = %s", rr.Body.String())
 	}
-	if h.live.Current() != old || h.r.current != oldCfg || h.eval.Policy() != oldPolicy || h.uiSrv.RetentionInfo().MaxSize != "" {
+	if h.live.Current() != old || h.r.current != oldCfg || h.eval.Policy() != oldPolicy || h.mgr.View().Field(retention.FieldMaxSize).Value != "" {
 		t.Fatal("a dry run applied the config")
 	}
 	h.r.probes.Wait()
@@ -566,7 +567,7 @@ func TestHandleReload_DryRun(t *testing.T) {
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"reloaded":true`) || strings.Contains(rr.Body.String(), "dry_run") {
 		t.Fatalf("real reload: %d %s", rr.Code, rr.Body.String())
 	}
-	if h.live.Current() == old || h.uiSrv.RetentionInfo().MaxSize != "5GB" {
+	if h.live.Current() == old || h.mgr.View().Field(retention.FieldMaxSize).Value != "5GB" {
 		t.Fatal("the real reload did not apply")
 	}
 

@@ -117,6 +117,30 @@ services:
       retries: 60
       start_period: 60s
 
+  # No retention values in config, a script archive backend, history
+  # sealed two hours ago and a max_size set by an env var over a stored
+  # one, for the retention policy spec (#158). Sign-in is off. See
+  # tests/ui/retention158/entrypoint.sh.
+  logpond-retention158:
+    build:
+      context: ../..
+      dockerfile: tests/ui/Dockerfile.logpond
+      additional_contexts:
+        gomodcache: ../../.go-mod-cache
+    entrypoint: ["/opt/retention158/entrypoint.sh"]
+    volumes:
+      - ./retention158:/opt/retention158:ro
+      - ./archive:/opt/archive39:ro
+    environment:
+      SEED: ${SEED:-42}
+      LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER: "true"
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+      start_period: 120s
+
   # Sign-in on (#157), for tests/ui/e2e/auth.spec.mjs and the sign-in
   # captures. The playwright container is on the pinned subnet below,
   # which is trusted for the proxy user header, so the spec can sign in
@@ -166,6 +190,7 @@ services:
       FACETS185_URL: http://logpond-facets185:8080
       DISKFULL_URL: http://logpond-diskfull:8080
       SOURCES_URL: http://logpond-sources160:8080
+      RETENTION158_URL: http://logpond-retention158:8080
       PROJECT: ${PROJECT:-e2e}
       CI: ${CI:-}
       OUT_DIR: /out
@@ -188,6 +213,8 @@ services:
       logpond-diskfull:
         condition: service_healthy
       logpond-sources160:
+        condition: service_healthy
+      logpond-retention158:
         condition: service_healthy
 
 # A fixed subnet so logpond-auth can trust the playwright container's

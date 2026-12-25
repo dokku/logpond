@@ -11,6 +11,7 @@ import (
 
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/retention"
 )
 
 // rehydrate39Backend is an archive backend stub whose only behavior is
@@ -151,7 +152,7 @@ func TestRehydrateBanner_ReadsCatalogAndBackend(t *testing.T) {
 		}
 	}
 	newServer := func(b archive.Backend) *Server {
-		s, err := New(Options{Catalog: cat, ArchiveBackend: b, RetentionInfo: RetentionInfo{MaxAge: "30d"}})
+		s, err := New(Options{Catalog: cat, ArchiveBackend: b, RetentionPolicy: retention158Manager(t, cat, retention.ConfigLayer{MaxAge: "30d", MaxAgeSource: retention.SourceFile}, nil)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -276,7 +277,7 @@ func BenchmarkRehydrateBanner(b *testing.B) {
 	if err := cat.InsertJob(ctx, catalog.Job{ID: "reh-x", Type: "rehydrate", State: catalog.JobStateRunning, PayloadJSON: `{"segments":["000000000000"]}`}); err != nil {
 		b.Fatal(err)
 	}
-	s, err := New(Options{Catalog: cat, ArchiveBackend: rehydrate39Backend{caps: archive.Capabilities{Name: "script", Retrieve: true}}, RetentionInfo: RetentionInfo{MaxAge: "180d"}})
+	s, err := New(Options{Catalog: cat, ArchiveBackend: rehydrate39Backend{caps: archive.Capabilities{Name: "script", Retrieve: true}}, RetentionPolicy: retention158Manager(b, cat, retention.ConfigLayer{MaxAge: "180d", MaxAgeSource: retention.SourceFile}, nil)})
 	if err != nil {
 		b.Fatal(err)
 	}

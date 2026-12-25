@@ -63,11 +63,12 @@ type Server struct {
 	rehydrationDays atomic.Int64
 
 	// archiveInfo is rendered into the top bar status pill and the
-	// archive pane; retentionInfo is the policy summary. Both are set at
-	// startup and replaced on reload (#207); read them through
-	// ArchiveInfo and RetentionInfo, once per render.
-	archiveInfo   atomic.Pointer[ArchiveInfo]
-	retentionInfo atomic.Pointer[RetentionInfo]
+	// archive pane. It is set at startup and replaced on reload (#207);
+	// read it through ArchiveInfo, once per render.
+	archiveInfo atomic.Pointer[ArchiveInfo]
+	// retentionPolicy is the merged retention policy (#158); nil when
+	// the server was built without one. Read it through retentionNow.
+	retentionPolicy retention.PolicyManager
 
 	// adminState carries the most-recent retention/verify/test results
 	// so the admin view can re-render them after a partial-page refresh.
@@ -123,8 +124,12 @@ type Options struct {
 	// imported segment's id names (#231). Zero means one hour.
 	SegmentWindow time.Duration
 	Archive       ArchiveInfo
-	RetentionInfo RetentionInfo
-	LiveTail      http.Handler
+	// RetentionPolicy reads and sets the retention policy (#158).
+	// Leave it unset when there is none, rather than passing a nil
+	// *retention.Manager, which is not a nil interface: the Admin page
+	// then shows the defaults with no Edit.
+	RetentionPolicy retention.PolicyManager
+	LiveTail        http.Handler
 	// Promotions is the promoted attribute registry (#154): the facet
 	// menu offers Promote only for fields it doesn't know.
 	Promotions *promote.Registry
@@ -143,14 +148,6 @@ type Options struct {
 	// LiveTailRateCap reads the live tail's per-client rate cap, shown
 	// on the tail page (#310). Nil shows the default, 100.
 	LiveTailRateCap func() int
-}
-
-// RetentionInfo carries the retention policy summary the admin view
-// renders. Set from config at startup and on each reload (#207).
-type RetentionInfo struct {
-	MaxAge              string
-	MaxSize             string
-	ArchiveBeforeDelete bool
 }
 
 // New parses templates and prepares the static handler.
@@ -191,6 +188,7 @@ func New(opts Options) (*Server, error) {
 		jobs:            opts.Jobs,
 		catalog:         opts.Catalog,
 		retention:       opts.Retention,
+		retentionPolicy: opts.RetentionPolicy,
 		archiveBackend:  opts.ArchiveBackend,
 		tmpl:            tmpl,
 		staticHandler:   staticHandler,
@@ -203,21 +201,17 @@ func New(opts Options) (*Server, error) {
 	}
 	srv.SetRehydrationTTLDays(int(opts.RehydrationTTL / rehydration.Day))
 	srv.SetArchiveInfo(opts.Archive)
-	srv.SetRetentionInfo(opts.RetentionInfo)
 	opts.Auth.SetForbiddenRenderer(srv.renderForbidden)
 	return srv, nil
 }
 
-// SetRetentionInfo replaces the retention policy summary (#207). The
-// config reloader calls it.
-func (s *Server) SetRetentionInfo(info RetentionInfo) { s.retentionInfo.Store(&info) }
-
-// RetentionInfo is the current retention policy summary.
-func (s *Server) RetentionInfo() RetentionInfo {
-	if p := s.retentionInfo.Load(); p != nil {
-		return *p
+// retentionNow is the merged retention policy as of now (#158): the
+// values in force, whether config or the Admin page set them.
+func (s *Server) retentionNow() retention.View {
+	if s.retentionPolicy == nil {
+		return retention.DefaultView()
 	}
-	return RetentionInfo{}
+	return s.retentionPolicy.View()
 }
 
 // SetArchiveInfo replaces the archive backend summary (#207). The config

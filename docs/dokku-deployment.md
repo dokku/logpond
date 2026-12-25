@@ -88,6 +88,8 @@ dokku config:set logpond \
 
 `LOGPOND_SOURCES_JSON` defines one source named `dokku` whose extractor maps `label."com.dokku.app-name"` to the `service` field (the quotes are escaped as `\"` inside the JSON), which is what surfaces app names in the facet sidebar. The `LOGPOND_FACETS_JSON` line adds a custom facet so you can also filter by container.
 
+A retention value set by an env var, as `LOGPOND_RETENTION_MAX_AGE` and `LOGPOND_RETENTION_MAX_SIZE` are here, wins over one set from the Admin page, and its row on the Overview tab can't be edited. Leave a variable out to set that value from the Admin page instead; see [Changing the policy from the Admin page](retention.md#changing-the-policy-from-the-admin-page).
+
 For a script archive backend instead of S3:
 
 ```bash

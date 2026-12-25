@@ -24,20 +24,8 @@
         </section>
 
         <section class="admin-section" id="retention-pane">
-          <h2>Retention policy</h2>
-          <dl class="meta">
-            <dt>Max age</dt><dd>{{or .Retention.MaxAge "—"}}</dd>
-            <dt>Max disk size</dt><dd>{{or .Retention.MaxSize "—"}}</dd>
-            <dt>Archive before delete</dt><dd>{{if .Retention.ArchiveBeforeDelete}}yes{{else}}no{{end}}</dd>
-          </dl>
-          <div class="admin-actions">
-            <button type="button" class="btn"
-              hx-post="/ui/admin/retention/run?dry_run=true"
-              hx-target="#retention-result" hx-swap="innerHTML">Dry run</button>
-            <button type="button" class="btn btn-primary"
-              hx-post="/ui/admin/retention/run?dry_run=false"
-              hx-target="#retention-result" hx-swap="innerHTML"
-              hx-confirm="Run retention now? This may delete or archive segments.">Run now</button>
+          <div id="retention-policy" data-auth-form>
+            {{template "fragments/retention_policy.html" .Retention.Policy}}
           </div>
           <div id="retention-result" class="admin-result">
             {{with .Retention.LastResult}}{{template "fragments/admin_retention_result.html" .}}{{end}}

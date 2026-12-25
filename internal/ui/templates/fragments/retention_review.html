@@ -1,0 +1,78 @@
+{{define "fragments/retention_review.html" -}}
+{{- /* #158: what a change to the retention policy does at the next
+       pass, and the confirm by degree. */ -}}
+<form class="r158-review" data-r158-review-panel data-degree="{{.Degree}}" @submit.prevent>
+  <h3 id="r158-review-heading" tabindex="-1">{{.Heading}}</h3>
+  {{- if .Again}}
+  <p class="r158-msg r158-msg-warn" role="alert">
+    <span class="r158-msg-icon" aria-hidden="true">{{icon "triangle-alert"}}</span>
+    <span>The policy or the affected segments changed since you reviewed. Review again.</span>
+  </p>
+  {{- end}}
+  {{- if .Lead}}<p class="r158-line">{{.Lead}}</p>{{end}}
+  <div class="r158-tiles">
+    <div class="r158-tile{{if .Leaves.Zero}} r158-tile-zero{{end}}"><span class="r158-cap">Leaves local disk</span><span class="r158-n">{{.Leaves.Count}}</span><span class="r158-sub">{{.Leaves.Sub}}</span></div>
+    <div class="r158-tile{{if .Archived.Zero}} r158-tile-zero{{end}}"><span class="r158-cap">Archived first</span><span class="r158-n">{{.Archived.Count}}</span><span class="r158-sub">{{.Archived.Sub}}</span>{{if .Archived.Extra}}<span class="r158-sub">{{.Archived.Extra}}</span>{{end}}</div>
+    <div class="r158-tile{{if .Lost.Bad}} r158-tile-bad{{else}} r158-tile-zero{{end}}"><span class="r158-cap">Deleted, no archive copy</span><span class="r158-n">{{.Lost.Count}}</span><span class="r158-sub">{{.Lost.Sub}}</span></div>
+  </div>
+  {{- if .Nothing}}
+  <p class="r158-msg r158-msg-ok">
+    <span class="r158-msg-icon" aria-hidden="true">{{icon "check"}}</span>
+    <span>This change archives and deletes nothing at the next pass.</span>
+  </p>
+  {{- end}}
+  {{- if or .Oldest .Anyway .Protected}}
+  <div class="r158-lines">
+    {{- if .Oldest}}<span>{{.Oldest}}</span>{{end}}
+    {{- if .Anyway}}<span class="r158-sub">{{.Anyway}}</span>{{end}}
+    {{- if .Protected}}<span data-r158-protected>{{.Protected}}</span>{{end}}
+  </div>
+  {{- end}}
+  {{- if .Actions}}
+  <div class="r158-box" tabindex="0" role="region" aria-label="Segments affected at the next pass">
+    <table class="meta-table r158-segments">
+      <thead><tr><th scope="col">Segment</th><th scope="col">Window (UTC)</th><th scope="col" class="r158-num">Size</th><th scope="col">Action</th></tr></thead>
+      <tbody>
+        {{- range .Actions}}
+        <tr><th scope="row"><code>{{.SegmentID}}</code></th><td>{{.Window}}</td><td class="r158-num">{{.Size}}</td><td>{{.Action}}</td></tr>
+        {{- end}}
+      </tbody>
+    </table>
+  </div>
+  {{- if .More}}<p class="r158-sub">{{.More}}</p>{{end}}
+  {{- end}}
+  <p class="r158-sub">Estimate as of {{.EstimateAt}}. The active segment and segments sealed in the last hour are not touched at the next pass. The policy applies at the next retention pass, within {{.Within}}.</p>
+
+  <input type="hidden" name="degree" value="{{.Degree}}">
+  <input type="hidden" name="base" value="{{.Base}}">
+  <input type="hidden" name="generated_at" value="{{.GeneratedAt}}">
+  {{- if not .Reset}}
+  {{- if .NoLimit}}<input type="hidden" name="no_limit" value="on">{{else}}<input type="hidden" name="value" value="{{.Value}}">{{end}}
+  {{- end}}
+
+  <div class="r158-footer" x-show="!confirming">
+    <button type="button" class="btn" hx-get="/ui/admin/retention/policy{{if .Field}}?focus={{.Field}}{{end}}">Back</button>
+    {{- if eq .Degree "none"}}
+    <button type="button" class="btn btn-primary" data-r158-save
+      {{if .Reset}}hx-delete="/ui/admin/retention/policy"{{else}}hx-put="/ui/admin/retention/policy/{{.Field}}"{{end}} hx-include="closest form">{{.SaveLabel}}</button>
+    {{- else}}
+    <button type="button" class="btn btn-primary" data-r158-save @click="confirm()">{{.SaveLabel}}</button>
+    {{- end}}
+  </div>
+  {{- if ne .Degree "none"}}
+  <div class="r158-confirm r158-confirm-{{.Degree}}" x-show="confirming" x-cloak data-r158-confirm>
+    <strong id="r158-confirm-title" tabindex="-1">{{.ConfirmTitle}}</strong>
+    <span>{{.ConfirmText}}</span>
+    {{- if .CheckLabel}}
+    <label class="r158-check"><input type="checkbox" x-model="ack" data-r158-ack> {{.CheckLabel}}</label>
+    {{- end}}
+    <div class="r158-footer">
+      <button type="button" class="btn" @click="confirming = false; ack = false">Cancel</button>
+      <button type="button" class="btn {{if eq .Degree "acknowledge"}}r158-danger-fill{{else}}btn-danger{{end}}" data-r158-confirm-save
+        {{if .Reset}}hx-delete="/ui/admin/retention/policy"{{else}}hx-put="/ui/admin/retention/policy/{{.Field}}"{{end}} hx-include="closest form" hx-vals='{"confirm":"true"}'
+        {{- if .CheckLabel}} :disabled="!ack"{{end}}>{{.DangerLabel}}</button>
+    </div>
+  </div>
+  {{- end}}
+</form>
+{{- end}}

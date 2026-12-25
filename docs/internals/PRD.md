@@ -654,7 +654,11 @@ With sign-in on (§7.14) there are also a sign-in page (`/login`), an Account pa
 
 ### 7.8 Retention
 
-**Policy axes.** `max_age` and `max_size` (independent; either or both required).
+**Policy axes.** `max_age` and `max_size` (independent; either or both required for retention to act).
+
+**Two sources (#158).** `max_age`, `max_size` and `archive_before_delete` each come from config (the file or an env var) or, when config leaves the field unset, from a value stored in the catalog's `retention_settings` table (§10.2), set from the Admin Overview tab or `PUT /api/admin/retention/policy` (§13.34). Config wins field by field; a stored value for a field config sets is kept, shown as ignored and can be removed. With neither, the default applies (no limit; archive before delete on). `evaluation_interval` is config-only. Stored values are a whole number of hours or days from `1h` to `3650d`, or of MB or GB from `100MB` to `999999GB`. A saved policy applies from the next pass that starts, as a reload does. Startup no longer fails when an archive backend is active with `archive_before_delete` on and no limit: it warns, as a reload does, because a limit can be stored.
+
+**Preview and confirmation (#158).** Before a save, the change is planned against the catalog without acting: the next pass under the proposed policy, the part of it the current policy would not do, the segments sealed within the protected hour that follow later, and where the oldest local data moves. The added part sets the confirmation a save needs: `none`; `confirm` when it archives segments or deletes the local copy of archived ones; `acknowledge` when it deletes segments with no archive copy, or turns `archive_before_delete` off with an active backend. The API takes one `confirm` flag for either degree. The UI sends the degree it showed, the policy's `base` and the review's time, and shows a fresh review instead of saving when the base changed, the degree rose or the review is over 10 minutes old.
 
 **Age.** A segment's age is measured from the end of its window (`segments.window_end`), never from its events' times, so an event dated ahead of the clock does not keep a segment and an old late event ages with the segment it was stored in. `max_size` deletes the segment with the oldest window first (#231).
 
@@ -1430,6 +1434,8 @@ CREATE TABLE saved_query_alerts (
 
 #157 (§7.14, §7.15) adds migration 7 (6 is #154's promoted attributes): `users`, `sessions` (keyed by a hash of the session id), `api_tokens` (keyed by id, with a unique hash of the token), `auth_secrets` (the generated session signing key) and `audit_events`, with indexes on `audit_events(at)`, `(actor_user_id, at)`, `(action, at)` and `(outcome, at)`. `saved_queries`, `saved_query_alerts` and `facet_sets` gain a nullable `created_by` user id with no foreign key, so a creator who was deleted reads as "deleted user" and a `NULL` as made before sign-in. The full statements are in `internal/catalog/auth.go`.
 
+#158 (§7.8) adds migration 13: `retention_settings(field TEXT PRIMARY KEY CHECK (field IN ('max_age','max_size','archive_before_delete')), value TEXT, updated_at TIMESTAMP NOT NULL, updated_by TEXT NOT NULL DEFAULT '')`. A row with a NULL `value` records who last removed the field's value.
+
 #160 (§7.1.5) adds migration 12: `ingest_tokens(id TEXT PRIMARY KEY, source TEXT NOT NULL, label TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, created_at TIMESTAMP NOT NULL, created_by TEXT, last_used_at TIMESTAMP, revoked_at TIMESTAMP, revoked_by TEXT)` with a unique index on `(source, label) WHERE revoked_at IS NULL`; `ingest_source_settings(source TEXT PRIMARY KEY, require_token INTEGER NOT NULL DEFAULT 0, updated_at TIMESTAMP NOT NULL, updated_by TEXT)`; and `ingest_token_usage(source, fingerprint, last_used_at, PRIMARY KEY (source, fingerprint))` for config and env tokens, whose secrets are never stored. Rows of sources not in the config are kept. A Logpond from before migration 12 ignores the tables. The statements are in `internal/catalog/ingest_tokens.go`.
 
 #130 (§7.12.5) adds migration 10: `segment_counts(segment_id TEXT PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE, parquet_sha256 TEXT NOT NULL, row_count INTEGER NOT NULL, counts BLOB NOT NULL, created_at TIMESTAMP NOT NULL)`, one row per sealed segment with its events counted per minute and level. The blob is a versioned varint encoding (`internal/catalog/segment_counts.go`). A row is used only while `parquet_sha256` and `row_count` match the segment's, and startup removes rows that no longer match or whose segment is `lost`. A Logpond from before migration 10 opens the catalog and ignores the table; deleting a segment there still removes its row.
@@ -1799,7 +1805,7 @@ The spacing above is the default, **Compact** mode. A **Comfortable** mode adds 
   }
   ```
 
-- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `internal_error`.
+- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `invalid_retention_value`, `retention_conflict`, `confirmation_required`, `retention_unavailable`, `internal_error`.
 - Trailing slashes redirect (308). Wrong method returns 405 with `Allow`.
 - CORS: GET/OPTIONS allow `*`; mutations same-origin only.
 
@@ -2619,6 +2625,19 @@ The UI's `/ui/event/{id}` renders the same event as an expanded row's detail, or
 
 A `Source` has `name`, `configured`, `endpoint`, `require_token` (in effect), `require_token_setting`, `require_locked` (the config has tokens), `conflicts`, `tokens`, `config_tokens` and `revoked`. A token has `id`, `label`, `prefix`, `created_at`, `created_by`, `last_used_at`, `also_in_config` (the sources whose config holds the same secret), and for revoked ones `revoked_at`, `revoked_by` and `deletes_at`. A config token has `origins` (`file`, `env`, `sources_json`), `env_var`, `fingerprint` and `last_used_at`; its secret is never returned. Audit entries target `{type: ingest_token, id, name: label}` with the source and prefix; a create that turns Require a token on records `require_token: false -> true` in the same change.
 
+### 13.34 Retention policy: `/api/admin/retention/policy` (#158)
+
+**Purpose.** Read and change the stored retention values (§7.8). Admin (rule 5); works with sign-in off. The reads work with a read-only admin token; the writes are also browser-only (rule 9a): an API token gets `403 session_required`.
+
+| Route | Does | Audit action |
+|---|---|---|
+| `GET /api/admin/retention/policy` | `fields` (per field: `value`, `source` of `file`, `env`, `ui` or `default`, `env_var`, `ui_value`, `ignored`), `evaluation_interval`, `config_path`, `no_limit`, `base`, `changed_by`, `changed_at` | - |
+| `GET /api/admin/retention/policy/preview` | the preview of §7.8 for the stored values given as `max_age`, `max_size` and `archive_before_delete`, or for `reset=true`; `Cache-Control: no-store`; an unknown parameter is `400 bad_request` | - |
+| `PUT /api/admin/retention/policy` | replaces the whole stored set (a missing or `null` key removes the value), with `confirm`; body capped at 4KB; `200` with `policy` and `preview` | `retention.policy.update` |
+| `DELETE /api/admin/retention/policy` | removes every stored value; `confirm` as `?confirm=true` or in the body | `retention.policy.reset` |
+
+A config-set field's `value` is the config's own string. Errors: `400 invalid_retention_value` (`details.field`), `409 retention_conflict` when the write sets or changes a field config sets (`details.field`, `source`, `env_var`; an ignored stored value sent back unchanged is not a conflict), `409 confirmation_required` with `details.preview` when the preview's `confirmation` is not `none` and `confirm` is not true. `503 retention_unavailable` on a server built without a policy manager. A save that writes no stored row writes no audit entry. `GET /api/admin/config` keeps showing the config's own `retention` block.
+
 ## 14. Web UI sketches
 
 ### 14.1 Top bar (all views)
@@ -2756,12 +2775,13 @@ The Admin view is split into underline tabs under the top bar, each its own serv
 │     Archived only:       —         (458 segments off-host)                             │
 │     Total local:         5.1 GB    (of 20 GB cap)                                      │
 │                                                                                        │
-│   Retention policy                                                                     │
+│   Retention policy                                         [ Dry run ]   [ Run now ]   │
 │   ─────────────────────────────────────────────────────────────────────────────────    │
-│     Max age:          30d                                                              │
-│     Max disk size:    20 GB                                                            │
-│     Archive before delete: yes                                                         │
-│     Next evaluation:  in 2m 41s   [ Run now ]   [ Dry run ]                            │
+│     Setting                 Value      Source                                          │
+│     Max age                 30d        set here                          [ Edit ]      │
+│     Max disk size           20GB       set in config file                              │
+│     Archive before delete   yes        default                           [ Edit ]      │
+│     Changed by alice 2 days ago · Checked every 5m                                     │
 │                                                                                        │
 │   Archive backend                                                                      │
 │   ─────────────────────────────────────────────────────────────────────────────────    │
@@ -2840,6 +2860,8 @@ Service accounts ─────────────────────
 ```
 
 Add asks for a username, People or Service account, a role and an initial password (with Generate). The detail edits the role, resets the password, disables or enables, lists tokens (and creates them for service accounts) and deletes after typing the username.
+
+**Retention policy section** (#158, §7.8, §13.34; Overview tab). A table of the three fields with each value and its source: set in config file or set in env var (read-only, with the key or variable to change), set here, or default. A stored value that config overrides shows "config file wins, UI 30d ignored" and a Remove UI value button. With no limit anywhere, a warning line says nothing is archived or deleted. Edit opens one row at a time (a number and a unit, or No limit; a checkbox for archive before delete) and Review swaps in the preview: three tiles (leaves local disk, archived first, deleted with no archive copy), where the oldest local data moves, the 50 oldest affected segments, and Back and Save policy. Save asks in place per the confirmation degree: nothing, a confirm block, or a block with a checkbox naming what is deleted for good. Reset to config goes through the same review. At phone width the rows stack. The section is swapped as a whole into `#retention-policy` by `/ui/admin/retention/policy` and its `preview`, `{field}` and reset routes; a refused save answers 200 with the message in place.
 
 **Sources tab** (#160, §7.1.5, §13.33; `/admin/sources`):
 

@@ -31,6 +31,14 @@ type seedOptions struct {
 	Seed      uint64
 	Now       time.Time
 	Logger    *slog.Logger
+	// SealedAgo moves every sealed segment's sealed_at to Now minus
+	// this (#158). The seed seals with the real clock, so its segments
+	// are all inside retention's protected hour; a test stack that
+	// needs retention to plan them passes more than an hour. Zero
+	// leaves sealed_at alone. Only sealed_at moves, so for the newest
+	// windows it can land before the window's end; retention only
+	// compares it with the protected cutoff.
+	SealedAgo time.Duration
 }
 
 // seedResult summarizes what runSeed wrote.
@@ -77,6 +85,9 @@ func runSeed(ctx context.Context, opts seedOptions) (seedResult, error) {
 	}
 	if opts.PerMinute <= 0 {
 		return res, errors.New("per-minute rate must be > 0")
+	}
+	if opts.SealedAgo < 0 {
+		return res, errors.New("sealed-ago must not be negative")
 	}
 
 	src, err := findSource(cfg, opts.Source)
@@ -199,6 +210,14 @@ func runSeed(ctx context.Context, opts seedOptions) (seedResult, error) {
 			res.Active = segments.SegmentID(ws, window)
 		}
 		opts.Logger.Info("seeded window", "segment", segments.SegmentID(ws, window), "events", windowEvents)
+	}
+	if opts.SealedAgo > 0 {
+		// On the catalog already open: a second handle would queue
+		// behind it. UTC, as every other write stores.
+		if _, err := cat.DB().ExecContext(ctx, `UPDATE segments SET sealed_at = ? WHERE state = ?`,
+			now.Add(-opts.SealedAgo).UTC(), catalog.StateSealed); err != nil {
+			return res, fmt.Errorf("backdating sealed_at: %w", err)
+		}
 	}
 	return res, nil
 }

@@ -158,6 +158,16 @@ var auth157Routes = map[string]string{
 	"POST /ui/admin/sources/{source}/tokens/{id}/revoke":          "5+9a",
 	"POST /ui/admin/sources/{source}/tokens/{id}/restore":         "5+9a",
 	"DELETE /ui/admin/sources/{source}/tokens/{id}":               "5+9a",
+	// #158: the retention policy.
+	"GET /api/admin/retention/policy":           "5",
+	"GET /api/admin/retention/policy/preview":   "5",
+	"PUT /api/admin/retention/policy":           "5+9a",
+	"DELETE /api/admin/retention/policy":        "5+9a",
+	"GET /ui/admin/retention/policy":            "5",
+	"GET /ui/admin/retention/policy/preview":    "5",
+	"PUT /ui/admin/retention/policy/{field}":    "5+9a",
+	"DELETE /ui/admin/retention/policy/{field}": "5+9a",
+	"DELETE /ui/admin/retention/policy":         "5+9a",
 }
 
 func auth157Router(t *testing.T) chi.Router {

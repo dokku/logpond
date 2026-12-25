@@ -72,6 +72,7 @@ func seedCmd(ctx context.Context, logger *slog.Logger, args []string) error {
 	span := fs.Duration("span", 24*time.Hour, "how much history to write, ending now")
 	perMinute := fs.Float64("per-minute", 40, "peak events per minute")
 	seed := fs.Uint64("seed", 42, "RNG seed")
+	sealedAgo := fs.Duration("sealed-ago", 0, "set every sealed segment's sealed_at to this long ago, so retention's protected hour does not cover the seeded segments (test stacks; for the newest windows it lands before the window's end)")
 	_ = fs.Parse(args)
 
 	if *configPath == "" {
@@ -89,6 +90,7 @@ func seedCmd(ctx context.Context, logger *slog.Logger, args []string) error {
 		Seed:      *seed,
 		Now:       time.Now(),
 		Logger:    logger,
+		SealedAgo: *sealedAgo,
 	})
 	if err != nil {
 		return err

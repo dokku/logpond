@@ -1,0 +1,36 @@
+# Test-only Logpond for the retention policy e2e (#158), see
+# entrypoint.sh. It sets no max_age, max_size or archive_before_delete,
+# so the spec can set them from the Admin page; the second start sets
+# max_size through an env var.
+port: 8080
+data_dir: /data/retention158
+segment_window: 1h
+sealing_interval: 60s
+# As in tests/ui/archive: this instance takes no ingest after the seed,
+# so keep the disk admission's projected seal need small (#266).
+expected_load:
+  events_per_second: 1
+
+sources:
+  - name: default
+    extract:
+      timestamp: [timestamp]
+      level: [level]
+      message: [message]
+      service: [service]
+      host: [host]
+
+retention:
+  # Config only. The spec saves real policies; at the default 5m a
+  # scheduled pass would archive and delete segments in the middle of
+  # the spec and change every later count.
+  evaluation_interval: 24h
+
+archive:
+  backend: script
+  script:
+    path: /opt/archive39/archive.sh
+    timeout: 60s
+    env:
+      ARCHIVE_DIR: /data/retention158-store
+      RETRIEVE: "1"

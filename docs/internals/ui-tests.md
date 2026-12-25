@@ -88,6 +88,7 @@ Everything lives in `tests/ui/` and `cmd/demodata`.
 
    A fourth, **`logpond-diskfull`**, runs the same image with the files in `tests/ui/diskfull287/` for the import refusal spec (`e2e/import-refusal.spec.mjs`, #287): no seeded history, and `storage.disk_reserve: 1000TB`, so free space is always below the reserve and every import is refused with `disk_full`. Its entrypoint only marks itself ready once `/healthz` answers `503` for the full disk, and exits otherwise. Specs reach it through `DISKFULL_URL`.
    Another, **`logpond-sources160`**, runs `tests/ui/sources160/entrypoint.sh` for the Sources tab spec (`e2e/sources160.spec.mjs`, #160) and the `admin-sources` shot: it starts once to create and use ingest tokens through the API, then restarts with a config that drops a source and puts one UI token's secret in another source's config, so the tab shows a conflict, config tokens and a source not in the config. Specs reach it through `SOURCES_URL`.
+   Another, **`logpond-retention158`**, runs `tests/ui/retention158/entrypoint.sh` for the retention policy spec (`e2e/retention158.spec.mjs`, #158): its config sets none of the three retention values and a script archive backend, and it seeds 96h of history with `demodata seed -sealed-ago 2h`, so the seeded segments are outside retention's protected hour and a review can count them. It starts once to store a `max_size` through the API and archive the segments older than three days, then restarts with `LOGPOND_RETENTION_MAX_SIZE` set, so the stored value shows as ignored. `evaluation_interval` is 24h and nothing runs retention, so the spec's counts hold still; the spec is one serial story with no retries. Specs reach it through `RETENTION158_URL`.
 2. **`playwright` container** (`Dockerfile.playwright`, target `playwright`) runs `npx playwright test --project "$PROJECT"` with Chromium at 1440x900, in UTC and `en-US`, against `http://logpond:8080`. It runs as the invoking user, so the screenshots in `docs/images/` and the reports in `tests/ui/test-results/` are not owned by root.
 3. **`unit` image** (`Dockerfile.playwright`, target `unit`) has Node and the npm packages but no browser. `make ui-unit` builds and runs it directly, without the stack.
 
@@ -98,6 +99,12 @@ The generated data models a small shop on a Dokku host: `web`, `api`, `worker`, 
 ```bash
 go run ./cmd/demodata seed -config /path/to/config.yaml -span 24h   # before starting Logpond, empty data_dir
 go run ./cmd/demodata feed -url http://localhost:8080 -rate 5         # while Logpond runs
+```
+
+`seed -sealed-ago 2h` also moves each sealed segment's `sealed_at` that far back, so retention, which leaves segments sealed within the last hour alone, plans them:
+
+```bash
+go run ./cmd/demodata seed -config /path/to/config.yaml -span 96h -sealed-ago 2h
 ```
 
 ## Writing end-to-end tests

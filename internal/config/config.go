@@ -265,6 +265,71 @@ type Retention struct {
 	MaxSize             string `yaml:"max_size" reloadable:"true"`
 	ArchiveBeforeDelete bool   `yaml:"archive_before_delete" reloadable:"true"`
 	EvaluationInterval  string `yaml:"evaluation_interval" reloadable:"true"`
+
+	// #158: where max_age, max_size and archive_before_delete were set,
+	// RetentionFromFile, RetentionFromEnvVar or "" for not set in
+	// config. Load fills them; a value set from the Admin page applies
+	// only to a field config does not set. They have no YAML name, so
+	// reload diffs and the env walk skip them.
+	MaxAgeSource              string `yaml:"-"`
+	MaxSizeSource             string `yaml:"-"`
+	ArchiveBeforeDeleteSource string `yaml:"-"`
+}
+
+// Sources of a retention key set in config (#158).
+const (
+	RetentionFromFile   = "file"
+	RetentionFromEnvVar = "env"
+)
+
+// Env vars of the three retention keys the Admin page can also set.
+const (
+	EnvRetentionMaxAge              = EnvPrefix + "RETENTION_MAX_AGE"
+	EnvRetentionMaxSize             = EnvPrefix + "RETENTION_MAX_SIZE"
+	EnvRetentionArchiveBeforeDelete = EnvPrefix + "RETENTION_ARCHIVE_BEFORE_DELETE"
+)
+
+// markRetentionFile records which retention keys the config file set.
+// archive_before_delete defaults to true, so its presence is read from
+// a second decode into a pointer: a key with no value or null sets
+// nothing.
+func (c *Config) markRetentionFile(data []byte) {
+	if c.Retention.MaxAge != "" {
+		c.Retention.MaxAgeSource = RetentionFromFile
+	}
+	if c.Retention.MaxSize != "" {
+		c.Retention.MaxSizeSource = RetentionFromFile
+	}
+	var probe struct {
+		Retention struct {
+			ArchiveBeforeDelete *bool `yaml:"archive_before_delete"`
+		} `yaml:"retention"`
+	}
+	// The file already parsed into Config, so an error here is not
+	// expected; it leaves the key as not set.
+	if err := yaml.Unmarshal(data, &probe); err == nil && probe.Retention.ArchiveBeforeDelete != nil {
+		c.Retention.ArchiveBeforeDeleteSource = RetentionFromFile
+	}
+}
+
+// markRetentionEnv records which retention keys an env var set, after
+// applyEnv. An empty max_age or max_size is unset whatever set it.
+func (c *Config) markRetentionEnv() {
+	if _, ok := os.LookupEnv(EnvRetentionMaxAge); ok {
+		c.Retention.MaxAgeSource = RetentionFromEnvVar
+	}
+	if _, ok := os.LookupEnv(EnvRetentionMaxSize); ok {
+		c.Retention.MaxSizeSource = RetentionFromEnvVar
+	}
+	if _, ok := os.LookupEnv(EnvRetentionArchiveBeforeDelete); ok {
+		c.Retention.ArchiveBeforeDeleteSource = RetentionFromEnvVar
+	}
+	if c.Retention.MaxAge == "" {
+		c.Retention.MaxAgeSource = ""
+	}
+	if c.Retention.MaxSize == "" {
+		c.Retention.MaxSizeSource = ""
+	}
 }
 
 // Alerts configures the saved-query alert checks (PRD §7.13).
@@ -385,6 +450,7 @@ func Load(path string) (*Config, error) {
 			if err := yaml.Unmarshal(data, c); err != nil {
 				return nil, fmt.Errorf("parsing %s: %w", path, err)
 			}
+			c.markRetentionFile(data)
 		case errors.Is(err, os.ErrNotExist):
 			// Treat a missing file the same as no file: defaults + env.
 		default:
@@ -394,6 +460,7 @@ func Load(path string) (*Config, error) {
 	if err := applyEnv(c); err != nil {
 		return nil, err
 	}
+	c.markRetentionEnv()
 	c.Auth.finishTrustedProxies()
 	if err := c.Validate(); err != nil {
 		return nil, err
@@ -862,11 +929,9 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Sprintf(`archive.s3.endpoint: must be an http or https URL with a host, and no query string, fragment or "@" in its path; got %q`, RedactURL(c.Archive.S3.Endpoint)))
 	}
 
-	if (c.Archive.Backend == "s3" || c.Archive.Backend == "script") && c.Retention.ArchiveBeforeDelete {
-		if c.Retention.MaxAge == "" && c.Retention.MaxSize == "" {
-			errs = append(errs, "retention: max_age or max_size must be set when archive_before_delete=true with an active archive backend")
-		}
-	}
+	// #158: an archive backend with archive_before_delete on and no
+	// limit in config is no longer refused, since a limit can come from
+	// the Admin page. Startup and reloads warn instead (cmd/logpond).
 
 	errs = append(errs, c.Alerts.validate()...)
 	errs = append(errs, validatePromoted(c.PromotedAttributes)...)

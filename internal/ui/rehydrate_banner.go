@@ -11,6 +11,7 @@ import (
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/jobs"
+	"github.com/dokku/logpond/internal/retention"
 )
 
 // #39: the rehydrate banner above the search results. When the search
@@ -93,7 +94,7 @@ func (s *Server) rehydrateBanner(ctx context.Context, from, to time.Time) *rehyd
 			s.logger.Warn("rehydrate banner: listing rehydrate jobs", "err", err)
 		}
 	}
-	return buildRehydrateBanner(segs, supported, running, s.RetentionInfo().MaxAge, time.Now().UTC())
+	return buildRehydrateBanner(segs, supported, running, s.retentionNow().Field(retention.FieldMaxAge).Value, time.Now().UTC())
 }
 
 // buildRehydrateBanner shapes the banner from archived-only segments
