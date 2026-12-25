@@ -88,7 +88,7 @@ The **Reloadable** column says whether changing the value at runtime via `POST /
 | `memory_limits.sealed_reads`            | `LOGPOND_MEMORY_LIMITS_SEALED_READS`       | derived (`109MB`)    | No         |
 | `memory_limits.ring_buffer`             | `LOGPOND_MEMORY_LIMITS_RING_BUFFER`        | derived (`50MB`)     | No         |
 | `memory_limits.ingest_requests`         | `LOGPOND_MEMORY_LIMITS_INGEST_REQUESTS`    | derived (`32MB`)     | No         |
-| `storage.checkpoint_threshold`          | `LOGPOND_STORAGE_CHECKPOINT_THRESHOLD`     | derived (`16MB`)     | No         |
+| `storage.checkpoint_threshold`          | `LOGPOND_STORAGE_CHECKPOINT_THRESHOLD`     | derived (`64000000`) | No         |
 | `storage.seal_checkpoint_threshold`     | `LOGPOND_STORAGE_SEAL_CHECKPOINT_THRESHOLD`| derived (`32MB`)     | No         |
 | `storage.active_row_group_rows`         | `LOGPOND_STORAGE_ACTIVE_ROW_GROUP_ROWS`    | derived (`16384`)    | No         |
 | `storage.disk_reserve`                  | `LOGPOND_STORAGE_DISK_RESERVE`             | derived (`1GiB`)     | No         |
@@ -194,8 +194,8 @@ expected_load:
 | `memory_limits.sealed_reads`         | 64MB, 32,768 × size, or a page fetch of larger events when larger  | 109MB          | 361MB          | 1.07GB          |
 | `memory_limits.ring_buffer`          | ten seconds of events, at least 50MB                               | 50MB           | 78MB           | 625MB           |
 | `memory_limits.ingest_requests`      | one second of events, at least 32MB                                | 32MB           | 32MB           | 32MB            |
-| `storage.checkpoint_threshold`       | 16 seconds of events, from 16MB to half the open limit's row-group term | 16MB      | 61MB           | 128MB           |
-| `storage.seal_checkpoint_threshold`  | twice that, at most half the lower DuckDB limit, at least 32MB     | 32MB           | 61MB           | 128MB           |
+| `storage.checkpoint_threshold`       | 16 seconds of events, at least 64,000,000 bytes, at most half the open limit's row-group term (at least 16MB) | 64,000,000 bytes | 64,000,000 bytes | 128MB |
+| `storage.seal_checkpoint_threshold`  | twice that, at most half the lower DuckDB limit, at least 32MB     | 32MB           | 64,000,000 bytes | 128MB         |
 | `GOMEMLIMIT`                         | 30MiB + 2 × ring buffer + 3 × in-flight, at least 240MiB           | 240MiB         | 282MiB         | 1.34GiB         |
 
 DuckDB reads `MB` as 1,000,000 bytes, so the DuckDB limits are in decimal megabytes; the other sizes are in binary ones. An explicit value for any of these settings replaces its derived value, and `0` or an empty value means derived.

@@ -26,15 +26,15 @@ func TestFormulas(t *testing.T) {
 		rows                                     int
 		open, seal, ring, inflight, c, cs, gomem int64
 	}{
-		{500, 1000, 16384, 128000000, 64000000, 52428800, 33554432, 16777216, 33554432, 251658240},
-		{500, 2000, 16384, 128000000, 64000000, 52428800, 33554432, 16777216, 33554432, 251658240},
-		{500, 5000, 16384, 128000000, 64000000, 52428800, 33554432, 40000000, 33554432, 251658240},
+		{500, 1000, 16384, 128000000, 64000000, 52428800, 33554432, 64000000, 33554432, 251658240},
+		{500, 2000, 16384, 128000000, 64000000, 52428800, 33554432, 64000000, 33554432, 251658240},
+		{500, 5000, 16384, 128000000, 64000000, 52428800, 33554432, 64000000, 33554432, 251658240},
 		{500, 10000, 16384, 128000000, 64000000, 100000000, 33554432, 64000000, 33554432, 332120576},
-		{1024, 1000, 16384, 128000000, 64000000, 52428800, 33554432, 16777216, 33554432, 251658240},
-		{1024, 2000, 16384, 128000000, 64000000, 52428800, 33554432, 32768000, 33554432, 251658240},
+		{1024, 1000, 16384, 128000000, 64000000, 52428800, 33554432, 64000000, 33554432, 251658240},
+		{1024, 2000, 16384, 128000000, 64000000, 52428800, 33554432, 64000000, 33554432, 251658240},
 		{1024, 5000, 16384, 128000000, 64000000, 102400000, 33554432, 64000000, 33554432, 336920576},
 		{1024, 10000, 16384, 128000000, 64000000, 204800000, 33554432, 64000000, 33554432, 541720576},
-		{2048, 1000, 8192, 128000000, 67108864, 52428800, 33554432, 32768000, 33554432, 251658240},
+		{2048, 1000, 8192, 128000000, 67108864, 52428800, 33554432, 64000000, 33554432, 251658240},
 		{2048, 2000, 8192, 128000000, 67108864, 81920000, 33554432, 64000000, 33554432, 295960576},
 		{2048, 5000, 8192, 128000000, 67108864, 204800000, 33554432, 64000000, 33554432, 541720576},
 		{2048, 10000, 8192, 128000000, 67108864, 409600000, 33554432, 64000000, 33554432, 951320576},
@@ -65,7 +65,8 @@ func TestFormulas(t *testing.T) {
 }
 
 // TestDefaultsReproduceToday checks that the default config derives
-// exactly the values Logpond used before #192.
+// the values Logpond used before #192, except the checkpoint threshold,
+// which #193 raised from 16MiB to 64MB.
 func TestDefaultsReproduceToday(t *testing.T) {
 	load, o, err := FromConfig(config.Defaults())
 	if err != nil {
@@ -82,7 +83,7 @@ func TestDefaultsReproduceToday(t *testing.T) {
 		{"rows", int64(r.RowGroupRows), 16384},                // duckdb.ActiveRowGroupSize
 		{"ring", r.RingBuffer.Bytes, 50 << 20},                // ParseSize("50MB")
 		{"inflight", r.Inflight.Bytes, 32 << 20},              // ParseSize("32MB")
-		{"checkpoint", r.Checkpoint.Bytes, 16 << 20},          // duckdb.DefaultCheckpointBytes
+		{"checkpoint", r.Checkpoint.Bytes, 64000000},          // CheckpointFloorBytes since #193
 		{"seal checkpoint", r.SealCheckpoint.Bytes, 32 << 20}, // ParseSize("32MB")
 		{"GOMEMLIMIT", r.GoMemory.Bytes, 240 << 20},
 	} {
@@ -137,7 +138,7 @@ func TestEffectiveRowsDrive(t *testing.T) {
 	if r.Open.Bytes != 2*65536*2*4096 || r.OpenLimit != "1073742KB" {
 		t.Errorf("open = %d %q", r.Open.Bytes, r.OpenLimit)
 	}
-	// C = min(max(16 × S × R, 16MiB), L_open / 2) = 65,536,000.
+	// C = min(max(16 × S × R, 64MB), max(16MiB, L_open / 2)) = 65,536,000.
 	if r.Checkpoint.Bytes != 65536000 {
 		t.Errorf("checkpoint = %d", r.Checkpoint.Bytes)
 	}
@@ -152,6 +153,11 @@ func TestSealFloorFollowsSmallOpenLimit(t *testing.T) {
 	}
 	if r.Checkpoint.Bytes != 16<<20 {
 		t.Errorf("checkpoint = %d, want 16MiB (floored cap)", r.Checkpoint.Bytes)
+	}
+	// Between the two floors, half the open limit wins over the 64MB one.
+	r = Derive(Load{1 * kb, 1000}, Overrides{OpenLimit: "96MB"}, GoMem{}, noHost, PRD86)
+	if r.Checkpoint.Bytes != 48_000_000 {
+		t.Errorf("checkpoint = %d, want 48000000 (half of 96MB)", r.Checkpoint.Bytes)
 	}
 	r = Derive(Load{500, 1000}, Overrides{OpenLimit: "32MB"}, GoMem{}, noHost, PRD86)
 	if r.SealLimit != "32MB" {

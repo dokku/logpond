@@ -39,7 +39,8 @@ func limitsTestManager(t *testing.T, r limits.Result) (*Manager, *activeSegment)
 }
 
 // TestApplyLimitsDefaults: the default expected load gives the same
-// manager as before #192.
+// manager as before #192, except the checkpoint threshold, which #193
+// raised to 64MB.
 func TestApplyLimitsDefaults(t *testing.T) {
 	r := limits.Derive(limits.Load{EventSize: 1024, Rate: 1000}, limits.Overrides{}, limits.GoMem{}, limits.Host{}, limits.PRD86)
 	m, seg := limitsTestManager(t, r)
@@ -55,8 +56,8 @@ func TestApplyLimitsDefaults(t *testing.T) {
 	if m.sealedReadLimit != r.SealedReads.Bytes || m.sealedReadLimit != limits.DeriveSealedReads(1024) {
 		t.Errorf("sealed read limit = %d, want L_read %d (#255)", m.sealedReadLimit, r.SealedReads.Bytes)
 	}
-	if got := seg.conn.CheckpointThreshold(); got != duckdb.DefaultCheckpointBytes {
-		t.Errorf("checkpoint = %d", got)
+	if got := seg.conn.CheckpointThreshold(); got != limits.CheckpointFloorBytes {
+		t.Errorf("checkpoint = %d, want %d", got, limits.CheckpointFloorBytes)
 	}
 	resume := m.holdCheckpoints(context.Background())
 	if got := seg.conn.CheckpointThreshold(); got != 32<<20 {

@@ -1008,7 +1008,7 @@ Return the config Logpond is running with and the internal limits it derived, wi
       "duckdb.sealed_read_threads": { "value": 2, "unit": "threads", "source": "capped" },
       "duckdb.seal_threads": { "value": 1, "unit": "threads", "source": "derived" },
       "storage.active_row_group_rows": { "value": 16384, "unit": "rows", "source": "derived" },
-      "storage.checkpoint_threshold": { "value": 16777216, "unit": "bytes", "source": "derived" },
+      "storage.checkpoint_threshold": { "value": 64000000, "unit": "bytes", "source": "derived" },
       "storage.seal_checkpoint_threshold": { "value": 33554432, "unit": "bytes", "source": "derived" }
     },
     "lowered": [],

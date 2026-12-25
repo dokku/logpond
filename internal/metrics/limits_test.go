@@ -42,7 +42,7 @@ func TestSetLimits(t *testing.T) {
 		`logpond_active_row_group_rows{source="derived"} 16384`,
 		`logpond_host_cpus{} 2`,
 		`logpond_host_memory_bytes{} 4.294967296e+09`,
-		`logpond_limit_bytes{limit="checkpoint",source="derived"} 1.6777216e+07`,
+		`logpond_limit_bytes{limit="checkpoint",source="derived"} 6.4e+07`,
 		`logpond_limit_bytes{limit="checkpoint_during_seal",source="derived"} 3.3554432e+07`,
 		`logpond_limit_bytes{limit="duckdb_open",source="derived"} 1.28e+08`,
 		`logpond_limit_bytes{limit="duckdb_seal",source="derived"} 6.4e+07`,

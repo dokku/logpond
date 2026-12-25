@@ -29,7 +29,8 @@ const (
 )
 
 // Floors and constants of §8.6.3's formulas. At 1KB and 1,000/s every
-// formula gives these, today's values.
+// formula gives its floor, the value before #192, except the checkpoint
+// threshold: #193 raised its floor from 16MiB to CheckpointFloorBytes.
 const (
 	// MaxDerivedRowGroupRows is the largest derived row group (DuckDB
 	// accepts up to config.MaxRowGroupRows for an explicit one).
@@ -40,7 +41,8 @@ const (
 	MinSealLimitBytes      = 64 * mb  // "64MB"
 	MinRingBufferBytes     = 50 * mi  // "50MB" through ParseSize
 	MinInflightBytes       = 32 * mi  // "32MB" through ParseSize
-	MinCheckpointBytes     = 16 * mi  // duckdb.DefaultCheckpointBytes
+	MinCheckpointBytes     = 16 * mi  // duckdb.DefaultCheckpointBytes, under a small open limit
+	CheckpointFloorBytes   = 64 * mb  // half the 128MB open limit (#193's sweep)
 	MinSealCheckpoint      = 32 * mi  // the #161 hold, "32MB"
 	MinGoMemoryBytes       = 240 * mi // GOMEMLIMIT=240MiB
 	goFixedBytes           = 30 * mi  // GOMEMLIMIT's fixed term
@@ -323,7 +325,7 @@ func Derive(load Load, o Overrides, gm GoMem, host Host, terms FitTerms) Result 
 	if o.Checkpoint > 0 {
 		r.Checkpoint = Limit{o.Checkpoint, Explicit}
 	} else {
-		n := min(max(checkpointSeconds*s*rate, MinCheckpointBytes), max(MinCheckpointBytes, ckptBase/2))
+		n := min(max(checkpointSeconds*s*rate, CheckpointFloorBytes), max(MinCheckpointBytes, ckptBase/2))
 		r.Checkpoint = Limit{n, Derived}
 	}
 	if o.SealCheckpoint > 0 {
