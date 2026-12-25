@@ -199,6 +199,21 @@ This is a deliberate exception to §3.2's "auth is the reverse proxy's problem" 
 
 **Promoted attribute columns.** Operators can name attribute fields to promote (`promoted_attributes`, §7.11.1, or from the UI and API, §13.31), each with a type: `string`, `number` or `bool`. Sealing appends one column per promoted field after `raw`, named after the field (`attributes.http.status_code`) and typed `VARCHAR`, `DOUBLE` or `BOOLEAN`. The column holds the field's typed value computed from `attributes` at sealing: the text form for `string`; for `number` the value when its text is a decimal number (`200`, `"200"`, `200.0`, `" 1.5e3 "`), else NULL; for `bool` true or false when its text is `true` or `false` in any case, else NULL. A missing key or JSON null is NULL for every type. The active segment keeps the eight columns above; a config change applies to segments sealed after it, and sealed segments keep the columns they were written with. The columns are additive: the eight columns keep their names, order and types, so the segment stays `schema_version` 1 (§10.3), and readers find promoted columns by name.
 
+**Row schema version 2 (#143).** The table above is row schema version 1. Version 2 stores an event's line once: `raw` is replaced by these columns, and the others keep their meaning.
+
+| Column        | Type        | Notes                                                                |
+| ------------- | ----------- | -------------------------------------------------------------------- |
+| `rest`        | `VARCHAR`   | The line with the message's value cut out, or the whole line when `message_at` is NULL. |
+| `message_at`  | `INTEGER`   | The byte offset in `rest` where the message's canonical encoding goes back; NULL for a whole-line row. |
+| `line_bytes`  | `INTEGER`   | The line's length in bytes for a split row; NULL for a whole-line row, where it is `strlen(rest)`. |
+| `body_offset` | `BIGINT`    | Reserved for an event stored outside the Parquet; NULL.              |
+| `body_length` | `INTEGER`   | Reserved, as `body_offset`; NULL.                                    |
+| `body_cuts`   | `VARCHAR[]` | Reserved, as `body_offset`; NULL.                                    |
+
+A split row's line is `rest[:message_at]`, then `message` in the canonical encoding, then `rest[message_at:]`. The offset is in bytes, so the line is rebuilt in Go and never in SQL, whose string functions count characters. The canonical encoding of a string is fixed for good, since every later reader must produce the same bytes: the value in double quotes; `"` as `\"` and `\` as `\\`; backspace, form feed, line feed, carriage return and tab as `\b`, `\f`, `\n`, `\r`, `\t`; every other byte below 0x20 as `\u00` and two lowercase hex digits; every other byte as it is (0x7F, `/`, `<`, `>`, `&`, U+2028, U+2029 and all non-ASCII UTF-8 included). It is Logpond's own code, not `encoding/json`. A row is split only when the line holds exactly these bytes for its message as stored, so a rebuilt line equals the line received; any other row is a whole-line row. The stored message can differ from the one extracted: the DuckDB driver cuts a string at its first NUL byte, so the comparison is with what the row holds, and such a row stays a whole-line row. The column is named `rest`, not `raw`, so a tool that expects `raw` fails on a missing column instead of reading a line with its message missing.
+
+Search, count, the histogram, facets, export, the event fetch, import, rehydration and `logpond read` read both versions, a file's version being told by its columns, and answer the same for the same events, with the two free-text exceptions of §7.3.4. This build reads version 2 and writes version 1: the active table, every seal and every manifest it writes are version 1.
+
 > **⚖ Trade-off.** A promoted field stays inside `attributes` as well, unlike the core fields extraction removes (§7.1). Results, exports and the expanded row keep showing it, a value that does not fit the declared type is not lost, and dropping or retyping a promotion needs no migration because the JSON is still there. The cost is storing the value twice; a typed column of one field compresses well, so the duplicate is small next to the JSON. Computing the column at sealing rather than at ingest keeps the active table's schema fixed across config reloads, and makes the column the same SQL expression queries use on segments without it.
 
 ### 7.3 Search and filter expressions
@@ -508,6 +523,8 @@ Passing both `q` and `filter` is an error (`bad_request` with `details.conflict:
 > **⚖ Trade-off.** Lenient coercion means `@user_id:42` matches rows where `user_id` is `42`, `"42"`, or `42.0`. Strict typing would surface upstream inconsistencies; we prefer the matches happen because Vector ships data from many languages with varying JSON conventions.
 
 **Free-text search.** Top-level `search` (or unquoted text in the search bar) is free text in the §7.3.2 syntax: each word or quoted phrase is a term, and each term must be a case-insensitive substring of `message` or of `raw` (a term may match in either, independently of the others) (#321). Terms are AND-combined with each other and with any filter tree; a `search` leaf (§7.3.1) applies the same rule inside the tree. Case-insensitive means Unicode's simple case mapping, one rune to one rune, in SQL and in the live tail alike: SQL matches each term with an RE2 pattern that spells every letter as the class of runes Go lowers to its lower case, and falls back to DuckDB `LOWER` with `contains` for a plain term past the §7.3.2 limits; all-code-point tests lock DuckDB's `LOWER` and the classes to Go's tables. With `q`, the request's `search` and `q`'s top-level terms are joined term by term. Search, counts, histogram, facets, exports, alerts, live tail (§7.6) and `logpond read` give the same answers.
+
+**Free text on a version 2 segment (#143).** A row schema version 2 segment (§7.2) has no `raw`: a term must be a substring of `message` or of `rest`, and a filter leaf on `raw`, which only the filter tree can express, reads `rest`. The clause is compiled per segment for the columns that segment has. A whole-line row matches exactly as a version 1 row does. On a split row two things change, and are accepted: a term no longer matches when it spans the edge between the message and the JSON around it (`msg":"Conn`), or when it matched only the escaped spelling of the message in the line (`\n`, `\"` or `\\` written as two characters). A term that matches inside the message's text, or anywhere in the rest of the line, matches as before.
 
 **Sort.** Defaults to `[{"field":"timestamp","order":"desc"}]`. Sortable fields: `timestamp`, `service`, `level`, `host`, `source`. Sorting on `attributes.*`, `message`, or `raw` is rejected with 400.
 
@@ -1461,6 +1478,8 @@ CREATE TABLE saved_query_alerts (
 
 #158 (§7.8) adds migration 13: `retention_settings(field TEXT PRIMARY KEY CHECK (field IN ('max_age','max_size','archive_before_delete')), value TEXT, updated_at TIMESTAMP NOT NULL, updated_by TEXT NOT NULL DEFAULT '')`. A row with a NULL `value` records who last removed the field's value.
 
+#143 (§7.2) adds migration 15: nullable `schema_version`, `bodies_size`, `bodies_sha256` and `bodies_window_bytes` on `segments`. `schema_version` is the row schema version of the segment's Parquet, NULL meaning 1; an import or a rehydrate of a version 2 segment stores 2. The three `bodies_` columns are reserved for a segment that stores events outside its Parquet and are NULL. A Logpond from before migration 15 opens the catalog and ignores the columns.
+
 #159 (§7.1) adds migration 14: `source_extract_versions(source TEXT NOT NULL, revision INTEGER NOT NULL, fields_json TEXT NOT NULL, action TEXT NOT NULL, restored_from INTEGER, created_at TIMESTAMP NOT NULL, created_by TEXT, PRIMARY KEY (source, revision))`. `fields_json` is the whole set of UI rules at that version as JSON, `{"<field>": [paths]}`, holding only the fields with a UI rule. The newest row of a source is its current rules; the 10 newest are shown, and one more is kept so the oldest shown one can say what it changed. Rows of a source that leaves the config are kept.
 
 #160 (§7.1.5) adds migration 12: `ingest_tokens(id TEXT PRIMARY KEY, source TEXT NOT NULL, label TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, created_at TIMESTAMP NOT NULL, created_by TEXT, last_used_at TIMESTAMP, revoked_at TIMESTAMP, revoked_by TEXT)` with a unique index on `(source, label) WHERE revoked_at IS NULL`; `ingest_source_settings(source TEXT PRIMARY KEY, require_token INTEGER NOT NULL DEFAULT 0, updated_at TIMESTAMP NOT NULL, updated_by TEXT)`; and `ingest_token_usage(source, fingerprint, last_used_at, PRIMARY KEY (source, fingerprint))` for config and env tokens, whose secrets are never stored. Rows of sources not in the config are kept. A Logpond from before migration 12 ignores the tables. The statements are in `internal/catalog/ingest_tokens.go`.
@@ -1495,6 +1514,8 @@ CREATE TABLE saved_query_alerts (
 ```
 
 `time_start` and `time_end` are the earliest and latest event in the Parquet (`logpond read` and import select by them). `compression_level` is read from the Parquet's footer when the manifest is written (#162): 1 for files sealed since #162, 3 for older ones, which have no level in their footer. `window_start` and `window_end` (#231) are optional and absent from manifests written before them.
+
+`schema_version` is the row schema version of the Parquet (§7.2), 1 or 2; a manifest without it is version 1. A version 2 Parquet's manifest has `manifest_version` 2 (#143), which a Logpond from before #143 refuses with `unsupported manifest_version 2`, since it cannot read the file. Import, rehydrate and `logpond read` accept manifest versions 1 and 2, and refuse any other `manifest_version` or `schema_version`, and `schema_version` 2 in a version 1 manifest. The optional fields `bodies_filename`, `bodies_sha256`, `bodies_size` and `bodies_window_bytes` are reserved for a segment that stores events outside its Parquet; a manifest that has them is refused. Import also refuses a manifest whose `schema_version` is not the one the Parquet's columns tell (`rest` and no `raw` is version 2), read from the file's footer; a file whose footer cannot be read is not checked. This build seals version 1 only, so every manifest it writes for its own segments has `manifest_version` 1. An imported segment is never archived. An archive takes the schema version for its manifest from the Parquet's columns, so a version 2 Parquet is archived with `manifest_version` 2 whatever its catalog row says; when the footer's schema cannot be read it takes the row's and logs a warning. Recovery records the version from the columns too, both when it registers a sealed Parquet that has no row and when it marks an active row sealed from a Parquet on disk, and logs a warning when it cannot read it.
 
 ## 11. Frontend stack
 
@@ -2624,7 +2645,17 @@ Samples up to 2,000 non-null values of the field from the active segment and the
 **Ids.** `ev1.` and a base64url record; opaque to clients and versioned. Two kinds:
 
 - *Place id*, for a row read from a sealed or rehydrated Parquet, which is never rewritten under its segment id: segment id, 6 bytes of file identity (the start of the Parquet's sha256, else of an FNV-64 over the file's cache key; it only tells apart the files one segment id has had), `file_row_number`, the timestamp in microseconds and a check: FNV-64 over timestamp, source, service, host, the first 1,024 bytes of `message` and its byte length.
-- *Time id*, for a row of an open segment: segment id and the row's file and `rowid` while it stays open, the timestamp in microseconds, source, and the first 12 bytes of `md5(raw)`.
+- *Time id*, for a row of an open segment: segment id and the row's file and `rowid` while it stays open, the timestamp in microseconds, source, and the first 12 bytes of the row's sum.
+
+A time id's sum follows how the row is stored (#143), so SQL computes it from the stored columns:
+
+| Row | Sum |
+| --- | --- |
+| Row schema version 1 | `md5(raw)` |
+| Version 2, whole-line row | `md5(rest)`, the same bytes |
+| Version 2, split row | `md5` of `md5(rest)` and `md5(message)` as hex text followed by `message_at` as decimal text |
+
+A row's kind never changes once it is stored, and every id from before #143 names a version 1 row, so those ids keep resolving.
 
 Neither depends on a display limit. Changing the check's 1,024 bytes needs `ev2`.
 

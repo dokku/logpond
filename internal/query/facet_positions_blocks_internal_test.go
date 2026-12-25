@@ -121,7 +121,7 @@ func TestFacetPositions_Blocks(t *testing.T) {
 		setBlockShift(t, shift)
 		for _, file := range []string{seg, nulls} {
 			for _, word := range []string{"first", "last", "one", "sparse", "run", "all", "nosuchword"} {
-				w, err := newSegmentWhere(nil, promote.Snapshot{}, nil, CompileSearch(word))
+				w, err := newSegmentWhere(nil, promote.Snapshot{}, nil, word)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -190,7 +190,7 @@ func TestPositionsPlan_HashJoin(t *testing.T) {
 	setBlockShift(t, 3)
 	svc := &facetJob{spec: FacetSpec{Field: "service"}, exact: true}
 	host := &facetJob{spec: FacetSpec{Field: "host"}, k: 5}
-	w, err := newSegmentWhere(nil, promote.Snapshot{}, nil, CompileSearch("sparse"))
+	w, err := newSegmentWhere(nil, promote.Snapshot{}, nil, "sparse")
 	if err != nil {
 		t.Fatal(err)
 	}

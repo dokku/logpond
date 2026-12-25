@@ -97,6 +97,13 @@ type Segment struct {
 	// bounds as its window, and WindowStored reports false for it.
 	WindowStart time.Time
 	WindowEnd   time.Time
+	// SchemaVersion is the row schema of the segment's Parquet (#143);
+	// NULL is version 1, see Schema. The three Bodies columns describe
+	// the segment's bodies file and are NULL for a segment without one.
+	SchemaVersion     sql.NullInt64
+	BodiesSize        sql.NullInt64
+	BodiesSHA256      sql.NullString
+	BodiesWindowBytes sql.NullInt64
 
 	// windowUnset is true when the row read had no stored window, so
 	// WindowStart and WindowEnd are its time bounds.
@@ -111,7 +118,8 @@ func (s Segment) WindowStored() bool { return !s.windowUnset }
 
 const segmentColumns = `id, state, time_start, time_end, row_count, size_bytes, size_compressed,
         local_path, s3_url, archive_ref, manifest_sha256, parquet_sha256, source_names,
-        created_at, sealed_at, archived_at, rehydrated_at, evict_after, window_start, window_end`
+        created_at, sealed_at, archived_at, rehydrated_at, evict_after, window_start, window_end,
+        schema_version, bodies_size, bodies_sha256, bodies_window_bytes`
 
 // ListSegments returns every segment ordered by window start
 // descending, then id descending, so a late segment sits next to its
@@ -151,6 +159,7 @@ func scanSegment(r rowScanner) (Segment, error) {
 		&s.ID, &s.State, &s.TimeStart, &s.TimeEnd, &s.RowCount, &s.SizeBytes, &s.SizeCompressed,
 		&s.LocalPath, &s.S3URL, &s.ArchiveRef, &s.ManifestSHA256, &s.ParquetSHA256, &s.SourceNames,
 		&s.CreatedAt, &s.SealedAt, &s.ArchivedAt, &s.RehydratedAt, &s.EvictAfter, &ws, &we,
+		&s.SchemaVersion, &s.BodiesSize, &s.BodiesSHA256, &s.BodiesWindowBytes,
 	)
 	if err != nil {
 		return Segment{}, err
@@ -192,12 +201,14 @@ func (c *Catalog) InsertSegment(ctx context.Context, s Segment) error {
 	_, err := c.db.ExecContext(ctx, `INSERT INTO segments(
         id, state, time_start, time_end, row_count, size_bytes, size_compressed,
         local_path, s3_url, archive_ref, manifest_sha256, parquet_sha256, source_names,
-        created_at, sealed_at, archived_at, rehydrated_at, evict_after, window_start, window_end
-    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        created_at, sealed_at, archived_at, rehydrated_at, evict_after, window_start, window_end,
+        schema_version, bodies_size, bodies_sha256, bodies_window_bytes
+    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.ID, s.State, s.TimeStart.UTC(), s.TimeEnd.UTC(), s.RowCount, s.SizeBytes, s.SizeCompressed,
 		s.LocalPath, s.S3URL, s.ArchiveRef, s.ManifestSHA256, s.ParquetSHA256, s.SourceNames,
 		s.CreatedAt.UTC(), s.SealedAt, s.ArchivedAt, s.RehydratedAt, s.EvictAfter,
 		s.WindowStart.UTC(), s.WindowEnd.UTC(),
+		s.SchemaVersion, s.BodiesSize, s.BodiesSHA256, s.BodiesWindowBytes,
 	)
 	if err != nil {
 		return fmt.Errorf("inserting segment %s: %w", s.ID, err)
@@ -251,6 +262,9 @@ type SealedSegmentUpdate struct {
 	SourceNames    string // JSON-encoded array per §10.2
 	TimeStart      time.Time
 	TimeEnd        time.Time
+	// SchemaVersion is the Parquet's row schema version (#143); 0 and 1
+	// leave the row's as it is.
+	SchemaVersion int
 	// Counts, when set, are the segment's events per minute and level
 	// (#130). They are written in the same transaction as the row, and
 	// only when they add up to RowCount and ParquetSHA256 is set.
@@ -302,14 +316,15 @@ func (c *Catalog) markSegmentSealed(ctx context.Context, id string, u SealedSegm
         local_path = ?,
         parquet_sha256 = ?,
         source_names = ?,
-        sealed_at = ?
+        sealed_at = ?,
+        schema_version = COALESCE(?, schema_version)
     WHERE id = ? AND state = ?`,
 		StateSealed, u.TimeStart.UTC(), u.TimeEnd.UTC(), u.RowCount, u.SizeBytes,
 		sql.NullInt64{Int64: u.SizeCompressed, Valid: u.SizeCompressed > 0},
 		sql.NullString{String: u.LocalPath, Valid: u.LocalPath != ""},
 		sql.NullString{String: u.ParquetSHA256, Valid: u.ParquetSHA256 != ""},
 		sql.NullString{String: u.SourceNames, Valid: u.SourceNames != ""},
-		now, id, StateActive,
+		now, sql.NullInt64{Int64: int64(u.SchemaVersion), Valid: u.SchemaVersion > 1}, id, StateActive,
 	)
 	if err != nil {
 		return fmt.Errorf("marking segment %s sealed: %w", id, err)
@@ -799,6 +814,9 @@ type RehydrateUpdate struct {
 	ParquetSHA256  string
 	SourceNames    string     // JSON-encoded array per §10.2
 	EvictAfter     *time.Time // nil = persistent (never auto-evict)
+	// SchemaVersion is the retrieved manifest's schema_version (#143);
+	// it is written only when above 1.
+	SchemaVersion int
 }
 
 // MarkSegmentRehydrated records the local file location and (optional)
@@ -831,6 +849,10 @@ func (c *Catalog) MarkSegmentRehydrated(ctx context.Context, id string, u Rehydr
 	if u.SourceNames != "" {
 		setParts = append(setParts, "source_names = ?")
 		args = append(args, sql.NullString{String: u.SourceNames, Valid: true})
+	}
+	if u.SchemaVersion > 1 {
+		setParts = append(setParts, "schema_version = ?")
+		args = append(args, u.SchemaVersion)
 	}
 	args = append(args, id)
 	res, err := c.db.ExecContext(ctx,
@@ -910,6 +932,9 @@ type ImportedSegment struct {
 	ManifestSHA256 string
 	SourceNames    string // JSON-encoded
 	EvictAfter     *time.Time
+	// SchemaVersion is the manifest's schema_version (#143); 0 and 1
+	// are both stored as NULL, which reads as version 1.
+	SchemaVersion int
 }
 
 // InsertImportedSegment writes a rehydrated-state row for a sideloaded
@@ -922,8 +947,9 @@ func (c *Catalog) InsertImportedSegment(ctx context.Context, s ImportedSegment) 
 	_, err := c.db.ExecContext(ctx, `INSERT INTO segments(
         id, state, time_start, time_end, row_count, size_bytes, size_compressed,
         local_path, s3_url, archive_ref, manifest_sha256, parquet_sha256, source_names,
-        created_at, sealed_at, archived_at, rehydrated_at, evict_after, window_start, window_end
-    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        created_at, sealed_at, archived_at, rehydrated_at, evict_after, window_start, window_end,
+        schema_version
+    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.ID, StateRehydrated, s.TimeStart.UTC(), s.TimeEnd.UTC(), s.RowCount, s.SizeBytes,
 		sql.NullInt64{Int64: s.SizeCompressed, Valid: s.SizeCompressed > 0},
 		sql.NullString{String: s.LocalPath, Valid: s.LocalPath != ""},
@@ -934,6 +960,7 @@ func (c *Catalog) InsertImportedSegment(ctx context.Context, s ImportedSegment) 
 		now, sql.NullTime{}, sql.NullTime{}, sql.NullTime{Time: now, Valid: true},
 		sql.NullTime{Time: derefTime(s.EvictAfter), Valid: s.EvictAfter != nil},
 		s.WindowStart.UTC(), s.WindowEnd.UTC(),
+		sql.NullInt64{Int64: int64(s.SchemaVersion), Valid: s.SchemaVersion > 1},
 	)
 	if err != nil {
 		return fmt.Errorf("inserting imported segment %s: %w", s.ID, err)

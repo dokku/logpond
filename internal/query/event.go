@@ -3,7 +3,6 @@ package query
 import (
 	"bytes"
 	"context"
-	"crypto/md5"
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
@@ -297,9 +296,7 @@ func rawSumOf(ev ResultEvent) ([rawSumBytes]byte, bool) {
 	if !ev.mint.rawWhole {
 		return out, false
 	}
-	s := md5.Sum([]byte(ev.Raw))
-	copy(out[:], s[:])
-	return out, true
+	return TimeSum("", ev.Raw, -1), true
 }
 
 // PlaceKey names where ev is stored: its segment and its position
@@ -574,12 +571,12 @@ func (e *Executor) eventByTimeOnce(ctx context.Context, id eventID) (EventResult
 	return EventResult{Event: finishEvent(ev), Matches: len(fits)}, nil
 }
 
-// candidateCols is the lookup's first step's select list: what the
-// id's check is made of.
-func candidateCols(id eventID) string {
+// candidateCols is the lookup's first step's select list on a segment
+// with the given layout: what the id's check is made of.
+func candidateCols(id eventID, layout Layout) string {
 	cols := fmt.Sprintf("source, service, host, left(message, %d), strlen(message)", CheckBytes)
 	if id.kind == idTime {
-		cols += ", md5(coalesce(raw, ''))"
+		cols += ", " + layout.timeSumSQL()
 	}
 	return cols
 }
@@ -631,7 +628,7 @@ func (e *Executor) sealedCandidates(ctx context.Context, id eventID, s catalog.S
 		skipped: func(*footer) { out = nil },
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			out = nil
-			q := "SELECT file_row_number, " + candidateCols(id) + " FROM " + parquetSource(seg.LocalPath.String) +
+			q := "SELECT file_row_number, " + candidateCols(id, f.layout) + " FROM " + parquetSource(seg.LocalPath.String) +
 				" WHERE " + where.SQL + " ORDER BY file_row_number"
 			rows, err := conn.QueryContext(ctx, q, where.Args...)
 			if err != nil {
@@ -663,7 +660,7 @@ func (e *Executor) openCandidates(ctx context.Context, id eventID, s catalog.Seg
 	}
 	ts := time.UnixMicro(id.ts).UTC()
 	file, row := quoteIdent(duckdb.KeyFileColumn), quoteIdent(duckdb.KeyRowColumn)
-	q := "SELECT " + file + ", " + row + ", " + candidateCols(id) + " FROM " + duckdb.KeyedEventsView + ` WHERE "timestamp" = ?`
+	q := "SELECT " + file + ", " + row + ", " + candidateCols(id, nil) + " FROM " + duckdb.KeyedEventsView + ` WHERE "timestamp" = ?`
 	args := []any{ts}
 	if id.kind == idTime {
 		q += " AND source = ?"

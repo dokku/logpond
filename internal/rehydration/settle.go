@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
@@ -148,7 +147,7 @@ func Settle(ctx context.Context, cat *catalog.Catalog, id string, keep Keep, ret
 	// An "archived, local copy kept" segment now points at the
 	// rehydrated/ copy; its old file would otherwise be left untracked.
 	if !restore && seg.LocalPath.Valid && seg.LocalPath.String != "" && seg.LocalPath.String != u.LocalPath {
-		removeOldCopy(id, seg.LocalPath.String, opts)
+		removeOldCopy(id, segments.LocalFilesOf(seg), opts)
 	}
 	return res, nil
 }
@@ -156,9 +155,10 @@ func Settle(ctx context.Context, cat *catalog.Catalog, id string, keep Keep, ret
 // holdRetry is how long a refused hold waits before its one retry.
 var holdRetry = 100 * time.Millisecond
 
-// removeOldCopy removes a segment's previous local file unless a query
+// removeOldCopy removes a segment's previous local files unless a query
 // reads the segment; the check and the removal are one step (#230).
-func removeOldCopy(id, path string, opts SettleOptions) {
+func removeOldCopy(id string, old segments.LocalFiles, opts SettleOptions) {
+	path := old.Parquet
 	if opts.Hold != nil {
 		release, ok := opts.Hold(id)
 		if !ok {
@@ -176,9 +176,11 @@ func removeOldCopy(id, path string, opts SettleOptions) {
 		}
 		defer release()
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) && opts.Logger != nil {
-		opts.Logger.Warn("rehydrate: removing the previous local file", "id", id, "path", path, "err", err)
-	}
+	old.RemoveAll(func(p string, err error) {
+		if opts.Logger != nil {
+			opts.Logger.Warn("rehydrate: removing the previous local file", "id", id, "path", p, "err", err)
+		}
+	})
 }
 
 // pendingDownload is a retrieve in progress (#144): the files it may
@@ -195,8 +197,8 @@ func markPending(dir, id string) *pendingDownload {
 		return nil
 	}
 	p := &pendingDownload{existed: map[string]bool{}}
-	for _, name := range []string{segments.ParquetFilename(id), segments.ManifestFilename(id)} {
-		for _, path := range []string{filepath.Join(dir, name), filepath.Join(dir, name) + ".tmp"} {
+	for _, final := range segments.LocalFilesIn(dir, id).Paths() {
+		for _, path := range []string{final, final + ".tmp"} {
 			p.paths = append(p.paths, path)
 			if _, err := os.Lstat(path); err == nil {
 				p.existed[path] = true
@@ -258,11 +260,11 @@ func removeDownload(path, id string, opts SettleOptions) {
 	if path == "" {
 		return
 	}
-	for _, p := range []string{path, filepath.Join(filepath.Dir(path), segments.ManifestFilename(id))} {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) && opts.Logger != nil {
+	segments.LocalFilesBeside(path, id).RemoveAll(func(p string, err error) {
+		if opts.Logger != nil {
 			opts.Logger.Warn("rehydrate: removing a download after a catalog error", "id", id, "path", p, "err", err)
 		}
-	}
+	})
 }
 
 func fileExists(path string) bool {

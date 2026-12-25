@@ -367,3 +367,9 @@ func SetSegmentsForHookForTest(fn func(id string)) func() {
 	segmentsForHook = fn
 	return func() { segmentsForHook = old }
 }
+
+// TimeIDForTest is the time id of an event at ts from source whose
+// sum is sum (TimeSum), naming no segment.
+func TimeIDForTest(ts time.Time, source string, sum [rawSumBytes]byte) string {
+	return eventID{kind: idTime, ts: ts.UnixMicro(), source: source, rawSum: sum}.encode()
+}

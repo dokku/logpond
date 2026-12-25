@@ -150,11 +150,7 @@ func TestFacetPositions_SameAsFacetScan(t *testing.T) {
 		old := facetExactMaxDistinct
 		facetExactMaxDistinct = exactMax
 		for _, c := range clauses {
-			var tail []Compiled
-			if c.search != "" {
-				tail = append(tail, CompileSearch(c.search))
-			}
-			w, err := newSegmentWhere(c.filter, promote.Snapshot{}, nil, tail...)
+			w, err := newSegmentWhere(c.filter, promote.Snapshot{}, nil, c.search)
 			if err != nil {
 				t.Fatal(err)
 			}

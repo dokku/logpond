@@ -174,11 +174,7 @@ func TestFacetPositions_MatchesSameAsFacetScan(t *testing.T) {
 		return out
 	}
 	where := func(filter Node, search string) *segmentWhere {
-		var tail []Compiled
-		if search != "" {
-			tail = append(tail, CompileSearch(search))
-		}
-		w, err := newSegmentWhere(filter, promote.Snapshot{}, nil, tail...)
+		w, err := newSegmentWhere(filter, promote.Snapshot{}, nil, search)
 		if err != nil {
 			t.Fatal(err)
 		}

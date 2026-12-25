@@ -1,0 +1,20 @@
+{
+  "manifest_version": 1,
+  "schema_version": 1,
+  "segment_id": "202605121100",
+  "time_start": "2026-05-12T11:10:00Z",
+  "time_end": "2026-05-12T11:17:00.000007Z",
+  "row_count": 8,
+  "size_bytes": 2358,
+  "size_compressed": 2358,
+  "compression": "zstd",
+  "compression_level": 1,
+  "source_names": [
+    "default"
+  ],
+  "parquet_filename": "segment-202605121100.parquet",
+  "parquet_sha256": "36e7bddf2d9d8452e3cd485b6b0a281b38a74f0606b133d90d1afa8a6c51fccb",
+  "persistent": false,
+  "window_start": "2026-05-12T11:00:00Z",
+  "window_end": "2026-05-12T12:00:00Z"
+}

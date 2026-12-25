@@ -127,6 +127,7 @@ func CoreMigrations() []Migration {
 		ingestTokensMigration(),       // v12, #160 (ingest_tokens.go)
 		retentionSettingsMigration(),  // v13, #158 (retention_settings.go)
 		sourceExtractMigration(),      // v14, #159 (source_extract.go)
+		segmentSchemaMigration(),      // v15, #143 (segment_schema.go)
 	}
 }
 

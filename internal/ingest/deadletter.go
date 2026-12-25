@@ -113,20 +113,21 @@ type deadLetterRecord struct {
 }
 
 func encodeDeadLetter(at time.Time, de deadEvent) []byte {
+	line := de.ev.RawLine()
 	rec := deadLetterRecord{
 		Time:   at.UTC().Format(time.RFC3339Nano),
 		Reason: de.reason,
 		Source: de.ev.Source,
 		// Format, not MarshalJSON: it writes years past 9999 too.
 		Timestamp: de.ev.Timestamp.UTC().Format(time.RFC3339Nano),
-		Raw:       de.ev.Raw,
+		Raw:       line,
 	}
 	if de.err != nil {
 		rec.Error = de.err.Error()
 	}
-	if !utf8.ValidString(de.ev.Raw) {
+	if !utf8.ValidString(line) {
 		// JSON replaces invalid bytes with U+FFFD; keep the original.
-		rec.RawBase64 = base64.StdEncoding.EncodeToString([]byte(de.ev.Raw))
+		rec.RawBase64 = base64.StdEncoding.EncodeToString([]byte(line))
 	}
 	b, _ := json.Marshal(rec)
 	return append(b, '\n')

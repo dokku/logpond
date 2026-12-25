@@ -91,7 +91,7 @@ func (e *Executor) histogram(ctx context.Context, req Request) (HistogramResult,
 		return HistogramResult{}, err
 	}
 	from, to := req.From.UTC(), req.To.UTC()
-	where, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{timeSpan(from, to)}, CompileSearch(req.Search))
+	where, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{timeSpan(from, to)}, req.Search)
 	if err != nil {
 		return HistogramResult{}, err
 	}

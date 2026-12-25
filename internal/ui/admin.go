@@ -917,6 +917,11 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
+	if err := segments.CheckManifestSchema(manifest, parquetTmp); err != nil {
+		view.Error = "manifest invalid: " + err.Error()
+		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
+		return
+	}
 	if _, err := s.catalog.GetSegment(r.Context(), manifest.SegmentID); err == nil {
 		view.Error = "segment already exists: " + manifest.SegmentID
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
@@ -936,15 +941,9 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 			TimeRange: o.TimeStart.UTC().Format("15:04") + "–" + o.TimeEnd.UTC().Format("15:04"),
 		})
 	}
-	parquetFinal := filepath.Join(rehydratedDir, segments.ParquetFilename(manifest.SegmentID))
-	manifestFinal := filepath.Join(rehydratedDir, segments.ManifestFilename(manifest.SegmentID))
-	if err := os.Rename(parquetTmp, parquetFinal); err != nil {
-		view.Error = err.Error()
-		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
-		return
-	}
-	if err := os.Rename(manifestTmp, manifestFinal); err != nil {
-		_ = os.Remove(parquetFinal)
+	final := segments.LocalFilesIn(rehydratedDir, manifest.SegmentID)
+	parquetFinal := final.Parquet
+	if err := (segments.LocalFiles{Parquet: parquetTmp, Manifest: manifestTmp}).MoveTo(final); err != nil {
 		view.Error = err.Error()
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
@@ -976,7 +975,8 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 		ParquetSHA256:  manifest.ParquetSHA256,
 		SourceNames:    sourcesJSON,
 		EvictAfter:     evict,
-	}, manifestFinal); err != nil {
+		SchemaVersion:  manifest.SchemaVersion,
+	}, final.Manifest); err != nil {
 		view.Error = err.Error()
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
@@ -1074,6 +1074,7 @@ func (s *Server) runSegmentRehydrate(ctx context.Context, backend archive.Backen
 			SizeCompressed: res.Manifest.SizeCompressed,
 			ParquetSHA256:  res.Manifest.ParquetSHA256,
 			SourceNames:    sourcesJSON,
+			SchemaVersion:  res.Manifest.SchemaVersion,
 		}, nil
 	}
 	opts := rehydration.SettleOptions{Logger: s.logger, Dir: rehydratedDir}

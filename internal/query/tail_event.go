@@ -1,8 +1,6 @@
 package query
 
 import (
-	"crypto/md5"
-
 	"github.com/dokku/logpond/internal/ingest"
 )
 
@@ -12,9 +10,8 @@ import (
 // the id resolves from the moment the frame is sent. It hashes raw, so
 // the tail calls it only for frames it sends.
 func TailEventID(ev ingest.Event) string {
-	sum := md5.Sum([]byte(ev.Raw))
-	id := eventID{kind: idTime, ts: ev.Timestamp.UnixMicro(), source: ev.Source}
-	copy(id.rawSum[:], sum[:])
+	// The event is stored as a whole-line row, whose sum is its line's.
+	id := eventID{kind: idTime, ts: ev.Timestamp.UnixMicro(), source: ev.Source, rawSum: TimeSum("", ev.RawLine(), -1)}
 	return id.encode()
 }
 

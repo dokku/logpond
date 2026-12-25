@@ -258,7 +258,10 @@ func TestSegmentCounts_UpgradeInPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := old.InsertSegment(ctx, Segment{ID: "202605121300", State: StateActive, TimeStart: countsStart, TimeEnd: countsStart.Add(time.Hour), CreatedAt: countsStart}); err != nil {
+	// The row is written with an older Logpond's column list: the
+	// current insert names columns later migrations add (#143).
+	if _, err := old.DB().ExecContext(ctx, `INSERT INTO segments(id, state, time_start, time_end, row_count, size_bytes, created_at, window_start, window_end)
+        VALUES(?, ?, ?, ?, 0, 0, ?, ?, ?)`, "202605121300", StateActive, countsStart, countsStart.Add(time.Hour), countsStart, countsStart, countsStart.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	var n int

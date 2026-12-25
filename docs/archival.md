@@ -280,7 +280,7 @@ For a script backend, the reload probes the new script in the background (see [P
 
 ## What gets archived
 
-Each archived segment is a pair of files - the Parquet (the data) and a JSON manifest (the metadata). The manifest version is `1`:
+Each archived segment is a pair of files - the Parquet (the data) and a JSON manifest (the metadata). The manifest version is `1`. Logpond also accepts manifest version `2`, which names a Parquet with `schema_version` `2` (see [Reading segment files](reading-segments.md#schema-versions)), on import, rehydrate and `logpond read`:
 
 ```json
 {

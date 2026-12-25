@@ -39,7 +39,9 @@ type Compiled struct {
 
 // Layout lists the promoted columns one segment stores, column name to
 // DuckDB type. Active segments and segments sealed before any promotion
-// have an empty Layout.
+// have no promoted columns. It also names the segment's row schema
+// version when that is not 1 (SchemaVersion, #143), since free text
+// and a filter on raw read a different column on a version 2 segment.
 type Layout map[string]string
 
 // Compile turns a filter tree into a DuckDB WHERE-clause fragment.
@@ -164,7 +166,7 @@ func (c *compiler) leaf(l Leaf) (string, *rule, error) {
 		// A free-text search leaf (#321), the top-level search's SQL. One
 		// with no terms is TRUE, not "", so an OR around it stays true.
 		s, _ := l.Value.(string)
-		sc := CompileSearch(s)
+		sc := CompileSearchFor(s, c.layout)
 		if sc.SQL == "" {
 			return "TRUE", nil, nil
 		}
@@ -200,6 +202,11 @@ func (c *compiler) leaf(l Leaf) (string, *rule, error) {
 	col, err := columnExpr(l.Field, isAttr)
 	if err != nil {
 		return "", nil, err
+	}
+	if !isAttr && l.Field == colRaw {
+		// A filter on raw reads the stored line column: rest on a
+		// version 2 segment (#143).
+		col = quoteIdent(c.layout.lineColumn())
 	}
 	// stored is the column col reads as is, which a rule can decide on;
 	// "" for an expression over attributes.
@@ -717,10 +724,14 @@ func escapeSingleQuotes(s string) string { return strings.ReplaceAll(s, "'", "''
 
 func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
-// CompileSearch builds the free-text search predicate (#321): each term
-// of text (SearchTerms) must be in `message` or in `raw`, so the terms
-// are AND-ed and each one reads both columns. A text with no terms
-// returns an empty Compiled.
+// CompileSearch is CompileSearchFor on a version 1 segment.
+func CompileSearch(text string) Compiled { return CompileSearchFor(text, nil) }
+
+// CompileSearchFor builds the free-text search predicate (#321) for a
+// segment with the given layout: each term of text (SearchTerms) must
+// be in `message` or in the segment's line column (`raw`, or `rest` on
+// a version 2 segment, #143), so the terms are AND-ed and each one
+// reads both columns. A text with no terms returns an empty Compiled.
 //
 // A term is an RE2 regexp over the stored text with no LOWER: each
 // character of the term is the class of the characters whose lower case
@@ -731,28 +742,34 @@ func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`)
 // past MaxSearchPositions or MaxSearchPattern, where RE2 can slow down
 // by hundreds of times, uses contains(LOWER(col), ?) instead, whose
 // agreement with Go's case mapping the all-code-point test pins.
-func CompileSearch(text string) Compiled {
+func CompileSearchFor(text string, layout Layout) Compiled {
 	terms := SearchTerms(text)
 	if len(terms) == 0 {
 		return Compiled{}
 	}
+	line := layout.lineColumn()
 	sqls := make([]string, len(terms))
 	args := make([]any, 0, 2*len(terms))
 	for i, t := range terms {
 		s, arg := searchTermSQL(t)
+		if line != colRaw {
+			s = strings.ReplaceAll(s, "(raw", "("+line)
+		}
 		sqls[i] = s
 		args = append(args, arg, arg)
 	}
 	return Compiled{SQL: strings.Join(sqls, " AND "), Args: args}
 }
 
+// The term predicates on a version 1 segment. On another the line
+// column's name stands in for raw.
 const (
 	searchRegexpSQL   = `(regexp_matches(message, ?) OR regexp_matches(raw, ?))`
 	searchContainsSQL = `(contains(LOWER(message), ?) OR contains(LOWER(raw), ?))`
 )
 
-// searchTermSQL returns one term's predicate and the argument it takes
-// twice.
+// searchTermSQL returns one term's predicate on a version 1 segment
+// and the argument it takes twice.
 func searchTermSQL(t SearchTerm) (string, string) {
 	if t.Wildcard {
 		if CheckWildcard(t.Text) == nil {

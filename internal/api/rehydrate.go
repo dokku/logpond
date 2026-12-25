@@ -300,6 +300,7 @@ func rehydrateUpdateFrom(res archive.RetrieveResult) catalog.RehydrateUpdate {
 		SizeCompressed: res.Manifest.SizeCompressed,
 		ParquetSHA256:  res.Manifest.ParquetSHA256,
 		SourceNames:    sourcesJSON,
+		SchemaVersion:  res.Manifest.SchemaVersion,
 	}
 }
 

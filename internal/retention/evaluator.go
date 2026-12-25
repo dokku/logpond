@@ -12,8 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -448,8 +446,8 @@ func (e *Evaluator) archiveThenDelete(ctx context.Context, backend archive.Backe
 		return err
 	}
 	defer release()
-	if err := os.Remove(seg.LocalPath.String); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("removing %s: %w", seg.LocalPath.String, err)
+	if err := segments.LocalFilesOf(seg).Remove(); err != nil {
+		return err
 	}
 	if err := e.opts.Catalog.ClearLocalFile(ctx, seg.ID, catalog.StateArchived); err != nil {
 		return err
@@ -642,18 +640,10 @@ func (e *Evaluator) execute(ctx context.Context, a *Action) error {
 		return err
 	}
 	defer release()
-	if seg.LocalPath.Valid && seg.LocalPath.String != "" {
-		if err := os.Remove(seg.LocalPath.String); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("removing %s: %w", seg.LocalPath.String, err)
-		}
-		if seg.State == catalog.StateRehydrated {
-			// Rehydrated and sideloaded segments keep their manifest
-			// beside the Parquet; drop it too, as the TTL evictor does.
-			manifestPath := filepath.Join(filepath.Dir(seg.LocalPath.String), segments.ManifestFilename(seg.ID))
-			if err := os.Remove(manifestPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("removing %s: %w", manifestPath, err)
-			}
-		}
+	// Rehydrated and sideloaded segments keep their manifest beside
+	// the Parquet; the file set drops it too, as the TTL evictor does.
+	if err := segments.LocalFilesOf(seg).Remove(); err != nil {
+		return err
 	}
 	if err := e.opts.Catalog.ClearLocalFile(ctx, a.SegmentID, a.NextState); err != nil {
 		return err

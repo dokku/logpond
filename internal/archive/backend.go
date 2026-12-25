@@ -35,6 +35,8 @@ type SegmentRef struct {
 	ParquetSHA256 string // empty if the seal pass didn't record one
 	SourceNames   []string
 	Persistent    bool
+	// SchemaVersion is the row schema of the Parquet (#143); 0 is 1.
+	SchemaVersion int
 }
 
 // RefFromSegment builds the SegmentRef of a catalog row. source_names
@@ -50,6 +52,8 @@ func RefFromSegment(seg catalog.Segment, logger *slog.Logger) SegmentRef {
 		RowCount:    seg.RowCount,
 		SizeBytes:   seg.SizeBytes,
 		SourceNames: []string{},
+
+		SchemaVersion: seg.Schema(),
 	}
 	if seg.WindowStored() {
 		ref.WindowStart, ref.WindowEnd = seg.WindowStart, seg.WindowEnd
@@ -92,6 +96,10 @@ func (r SegmentRef) windowStart() time.Time {
 // fixtures are not Parquet swap it.
 var zstdLevelOf = segments.ParquetZstdLevel
 
+// parquetSchemaOf reads a Parquet's row schema version from its
+// columns.
+var parquetSchemaOf = segments.ParquetSchemaVersion
+
 // manifestFor builds the manifest of ref's Parquet with its window. The
 // compression level comes from the file (#162); a file whose footer
 // cannot be read fails the archive.
@@ -107,6 +115,20 @@ func manifestFor(ctx context.Context, ref SegmentRef, compressed int64, sha stri
 	)
 	if err != nil {
 		return segments.Manifest{}, err
+	}
+	// The schema version is the one the Parquet's columns tell (#143),
+	// whatever its catalog row says: a row can predate the column or
+	// have been registered without it. A footer whose schema cannot be
+	// read falls back to the row's.
+	schema, err := parquetSchemaOf(ref.ParquetPath)
+	if err != nil {
+		slog.Default().Warn("archive: reading the parquet's schema version failed; the manifest takes the catalog's",
+			"segment_id", ref.ID, "schema_version", max(ref.SchemaVersion, segments.SchemaVersion1), "err", err)
+		schema = ref.SchemaVersion
+	}
+	if schema > segments.SchemaVersion1 {
+		m.SchemaVersion = schema
+		m.ManifestVersion = segments.ManifestVersionFor(schema)
 	}
 	m.WindowStart, m.WindowEnd = ref.WindowStart.UTC(), ref.WindowEnd.UTC()
 	if ref.WindowStart.IsZero() || ref.WindowEnd.IsZero() {

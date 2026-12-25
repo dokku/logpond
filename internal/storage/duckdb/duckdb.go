@@ -993,7 +993,7 @@ func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event, ca
 			nullableString(ev.Host),
 			ev.Source,
 			ingest.EncodeAttributes(ev.Attributes),
-			ev.Raw,
+			ev.RawLine(),
 		); err != nil {
 			// Close flushes what was appended into the open transaction,
 			// which the rollback then discards.

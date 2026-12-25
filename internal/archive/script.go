@@ -375,8 +375,8 @@ func (b *ScriptBackend) Retrieve(ctx context.Context, ref SegmentRef, outDir str
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return RetrieveResult{}, fmt.Errorf("script retrieve: mkdir %s: %w", outDir, err)
 	}
-	parquetPath := filepath.Join(outDir, segments.ParquetFilename(ref.ID))
-	manifestPath := filepath.Join(outDir, segments.ManifestFilename(ref.ID))
+	files := segments.LocalFilesIn(outDir, ref.ID)
+	parquetPath, manifestPath := files.Parquet, files.Manifest
 
 	invocationCtx, cancel := context.WithTimeout(ctx, b.timeout)
 	defer cancel()
@@ -392,8 +392,7 @@ func (b *ScriptBackend) Retrieve(ctx context.Context, ref SegmentRef, outDir str
 	b.recordCap(ModeRetrieve, out.exitCode)
 
 	if err := b.classifyExit(ModeRetrieve, out, err); err != nil {
-		_ = os.Remove(parquetPath)
-		_ = os.Remove(manifestPath)
+		files.RemoveAll(nil)
 		return RetrieveResult{Stdout: out.stdout, Stderr: out.stderr}, err
 	}
 
