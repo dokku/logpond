@@ -40,9 +40,10 @@ func TestRecover_StrayWALSkipsASealedLateFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A crash after late-1's catalog row and before its file was
-	// removed, and a stray WAL under B's old name.
+	// removed, and a stray WAL under B's old name. The file holds as many
+	// events as the row says, or it would not be taken for sealed (#418).
 	active := filepath.Join(dir, "segments", "active")
-	plantB(t, dir, lateWindow, 7)
+	plantB(t, dir, lateWindow, 20)
 	if err := duckdb.FoldWAL(ctx, filepath.Join(active, lateWindow+".duckdb.b")); err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -29,8 +31,8 @@ type Sealer interface {
 
 const (
 	sealRequest = "POST /api/admin/segments/seal"
-	// sealBusyRetryAfter is the Retry-After of a 429 seal_busy: seals
-	// take tens of seconds to minutes.
+	// sealBusyRetryAfter is the Retry-After of a 429 seal_busy while too
+	// many calls wait: seals take tens of seconds to minutes.
 	sealBusyRetryAfter = "30"
 )
 
@@ -53,6 +55,9 @@ type sealResponse struct {
 // merged, by the handler and the seal loop, so they are there when the
 // client hangs up, when some seals fail and when Logpond stops. They
 // replace the request's own entry, which knows only the answer sent.
+// SealNow calls Ended only once Accepted has returned, and the outcome's
+// time is never before the request's, even when the clock goes back in
+// between (#415).
 func (s *Server) auditSeal(ctx context.Context) segments.SealWatch {
 	actor := audit.ActorFrom(ctx)
 	record := func(e audit.Event) {
@@ -61,10 +66,13 @@ func (s *Server) auditSeal(ctx context.Context) segments.SealWatch {
 		e.Request, e.Pattern, e.Unmerged = sealRequest, sealRequest, true
 		s.audit.Record(ctx, e)
 	}
+	var asked time.Time
 	return segments.SealWatch{
+		Caller: audit.ActorKey(actor),
 		Accepted: func(ids []string) {
 			audit.Skip(ctx)
-			record(audit.Event{Action: "segment.seal_requested", Status: http.StatusAccepted,
+			asked = s.audit.Now()
+			record(audit.Event{At: asked, Action: "segment.seal_requested", Status: http.StatusAccepted,
 				Details: map[string]any{"requested": ids}})
 		},
 		Ended: func(results []segments.SealResult, err error) {
@@ -74,6 +82,9 @@ func (s *Server) auditSeal(ctx context.Context) segments.SealWatch {
 				e.Outcome, e.Status, e.Code = audit.OutcomeFailure, http.StatusServiceUnavailable, "shutting_down"
 			case e.Details["error"] != nil:
 				e.Outcome, e.Status, e.Code = audit.OutcomeFailure, http.StatusInternalServerError, "seal_failed"
+			}
+			if e.At = s.audit.Now(); e.At.Before(asked) {
+				e.At = asked
 			}
 			record(e)
 		},
@@ -117,7 +128,15 @@ func (s *Server) handleSealSegments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	results, err := s.sealer.SealNow(r.Context(), s.auditSeal(r.Context()))
+	var spent *segments.SealBudgetError
 	switch {
+	case errors.As(err, &spent):
+		// Rounded up, so a client that waits this long is let in.
+		secs := int64((spent.RetryAfter + time.Second - 1) / time.Second)
+		w.Header().Set("Retry-After", strconv.FormatInt(secs, 10))
+		writeError(w, http.StatusTooManyRequests, "seal_busy",
+			fmt.Sprintf("%s; try again in %d seconds", err, secs), nil)
+		return
 	case errors.Is(err, segments.ErrTooManySealCalls):
 		w.Header().Set("Retry-After", sealBusyRetryAfter)
 		writeError(w, http.StatusTooManyRequests, "seal_busy", err.Error()+"; try again once they finish", nil)

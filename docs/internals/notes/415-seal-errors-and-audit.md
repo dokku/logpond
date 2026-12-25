@@ -1,0 +1,17 @@
+# #415 `logpond seal` errors and audit entries
+
+**URL error.** One fixed message, which repeats nothing of the URL. A URL can also parse wrongly without an error: in `http://admin:12/34@host` the host is `admin`, the port `12` and the rest of the password the path, so the request would go to the wrong host and its error would print the password. An `@` in the decoded path, query or fragment, a scheme other than HTTP and a missing host are therefore refused with the same message. An encoded `@` (`%40`) counts too, since `http://admin:12/34%40host` goes wrong the same way, so a base path cannot hold an `@`.
+
+**The command's other errors.** An unexpected argument, a flag the flag package could not use and its value (`-urlhttp://...`, `---url=...`) were quoted, and any of them can be a URL. They no longer are, apart from a short plain flag name. A token given to `-token-file` in place of a path was printed as the path; the error now leaves the path out. `net/http` ignores a proxy variable it cannot parse, so that one does not reach an error.
+
+**Text from the server.** What a proxy answers to a CONNECT, and the names in a certificate, are part of the transport error. The error is printed with control and invisible characters escaped, as the response's own text already was.
+
+**Order of the audit entries.** The audit log is listed by row id. `SealNow` registers a call under its lock and calls `Accepted` after, so a seal that ended in between wrote `segment.seal` first. The end of a call now waits until its `Accepted` has returned, which is one catalog insert, on the seal loop. Times come from the same clock, and the outcome's is moved up to the request's when the clock went back in between.
+
+**Slowing down calls that seal nothing.** `sealBudget`: 16 calls, one more every 30 seconds, and a call that sealed everything it waited for gives its share back. Leftovers that a call only reports as failed, because it never waited for them, do not count against it. Over it the answer is `429 seal_busy` with the time until the next one is let in.
+- *Why a budget and not a delay after a failure.* Running the command again after a failure is what the docs advise, so the first retries must not wait. After the cause is fixed a call waits at most 30 seconds, and its success costs nothing, so the next ones do not wait either.
+- *Why 16.* It is the limit on calls that wait at once, so calls that share a healthy seal never meet the budget first.
+- *Why calls with nothing open count.* They write audit rows just as fast, and do nothing. Not limiting them would leave the same way to fill the log. A script that runs the command now and then is far below the limit.
+- *Why each caller has its own.* With one budget for all, a caller that keeps calling could keep an admin at `429` for as long as it likes. The caller is `audit.ActorKey`: the user, or the client address (a /64 for IPv6) with sign-in off. At most 16 callers have a budget at once, and any more share one, so calls from many addresses write at most 17 budgets' worth of rows. A caller's place is free again once its budget is whole. With 16 looping callers a newcomer does share a budget with the rest; keeping a place for each address would leave the audit log unbounded.
+
+Refused calls are ordinary failed requests, which the audit log merges, so a caller's loop now writes at most about two rows every 30 seconds once its budget is used up (34 for all callers together), besides the merged refusals. Calls that seal are not limited; each needs new events in a segment.

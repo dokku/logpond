@@ -25,20 +25,28 @@ import (
 // The window's own row, Parquet and archive are never touched.
 
 // currentTarget returns the segment that takes the current window's
-// writes: the window's own, or its late segment when the window is not
-// writable. The catalog is read only when neither is open and the
-// manager holds nothing for the window, so the steady state reads
-// nothing, in late mode too.
+// writes, on its full memory limit: one shrunk while it took none gets
+// the limit back here, whatever shrank it (#409).
 func (m *Manager) currentTarget(ctx context.Context) (*activeSegment, error) {
-	now := m.now().UTC()
+	s, err := m.pickTarget(ctx, m.now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	if m.isShrunk(s) {
+		m.restoreShrunk(ctx, s, false)
+	}
+	return s, nil
+}
+
+// pickTarget picks currentTarget's segment at now: the window's own, or
+// its late segment when the window is not writable. The catalog is read
+// only when neither is open and the manager holds nothing for the
+// window, so the steady state reads nothing, in late mode too.
+func (m *Manager) pickTarget(ctx context.Context, now time.Time) (*activeSegment, error) {
 	window := m.SegmentID(now)
 	m.mu.Lock()
 	if s, ok := m.active[window]; ok {
-		ahead := s.aheadShrunk && !s.timeStart.After(now)
 		m.mu.Unlock()
-		if ahead {
-			m.restoreAhead(ctx, s, false)
-		}
 		return s, nil
 	}
 	if lid, ok := m.lateFor[window]; ok {
@@ -68,6 +76,8 @@ func (m *Manager) currentTarget(ctx context.Context) (*activeSegment, error) {
 				reason = "sealing"
 			case errors.Is(oerr, errQueued):
 				reason = "queued"
+			case errors.Is(oerr, errIDTaken):
+				reason = "imported"
 			default:
 				return s, oerr
 			}
@@ -80,44 +90,70 @@ func (m *Manager) currentTarget(ctx context.Context) (*activeSegment, error) {
 	return m.openLate(ctx, window, reason, now)
 }
 
-// restoreAhead puts a segment shrunk while its window was ahead of the
-// clock back on its full memory limit, now that the clock has reached
-// its window and it takes the current window's writes (#229). A hold in
+// isTargetLocked reports whether open segment s is the one currentTarget
+// picks at now: the current window's own, or its late segment while the
+// window's own is not open. m.mu is held.
+func (m *Manager) isTargetLocked(s *activeSegment, now time.Time) bool {
+	window := m.SegmentID(now)
+	return s.id == window || (m.active[window] == nil && m.lateFor[window] == s.id)
+}
+
+// restoreShrunk puts a shrunk segment back on its full memory limit, now
+// that it takes the current window's writes (#229, #409). A hold in
 // progress keeps its cap; releaseHold restores it. again is
 // shrinkClosed's re-check after a release that raced the restore: the
-// flags are already clear, and the limit is put back if they still are.
-func (m *Manager) restoreAhead(ctx context.Context, s *activeSegment, again bool) {
+// flag is already clear, and the limit is put back if it still is.
+//
+// holdMu is held from the check until the limit is set, and sealOne
+// takes it to start a seal, so a restore never lifts a seal's limit.
+func (m *Manager) restoreShrunk(ctx context.Context, s *activeSegment, again bool) {
 	m.holdMu.Lock()
 	defer m.holdMu.Unlock()
 	m.mu.Lock()
-	if again {
-		if s.shrunk || m.active[s.id] != s {
-			m.mu.Unlock()
-			return
-		}
-	} else if !s.aheadShrunk {
+	if s.shrunk == again || m.active[s.id] != s {
 		m.mu.Unlock()
 		return
 	}
-	s.aheadShrunk = false
 	s.shrunk = false
 	_, held := m.held[s]
 	m.mu.Unlock()
+	if m.hooks.beforeRestore != nil {
+		m.hooks.beforeRestore(s.id)
+	}
 	if held && m.holdLimit() != "" && m.holdLimit() != m.memoryLimit {
 		return
 	}
 	if err := m.restoreMemoryLimit(ctx, s); err != nil {
-		m.logger.Warn("restoring the memory limit of a segment the clock has caught up with", "id", s.id, "err", err)
+		m.logger.Warn("restoring the memory limit of a segment that takes writes again", "id", s.id, "err", err)
+		// Still capped: the next flush that writes to it tries again.
+		m.markShrunk(s)
 	}
+}
+
+func (m *Manager) markShrunk(s *activeSegment) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s.shrunk = true
 }
 
 // openLate opens the late segment that takes window's writes. Under
 // lateMu it first takes an open one, or one whose reopen at startup was
 // deferred, and only then picks a new number. A new one is warned about
-// and, when the clock went back, counted.
+// and, when the clock went back, counted. When an import takes the id
+// before the segment has its row, the next one is tried (#418).
 func (m *Manager) openLate(ctx context.Context, window, reason string, now time.Time) (*activeSegment, error) {
 	m.lateMu.Lock()
 	defer m.lateMu.Unlock()
+	for {
+		s, err := m.openNextLate(ctx, window, reason, now)
+		if !errors.Is(err, errIDTaken) || ctx.Err() != nil {
+			return s, err
+		}
+	}
+}
+
+// openNextLate is one try of openLate, with lateMu held.
+func (m *Manager) openNextLate(ctx context.Context, window, reason string, now time.Time) (*activeSegment, error) {
 	m.mu.Lock()
 	if lid, ok := m.lateFor[window]; ok {
 		if s, ok := m.active[lid]; ok {

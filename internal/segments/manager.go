@@ -269,6 +269,7 @@ type Manager struct {
 	sealWaiters     []*sealRequest
 	sealedOnDemand  map[string]bool
 	sealLoopStopped bool
+	sealBudget      sealBudget // #415
 }
 
 // errSealing is what writing to, or opening, a segment whose seal has
@@ -283,13 +284,10 @@ type activeSegment struct {
 	conn      *duckdb.Connection
 	// shrunk is set when a flush picks the segment for shrinkClosed,
 	// before its memory is released, and when a failed seal reopens it
-	// under the cap. Guarded by Manager.mu.
+	// under the cap. currentTarget clears it and puts the limit back when
+	// the segment takes the current window's writes (#229, #409). Guarded
+	// by Manager.mu.
 	shrunk bool
-	// aheadShrunk is set with shrunk when the segment is picked because
-	// its window starts after the clock (the clock went back); its limit
-	// is put back once the clock reaches its window (#229). Guarded by
-	// Manager.mu.
-	aheadShrunk bool
 	// lo and hi are the segment's event-time bounds: its window widened
 	// to every row written to it, late events included, so search finds
 	// them by their own time while the segment is open (#210). Guarded
@@ -387,6 +385,7 @@ func New(opts Options) (*Manager, error) {
 		lateFor:        map[string]string{},
 		kick:           make(chan struct{}, 1),
 		sealWant:       map[string]bool{},
+		sealBudget:     sealBudget{callers: map[string]*sealShare{}, now: time.Now},
 		sealedOnDemand: map[string]bool{},
 
 		holdThreshold:   sealCheckpointThreshold,
@@ -635,18 +634,15 @@ func (m *Manager) startShrinkClosed(ctx context.Context) {
 }
 
 // takeShrinkableLocked marks and returns the open segments to shrink at
-// now: those whose window has closed, or is ahead of the clock. m.mu is
-// held.
+// now: every one that does not take the current window's writes. Its
+// window has closed, or is ahead of the clock (#229), or it is a late
+// segment that took the writes while its window was sealing, before that
+// seal failed (#409). Those get only stray events. m.mu is held.
 func (m *Manager) takeShrinkableLocked(now time.Time) []*activeSegment {
 	var segs []*activeSegment
 	for _, s := range m.active {
-		// A window ahead of the clock (it went back) takes only stray
-		// events until the clock catches up, and is put back on its
-		// full limit then (#229).
-		ahead := s.timeStart.After(now)
-		if !s.shrunk && (!s.timeEnd.After(now) || ahead) {
+		if !s.shrunk && !m.isTargetLocked(s, now) {
 			s.shrunk = true
-			s.aheadShrunk = ahead
 			segs = append(segs, s)
 		}
 	}
@@ -687,11 +683,12 @@ func (m *Manager) shrinkClosed(ctx context.Context, limit string, segs []*active
 		default:
 			m.logger.Info("released a closed segment's memory", "id", s.id, "memory_limit", limit, "duration", time.Since(start))
 		}
-		// The clock may have reached an ahead segment's window while it
-		// was shrunk, and restoreAhead put its limit back before the
-		// release applied the cap: put it back again (#229).
+		// The segment may have become the write target while it was
+		// shrunk (the clock reached its window, say), and restoreShrunk put
+		// its limit back before the release applied the cap: put it back
+		// again (#229).
 		if !m.isShrunk(s) {
-			m.restoreAhead(ctx, s, true)
+			m.restoreShrunk(ctx, s, true)
 		}
 	}
 }
@@ -743,6 +740,8 @@ func (m *Manager) openOrCreate(ctx context.Context, id string) (*activeSegment, 
 // An id whose reopen at startup was deferred for a full disk
 // (m.openPending) is taken over here: on success it moves to m.active,
 // on failure it stays and the caller gets ErrSegmentUnavailable (#144).
+// An id whose row is not an open segment's is refused with errIDTaken
+// (#418).
 func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSegment, error) {
 	if s, found, err := m.lookupOpen(id); found {
 		return s, err
@@ -777,6 +776,7 @@ func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSeg
 	if m.hooks.beforeOpen != nil {
 		m.hooks.beforeOpen(id)
 	}
+	existed := anyExists(duckdb.FilePaths(path))
 	openOpts := duckdb.OpenOptions{
 		MemoryLimit:     m.memoryLimit,
 		RowGroupSize:    m.rowGroupSize,
@@ -805,6 +805,9 @@ func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSeg
 	if withRow {
 		if err := m.ensureCatalogRow(ctx, id, start, end, path); err != nil {
 			_ = conn.Close()
+			if errors.Is(err, errIDTaken) {
+				m.idTaken(id, path, existed)
+			}
 			return nil, err
 		}
 	}
@@ -887,9 +890,18 @@ func (m *Manager) lookupOpen(id string) (*activeSegment, bool, error) {
 	return nil, false, nil
 }
 
+// ensureCatalogRow makes sure id has an active row, inserting one when
+// it has none. A row in any other state is not this open segment's: it
+// returns errIDTaken (#418).
 func (m *Manager) ensureCatalogRow(ctx context.Context, id string, start, end time.Time, path string) error {
-	if _, err := m.catalog.GetSegment(ctx, id); err == nil {
-		return nil
+	taken := func(row catalog.Segment) error {
+		if row.State == catalog.StateActive {
+			return nil
+		}
+		return fmt.Errorf("segment %s: %w (%s)", id, errIDTaken, row.State)
+	}
+	if row, err := m.catalog.GetSegment(ctx, id); err == nil {
+		return taken(row)
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("looking up segment %s: %w", id, err)
 	}
@@ -906,6 +918,10 @@ func (m *Manager) ensureCatalogRow(ctx context.Context, id string, start, end ti
 		LocalPath:   sql.NullString{String: path, Valid: true},
 		CreatedAt:   m.now().UTC(),
 	}); err != nil {
+		// An import may have taken the id since the read above.
+		if row, rerr := m.catalog.GetSegment(ctx, id); rerr == nil {
+			return taken(row)
+		}
 		return fmt.Errorf("inserting segment %s: %w", id, err)
 	}
 	return nil
@@ -1290,6 +1306,7 @@ func (m *Manager) releaseHold() {
 		}
 		if err := m.restoreMemoryLimit(ctx, s); err != nil {
 			m.logger.Warn("restoring an open segment's memory limit after a seal", "id", s.id, "err", err)
+			m.markShrunk(s) // still capped; currentTarget tries again
 			continue
 		}
 		// The window may have closed while the limit was restored;

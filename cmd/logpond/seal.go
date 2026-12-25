@@ -8,10 +8,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -60,24 +60,28 @@ type sealResultJSON struct {
 
 func runSeal(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("seal", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	// The flag package prints an argument it cannot use, which can be a
+	// URL with a password; flagError replaces its message (#415).
+	fs.SetOutput(io.Discard)
 	baseURL := fs.String("url", "", "base URL of the running Logpond (default $LOGPOND_URL, or the server's own address from its config)")
 	timeout := fs.Duration("timeout", time.Hour, "how long to wait for the seals; 0 waits without a limit")
 	tokenFile := fs.String("token-file", "", "file holding the API token, or - to read it from standard input; used instead of $LOGPOND_API_TOKEN")
 	asJSON := fs.Bool("json", false, "print the API's JSON response instead of text")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, sealUsage)
+		fs.SetOutput(stderr)
 		fs.PrintDefaults()
+		fs.SetOutput(io.Discard)
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
-		return &exitError{code: 2, err: err}
+		return &exitError{code: 2, err: flagError(err)}
 	}
 	if fs.NArg() > 0 {
 		fs.Usage()
-		return &exitError{code: 2, err: fmt.Errorf("seal: unexpected argument %q", fs.Arg(0))}
+		return &exitError{code: 2, err: errors.New("seal: unexpected argument; pass the server's URL with -url")}
 	}
 
 	base := *baseURL
@@ -93,6 +97,11 @@ func runSeal(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		base = u
 	}
 
+	target, err := sealURL(base)
+	if err != nil {
+		return err
+	}
+
 	token, err := sealToken(*tokenFile, stdin, stderr)
 	if err != nil {
 		return err
@@ -104,9 +113,9 @@ func runSeal(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		ctx, cancel = context.WithTimeout(ctx, *timeout)
 		defer cancel()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(base, "/")+"/api/admin/segments/seal", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, nil)
 	if err != nil {
-		return fmt.Errorf("seal: the server URL is not valid: %w", withoutURL(err))
+		return errSealURL
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -114,7 +123,7 @@ func runSeal(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	shown := displayURL(req.URL)
 	resp, err := sealClient(fromConfig).Do(req)
 	if err != nil {
-		err = fmt.Errorf("%s: %w", shown, withoutURL(err))
+		err = fmt.Errorf("%s: %w", shown, printableError(err))
 		if ctx.Err() != nil {
 			return fmt.Errorf("seal: gave up waiting after %s; the seals already started still run, so check the Segments view: %w", *timeout, err)
 		}
@@ -126,7 +135,7 @@ func runSeal(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
-		return fmt.Errorf("seal: reading the response: %w", err)
+		return fmt.Errorf("seal: reading the response: %w", printableError(err))
 	}
 	// A body that is not JSON (a proxy's error page) is not printed.
 	if *asJSON && json.Valid(body) {
@@ -148,7 +157,7 @@ func runSeal(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	}
 	if resp.StatusCode == http.StatusOK {
 		if err := json.Unmarshal(body, &ok); err != nil {
-			return fmt.Errorf("seal: unexpected response: %w", err)
+			return fmt.Errorf("seal: unexpected response: %w", printableError(err))
 		}
 		if !*asJSON {
 			printSealResults(stdout, ok.Segments)
@@ -163,6 +172,38 @@ func runSeal(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		printSealResults(stdout, fail.Error.Details.Segments)
 	}
 	return fmt.Errorf("seal: %s (%d %s)", printable(fail.Error.Message), resp.StatusCode, printable(fail.Error.Code))
+}
+
+// errSealURL is the error for a server URL that cannot be used. It
+// repeats nothing of the URL: with a special character left as it is in
+// a password, any part of what was parsed can be the password (#415).
+var errSealURL = errors.New("seal: the server URL is not valid: write it as http://host:port or https://host:port, and percent-encode special characters in a user name or password (/ is %2F, # is %23, % is %25, ? is %3F, @ is %40); there can be no @ after the host, encoded or not")
+
+// sealURL is the endpoint's URL on the server at base. An @ after the
+// host means that the host ended early, at a /, ? or # in a password, so
+// that the request would go to a host named after the user, and its
+// error would print the rest. An encoded @ there means the same.
+func sealURL(base string) (string, error) {
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return "", errSealURL
+	}
+	query, err := url.QueryUnescape(u.RawQuery)
+	if err != nil || strings.Contains(u.Path+query+u.Fragment, "@") {
+		return "", errSealURL
+	}
+	return strings.TrimRight(base, "/") + "/api/admin/segments/seal", nil
+}
+
+// flagName matches the flag errors that hold only a flag's name.
+var flagName = regexp.MustCompile(`^flag (provided but not defined|needs an argument): -[a-z-]{1,20}$`)
+
+// flagError is the flag package's err without the argument it quotes.
+func flagError(err error) error {
+	if flagName.MatchString(err.Error()) {
+		return fmt.Errorf("seal: %w", err)
+	}
+	return errors.New("seal: a flag or its value is not valid")
 }
 
 // sealClient is the command's HTTP client. It follows no redirect, which
@@ -190,7 +231,7 @@ func sealToken(path string, stdin io.Reader, stderr io.Writer) (string, error) {
 	if path == "" {
 		return checkToken(os.Getenv("LOGPOND_API_TOKEN"), "LOGPOND_API_TOKEN")
 	}
-	from := path
+	from := "the token file"
 	var data []byte
 	var err error
 	if path == "-" {
@@ -210,7 +251,12 @@ func sealToken(path string, stdin io.Reader, stderr io.Writer) (string, error) {
 		}
 	}
 	if err != nil {
-		return "", fmt.Errorf("seal: reading the API token: %w", err)
+		// Without the path: a token given in its place would be printed.
+		var pe *os.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return "", fmt.Errorf("seal: reading the API token from %s: %w", from, err)
 	}
 	tok, err := checkToken(strings.TrimSpace(string(data)), from)
 	if err == nil && tok == "" {
@@ -241,6 +287,23 @@ func withoutURL(err error) error {
 	}
 	return err
 }
+
+// printableError is err, from a request, as it may be shown: without the
+// URL, and with the text in it that a server or a proxy sent, such as
+// the answer to a CONNECT or the names in a certificate, escaped. err is
+// still there for errors.As.
+func printableError(err error) error {
+	err = withoutURL(err)
+	return &shownError{text: printable(err.Error()), err: err}
+}
+
+type shownError struct {
+	text string
+	err  error
+}
+
+func (e *shownError) Error() string { return e.text }
+func (e *shownError) Unwrap() error { return e.err }
 
 // printable escapes the characters of server text that a terminal could
 // act on or that hide text: control characters (escape sequences, line
@@ -308,12 +371,14 @@ func serverURLFromConfig() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("seal: reading the server's config to find its address (pass -url or set LOGPOND_URL): %w", err)
 	}
-	host := cfg.ListenAddress
+	host := listenHost(cfg.ListenAddress)
 	switch host {
 	case "", "0.0.0.0":
 		host = "127.0.0.1"
-	case "::", "[::]":
+	case "::":
 		host = "::1"
 	}
-	return "http://" + net.JoinHostPort(host, strconv.Itoa(cfg.Port)), nil
+	// url.URL writes an address's zone as a URL needs it.
+	u := url.URL{Scheme: "http", Host: listenAddr(host, cfg.Port)}
+	return u.String(), nil
 }

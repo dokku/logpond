@@ -72,10 +72,14 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	// The segment moves to the sealing set and is frozen before anything
 	// reads it, so the count, the export and the catalog row all see the
 	// same rows, and a late event that races the seal start is written
-	// to the current segment instead (#208).
+	// to the current segment instead (#208). holdMu waits for a restore of
+	// its full memory limit in progress, which would otherwise lift the
+	// seal's limit (#409).
+	m.holdMu.Lock()
 	m.mu.Lock()
 	if cur, still := m.active[id]; !still || cur != seg || m.closing {
 		m.mu.Unlock()
+		m.holdMu.Unlock()
 		return nil
 	}
 	delete(m.active, id)
@@ -85,6 +89,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 	// then go to the segment's reader (#209).
 	seg.startSealingLocked()
 	m.mu.Unlock()
+	m.holdMu.Unlock()
 
 	start := time.Now()
 	tmpPath := filepath.Join(m.tmpDir, "segment-"+id+".parquet.tmp")
@@ -615,6 +620,11 @@ func (m *Manager) parquetInTheWay(ctx context.Context, id, finalPath, sum string
 	if rerr != nil && !errors.Is(rerr, sql.ErrNoRows) {
 		return 0, fmt.Errorf("reading segment %s's catalog row: %w", id, rerr)
 	}
+	if rerr == nil && importedRow(row) {
+		// An import took the id: neither Parquet can be registered under
+		// it, so the segment's rows are sealed late (#418).
+		return parquetForeign, nil
+	}
 	active := rerr == nil && row.State == catalog.StateActive
 	existing, _, err := hashAndSize(finalPath)
 	if err != nil {
@@ -699,10 +709,10 @@ func (m *Manager) sealRow(ctx context.Context, id string) (catalog.Segment, erro
 
 // failSeal puts a segment whose seal failed back: the partial Parquet
 // goes, the database is reopened (dropping the export's settings, TEMP
-// table and spill), capped at capLimit and thawed, and the segment moves
-// back to m.active with a backoff. At shutdown, or once Close has
-// begun, it is closed instead; its rows are in its files for the next
-// start.
+// table and spill) and thawed, and the segment moves back to m.active
+// with a backoff, capped at capLimit unless it takes writes again. At
+// shutdown, or once Close has begun, it is closed instead; its rows are
+// in its files for the next start.
 func (m *Manager) failSeal(ctx context.Context, seg *activeSegment, tmpPath string, cause error) {
 	_ = os.Remove(tmpPath)
 	if ctx.Err() != nil || m.isClosing() {
@@ -716,6 +726,11 @@ func (m *Manager) failSeal(ctx context.Context, seg *activeSegment, tmpPath stri
 // reopenAndRestore reopens seg and moves it from the map from (sealing,
 // reopenPending or sealUnresolved) back to m.active; a reopen that
 // fails leaves it in m.reopenPending. It reports whether seg is back.
+//
+// A segment that takes the current window's writes again, after a failed
+// seal on demand, gets its full memory limit; any other is capped as
+// shrinkClosed does, and currentTarget lifts the cap if it takes writes
+// later (#409).
 func (m *Manager) reopenAndRestore(ctx context.Context, seg *activeSegment, from map[string]*activeSegment) bool {
 	// Nothing may have the files open while the writer reopens (#209).
 	m.closeReader(seg)
@@ -743,12 +758,22 @@ func (m *Manager) reopenAndRestore(ctx context.Context, seg *activeSegment, from
 			"id", seg.id, "err", err)
 		return false
 	}
-	if limit := m.capLimit(); limit != "" {
+	m.mu.Lock()
+	target := m.isTargetLocked(seg, m.now().UTC())
+	m.mu.Unlock()
+	if target {
+		if err := m.restoreMemoryLimit(wctx, seg); err != nil {
+			m.logger.Warn("restoring the memory limit of a segment whose seal failed", "id", seg.id, "err", err)
+			target = false // still capped; currentTarget tries again
+		}
+	} else if limit := m.capLimit(); limit != "" {
 		if err := seg.conn.SetMemoryLimit(wctx, limit); err != nil {
 			m.logger.Warn("capping a segment whose seal failed", "id", seg.id, "err", err)
 		}
 	}
 	seg.conn.Thaw()
+	m.holdMu.Lock()
+	defer m.holdMu.Unlock()
 	m.mu.Lock()
 	if m.closing {
 		m.mu.Unlock()
@@ -756,12 +781,13 @@ func (m *Manager) reopenAndRestore(ctx context.Context, seg *activeSegment, from
 		return false
 	}
 	delete(from, seg.id)
-	seg.shrunk = true
+	seg.shrunk = !target
 	seg.reopenErr = nil
 	m.active[seg.id] = seg
 	// Reads waiting while it sealed go back to its writer.
 	seg.setStateLocked(readerNone)
 	m.mu.Unlock()
+	m.holdNew(wctx, seg)
 	return true
 }
 

@@ -64,7 +64,14 @@ func (m *Manager) runDeferred(ctx context.Context, a deferredAction) error {
 		if err != nil {
 			return err
 		}
-		return m.ensureCatalogRow(ctx, a.id, start, start.Add(m.window), a.path)
+		err = m.ensureCatalogRow(ctx, a.id, start, start.Add(m.window), a.path)
+		if errors.Is(err, errIDTaken) {
+			// Its seal finds the row and seals the files late instead.
+			m.logger.Warn("recovery: an import took the id of an open segment while its catalog row waited for disk; search finds its events once it has sealed under a new id",
+				"id", a.id)
+			return nil
+		}
+		return err
 	case deferMarkSealed:
 		err := m.markSealedFromDisk(ctx, a.id, a.path)
 		if errors.Is(err, catalog.ErrNotActive) {
@@ -72,7 +79,11 @@ func (m *Manager) runDeferred(ctx context.Context, a deferredAction) error {
 		}
 		return err
 	case deferRegisterSealed:
-		if _, err := m.catalog.GetSegment(ctx, a.id); err == nil {
+		if row, err := m.catalog.GetSegment(ctx, a.id); err == nil {
+			if importedRow(row) {
+				// The import came while the row waited for disk.
+				m.logImportedParquet(a.id, a.path)
+			}
 			return nil
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -115,7 +126,7 @@ func (m *Manager) retryDeferred(ctx context.Context) bool {
 	m.deferred = append(left, m.deferred...)
 	insertPending := map[string]bool{}
 	for _, a := range m.deferred {
-		if a.kind == deferInsertActive {
+		if a.kind == deferInsertActive || a.kind == deferMarkActive {
 			insertPending[a.id] = true
 		}
 	}

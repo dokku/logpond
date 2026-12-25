@@ -389,12 +389,12 @@ func TestClockBack_AheadSegmentShrunkAndRestored(t *testing.T) {
 	w14 := windowID(14)
 	e.flushAt(t, at(13, 40, 0), "c-0")
 	segments.WaitForShrink(e.mgr)
-	if !segments.IsAheadShrunk(e.mgr, w14) || segments.Conn(e.mgr, w14).MemoryLimit() == "128MB" {
+	if !segments.IsShrunk(e.mgr, w14) || segments.Conn(e.mgr, w14).MemoryLimit() == "128MB" {
 		t.Fatalf("14:00 not shrunk while ahead: limit %s", segments.Conn(e.mgr, w14).MemoryLimit())
 	}
 	e.flushAt(t, at(14, 5, 0), "d-0")
 	segments.WaitForShrink(e.mgr)
-	if segments.IsAheadShrunk(e.mgr, w14) || segments.Conn(e.mgr, w14).MemoryLimit() != "128MB" {
+	if segments.IsShrunk(e.mgr, w14) || segments.Conn(e.mgr, w14).MemoryLimit() != "128MB" {
 		t.Fatalf("14:00 limit %s once current, want 128MB", segments.Conn(e.mgr, w14).MemoryLimit())
 	}
 }

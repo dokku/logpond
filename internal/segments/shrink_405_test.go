@@ -34,8 +34,8 @@ func TestShrink_LatePassLeavesTheNextWindowAlone(t *testing.T) {
 	release()
 	segments.WaitForShrink(e.mgr)
 	w13, w14 := windowID(13), windowID(14)
-	if got := segments.Conn(e.mgr, w14).MemoryLimit(); got != "128MB" || segments.IsAheadShrunk(e.mgr, w14) {
-		t.Errorf("14:00 limit %s, ahead %v while it is the current window; want 128MB, false", got, segments.IsAheadShrunk(e.mgr, w14))
+	if got := segments.Conn(e.mgr, w14).MemoryLimit(); got != "128MB" || segments.IsShrunk(e.mgr, w14) {
+		t.Errorf("14:00 limit %s, shrunk %v while it is the current window; want 128MB, false", got, segments.IsShrunk(e.mgr, w14))
 	}
 	if got := segments.Conn(e.mgr, w13).MemoryLimit(); got != "64MB" {
 		t.Errorf("13:00 limit %s after its window closed, want 64MB", got)
@@ -50,13 +50,13 @@ func TestShrink_ClockReachesAPickedSegment(t *testing.T) {
 	w14 := windowID(14)
 	release := holdShrink(t, e)
 	e.flushAt(t, at(13, 40, 0), "c-0")
-	if !segments.IsAheadShrunk(e.mgr, w14) {
+	if !segments.IsShrunk(e.mgr, w14) {
 		t.Fatal("the 13:40 flush did not pick 14:00 as ahead of the clock")
 	}
 	e.flushAt(t, at(14, 5, 0), "d-0")
 	release()
 	segments.WaitForShrink(e.mgr)
-	if got := segments.Conn(e.mgr, w14).MemoryLimit(); got != "128MB" || segments.IsAheadShrunk(e.mgr, w14) {
-		t.Errorf("14:00 limit %s, ahead %v once current; want 128MB, false", got, segments.IsAheadShrunk(e.mgr, w14))
+	if got := segments.Conn(e.mgr, w14).MemoryLimit(); got != "128MB" || segments.IsShrunk(e.mgr, w14) {
+		t.Errorf("14:00 limit %s, shrunk %v once current; want 128MB, false", got, segments.IsShrunk(e.mgr, w14))
 	}
 }

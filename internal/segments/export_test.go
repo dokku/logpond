@@ -25,6 +25,9 @@ type TestHooks struct {
 	// BeforeShrink runs at the start of each background shrink pass a
 	// Flush starts after it is set (#405).
 	BeforeShrink func()
+	// BeforeRestore runs as a segment gets its full memory limit back
+	// because it takes writes again, before the limit is set (#409).
+	BeforeRestore func(id string)
 }
 
 // WaitForShrink waits for a shrinkClosed pass that Flush started in
@@ -43,6 +46,7 @@ func SetTestHooks(m *Manager, h TestHooks) {
 		beforeCheckpoint: h.BeforeCheckpoint,
 		timeRange:        h.TimeRangeFails,
 		beforeShrink:     h.BeforeShrink,
+		beforeRestore:    h.BeforeRestore,
 	}
 }
 
@@ -188,6 +192,12 @@ func SetJobCloseWait(d time.Duration) func() {
 // recovery does.
 func EnqueueLateSeal(m *Manager, id string) { m.enqueue(leftoverJob{kind: jobLateSeal, id: id}) }
 
+// EnqueueCopyCheck queues a copy check of file id's own files against
+// parquet or, when that is "", rowCount, as recovery does.
+func EnqueueCopyCheck(m *Manager, id, parquet string, rowCount int64) {
+	m.enqueue(leftoverJob{kind: jobCopyCheck, id: id, parquet: parquet, rowCount: rowCount})
+}
+
 // ClockHooks are the #229 seams; see testHooks.
 type ClockHooks struct {
 	WindowLookup func(id string)
@@ -206,13 +216,12 @@ func SetClockHooks(m *Manager, h ClockHooks) {
 	m.hooks.handOff = h.HandOff
 }
 
-// IsAheadShrunk reports whether open segment id was shrunk while its
-// window was ahead of the clock (#229).
-func IsAheadShrunk(m *Manager, id string) bool {
+// IsShrunk reports whether open segment id is marked as shrunk.
+func IsShrunk(m *Manager, id string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.active[id]
-	return ok && s.aheadShrunk
+	return ok && s.shrunk
 }
 
 // ReserveLateFile is reserveLateFile for tests.
@@ -224,7 +233,7 @@ func ReserveLateFile(ctx context.Context, m *Manager, window, path string) (stri
 // window, without the #229 check of its row: what an older Logpond, or a
 // file restored by hand, leaves next to a sealed row.
 func OpenSegment(ctx context.Context, m *Manager, id string) error {
-	_, err := m.openOrCreate(ctx, id)
+	_, err := m.open(ctx, id, false)
 	return err
 }
 
@@ -377,4 +386,21 @@ func SealWaiters(m *Manager) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.sealWaiters)
+}
+
+// SetSealBudgetClock sets the clock SealNow's budget runs on (#415).
+func SetSealBudgetClock(m *Manager, now func() time.Time) { m.sealBudget.now = now }
+
+// SealBudgetMax and SealBudgetEvery are the budget's size and pace.
+const (
+	SealBudgetMax     = sealBudgetMax
+	SealBudgetEvery   = sealBudgetEvery
+	SealBudgetCallers = sealBudgetCallers
+)
+
+// SealingConn returns the connection of sealing segment id.
+func SealingConn(m *Manager, id string) *duckdb.Connection {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sealing[id].conn
 }

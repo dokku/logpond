@@ -145,6 +145,8 @@ The **Reloadable** column says whether changing the value at runtime via `POST /
 | `audit.retention`                       | `LOGPOND_AUDIT_RETENTION`                  | `90d`                | Yes        |
 | `theme.default`                         | `LOGPOND_THEME_DEFAULT`                    | `auto`               | Yes        |
 
+`listen_address` can be an IPv6 address, with or without brackets: `listen_address: "::1"` or `listen_address: "[::1]"`. Quote it in YAML.
+
 Facet caps (`facets.default_cardinality_cap` and each `facets.custom` entry's `cardinality_cap`) are from 1 to 1000, with `0` meaning the default (50 for `facets.default_cardinality_cap` itself). A value below 0 or above 1000 stops startup, and a reload with one is refused. A built-in cap above 1000 is used as 1000 with a warning instead.
 
 A few of these need elaboration:
