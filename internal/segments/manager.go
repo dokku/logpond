@@ -1097,20 +1097,22 @@ func (m *Manager) SealOnce(ctx context.Context) ([]string, error) {
 
 // sealCheckpointThreshold is the WAL size at which the open segments
 // checkpoint (duckdb.Connection.CheckpointIfDue) while another segment
-// seals, twice the usual duckdb.DefaultCheckpointBytes (#161). #116 held
+// seals, unless Options.SealCheckpointBytes sets another (#161). #116 held
 // checkpoints for the whole seal at 256MB, sized for a 20s seal; a
 // segment keeps its un-checkpointed rows in memory, so with seals of 70s
 // to 7 minutes it grew by about 1MB a second until the seal ended. At
 // 32MB the rows a seal can pile up are bounded (about 20-50s of events
-// at 1,000 a second), and the checkpoints that do run during a seal are
-// half as frequent as usual.
+// at 1,000 a second). It is twice duckdb.DefaultCheckpointBytes, but about
+// half the 64MB internal/limits derives since #193 for events up to 2KB,
+// so there the open segments checkpoint more often during a seal.
 const sealCheckpointThreshold = "32MB"
 
 // holdCheckpoints readies the open segments for a seal and returns the
 // function that undoes it. While a segment seals, the open segments
-// checkpoint at sealCheckpointThreshold instead of the default (#116,
-// #161), and run under the seal memory limit (sealMemoryLimit), which
-// evicts the blocks they cache beyond it (#161). A seal takes up to the
+// checkpoint at the seal threshold (sealCheckpointThreshold unless set)
+// instead of their own, which can be higher or lower (#116, #161, #193),
+// and run under the seal memory limit (sealMemoryLimit), which evicts the
+// blocks they cache beyond it (#161). A seal takes up to the
 // seal limit next to them, and with 1KB events an open segment's cached
 // blocks fill its own limit within minutes, so the two together went
 // well over PRD §8.2's 256MB. Segments whose window has closed

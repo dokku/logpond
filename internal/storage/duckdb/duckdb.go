@@ -1355,9 +1355,10 @@ var evictHook func()
 
 // SetCheckpointThreshold sets the WAL size at which CheckpointIfDue
 // checkpoints, as a size such as "256MB"; "" restores the threshold the
-// connection was opened with (OpenOptions.CheckpointBytes). The segment manager raises it on the active
-// segments while another segment seals, so their checkpoints wait until
-// the seal's memory is free (#116).
+// connection was opened with (OpenOptions.CheckpointBytes). The segment
+// manager sets a separate threshold on the active segments while another
+// segment seals, higher or lower than their own, which bounds the rows
+// they hold in memory beside the seal (#116, #161, #193).
 func (c *Connection) SetCheckpointThreshold(_ context.Context, threshold string) error {
 	n := c.opts.withDefaults().CheckpointBytes
 	if threshold != "" {

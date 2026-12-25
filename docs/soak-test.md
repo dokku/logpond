@@ -204,7 +204,7 @@ That binary logs a `soak sample` line every 30 seconds (set `LOGPOND_SOAK_SAMPLE
 
 Once the first segment is open, the same build logs a `soak settings` line with DuckDB's version and its memory, thread, checkpoint, WAL, buffer and allocator settings, so you can confirm what the run is using. For experiments, set `LOGPOND_SOAK_SQL` to a statement and `LOGPOND_SOAK_SQL_EVERY` to an interval, and it runs that statement on every open active segment at that interval (for example `LOGPOND_SOAK_SQL=CHECKPOINT LOGPOND_SOAK_SQL_EVERY=5m`), logging `soak sql failed` if it errors.
 
-While a segment seals, the open segments checkpoint once their WAL passes `storage.seal_checkpoint_threshold` (32MB at the default expected load) instead of `storage.checkpoint_threshold` (16MB) and run under the lower of the seal memory limit and their own (64MB at the default expected load) (see [Seals and the memory budget](#seals-and-the-memory-budget)). To compare other settings, set `LOGPOND_SOAK_HOLD_THRESHOLD` to the WAL size they checkpoint at during a seal (`256MB` is the hold before #161, `16MB` no hold) and `LOGPOND_SOAK_HOLD_MEMORY` to the memory limit they run under (a size, or `off` to leave their limit alone). The build logs the values in use in a `soak checkpoint hold` line at startup.
+While a segment seals, the open segments checkpoint once their WAL passes `storage.seal_checkpoint_threshold` (32MB at the default expected load) instead of `storage.checkpoint_threshold` (64,000,000 bytes since #193) and run under the lower of the seal memory limit and their own (64MB at the default expected load) (see [Seals and the memory budget](#seals-and-the-memory-budget)). To compare other settings, set `LOGPOND_SOAK_HOLD_THRESHOLD` to the WAL size they checkpoint at during a seal (`256MB` is the hold before #161, `16MB` no hold) and `LOGPOND_SOAK_HOLD_MEMORY` to the memory limit they run under (a size, or `off` to leave their limit alone). The build logs the values in use in a `soak checkpoint hold` line at startup.
 
 The same build times every seal. A `soak seal steps` line gives the time of each step of the seal (reading the row count, time range and sources, the export, hashing and syncing the Parquet file, the catalog update), and a `soak seal export` line splits the export into counting the rows and estimating a row's size (`size`), cutting the rows into time slices (`slices`), sorting each slice into a temporary Parquet part (`parts`), copying the parts into the sealed Parquet (`copy`), copying them again on one thread after a copy on several ran out of memory (`copy_one_thread`, only then) and removing the parts (`drop`). It also gives the row and slice counts, the estimated row size, the parts' count and largest total size (`parts`, `parts_bytes`) and whether the copy kept insertion order (`copy_keeps_order`). Set `LOGPOND_SOAK_SEAL_PROFILE=1` to also turn on DuckDB's profiler for the seal: the export line then adds each DuckDB operator's time per step, such as `ORDER_BY` and `COPY_TO_FILE` in `parts` and `TABLE_SCAN` and `COPY_TO_FILE` in `copy`. Profiling slows the seal slightly, so take step times from runs without it.
 
@@ -224,7 +224,7 @@ It prints resident memory (median, p95, max, samples over 256 MiB, trend per hou
 
 ### Seals and the memory budget
 
-A seal is where resident memory peaks: the sealing segment runs under a 64MB DuckDB limit next to the open segment that keeps taking events. While a segment seals, the open segments checkpoint once their WAL passes 32MB rather than 16MB and run under the same 64MB limit, then go back to their own when the seal ends. On the `s-2vcpu-4gb` soak droplets, sealing a prebuilt full hour beside 1,000 events/s measured (for 1KB, medians of three runs on an hour written in order and one written by 8 concurrent clients, since #162):
+A seal is where resident memory peaks: the sealing segment runs under a 64MB DuckDB limit next to the open segment that keeps taking events. While a segment seals, the open segments checkpoint once their WAL passes 32MB rather than 64,000,000 bytes (16MB before #193) and run under the same 64MB limit, then go back to their own when the seal ends. On the `s-2vcpu-4gb` soak droplets, sealing a prebuilt full hour beside 1,000 events/s measured (for 1KB, medians of three runs on an hour written in order and one written by 8 concurrent clients, since #162):
 
 | Events | Seal time | Peak during the seal |
 | ------ | --------- | -------------------- |
@@ -232,7 +232,7 @@ A seal is where resident memory peaks: the sealing segment runs under a 64MB Duc
 | About 1KB (`-message-bytes 830 -fixed-filler`) | 149-151s | 260-261MiB |
 | 1KB with random filler (`-event-bytes 1024`) | 313-331s | 275-280MiB |
 
-So a 1KB soak still goes over 256MiB during full-hour seals. The budget allows that: 256MiB is the steady budget for 1KB events, and a full-hour seal of 1KB events has a ceiling of 280.1MiB, the worst median measured, with no queries on the sealing hour. Queries on the sealing hour can add up to their share of `memory_limits.sealed_reads`: under a page load every 30s and an alert every minute, the seal peaked at a 282.5MiB median (#209). Before #162 the same 1KB seals took 182-192s and 397-412s and peaked at 257-268MiB and 291-294MiB; before #161 the open segments also held their checkpoints for the whole seal, and the seals peaked at 240-242MiB (480 bytes), 302-340MiB and 368MiB.
+So a 1KB soak still goes over 256MiB during full-hour seals. The budget allows that: 256MiB is the steady budget for 1KB events, and a full-hour seal of 1KB events has a ceiling of 295.8MiB, the worst median of #193's 16MiB runs (280.1MiB, #162's worst median, before it), with no queries on the sealing hour. Queries on the sealing hour can add up to their share of `memory_limits.sealed_reads`: under a page load every 30s and an alert every minute, the seal peaked at a 282.5MiB median (#209). Before #162 the same 1KB seals took 182-192s and 397-412s and peaked at 257-268MiB and 291-294MiB; before #161 the open segments also held their checkpoints for the whole seal, and the seals peaked at 240-242MiB (480 bytes), 302-340MiB and 368MiB.
 
 To seal a prebuilt hour yourself, fill an open segment with loadgen at 6,000/s for 10 minutes (at `-concurrency 1` for an hour written in order), stop Logpond, keep the segment's files in `segments/active` (`<id>.duckdb`, `<id>.duckdb.b` and their `.wal` files), then copy them into a fresh data directory under the ID of a window that has already closed and start Logpond beside loadgen at 1,000/s: it seals that window at its first pass.
 
@@ -351,17 +351,17 @@ The 500GiB volume holds one 10-minute 32KB segment and its seal, not an hour. La
 
 The 2KB soak runs on the `logpond-2kb-*` droplets with the standard container, its data on the volume, and `loadgen -rate 1000 -event-bytes 2048` on a `logpond-loadgen-*` droplet sending to the 2KB droplet's private address. It is held to the same throughput budget as the 1KB soak, 1,000 events a second accepted with no `429`s, but has its own memory budget: resident memory outside seals at a median under 448MiB and a p95 under 512MiB, and under 720MiB at any moment, seals included (see the PRD, §8.2). Keep loadgen running until the second full-hour seal has finished, so that both seals run beside ingest.
 
-Measured on two droplets side by side over two full-hour seals each beside 1,000 events a second, on main after two-file segments took checkpoints off the writer's path (#204), after the bounded checkpoint hold during seals (#161), and before it:
+Measured over two full-hour seals each beside 1,000 events a second, on main with the derived limits (#193, one droplet, b45abb3), on two droplets side by side after two-file segments took checkpoints off the writer's path (#204), after the bounded checkpoint hold during seals (#161), and before it:
 
-| | 2KB, two-file segments (#204) | 2KB, after #161 (#204) | 2KB, before #161 (#170) | 1KB (#145) |
-| --- | --- | --- | --- | --- |
-| Accepted events/s | 1,000, no `429`s, seals included | 1,000 between seals; 1,835 and 299 requests (0.13-0.78%) refused with `buffer_full`, in every seal | 1,000 between seals; 188 and 309 requests (0.06-0.09%) refused with `buffer_full` during seals | 999, no `429`s |
-| Ingest p99, loadgen | 57.1-57.7ms (just over 25ms in Logpond's histogram) | 27-43ms | 24-47ms | 15.6ms |
-| Resident memory, median / p95 / peak | 349-352 / 409-412 / 462-466MiB | 344-365 / 428-455 / 529-546MiB | 365-375 / 440-445 / 565-578MiB | 162 / 186 / 304MiB |
-| Full-hour seal | 1,019-1,091s beside ingest | 931-1,127s beside ingest | 756-1,005s beside ingest, 624-757s alone | 84s |
-| Active segment at the end of its hour | about 11GiB | about 11GB | about 11GB | 3.25GB |
-| Seal spill, most | about 19GiB | about 20GB | about 21.5GB | about 1GB |
-| Sealed per hour | about 4.9GB with random filler | about 4.9GB with random filler | about 4.9GB with random filler | 120MB with fixed filler |
+| | 2KB, #193 | 2KB, two-file segments (#204) | 2KB, after #161 (#204) | 2KB, before #161 (#170) | 1KB (#145) |
+| --- | --- | --- | --- | --- | --- |
+| Accepted events/s | 1,000, no `429`s, seals included | 1,000, no `429`s, seals included | 1,000 between seals; 1,835 and 299 requests (0.13-0.78%) refused with `buffer_full`, in every seal | 1,000 between seals; 188 and 309 requests (0.06-0.09%) refused with `buffer_full` during seals | 999, no `429`s |
+| Ingest p99, loadgen | 56.5ms (16.0ms median a minute outside seals) | 57.1-57.7ms (just over 25ms in Logpond's histogram) | 27-43ms | 24-47ms | 15.6ms |
+| Resident memory, median / p95 / peak | 260 / 281 / 332MiB (second full hour; the peak in a seal) | 349-352 / 409-412 / 462-466MiB | 344-365 / 428-455 / 529-546MiB | 365-375 / 440-445 / 565-578MiB | 162 / 186 / 304MiB |
+| Full-hour seal | 743-758s beside ingest | 1,019-1,091s beside ingest | 931-1,127s beside ingest | 756-1,005s beside ingest, 624-757s alone | 84s |
+| Active segment at the end of its hour | not read | about 11GiB | about 11GB | about 11GB | 3.25GB |
+| Seal spill, most | about 12GiB | about 19GiB | about 20GB | about 21.5GB | about 1GB |
+| Sealed per hour | about 5.7GB with random words filler | about 4.9GB with random filler | about 4.9GB with random filler | about 4.9GB with random filler | 120MB with fixed filler |
 
 Every accepted event was stored. Before #204 the refusals came in bursts during a seal: the writer checkpointed the open segment between flushes, and during a seal some of those checkpoints took 12-19s, longer than the 12 seconds of 2KB events the 50MiB ring buffer holds, so it filled. Since #204 the checkpoints run in the background while writes go to the segment's other file; they still take up to about 20s during a seal, but the writer does not wait on them, and the ring buffer stayed under 0.12 full. A 2KB soak passes the throughput budget only with no `429`s, seals included. The ingest p99 at loadgen was over the 50ms target in that run. The standard container's one-CPU quota is why: the seal and the open segment's background checkpoints use it up early in each period and the kernel holds Logpond until the next, so requests wait before Logpond reads them. With a whole core, two CPUs of quota or a 10ms quota period, the p99 at loadgen during a seal was 29-41ms with the data on a local disk; on a network volume it stayed over 50ms (74-127ms), held up by the volume's own stalls (#228; see [CPU limits and ingest latency](configuration.md#cpu-limits-and-ingest-latency)). The memory figures are within the 2KB budget, and the seal time within the 30 minutes the PRD's scaling model (§8.6) allows at this size, though not §8.1's 30 seconds.
 
@@ -371,19 +371,19 @@ Every accepted event was stored. Before #204 the refusals came in bursts during 
 
 The 4KB soak runs on the `logpond-4kb-*` droplets with the standard container, its data on the volume, and `loadgen -rate 1000 -event-bytes 4096` on a `logpond-loadgen-*` droplet sending to the 4KB droplet's private address. It is held to the same throughput budget as the 1KB soak, 1,000 events a second accepted with no `429`s, but has its own memory budget: resident memory outside seals at a median under 512MiB and a p95 under 640MiB, and under 1GiB at any moment, seals included (see the PRD, §8.2).
 
-Measured on current main in two runs side by side over two full-hour seals each:
+Measured over two full-hour seals each, on main with `expected_load.event_size: 4KB` (#193, b45abb3) and before the derived limits and two-file segments in two runs side by side (#171):
 
-| | 4KB (#171) | 1KB (#145) |
-| --- | --- | --- |
-| Accepted events/s | 814-828, 17-19% of requests refused with `buffer_full` | 999, no `429`s |
-| Ingest p50 / p99 | 5.5-7.8ms / 70-71ms | 2.6ms / 15.6ms |
-| Resident memory, median / p95 / peak | 463-480 / 643-667 / 767-785MiB | 162 / 186 / 304MiB |
-| Full-hour seal | 1,694-1,842s, after a failed attempt at the 64MB seal limit | 84s |
-| Active segment at the end of its hour | about 20GiB (about 24GiB at 1,000/s) | 3.25GB |
-| Seal spill, most | about 31GiB | about 1GB |
-| Sealed per hour | about 8.2GB (about 10GB at 1,000/s) with random filler | 120MB with fixed filler |
+| | 4KB, #193 | 4KB (#171) | 1KB (#145) |
+| --- | --- | --- | --- |
+| Accepted events/s | 1,000, no `429`s through both seals (querybench beside ingest afterwards caused `429`s) | 814-828, 17-19% of requests refused with `buffer_full` | 999, no `429`s |
+| Ingest p50 / p99 | 4.4ms / 57.9ms | 5.5-7.8ms / 70-71ms | 2.6ms / 15.6ms |
+| Resident memory, median / p95 / peak | 304 / 326 / 517MiB (second full hour; the peak in a seal) | 463-480 / 643-667 / 767-785MiB | 162 / 186 / 304MiB |
+| Full-hour seal | 1,357-1,395s, under the 134MB derived seal limit | 1,694-1,842s, after a failed attempt at the 64MB seal limit | 84s |
+| Active segment at the end of its hour | not read | about 20GiB (about 24GiB at 1,000/s) | 3.25GB |
+| Seal spill, most | about 25GiB | about 31GiB | about 1GB |
+| Sealed per hour | about 11.9GB with random words filler | about 8.2GB (about 10GB at 1,000/s) with random filler | 120MB with fixed filler |
 
-Every accepted event was stored. At 4KB, the throughput, seal time, CPU and disk-write budgets are not met yet, so a 4KB soak records them rather than gating a release on them. The memory figures are within the 4KB budget.
+Every accepted event was stored. Since #200 and #205, 4KB at 1,000 events a second fits one CPU and is held to the hard budget of no `429`s through seals; #193 met it, and its seals stayed within 30 minutes. Searches beside ingest still refuse it (#402). The memory figures are within the 4KB budget.
 
 **Disk and retention for a 7-day run.** With random filler, sealed 4KB events take about 2,800 bytes each, about 225GiB a day at 1,000 a second, so the 250GiB volume (about 232GiB usable) cannot hold seven days. Outside of sealed segments, the data directory needed up to about 62GiB at about 820 events a second: the closed hour, its spill, the next hour's active segment and the Parquet file being written. That is about 75GiB at 1,000 a second. Set `retention.max_size: 140GB`, which leaves that plus about 15GiB of margin. It keeps about 15 hours of sealed segments, so retention deletes (or archives and deletes) by size from the first day of the run, before a 24h `max_age` would.
 
@@ -484,6 +484,41 @@ The PRD's §8.6 estimates every budget for 500B to 32KB events at 1,000 to 10,00
 | Query latency | `querybench` against at least a day of data at the soak's rate |
 
 6. **Decide.** A figure within the estimate plus 25% agrees with the model. A figure further over means the model or the code is wrong: correct the constant in §8.6 and say why in the ticket's notes, or file a fix ticket under #137 if the code is at fault. A figure far under means a constant is too cautious and can be tightened the same way. Where the model gives a range (the seal constant, the row-group rewrites above 4KB, query latency), note where in the range the soak fell.
-7. **Mark the cell.** In §8.6.4, change the row's source to measured, naming the issue and the budgets it measured.
+7. **Mark the cell.** In §8.6.4, add `(m)` after each figure the soak measured at that size, rate and host on current code, keep the model's figure in the cell, and put the measured figures in the row's Source column with the issue, the commit and the host. Current code is, for memory, code with #370's 2-arena cap (5e8a57c and later), and for CPU, seal, p99 and writes, code with #192's derived limits and #204's two-file segments (f1e1b85 and later); a figure from older code goes in the Source column without a mark. A figure measured on a host other than the 1-CPU, 2GB reference (the Needs host of an unsupported row, for example) goes in the Source column with the host named and is not marked, except ingest cores, which don't depend on the host's size. The verdict and the Needs column come from the model and are never marked.
 
-The first 1KB soak under #193 also settles four budgets the model predicts the standard soak misses but nobody has measured: CPU under 10% of a core between seals, CPU under 50% of a core during a seal, disk writes under 5MB/s, and the 1h query under 500ms at full volume. Run it with `soak-monitor.sh` beside it for the container's CPU and the volume's write rate, and run `querybench` once a full day at 1,000 events a second has built up. Record all four, whether they pass or not; the decision on each follows the measurement.
+#193's first 1KB soak measured the four budgets §8.6.4 predicted the standard soak misses: CPU between seals, CPU during a seal, disk writes and the 1h query at full volume, with the 24h query beside them. All four were over; §8.6.4's "Fits" table has the figures.
+
+## Repeating the grid
+
+#193 ran one soak at each size and rate §8.6 covers that the droplets can carry, on b45abb3; `docs/internals/notes/193-soak-grid.md` has its results. To repeat it on a later commit:
+
+**Droplets.** The `targets` the grid needs, all in `nyc1`: `2kb-a`, `2kb-b` and `4kb-a` (`s-2vcpu-4gb` with a 250GiB volume), `32kb-a` (`s-4vcpu-8gb` with a 500GiB volume), `32kb-b` (`s-4vcpu-8gb`, data on the root disk) and `loadgen-a` and `loadgen-b`. Build the image and the tools on each droplet from the commit, with `-tags soaksample`, and run every container with `LOGPOND_SOAK_SAMPLE=1s`, `soak-monitor.sh` beside it and data on the volume.
+
+**Runs.** Each run with seals starts at :40, so it carries two full-hour seals beside ingest, and ends after its second full hour has sealed and querybench has run. Each loadgen is pinned to one CPU of its droplet with `taskset`, sends 50-line requests to the private address with `-concurrency 16 -idle-conns 16 -report-every 1m`, and keeps its droplet under half a CPU.
+
+| Row | Droplet | Container | `expected_load` | Length | Data directory, most |
+| --- | --- | --- | --- | --- | --- |
+| 1KB, 1,000/s | `2kb-b` | `--cpus 1 --memory 2g` | `1KB`, 1,000 | 2h30m, then the staged day | about 150GB with the staged files |
+| 2KB, 1,000/s | `2kb-a` | `--cpus 1 --memory 2g` | `2KB`, 1,000 | 2h30m | about 41GB |
+| 4KB, 1,000/s | `4kb-a` | `--cpus 1 --memory 2g` | `4KB`, 1,000 | 2h45m | about 90GB |
+| 8KB, 1,000/s | `32kb-a`, `--cpuset-cpus 0-1` | `--cpus 2 --memory 4g` | `8KB`, 1,000 | 3h | about 235GB |
+| 1KB, 5,000/s | `32kb-a`, `--cpuset-cpus 0-1` | `--cpus 2 --memory 2g` | `1KB`, 5,000 | 3h | about 100GB |
+| 4KB, 5,000/s | `32kb-b` | `--cpus 4 --memory 6g` | `4KB`, 5,000 | 40 minutes, no seal | about 87GB |
+| 32KiB, 100/s | `32kb-a` | `--cpus 4 --memory 6g` | `32KiB`, 100 (derives two seal threads) | 2h30m | about 90GB |
+| 32KB, 1,000/s | `32kb-a` | `--cpus 4 --memory 7g` | `32KB`, 1,000, from two loadgens at 500/s | 40 minutes, no seal | about 160GB |
+
+32KB at 1,000/s and 4KB at 5,000/s run without seals. An hour of 32KB at 1,000/s is about 283GB active plus up to 566GB of spill, more than any volume holds. A 4KB hour at 5,000/s seals for longer than an hour on any core count, since a seal below 32KB runs on one thread. Their seal and memory cells stay estimated. `7g` is the most an `s-4vcpu-8gb` container gets with room for the host; the derived ring buffer is lowered slightly to fit. Check the `limits` line in each container's log against the expected load before starting loadgen.
+
+**Querybench.** After each run's second full-hour seal, with ingest still running and outside any seal, run querybench from `loadgen-a`: 10 iterations of each 1h case and 5 of each 24h case, with `-http-timeout 600s`. Stop it if ingest starts refusing requests, and record when.
+
+**The staged day at 1KB.** A day of 1KB events at 1,000/s takes a day to send, so the 1KB row stages one:
+
+1. While the 1KB run keeps going, build 21 earlier hours with `soakseg -method appender -filler words -rate 1000 -span 1h -message-bytes 854 -threads 0 -start <hour>`, one hour at a time on the droplet. Each takes about 6-7 minutes.
+2. Stop the container, move a batch of hours into `segments/active/` and start it again; the running Logpond seals them one after another beside ingest.
+3. When all are sealed, check one staged hour's Parquet against a live hour's: row groups, footer size and column chunk sizes.
+4. Run querybench twice. The first pass uses `-end` at the last sealed hour's end, with the page cache dropped first, so the 1h cases read sealed hours. The second pass ends now, so the 1h cases read the open hour.
+5. Finish with the graceful restart and the stored count over the day: the staged hours' rows plus everything accepted.
+
+**The checkpoint threshold sweep.** To compare a threshold with the derived one at 1KB and 1,000/s, run the two side by side on one `s-2vcpu-4gb` droplet, each pinned to one CPU with `--cpus 1 --memory 2g`, one with `storage.checkpoint_threshold` set and one derived, for two full-hour seals. Run a second round with the slots swapped. Read each arm's writes from its cgroup's `io.stat` write bytes on the volume's device, since the device's sectors count both arms. A threshold that writes at least 10% less outside seals in both rounds, with full-hour seal peaks no more than max(10MiB, 3%) over its control's, then gets a 3-hour run alone in the standard container, against the 1KB full-hour seal ceiling. Each arm ends with a crash test: kill the container at 80% of its WAL cap and time the start to `/healthz`.
+
+**What to copy back.** Keep the droplets' data there and copy only summaries: `monitor.tsv`, the container's log, a metrics scrape, loadgen's and querybench's logs, the count, and for the sweep the `io.stat` samples. Delete each run's data directory when it is done.
