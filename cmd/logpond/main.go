@@ -115,7 +115,7 @@ func run() error {
 		"version", version,
 		"config_path", configPath,
 		"data_dir", cfg.DataDir,
-		"listen", fmt.Sprintf("%s:%d", cfg.ListenAddress, cfg.Port),
+		"listen", listenAddr(cfg.ListenAddress, cfg.Port),
 	}
 	if redacted, err := cfg.Redacted(); err != nil {
 		startAttrs = append(startAttrs, "config", nil, "config_redaction_error", err.Error())
@@ -560,7 +560,7 @@ func run() error {
 	})
 
 	httpServer := &http.Server{
-		Addr:              fmt.Sprintf("%s:%d", cfg.ListenAddress, cfg.Port),
+		Addr:              listenAddr(cfg.ListenAddress, cfg.Port),
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

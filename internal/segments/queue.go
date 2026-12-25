@@ -368,6 +368,14 @@ func (m *Manager) copyCheck(ctx context.Context, j leftoverJob) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// The row can have become an import's since the job was queued, while
+	// the registration of the window's Parquet waited for disk (#418).
+	switch row, err := m.getSegment(context.WithoutCancel(ctx), j.id); {
+	case err == nil && importedRow(row):
+		return m.reserveLate(ctx, j.id, j.window, j.queuedAt)
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("reading %s's catalog row: %w", j.id, err)
+	}
 	switch {
 	case counts[0]+counts[1] == ref:
 		m.logger.Info("recovery: a window's leftover files are copies of its sealed rows; removing them",
@@ -458,9 +466,14 @@ func (m *Manager) reserveOne(ctx context.Context, window, path string, queuedAt 
 // the reserve beside the pending seal and the open window's end, and is
 // held while it runs.
 func (m *Manager) sealReserved(ctx context.Context, j leftoverJob) error {
-	// Sealed only when the row is not there: a row means an earlier run
-	// committed, and any other read error could hide one whose Parquet
-	// the seal would replace (#219 review).
+	if _, err := os.Stat(j.path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	// Sealed only when the row is not there: this server's own row means
+	// an earlier run committed, and any other read error could hide one
+	// whose Parquet the seal would replace (#219 review). A row that is
+	// not this file's seal, such as an import's, took the id: the file is
+	// sealed under a new one (#418).
 	switch row, err := m.getSegment(context.WithoutCancel(ctx), j.lid); {
 	case err == nil && row.State == catalog.StateActive:
 		// A live late segment's file (#229): never removed. Numbering
@@ -468,6 +481,16 @@ func (m *Manager) sealReserved(ctx context.Context, j leftoverJob) error {
 		m.logger.Error("recovery: a reserved late file's row is active; leaving the file", "id", j.id, "late_id", j.lid, "path", j.path)
 		return nil
 	case err == nil:
+		done, err := m.sealedFile(ctx, j, row)
+		if errors.Is(err, errUnreadableLateFile) {
+			return m.orphanReserved(j, err)
+		}
+		if err != nil {
+			return err
+		}
+		if !done {
+			return m.renumberReserved(ctx, j)
+		}
 		m.removeLateFile(j.lid, j.path)
 		return nil
 	case !errors.Is(err, sql.ErrNoRows):
@@ -478,9 +501,6 @@ func (m *Manager) sealReserved(ctx context.Context, j leftoverJob) error {
 		if st, err := os.Stat(p); err == nil {
 			size += st.Size()
 		}
-	}
-	if _, err := os.Stat(j.path); errors.Is(err, os.ErrNotExist) {
-		return nil
 	}
 	need := diskspace.LateSealFactor * size
 	if m.disk != nil {
@@ -496,6 +516,9 @@ func (m *Manager) sealReserved(ctx context.Context, j leftoverJob) error {
 		defer m.disk.HoldBytes(need)()
 	}
 	ok, err := m.sealLate(ctx, j.lid, j.path, m.privateOptions(j.lid+".late", need))
+	if errors.Is(err, errIDTaken) {
+		return m.renumberReserved(ctx, j)
+	}
 	if err != nil {
 		return err
 	}

@@ -63,10 +63,15 @@ type SealResult struct {
 
 // SealWatch follows one SealNow call to its end, which can come after
 // the caller has gone, so the audit log can record every seal a request
-// caused. Either func may be nil. Neither is called for a call that
+// caused, and says who called. Either func may be nil. Neither is called for a call that
 // waits for no seal: one that is refused, or that finds nothing open.
 type SealWatch struct {
+	// Caller names who calls, for that caller's share of the budget for
+	// calls that seal nothing (sealBudget).
+	Caller string
 	// Accepted gets the ids the call waits for, before SealNow waits.
+	// Ended waits for it to return, on the seal loop, so it must not
+	// wait for a seal.
 	Accepted func(ids []string)
 	// Ended gets every segment's outcome once, when the last one is
 	// known, or with ErrManagerClosing when shutdown ends the call first:
@@ -82,8 +87,14 @@ type sealRequest struct {
 	ids     []string               // the ids of results, oldest first
 	results map[string]*SealResult // id -> outcome, nil until known
 	left    int
-	done    chan struct{}
-	closed  bool // ended by shutdown
+	// sealFailed is set when a segment the call waited for was not
+	// sealed. The leftovers it only reports do not set it.
+	sealFailed bool
+	share      *sealShare // what the call took from the budget is given back to
+	// accepted is closed once watch.Accepted has returned.
+	accepted chan struct{}
+	done     chan struct{}
+	closed   bool // ended by shutdown
 }
 
 // SealNow seals every open segment (the current window's, a closed
@@ -95,14 +106,17 @@ type sealRequest struct {
 // the seals; when ctx ends first SealNow returns ctx's error, and the
 // seals it asked for still run, followed by watch. Once Close has begun
 // or the seal loop has stopped, it returns ErrManagerClosing, and while
-// maxSealCalls calls are unfinished, ErrTooManySealCalls.
+// maxSealCalls calls are unfinished, ErrTooManySealCalls. Once too many
+// recent calls of watch.Caller failed or found nothing to seal it
+// returns a *SealBudgetError.
 func (m *Manager) SealNow(ctx context.Context, watch SealWatch) ([]SealResult, error) {
 	m.mu.Lock()
 	if m.closing || m.sealLoopStopped {
 		m.mu.Unlock()
 		return nil, ErrManagerClosing
 	}
-	req := &sealRequest{watch: watch, results: map[string]*SealResult{}, done: make(chan struct{})}
+	req := &sealRequest{watch: watch, results: map[string]*SealResult{},
+		accepted: make(chan struct{}), done: make(chan struct{})}
 	for id := range m.active {
 		req.results[id] = nil
 	}
@@ -111,6 +125,17 @@ func (m *Manager) SealNow(ctx context.Context, watch SealWatch) ([]SealResult, e
 	}
 	req.left = len(req.results)
 	m.addLeftoversLocked(req)
+	// A call whose caller has gone counts until its seals end.
+	if req.left > 0 && len(m.sealWaiters) >= maxSealCalls {
+		m.mu.Unlock()
+		return nil, ErrTooManySealCalls
+	}
+	share, err := m.sealBudget.take(watch.Caller)
+	if err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
+	req.share = share
 	if len(req.results) == 0 {
 		m.mu.Unlock()
 		return nil, nil
@@ -121,19 +146,12 @@ func (m *Manager) SealNow(ctx context.Context, watch SealWatch) ([]SealResult, e
 		m.mu.Unlock()
 		return out, nil
 	}
-	// A call whose caller has gone counts until its seals end.
-	if len(m.sealWaiters) >= maxSealCalls {
-		m.mu.Unlock()
-		return nil, ErrTooManySealCalls
-	}
 	for id := range m.active {
 		m.sealWant[id] = true
 	}
 	m.sealWaiters = append(m.sealWaiters, req)
 	m.mu.Unlock()
-	if watch.Accepted != nil {
-		watch.Accepted(append([]string(nil), req.ids...))
-	}
+	req.accept()
 	m.logger.Info("sealing the open segments on demand", "ids", req.ids)
 
 	select {
@@ -190,6 +208,15 @@ func (m *Manager) addLeftoversLocked(req *sealRequest) {
 	}
 }
 
+// accept tells the call's watch what it waits for, and then lets its
+// outcome be told, also when the watch panics.
+func (r *sealRequest) accept() {
+	defer close(r.accepted)
+	if r.watch.Accepted != nil {
+		r.watch.Accepted(append([]string(nil), r.ids...))
+	}
+}
+
 // collect returns the outcomes in order, once every one is known.
 func (r *sealRequest) collect() []SealResult {
 	out := make([]SealResult, 0, len(r.ids))
@@ -201,9 +228,13 @@ func (r *sealRequest) collect() []SealResult {
 
 // endSealRequests tells each finished call's watch its outcome and then
 // lets its caller go. The calls have left m.sealWaiters, so nothing else
-// changes them. m.mu must not be held: the watch writes to the catalog.
+// changes them. A call that joined a seal about to end can still be in
+// its watch's Accepted, which is waited for, so the audit log gets the
+// request before its outcome (#415). m.mu must not be held: the watch
+// writes to the catalog.
 func endSealRequests(reqs []*sealRequest) {
 	for _, r := range reqs {
+		<-r.accepted
 		if r.watch.Ended != nil {
 			var err error
 			if r.closed {
@@ -370,8 +401,12 @@ func (m *Manager) resolveWaitersLocked(id string, res SealResult) []*sealRequest
 			cp := res
 			w.results[id] = &cp
 			w.left--
+			w.sealFailed = w.sealFailed || res.Status == SealStatusFailed
 		}
 		if w.left == 0 {
+			if !w.sealFailed {
+				w.share.giveBack()
+			}
 			ended = append(ended, w)
 			continue
 		}

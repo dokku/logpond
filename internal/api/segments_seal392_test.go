@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/ingest"
@@ -459,4 +460,62 @@ func TestSealSegments392_CrossOriginWithSignInOff(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestSealSegments415_Budget: over the budget for calls that seal
+// nothing the answer is 429 seal_busy with the time until the next one,
+// and the refusals are merged in the audit log.
+func TestSealSegments415_Budget(t *testing.T) {
+	e := auth157NewServer(t, nil)
+	tok := e.adminWriteToken(false)
+	e.srv.sealer = &fakeSealer{err: &segments.SealBudgetError{RetryAfter: 12*time.Second + time.Millisecond}}
+	for range 20 {
+		st, body, h := e.do(auth157Req{method: "POST", path: "/api/admin/segments/seal", token: tok})
+		if st != 429 || auth157Code(body) != "seal_busy" || h.Get("Retry-After") != "13" || !strings.Contains(body, "13 seconds") {
+			t.Fatalf("over the budget = %d %s, Retry-After %q", st, body, h.Get("Retry-After"))
+		}
+	}
+	e.rec.Flush()
+	if n := len(e.sealRows("segment.seal")); n < 1 || n > 4 {
+		t.Errorf("%d audit entries for 20 refused calls, want them merged", n)
+	}
+}
+
+// TestSealSegments415_AuditTimes: the outcome's entry is never earlier
+// than the request's, though the clock went back in between.
+func TestSealSegments415_AuditTimes(t *testing.T) {
+	e := auth157NewServer(t, nil)
+	now := time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC)
+	s := &Server{audit: audit.New(audit.Options{Catalog: e.cat, Now: func() time.Time { return now }})}
+	watch := s.auditSeal(context.Background())
+	watch.Accepted([]string{"202605121400"})
+	now = now.Add(-time.Hour)
+	watch.Ended([]segments.SealResult{sealedResult("202605121400", 1)}, nil)
+	asked, ended := e.sealRows("segment.seal_requested"), e.sealRows("segment.seal")
+	if len(asked) != 1 || len(ended) != 1 || ended[0].At.Before(asked[0].At) || ended[0].ID < asked[0].ID {
+		t.Errorf("requested %+v, outcome %+v; want the request first", asked, ended)
+	}
+}
+
+// TestSealSegments415_CallerShares: with sign-in off two addresses are
+// two callers for the budget, and two requests of one address are one.
+func TestSealSegments415_CallerShares(t *testing.T) {
+	off := auth157NewServer(t, func(a *config.Auth) { a.Enabled = false; a.BootstrapAdmin = "" })
+	fake := &callerSealer{}
+	off.srv.sealer = fake
+	for _, addr := range []string{"203.0.113.7:1000", "203.0.113.7:2000", "203.0.113.8:1000"} {
+		req := httptest.NewRequest("POST", "http://logpond.test/api/admin/segments/seal", nil)
+		req.RemoteAddr = addr
+		off.srv.Handler().ServeHTTP(httptest.NewRecorder(), req)
+	}
+	if c := fake.callers; len(c) != 3 || c[0] == "" || c[0] != c[1] || c[0] == c[2] {
+		t.Errorf("callers = %q, want one per address", c)
+	}
+}
+
+type callerSealer struct{ callers []string }
+
+func (f *callerSealer) SealNow(_ context.Context, w segments.SealWatch) ([]segments.SealResult, error) {
+	f.callers = append(f.callers, w.Caller)
+	return nil, nil
 }

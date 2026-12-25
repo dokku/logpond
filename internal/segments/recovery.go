@@ -55,9 +55,12 @@ type RecoverResult struct {
 //     lone B that is a leftover (bIsLeftover) is queued for a late seal.
 //     Files next to a lost row whose window has not ended are the
 //     current hour's: the row is set active and they stay to be
-//     reopened. The rest stays.
+//     reopened. Files next to an import's row are queued for a late
+//     seal, whatever the row says (#418). The rest stays.
 //  4. Active files and sealed Parquets without a row are registered.
-//  5. Reserved late files are queued for their late seal.
+//  5. Reserved late files are queued for their late seal. A sealed
+//     Parquet with the id of an import's row stays unregistered and is
+//     logged (#418).
 //  6. Rows whose files vanished are marked lost; an active row whose id
 //     has a queued job, a reserved late file or a deferred reopen
 //     counts as present.
@@ -94,9 +97,11 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 		return result, err
 	}
 	knownIDs := make(map[string]string, len(rows))
+	imported := map[string]bool{}
 	rowByID := make(map[string]catalog.Segment, len(rows))
 	for _, r := range rows {
 		knownIDs[r.ID] = r.State
+		imported[r.ID] = importedRow(r)
 		rowByID[r.ID] = r
 	}
 	pending, err := m.pendingLateFiles()
@@ -126,7 +131,7 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 	}
 
 	// 2. A WAL beside reserved late files.
-	if err := m.renameStrayLate(pending, activeB, knownIDs, sealedFiles); err != nil {
+	if err := m.renameStrayLate(pending, activeB, knownIDs, sealedFiles, imported); err != nil {
 		return result, err
 	}
 
@@ -138,6 +143,8 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 	for id := range activeB {
 		ids[id] = true
 	}
+	// noRowInsert are the ids whose active row is deferred: its insert,
+	// or a lost row's return to active.
 	noRowInsert := map[string]bool{}
 	for id := range ids {
 		_, hasA := activeFiles[id]
@@ -185,6 +192,10 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 			}
 		}
 		switch {
+		case hasRow && importedRow(row):
+			// The row is an import's, so neither its state nor its
+			// row_count says anything about these files (#418).
+			leave(leftoverJob{kind: jobLateSeal, id: id})
 		case hasP && (hasA || isLateID(id)):
 			// A late segment's own Parquet next to its files: a crash
 			// after the seal's rename and before its catalog write, or a
@@ -202,6 +213,7 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 					return result, fmt.Errorf("marking %s active again: %w", id, err)
 				}
 				m.deferAction(deferredAction{kind: deferMarkActive, id: id}, err)
+				noRowInsert[id] = true
 			}
 			knownIDs[id] = catalog.StateActive
 			activeFiles[id] = filepath.Join(m.activeDir, id+".duckdb")
@@ -277,6 +289,12 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 		window, _, _ := ParseLateID(lid)
 		m.enqueue(leftoverJob{kind: jobSealReserved, id: window, lid: lid, path: path})
 		result.Queued = append(result.Queued, lid)
+	}
+	// Every job is queued now, which logImportedParquet looks at.
+	for id, path := range sealedFiles {
+		if imported[id] {
+			m.logImportedParquet(id, path)
+		}
 	}
 
 	// 6. Lost.

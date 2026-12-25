@@ -108,6 +108,14 @@ func (r *Recorder) Retention() time.Duration {
 	return time.Duration(r.retention.Load())
 }
 
+// Now is the time an event recorded now gets.
+func (r *Recorder) Now() time.Time {
+	if r == nil {
+		return time.Now()
+	}
+	return r.now()
+}
+
 // Catalog returns the catalog the recorder writes to.
 func (r *Recorder) Catalog() *catalog.Catalog { return r.cat }
 
@@ -147,8 +155,10 @@ func orDefault(s, d string) string {
 	return s
 }
 
-// actorKeyOf is the aggregation key part for an actor.
-func actorKeyOf(a Actor) string {
+// ActorKey tells actors apart: by user id, or without one by client
+// address (its /64 for IPv6). It is the actor's part of the aggregation
+// key.
+func ActorKey(a Actor) string {
 	if a.UserID != "" {
 		return "u:" + a.UserID
 	}
@@ -228,7 +238,7 @@ func (r *Recorder) Finish(ctx context.Context, p *Pending, status int, code stri
 // failureKey builds the aggregation key: actor, route pattern, action,
 // target id, status and code, each string cut to 128 bytes.
 func failureKey(a Actor, pattern, action, targetID string, status int, code string) string {
-	return cut(actorKeyOf(a), 128) + "\x00" + cut(pattern, 128) + "\x00" + cut(action, 128) + "\x00" +
+	return cut(ActorKey(a), 128) + "\x00" + cut(pattern, 128) + "\x00" + cut(action, 128) + "\x00" +
 		cut(targetID, 128) + "\x00" + strconv.Itoa(status) + "\x00" + cut(code, 128)
 }
 

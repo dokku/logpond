@@ -10,6 +10,7 @@ type testHooks struct {
 	afterExport      func(id string)       // sealOne, after ExportParquet returns
 	beforeCheckpoint func(id string)       // just before each checkpoint of a segment's file
 	timeRange        func(id string) error // open, before the event times are read; an error fails the read (#210)
+	beforeRestore    func(id string)       // restoreShrunk, before it sets the limit (#409)
 	beforeShrink     func()                // the start of a background shrink pass (#405)
 
 	// #144: the seal's catalog calls. markSealed runs after

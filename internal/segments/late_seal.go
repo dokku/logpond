@@ -97,9 +97,9 @@ func (m *Manager) pendingLateFiles() (map[string]string, error) {
 // the highest number, the most recent reservation, is renamed back. A
 // reserved file whose late id already has its catalog row or Parquet is
 // sealed, and renaming it back would seal its rows twice, so it is
-// never picked; when every one is sealed, the files are left as they
+// never picked, unless the row is an import's (imported, #418); when every one is sealed, the files are left as they
 // are and logged.
-func (m *Manager) renameStrayLate(pending, activeB, known, sealed map[string]string) error {
+func (m *Manager) renameStrayLate(pending, activeB, known, sealed map[string]string, imported map[string]bool) error {
 	byWindow := map[string][]string{}
 	for lid := range pending {
 		window, _, _ := ParseLateID(lid)
@@ -117,7 +117,7 @@ func (m *Manager) renameStrayLate(pending, activeB, known, sealed map[string]str
 		for _, lid := range lids {
 			_, inCatalog := known[lid]
 			_, isSealed := sealed[lid]
-			if !inCatalog && !isSealed {
+			if (!inCatalog || imported[lid]) && !isSealed {
 				open = append(open, lid)
 			}
 		}
@@ -361,17 +361,11 @@ func (m *Manager) sealLate(ctx context.Context, lid, path string, o duckdb.Priva
 		CreatedAt:      now,
 		SealedAt:       sql.NullTime{Time: now, Valid: true},
 	}); err != nil {
-		// With no row, the Parquet this seal placed is taken back, so the
-		// job's retry starts clean rather than meeting it (#229). When
-		// the row cannot be read, the Parquet stays and the next start
-		// registers it as an unknown sealed one.
-		if _, rerr := m.catalog.GetSegment(context.WithoutCancel(ctx), lid); errors.Is(rerr, sql.ErrNoRows) {
-			if st, serr := os.Lstat(finalPath); serr == nil && os.SameFile(placed, st) {
-				_ = os.Remove(finalPath)
-				_ = fsyncDir(m.sealedDir)
-			}
+		// The Parquet this seal placed is taken back, so the job's retry
+		// starts clean rather than meeting it (#229).
+		if err := m.takenLateInsert(context.WithoutCancel(ctx), lid, finalPath, sum, placed, err); err != nil {
+			return false, err
 		}
-		return false, err
 	}
 	m.logger.Info("sealed a leftover file late", "id", window, "late_id", lid, "rows", res.Rows, "path", finalPath)
 	return true, nil

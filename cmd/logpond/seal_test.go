@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -285,6 +289,55 @@ func TestSealCommand_URLSecretsNotPrinted(t *testing.T) {
 	}
 }
 
+// TestSealCommand_BadArgumentsNotPrinted: no error repeats a part of an
+// argument that can hold a password or a token (#415).
+func TestSealCommand_BadArgumentsNotPrinted(t *testing.T) {
+	t.Setenv("LOGPOND_URL", "")
+	t.Setenv("LOGPOND_API_TOKEN", "")
+	const badURL = "the server URL is not valid"
+	for _, c := range []struct {
+		args []string
+		want string
+		code int
+	}{
+		{[]string{"-url", "http://usersecret:pass/secret@127.0.0.1:1"}, badURL, 0},
+		{[]string{"-url", "http://usersecret:pass#secret@127.0.0.1:1"}, badURL, 0},
+		{[]string{"-url", "http://usersecret:pass%secret@127.0.0.1:1"}, badURL, 0},
+		{[]string{"-url", "http://usersecret:pass?secret@127.0.0.1:1"}, badURL, 0},
+		// These parse, with the user as the host and digits as the port.
+		{[]string{"-url", "http://127.0.0.1:1/secret@127.0.0.1:1"}, badURL, 0},
+		{[]string{"-url", "http://127.0.0.1:1#secret@127.0.0.1:1"}, badURL, 0},
+		{[]string{"-url", "http://127.0.0.1:1?secret@127.0.0.1:1"}, badURL, 0},
+		{[]string{"-url", "http://usersecret/more@127.0.0.1:1"}, badURL, 0},
+		{[]string{"-url", "http://127.0.0.1:1/2%40secret"}, badURL, 0},
+		{[]string{"-url", "http://127.0.0.1:1?2%40secret"}, badURL, 0},
+		{[]string{"-url", "http://127.0.0.1:1#2%40secret"}, badURL, 0},
+		{[]string{"-url", "usersecret:passsecret@127.0.0.1:1"}, badURL, 0},
+		{[]string{"-url", "secret@127.0.0.1"}, badURL, 0},
+		{[]string{"-url", "http://:80/secret"}, badURL, 0},
+		{[]string{"-url", "http://user\x7fsecret@127.0.0.1:1"}, badURL, 0},
+		{[]string{"http://u:secret@127.0.0.1:1"}, "unexpected argument", 2},
+		{[]string{"---url=http://u:secret@127.0.0.1:1"}, "not valid", 2},
+		{[]string{"-urlhttp://u:secret@127.0.0.1:1"}, "not valid", 2},
+		{[]string{"-timeout", "http://u:secret@127.0.0.1:1"}, "not valid", 2},
+		{[]string{"-nope"}, "not defined: -nope", 2},
+		{[]string{"-url", "http://127.0.0.1:1", "-token-file", "lp_secret"}, "reading the API token", 0},
+	} {
+		var out, errOut bytes.Buffer
+		err := runSeal(c.args, nil, &out, &errOut)
+		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error()+out.String()+errOut.String(), "secret") {
+			t.Errorf("%q = %v (stderr %q), want %q without the argument", c.args, err, errOut.String(), c.want)
+		}
+		if c.want == badURL && !strings.Contains(err.Error(), "percent-encode") {
+			t.Errorf("%q = %v, want it to say to percent-encode", c.args, err)
+		}
+		var ee *exitError
+		if c.code != 0 && (!errors.As(err, &ee) || ee.code != c.code) {
+			t.Errorf("%q = %v, want exit %d", c.args, err, c.code)
+		}
+	}
+}
+
 // TestSealCommand_ServerTextEscaped: control and invisible characters in
 // anything the server sends reach the terminal escaped.
 func TestSealCommand_ServerTextEscaped(t *testing.T) {
@@ -325,6 +378,82 @@ func TestSealCommand_ServerTextEscaped(t *testing.T) {
 		}
 		if c.body != rawBody && c.status == 200 && !strings.Contains(out.String(), `\x1b[2J`) {
 			t.Errorf("the text was dropped, not escaped: %q", out.String())
+		}
+	}
+}
+
+// TestSealCommand_TransportErrorEscaped: what a proxy answers to a
+// CONNECT, and the names in a certificate, reach the terminal escaped
+// (#415). The proxy run is a child process, because net/http reads the
+// variables once.
+func TestSealCommand_TransportErrorEscaped(t *testing.T) {
+	run := func(u string) {
+		var out, errOut bytes.Buffer
+		err := runSeal([]string{"-url", u}, nil, &out, &errOut)
+		if err == nil || strings.ContainsAny(err.Error(), "\x1b\x07\u202e") || !strings.Contains(err.Error(), `\x1b[2J`) {
+			t.Errorf("error = %q, want the server's text in it, escaped", err)
+		}
+	}
+	if os.Getenv("SEAL_CONNECT_CHILD") != "" {
+		run("https://192.0.2.1:8443")
+		return
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = http.ReadRequest(bufio.NewReader(c))
+			_, _ = c.Write([]byte("HTTP/1.1 502 \x1b[2J\x07\u202egone\r\n\r\n"))
+			_ = c.Close()
+		}
+	}()
+	proxy := "http://" + l.Addr().String()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSealCommand_TransportErrorEscaped$")
+	cmd.Env = append(os.Environ(), "SEAL_CONNECT_CHILD=1", "HTTPS_PROXY="+proxy, "https_proxy="+proxy,
+		"NO_PROXY=", "no_proxy=", "LOGPOND_API_TOKEN=")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("child: %v\n%q", err, out)
+	}
+
+	// errors.As still finds the cause.
+	shown := printableError(&url.Error{Op: "Post", URL: "http://secret", Err: x509.HostnameError{
+		Certificate: &x509.Certificate{Subject: pkix.Name{CommonName: "x"}, DNSNames: []string{"\x1b[2J"}}, Host: "h"}})
+	var he x509.HostnameError
+	if !errors.As(shown, &he) || strings.ContainsAny(shown.Error(), "\x1b") || strings.Contains(shown.Error(), "secret") {
+		t.Errorf("printableError = %q, want it escaped with its cause", shown)
+	}
+}
+
+// TestSealCommand_IPv6ListenAddress: the server's own address can be an
+// IPv6 one, with or without brackets.
+func TestSealCommand_IPv6ListenAddress(t *testing.T) {
+	t.Setenv("LOGPOND_CONFIG", filepath.Join(t.TempDir(), "none.yaml"))
+	t.Setenv("LOGPOND_PORT", "8080")
+	for listen, want := range map[string]string{
+		"[::1]":         "http://[::1]:8080",
+		"::1":           "http://[::1]:8080",
+		"[::]":          "http://[::1]:8080",
+		"::":            "http://[::1]:8080",
+		"2001:db8::7":   "http://[2001:db8::7]:8080",
+		"[fe80::1%en0]": "http://[fe80::1%25en0]:8080",
+		"0.0.0.0":       "http://127.0.0.1:8080",
+		"192.0.2.1":     "http://192.0.2.1:8080",
+	} {
+		t.Setenv("LOGPOND_LISTEN_ADDRESS", listen)
+		got, err := serverURLFromConfig()
+		if err != nil || got != want {
+			t.Errorf("listen_address %s: %q, %v; want %q", listen, got, err, want)
+			continue
+		}
+		if _, err := sealURL(got); err != nil {
+			t.Errorf("listen_address %s: %v", listen, err)
 		}
 	}
 }
