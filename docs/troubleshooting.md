@@ -44,7 +44,7 @@ Free disk space is below the [reserve](configuration.md#free-disk-space), so Log
 
 Free space, from the quickest to the slowest:
 
-1. Set or lower `retention.max_size` and reload with `POST /api/admin/reload`, then run retention now with `POST /api/admin/retention/run` and the body `{"dry_run": false}` (`true` previews it). See [Disk filling up](#disk-filling-up).
+1. Set or lower `retention.max_size`, from the Admin page's Overview tab or in the config file followed by a reload with `POST /api/admin/reload`, then run retention now with `POST /api/admin/retention/run` and the body `{"dry_run": false}` (`true` previews it). See [Disk filling up](#disk-filling-up).
 2. Archive sealed segments, or delete rehydrated ones from the Admin view.
 3. Clear `orphans/` under `data_dir`. Each file there is a whole active segment file Logpond could not place; check what it holds first with the `duckdb` CLI, `SELECT count(*), min(timestamp), max(timestamp) FROM events` (`logpond read` reads only Parquet).
 4. Free space used by other apps on the host.
@@ -370,7 +370,7 @@ When there is no later window (the window's files were removed by hand and Logpo
 
 Retention is what keeps the disk in check. If it is filling:
 
-1. Set or lower `retention.max_size` (or `retention.max_age`) in the config file, then reload with `POST /api/admin/reload`. The new policy applies from the next retention pass; check the Admin view's Overview tab shows it. If the key is set with an env var instead, change it with `dokku config:set`, which restarts the app.
+1. Set or lower `retention.max_size` (or `retention.max_age`): from the Admin page's Overview tab when the config does not set it (see [Changing the policy from the Admin page](retention.md#changing-the-policy-from-the-admin-page)), or in the config file followed by a reload with `POST /api/admin/reload`. The new policy applies from the next retention pass; check the Admin view's Overview tab shows it. If the key is set with an env var instead, change it with `dokku config:set`, which restarts the app.
 2. To free space now rather than at the next scheduled pass, run retention by hand: `POST /api/admin/retention/run` with the body `{"dry_run": true}` to see what it would delete, then `{"dry_run": false}`. The Overview tab's Dry run and Run now buttons do the same.
 
 Retention never deletes the active segment or segments sealed within the last hour. See [Retention](retention.md).

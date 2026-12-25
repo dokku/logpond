@@ -13,6 +13,7 @@ import (
 	"github.com/dokku/logpond/internal/archive"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/jobs"
+	"github.com/dokku/logpond/internal/retention"
 )
 
 // #207: the Admin view shows the retention policy and archive settings
@@ -23,7 +24,9 @@ func TestAdminOverview_ShowsReloadedInfo(t *testing.T) {
 	t.Parallel()
 	s, _ := newAdminServer(t)
 	r := mountAdmin(t, s)
-	s.SetRetentionInfo(RetentionInfo{MaxAge: "14d", MaxSize: "7GB"})
+	s.retentionPolicy.(*retention.Manager).SetConfig(retention.ConfigLayer{
+		MaxAge: "14d", MaxAgeSource: retention.SourceFile, MaxSize: "7GB", MaxSizeSource: retention.SourceFile,
+	})
 	s.SetArchiveInfo(ArchiveInfo{Kind: "s3", Detail: "s3://logs/rotated/", Bucket: "logs", Prefix: "rotated/"})
 
 	rr := httptest.NewRecorder()

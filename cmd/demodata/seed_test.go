@@ -132,6 +132,48 @@ func TestRunSeed_WritesSealedHistoryWithoutLateRows(t *testing.T) {
 	}
 }
 
+// #158: -sealed-ago backdates sealed_at on the sealed rows only, so a
+// test stack's segments are past retention's protected hour.
+func TestRunSeed_SealedAgo(t *testing.T) {
+	ctx := context.Background()
+	cfg := seedTestConfig(t)
+	now := time.Date(2026, 5, 12, 14, 20, 0, 0, time.UTC)
+	res, err := runSeed(ctx, seedOptions{Config: cfg, Span: 3 * time.Hour, PerMinute: 10, Seed: 42, Now: now, Logger: quietLogger(), SealedAgo: 2 * time.Hour})
+	if err != nil {
+		t.Fatalf("runSeed: %v", err)
+	}
+	cat, err := catalog.Open(ctx, filepath.Join(cfg.DataDir, "catalog.db"), nil)
+	if err != nil {
+		t.Fatalf("open catalog: %v", err)
+	}
+	defer func() { _ = cat.Close() }()
+	segs, err := cat.ListSegments(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed := 0
+	for _, s := range segs {
+		if s.ID == res.Active {
+			if s.SealedAt.Valid {
+				t.Errorf("active segment %s has sealed_at %v", s.ID, s.SealedAt.Time)
+			}
+			continue
+		}
+		sealed++
+		if !s.SealedAt.Valid || !s.SealedAt.Time.Equal(now.Add(-2*time.Hour)) {
+			t.Errorf("segment %s sealed_at = %v, want %v", s.ID, s.SealedAt, now.Add(-2*time.Hour))
+		}
+	}
+	if sealed != 3 {
+		t.Errorf("sealed segments = %d, want 3", sealed)
+	}
+
+	cfg2 := seedTestConfig(t)
+	if _, err := runSeed(ctx, seedOptions{Config: cfg2, Span: time.Hour, PerMinute: 10, Now: now, Logger: quietLogger(), SealedAgo: -time.Minute}); err == nil {
+		t.Error("a negative sealed-ago was accepted")
+	}
+}
+
 func TestRunSeed_RefusesNonEmptyDataDir(t *testing.T) {
 	ctx := context.Background()
 	cfg := seedTestConfig(t)

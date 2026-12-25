@@ -1,0 +1,139 @@
+/* #158: the Retention policy section on the Admin Overview tab (design
+   variant C): a settings table edited row by row, the review panel
+   under it and the confirm by degree. Role tokens only, so light and
+   dark both work. */
+.r158 { display: flex; flex-direction: column; gap: var(--size-px-2); }
+.r158-head { margin-bottom: 0; flex-wrap: wrap; }
+.r158-head-actions { display: flex; gap: var(--size-px-2); flex-wrap: wrap; align-items: center; }
+.r158 .r158-link { border-color: transparent; background: transparent; color: var(--link); padding: 0 var(--size-px-1); box-shadow: none; }
+.r158 .r158-link:hover { text-decoration: underline; }
+.r158-inline { font: inherit; padding: 0; border: 0; background: none; color: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+
+/* Message lines: saved, refused, no limit and the review's notes. */
+.r158-msg {
+  display: flex;
+  gap: var(--size-px-2);
+  align-items: flex-start;
+  margin: 0;
+  padding: var(--size-px-2) var(--size-px-3);
+  border-radius: var(--logpond-radius-control);
+  font-size: var(--logpond-text-sm);
+}
+.r158-msg[hidden] { display: none; }
+.r158-msg-icon { display: inline-flex; flex: none; margin-top: 1px; }
+.r158-msg-ok { color: var(--level-info-text); background: var(--level-info-bg); }
+.r158-msg-warn { color: var(--level-warn-text); background: var(--level-warn-bg); }
+.r158-msg-bad { color: var(--level-error-text); background: var(--level-error-bg); }
+
+/* The settings table. */
+.r158-table th, .r158-table td { padding: var(--size-px-2); vertical-align: top; }
+.r158-table tbody tr:last-child > * { border-bottom: 0; }
+.r158-table tbody th { font-weight: 400; color: var(--text-muted); width: 24%; text-transform: none; letter-spacing: 0; font-size: inherit; background: none; }
+.r158-table .r158-value-cell { width: 34%; }
+.r158-table tbody tr:hover > td { background: none; }
+.r158-table td.actions { white-space: normal; }
+.r158-actions { display: inline-flex; gap: var(--size-px-2); justify-content: flex-end; }
+.r158-actions .btn { margin: 0; white-space: nowrap; }
+.r158-source-cell > * { margin-right: var(--size-px-1); }
+.r158-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: var(--logpond-radius-control);
+  font-size: var(--logpond-text-xs);
+  white-space: nowrap;
+  color: var(--text-muted);
+  background: var(--bg-panel);
+}
+.r158-chip-icon { display: inline-flex; }
+.r158-chip-icon svg { width: 12px; height: 12px; }
+.r158-chip-info { color: var(--level-info-text); background: var(--level-info-bg); }
+.r158-chip-warn { color: var(--level-warn-text); background: var(--level-warn-bg); white-space: normal; }
+.r158-hint, .r158-sub, .r158-foot { font-size: var(--logpond-text-xs); color: var(--text-muted); }
+.r158-source-cell .r158-hint { display: block; margin-top: 2px; }
+.r158-foot, .r158-sub { margin: 0; }
+.r158-diff { display: inline-flex; gap: var(--size-px-2); flex-wrap: wrap; align-items: baseline; }
+.r158-diff s { color: var(--text-muted); }
+
+/* A row's editor. */
+.r158-editor { display: flex; flex-direction: column; gap: var(--size-px-1); }
+.r158-inputs { display: flex; gap: var(--size-px-2); flex-wrap: wrap; align-items: center; }
+.r158-editor input[type="number"], .r158-editor select {
+  font: inherit;
+  font-size: var(--logpond-text-sm);
+  background: var(--bg-field);
+  color: var(--text-body);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-control);
+  padding: 0 var(--size-px-2);
+  height: 32px;
+}
+.r158-editor input[type="number"] { width: 6.5em; }
+.r158-editor input:focus-visible, .r158-editor select:focus-visible { border-color: var(--accent-fill); box-shadow: var(--focus-ring); outline: none; }
+.r158-editor input:disabled, .r158-editor select:disabled { opacity: 0.55; }
+.r158-editor input.r158-invalid { border-color: var(--status-failing); }
+.r158-check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--logpond-text-sm); }
+.r158-check input { accent-color: var(--accent-fill); width: 15px; height: 15px; margin: 0; flex: none; }
+.r158-row-error { font-size: var(--logpond-text-xs); color: var(--text-danger); }
+
+/* The review panel. */
+.r158-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-px-2);
+  padding: var(--size-px-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--logpond-radius-card);
+  background: var(--bg-page);
+}
+.r158-review h3 { margin: 0; font-size: var(--logpond-text-base); font-weight: 600; }
+.r158-review h3:focus-visible, .r158-confirm strong:focus-visible, .r158-msg:focus-visible { outline: 2px solid var(--accent-fill); outline-offset: 2px; }
+.r158-line { margin: 0; }
+.r158-lines { display: flex; flex-direction: column; gap: 2px; }
+.r158-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--size-px-2); }
+.r158-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: var(--size-px-2) var(--size-px-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--logpond-radius-control);
+  background: var(--bg-surface);
+}
+.r158-cap { font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-muted); }
+.r158-n { font-size: 18px; font-weight: 650; letter-spacing: -0.015em; font-variant-numeric: tabular-nums; }
+.r158-tile-zero .r158-n { color: var(--text-muted); }
+.r158-tile-bad { border-color: var(--status-failing); background: var(--level-error-bg); }
+.r158-tile-bad .r158-n, .r158-tile-bad .r158-cap, .r158-tile-bad .r158-sub { color: var(--level-error-text); }
+.r158-box { max-height: 232px; overflow: auto; border: 1px solid var(--border-subtle); border-radius: var(--logpond-radius-control); background: var(--bg-surface); }
+.r158-box:focus-visible { border-color: var(--accent-fill); box-shadow: var(--focus-ring); outline: none; }
+.r158-segments thead th { position: sticky; top: 0; background: var(--bg-surface); }
+.r158-segments tbody th { font-weight: 400; text-transform: none; letter-spacing: 0; font-size: inherit; color: inherit; background: none; }
+.r158-segments .r158-num { text-align: right; font-variant-numeric: tabular-nums; }
+.r158-footer { display: flex; gap: var(--size-px-2); justify-content: flex-end; flex-wrap: wrap; }
+
+/* The confirm block takes the footer's place, tinted by degree. */
+.r158-confirm { display: flex; flex-direction: column; gap: var(--size-px-2); padding: var(--size-px-2) var(--size-px-3); border-radius: var(--logpond-radius-control); }
+.r158-confirm-confirm { color: var(--level-warn-text); background: var(--level-warn-bg); }
+.r158-confirm-acknowledge { color: var(--level-error-text); background: var(--level-error-bg); }
+.r158 .r158-danger-fill { background: var(--status-failing); border-color: var(--status-failing); color: var(--accent-on); }
+.r158 .r158-danger-fill:hover { background: var(--status-failing); filter: brightness(1.05); }
+
+/* Phone width: the table's rows stack and the tiles go in one column. */
+@media (max-width: 640px) {
+  .r158-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .r158-table, .r158-table tbody { display: block; }
+  .r158-table tbody tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--size-px-1) var(--size-px-3); padding: var(--size-px-2) 0; border-bottom: 1px solid var(--border-subtle); }
+  .r158-table tbody tr:last-child { border-bottom: 0; }
+  .r158-table tbody th, .r158-table tbody td, .r158-table .r158-value-cell { display: block; width: auto; padding: 0; border: 0; text-align: left; }
+  .r158-table tbody th { flex: 0 0 auto; }
+  .r158-table .r158-value-cell { flex: 1 1 55%; }
+  .r158-table .r158-source-cell { flex: 1 1 auto; }
+  .r158-table td.actions { flex: 0 0 auto; width: auto; }
+  .r158-table td.actions:empty { display: none; }
+  .r158-actions { justify-content: flex-start; }
+  .r158-tiles { grid-template-columns: 1fr; }
+  .r158-footer { justify-content: flex-start; }
+}

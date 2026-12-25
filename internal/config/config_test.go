@@ -214,13 +214,15 @@ func TestValidate_RejectsBadSourceName(t *testing.T) {
 	}
 }
 
-func TestValidate_RequiresRetentionWhenArchiveBackendActive(t *testing.T) {
+// #158: an archive backend with archive_before_delete on and no limit
+// in config loads; the limit can come from the Admin page, and startup
+// warns instead.
+func TestValidate_AcceptsBackendWithoutRetention158(t *testing.T) {
 	c := Defaults()
-	c.Archive.Backend = "s3"
-	// ArchiveBeforeDelete defaults to true and no retention is configured.
-	err := c.Validate()
-	if err == nil || !strings.Contains(err.Error(), "retention") {
-		t.Fatalf("want retention error; got %v", err)
+	c.Archive.Backend = "script"
+	c.Archive.Script.Path = "/bin/true"
+	if err := c.Validate(); err != nil && strings.Contains(err.Error(), "retention") {
+		t.Fatalf("want no retention error; got %v", err)
 	}
 }
 

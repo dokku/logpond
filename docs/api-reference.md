@@ -20,7 +20,7 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   }
   ```
 
-  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `last_admin`, `internal_error`.
+  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `invalid_retention_value`, `retention_conflict`, `confirmation_required`, `retention_unavailable`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `last_admin`, `internal_error`.
 - **Redirects.** Trailing slashes redirect with `308`. Wrong method returns `405` with `Allow`.
 - **CORS.** `GET` and `OPTIONS` allow any origin. Mutations are same-origin only.
 - **Authentication.** With sign-in on (see [Authentication](authentication.md)), every route except `POST /ingest/:source_name` and `GET /healthz` needs a principal: a browser session cookie, a trusted proxy's user header, or `Authorization: Bearer lp_...`. A request with none gets `401 unauthorized`; one without the role gets `403 forbidden`; a read-only token on a write gets `403 forbidden`; a user who must change their password gets `403 password_change_required`; a cross-site browser write gets `403 cross_origin`. `GET /metrics` takes a token only. The roles:
@@ -34,7 +34,7 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   | `/api/admin/*` (including its `GET`s), `/api/segments`, `/api/jobs/:id`, `/api/archive`, `/api/rehydrate`, `/api/rehydrated/:id`, `/api/import`, and facet writes (`POST`/`PATCH`/`DELETE /api/facets`) | admin |
   | any other write | admin |
 
-  Token creation, user management writes and ingest token writes also need a browser sign-in (`403 session_required` for a bearer token). Saved queries, alerts and facet sets carry `created_by: {id, name}` (`null` when made with sign-in off; name `"deleted user"` after the creator is deleted).
+  Token creation, user management writes, ingest token writes and retention policy writes also need a browser sign-in (`403 session_required` for a bearer token). Saved queries, alerts and facet sets carry `created_by: {id, name}` (`null` when made with sign-in off; name `"deleted user"` after the creator is deleted).
 
 ## `POST /ingest/:source_name`
 
@@ -841,6 +841,99 @@ Run the retention evaluator manually.
 
 An action that failed has `error`. An action left for the next run has `skipped` instead, with `executed: false`: `"segment is being rehydrated"` when a rehydrate job is working on the segment, or `"segment changed since planning"` when its state or local file changed between planning and acting.
 
+## Retention policy
+
+The values of `max_age`, `max_size` and `archive_before_delete` and where each comes from, as the Admin Overview tab shows them (see [Retention](retention.md#changing-the-policy-from-the-admin-page)). These need an admin and work with sign-in off. With sign-in on, the two reads work with an admin token, read-only included, and the two writes (`PUT` and `DELETE`) need a browser sign-in: a bearer token gets `403 session_required`. A value in the config file or an env var wins over a stored one, field by field.
+
+### `GET /api/admin/retention/policy`
+
+```json
+{
+  "fields": {
+    "max_age": { "value": "30d", "source": "ui", "ui_value": "30d", "ignored": false },
+    "max_size": { "value": "20GB", "source": "env", "env_var": "LOGPOND_RETENTION_MAX_SIZE", "ui_value": "35GB", "ignored": true },
+    "archive_before_delete": { "value": true, "source": "default", "ui_value": null, "ignored": false }
+  },
+  "evaluation_interval": "5m",
+  "config_path": "/etc/logpond/config.yaml",
+  "no_limit": false,
+  "base": "8f6882ff5d55f321",
+  "changed_by": "alice",
+  "changed_at": "2026-05-12T14:03:11Z"
+}
+```
+
+`source` is `file`, `env`, `ui` (set from the Admin page or this API) or `default`. `value` is the value in effect: for a field set in config it is the config's own string (such as `720h`), and `""` means no limit. `ui_value` is the stored value, `null` when there is none, and `ignored` is true when config overrides it. `env_var` is present when `source` is `env`. `no_limit` is true when neither `max_age` nor `max_size` has a value. `base` identifies this policy and changes with it. `changed_by` and `changed_at` describe the last stored change and are absent when there has been none.
+
+### `GET /api/admin/retention/policy/preview`
+
+What saving a policy would do at the next retention pass, from the catalog alone. Nothing is changed or recorded, and the answer has `Cache-Control: no-store`. The query parameters are the stored values to preview, as `PUT` takes them: `max_age`, `max_size` and `archive_before_delete` (`true` or `false`). A parameter left out, or empty, means no stored value for that field. `reset=true` alone previews `DELETE`. Any other parameter is `400 bad_request`.
+
+```bash
+curl -H "Authorization: Bearer $LOGPOND_TOKEN" 'http://localhost:8080/api/admin/retention/policy/preview?max_age=3d'
+```
+
+```json
+{
+  "changes": [
+    { "field": "max_age", "from": "30d", "to": "3d", "effective": true, "ui_from": "30d", "ui_to": "3d" }
+  ],
+  "evaluated": 96,
+  "totals": {
+    "segments": 24, "bytes": 716462,
+    "archived_first": { "segments": 0, "bytes": 0 },
+    "already_archived": { "segments": 24, "bytes": 716462 },
+    "no_archive_copy": { "segments": 0, "bytes": 0 }
+  },
+  "added": {
+    "segments": 24, "bytes": 716462,
+    "archived_first": { "segments": 0, "bytes": 0 },
+    "already_archived": { "segments": 24, "bytes": 716462 },
+    "no_archive_copy": { "segments": 0, "bytes": 0 }
+  },
+  "already_planned": 0,
+  "protected_later": { "segments": 0, "bytes": 0, "no_archive_copy": { "segments": 0, "bytes": 0 } },
+  "oldest_local_before": "2026-12-21T03:00:00Z",
+  "oldest_local_after": "2026-12-22T03:00:00Z",
+  "confirmation": "confirm",
+  "base": "8f6882ff5d55f321",
+  "actions": [
+    { "segment_id": "202612210300", "action": "delete", "reason": "age > 72h0m0s", "size_bytes": 15145, "window_end": "2026-12-21T04:00:00Z", "state": "archived", "next_state": "archived", "executed": false }
+  ],
+  "generated_at": "2026-12-25T03:14:58Z"
+}
+```
+
+`changes` lists the fields the change touches; `effective` is false when only a stored value changes and config still decides the field. `totals` is the whole next pass under the new policy, and `added` the part of it the current policy would not do; `already_planned` counts the actions both take. In each, `archived_first` is archived and then deleted, `already_archived` is a delete that leaves an archive copy, and `no_archive_copy` is a delete that leaves nothing. `protected_later` counts segments sealed within the last hour that follow once their hour is up. `oldest_local_before` and `oldest_local_after` are the earliest segment window on local disk now and after the next pass, `null` when there is none. `actions` are shaped as in [`POST /api/admin/retention/run`](#post-apiadminretentionrun), all of them, oldest first.
+
+`confirmation` says what a save needs: `none` when the change adds no archive or delete, `confirm` when it archives segments or deletes the local copy of archived ones, and `acknowledge` when it deletes segments with no archive copy or turns `archive_before_delete` off while an archive backend is configured.
+
+### `PUT /api/admin/retention/policy`
+
+Replace the stored values. The body is the whole set: a key left out, or `null`, removes that field's stored value.
+
+```json
+{ "max_age": "30d", "max_size": null, "archive_before_delete": true, "confirm": true }
+```
+
+`max_age` is a whole number of hours or days from `1h` to `3650d`, and `max_size` a whole number of MB or GB from `100MB` to `999999GB`. The body is capped at 4KB, and an unknown key is `400 bad_request`.
+
+When the preview's `confirmation` is `confirm` or `acknowledge`, the save needs `"confirm": true`; without it the answer is `409 confirmation_required` with the preview in `details.preview`, and nothing is saved. The Admin page's two-step confirm is one flag here.
+
+**Response `200 OK`:** `{ "policy": {...}, "preview": {...} }`, the policy after the save as `GET` returns it and the preview the save was checked against. The policy applies from the next retention pass that starts after the save. A save that changes nothing answers the same way and writes no audit entry.
+
+**Errors:**
+
+- `400 invalid_retention_value`: a value outside the grammar or limits above, with `details.field`.
+- `409 retention_conflict`: the body sets or changes a value for a field that config sets, with `details.field`, `details.source` (`file` or `env`) and `details.env_var`. Sending an ignored stored value back unchanged, as a client that writes every `ui_value` it read does, is not a conflict, and removing one is allowed.
+- `409 confirmation_required`: as above.
+- `403 session_required`: a bearer token with sign-in on.
+- `503 retention_unavailable`: this server has no retention policy to change. The two reads answer it too.
+
+### `DELETE /api/admin/retention/policy`
+
+Remove every stored value, so each field goes back to its config value or its default. It takes the confirmation as `?confirm=true` or a body of `{ "confirm": true }`, and answers and fails as `PUT` does. It is recorded as `retention.policy.reset`, and `PUT` as `retention.policy.update`.
+
 ## `POST /api/admin/archive/verify`
 
 Compare the catalog against the archive backend.
@@ -884,7 +977,7 @@ Re-probe the script backend's capabilities. Useful after editing the script.
 
 ## `GET /api/admin/config`
 
-Return the config Logpond is running with and the internal limits it derived, with secrets hidden. Admin only: with sign-in on it needs an admin (a read-only admin token is enough); with sign-in off, anyone who can reach the port can read it, as with every `/api/admin/*` route.
+Return the config Logpond is running with and the internal limits it derived, with secrets hidden. Its `retention` block is the config's own, without the values set from the Admin page; [`GET /api/admin/retention/policy`](#get-apiadminretentionpolicy) returns the policy in effect. Admin only: with sign-in on it needs an admin (a read-only admin token is enough); with sign-in off, anyone who can reach the port can read it, as with every `/api/admin/*` route.
 
 ```json
 {

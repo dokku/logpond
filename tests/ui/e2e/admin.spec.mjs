@@ -10,6 +10,19 @@ test("retention dry run reports a result", async ({ page }) => {
   await expect(page.locator("#retention-result .inline-error")).toHaveCount(0);
 });
 
+// #158: tests/ui/demo.yaml sets all three retention values, so every
+// row is read-only here; tests/ui/e2e/retention158.spec.mjs edits them.
+test("retention values set in config can't be edited", async ({ page }) => {
+  await page.goto("/admin");
+  const rows = page.locator("#retention-policy tr[data-r158-row]");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.filter({ hasText: "set in config file" })).toHaveCount(3);
+  await expect(page.locator("#retention-policy").getByRole("button", { name: /^Edit/ })).toHaveCount(0);
+  await expect(rows.nth(0)).toContainText("7d");
+  await expect(rows.nth(1)).toContainText("5GB");
+  await expect(rows.nth(2)).toContainText("no");
+});
+
 test("the segment state filter shows only that state", async ({ page }) => {
   await page.goto("/admin/segments");
   await waitForSwap(page, "#segment-table", () =>

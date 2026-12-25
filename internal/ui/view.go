@@ -79,10 +79,9 @@ type adminTabView struct {
 }
 
 type retentionView struct {
-	MaxAge              string
-	MaxSize             string
-	ArchiveBeforeDelete bool
-	LastResult          *retentionResultView
+	// Policy is the editable policy table (#158, retention_policy.go).
+	Policy     retentionPolicyView
+	LastResult *retentionResultView
 }
 
 // retentionResultView shapes a single retention pass for the result

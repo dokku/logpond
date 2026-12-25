@@ -69,6 +69,7 @@ type Server struct {
 	facets          *facets.Registry
 	promoted        *promote.Set
 	retention       *retention.Evaluator
+	retentionPolicy retention.PolicyManager
 	catalog         *catalog.Catalog
 	archiveBackend  archive.Backend
 	jobs            *jobs.Manager
@@ -113,18 +114,21 @@ type Metrics = metrics.Metrics
 
 // Options bundles construction parameters.
 type Options struct {
-	Logger         *slog.Logger
-	Buffer         *ingest.Buffer
-	Metrics        *Metrics
-	Extractors     map[string]*ingest.Extractor
-	Executor       *query.Executor
-	Facets         *facets.Registry
-	Promoted       *promote.Set // promoted attribute fields, for field suggestions
-	Retention      *retention.Evaluator
-	Catalog        *catalog.Catalog
-	ArchiveBackend archive.Backend
-	Jobs           *jobs.Manager
-	MaxTimeRange   time.Duration
+	Logger     *slog.Logger
+	Buffer     *ingest.Buffer
+	Metrics    *Metrics
+	Extractors map[string]*ingest.Extractor
+	Executor   *query.Executor
+	Facets     *facets.Registry
+	Promoted   *promote.Set // promoted attribute fields, for field suggestions
+	Retention  *retention.Evaluator
+	// RetentionPolicy reads and sets the retention policy (#158).
+	// Leave it unset when there is none: the routes then answer 503.
+	RetentionPolicy retention.PolicyManager
+	Catalog         *catalog.Catalog
+	ArchiveBackend  archive.Backend
+	Jobs            *jobs.Manager
+	MaxTimeRange    time.Duration
 	// MaxTermSortRange is query.max_term_sort_range (#245).
 	MaxTermSortRange time.Duration
 	FacetSampleSize  int
@@ -216,6 +220,7 @@ func New(opts Options) *Server {
 		facets:          opts.Facets,
 		promoted:        opts.Promoted,
 		retention:       opts.Retention,
+		retentionPolicy: opts.RetentionPolicy,
 		catalog:         opts.Catalog,
 		archiveBackend:  opts.ArchiveBackend,
 		jobs:            opts.Jobs,
@@ -267,6 +272,12 @@ func New(opts Options) *Server {
 	r.Patch("/api/facets/{name}", s.handlePatchFacet)
 	r.Delete("/api/facets/{name}", s.handleDeleteFacet)
 	r.Post("/api/admin/retention/run", s.handleRetentionRun)
+	// #158: the retention policy. The preview is a GET, so a read-only
+	// admin token can ask and nothing is recorded.
+	r.Get("/api/admin/retention/policy", s.handleRetentionPolicyGet)
+	r.Get("/api/admin/retention/policy/preview", s.handleRetentionPolicyPreview)
+	r.Put("/api/admin/retention/policy", s.handleRetentionPolicyPut)
+	r.Delete("/api/admin/retention/policy", s.handleRetentionPolicyDelete)
 	r.Post("/api/admin/reload", s.handleReload)
 	r.Post("/api/archive", s.handleArchive)
 	r.Post("/api/admin/archive/verify", s.handleArchiveVerify)

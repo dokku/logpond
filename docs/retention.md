@@ -2,15 +2,15 @@
 
 Without retention, Logpond keeps every event you ingest forever, and your disk eventually fills. Retention is the policy that decides which sealed segments get archived (if you have an archive backend configured) and which then get deleted from local disk.
 
-You set retention by **age**, by **total local size**, or both. At least one is required for retention to do anything.
+You set retention by **age**, by **total local size**, or both. At least one is required for retention to do anything. Set them in the config file, with env vars, or [from the Admin page](#changing-the-policy-from-the-admin-page).
 
 Running retention by hand is an admin action when [sign-in](authentication.md) is on. Manual runs are recorded in the audit log under the admin's name, and scheduled runs that archive or delete under `system`.
 
-The admin view's **Overview** tab (`/admin`) shows the active policy and lets you dry-run or run retention on demand, and its **Segments** tab (`/admin/segments`) lists every segment with its state, time range, row count and size:
+The admin view's **Overview** tab (`/admin`) shows the active policy, lets you change the values that config does not set, and lets you dry-run or run retention on demand, and its **Segments** tab (`/admin/segments`) lists every segment with its state, time range, row count and size:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/admin-dark.webp">
-  <img alt="The Admin Overview tab with the storage summary, a retention policy of max age 7d and max size 5GB with Dry run and Run now buttons, and the archive backend" src="images/admin-light.webp">
+  <img alt="The Admin Overview tab with the storage summary, and a retention policy table of max age 7d, max disk size 5GB and archive before delete off, each marked as set in the config file, with Dry run and Run now buttons" src="images/admin-light.webp">
 </picture>
 
 <picture>
@@ -117,7 +117,7 @@ Only one retention run happens at a time. A manual run that starts while a sched
 
 ## When a seal is short of disk
 
-Before Logpond seals a closed segment it checks that the seal fits in free disk space beside the [reserve](configuration.md#free-disk-space). When it does not, it runs one retention pass at once, recorded in the audit log like a scheduled one, and checks again. If the seal still does not fit, it waits: the segment stays open and searchable, the log says `sealing delayed: not enough free disk`, and the seal is tried again on each seal pass. Retention never deletes beyond your policy to make room; free space yourself, or lower `max_size` and [reload](#reloading-retention-policy). See [troubleshooting](troubleshooting.md#sealing-delayed-not-enough-free-disk).
+Before Logpond seals a closed segment it checks that the seal fits in free disk space beside the [reserve](configuration.md#free-disk-space). When it does not, it runs one retention pass at once, recorded in the audit log like a scheduled one, and checks again. If the seal still does not fit, it waits: the segment stays open and searchable, the log says `sealing delayed: not enough free disk`, and the seal is tried again on each seal pass. Retention never deletes beyond your policy to make room; free space yourself, or lower `max_size` from the Admin page or in config with a [reload](#reloading-retention-policy). See [troubleshooting](troubleshooting.md#sealing-delayed-not-enough-free-disk).
 
 ## Tuning to a small disk
 
@@ -129,6 +129,52 @@ If you run on a 2 GB Dokku host and only have a few GB of disk to spare, the rig
 - Set the segment window to `1h` (the default) so individual segments stay around 180 MB sealed.
 
 If you have no archive backend and `archive_before_delete: true` (which is the default), and you also configure `archive.backend: none`, retention will silently behave like `archive_before_delete: false`. There is nowhere to archive to, so segments just get deleted when retention says.
+
+## Changing the policy from the Admin page
+
+The Retention policy section on the Overview tab lists `max_age`, `max_size` and `archive_before_delete` in a table, each with its value and where the value comes from:
+
+- **set in config file** or **set in env var**: the value is in the config file or an env var such as `LOGPOND_RETENTION_MAX_AGE`. Config wins, so the row can't be edited here. It names the key or the env var to change instead.
+- **set here**: the value was saved from the Admin page or the API. It is stored in Logpond's catalog and survives restarts.
+- **default**: nothing sets it. `max_age` and `max_size` have no limit, and `archive_before_delete` is on.
+
+Each field is decided on its own: one can come from the config file, another from the Admin page. `evaluation_interval` can only be set in config. When neither `max_age` nor `max_size` has a value, the section says so, because nothing is archived or deleted and local disk use grows until the disk fills.
+
+To change a value, click **Edit** on its row. One row is edited and saved at a time. Then click **Review**. The review shows what the next retention pass does under the new policy:
+
+- how many segments leave local disk, and their size;
+- how many of them are archived first, and how many already have an archive copy;
+- how many are deleted with no archive copy;
+- where the oldest data on local disk moves to;
+- the segments themselves, oldest first (the 50 oldest in the page; the API returns all of them).
+
+When the current policy would remove some of them anyway, the review says how many; what a save asks first depends only on what the change adds.
+
+The review is an estimate from the catalog at that moment. The active segment and segments sealed within the last hour are never touched by the next pass (see [Protected segments](#protected-segments)); the review counts the ones that follow once their hour is up.
+
+Reviewing the value a row already has answers "No change." with nothing to save.
+
+**Save policy** saves the value. What it asks first depends on the review:
+
+- A change that archives and deletes nothing saves at once.
+- A change that archives segments, or deletes the local copy of archived ones, asks you to confirm. The data can be rehydrated later.
+- A change that deletes segments with no archive copy, or that turns `archive_before_delete` off while an archive backend is configured, asks you to tick a checkbox naming what is deleted for good, then confirm.
+
+If the policy changed after your review, or what the change deletes became more serious, or the review is more than 10 minutes old, the save shows a fresh review instead of saving.
+
+A saved policy applies from the next retention pass that starts after the save, scheduled or run by hand, so within one `evaluation_interval`. Saving does not run retention. To act on it now, click **Run now**. Setting a first limit starts scheduled passes, and removing the last one pauses them.
+
+The values follow the config syntax with narrower limits: `max_age` is a whole number of hours or days from `1h` to `3650d` (such as `12h` or `30d`), and `max_size` a whole number of MB or GB from `100MB` to `999999GB` (such as `500MB` or `20GB`). **No limit** removes a limit.
+
+**Reset to config** removes every value set here, after the same review, so each field goes back to its config value or its default.
+
+Changing the policy is an admin action when [sign-in](authentication.md) is on, and each save is recorded in the audit log as `retention.policy.update` or `retention.policy.reset` with the values before and after. The same can be done over the API: see [`/api/admin/retention/policy`](api-reference.md#retention-policy).
+
+### When config and the Admin page both set a value
+
+Config wins. If you set a key in the config file or an env var for a field that also has a value saved from the Admin page, the saved value stays stored but is ignored. The row shows it ("config file wins, UI 30d ignored"), Logpond logs a warning at startup and a reload returns one, and **Remove UI value** deletes the stored value.
+
+The other direction matters more: removing a key from config hands the field back to the stored value, if there is one, not to the default. A stored `max_age` of `7d` that was ignored while config said `30d` applies from the next pass once the config key is gone, and the reload's warnings say so. To avoid surprises, use **Remove UI value** before you remove the key from config.
 
 ## Reloading retention policy
 
@@ -144,6 +190,7 @@ The `Authorization` header is needed only when sign-in is on, with an admin's to
 - When `evaluation_interval` changes, the next scheduled pass runs one new interval after the reload, or right after a running pass that outlasts that.
 - Setting `max_age` or `max_size` where neither was set starts scheduled passes, one interval after the reload. Clearing both pauses them.
 - The reload does not run retention itself. To act on the new policy now, [run retention manually](#running-retention-manually), with a dry run first.
-- The Overview tab shows the policy from the last reload.
+- The Overview tab shows the policy in effect: each config value from the last reload, and a value set from the Admin page for a field that config leaves unset.
+- A reload changes nothing about the values stored from the Admin page. It only changes which fields config sets, and so which stored values apply. See [When config and the Admin page both set a value](#when-config-and-the-admin-page-both-set-a-value).
 
-A key set by an env var, such as `LOGPOND_RETENTION_MAX_AGE`, wins over the file and changes only with a restart. On Dokku, `dokku config:set logpond LOGPOND_RETENTION_MAX_AGE=14d` restarts the app, so the new value applies without a reload. See [What a reload changes](configuration.md#what-a-reload-changes).
+A key set by an env var, such as `LOGPOND_RETENTION_MAX_AGE`, wins over the file and changes only with a restart. On Dokku, `dokku config:set logpond LOGPOND_RETENTION_MAX_AGE=14d` restarts the app, so the new value applies without a reload. An env var also wins over a value set from the Admin page (see [When config and the Admin page both set a value](#when-config-and-the-admin-page-both-set-a-value)). See [What a reload changes](configuration.md#what-a-reload-changes).

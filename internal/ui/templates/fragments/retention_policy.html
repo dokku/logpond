@@ -1,0 +1,135 @@
+{{define "fragments/retention_policy.html" -}}
+{{- /* #158: the Retention policy section (design variant C): a settings
+       table edited one row at a time, with the review panel under it. */ -}}
+<div class="r158" x-data="retentionPolicy158()" hx-target="#retention-policy" hx-swap="innerHTML"
+     data-r158-locked="{{if .Locked}}true{{else}}false{{end}}"{{if .Focus}} data-r158-focus="{{.Focus}}"{{end}}
+     @keydown.escape="escape()">
+  <div class="admin-section-head r158-head">
+    <h2>Retention policy</h2>
+    <div class="r158-head-actions">
+      {{- if .CanReset}}
+      <button type="button" class="btn r158-link" hx-get="/ui/admin/retention/policy/preview?reset=1"
+        :disabled="locked || open !== ''">Reset to config</button>
+      {{- end}}
+      <button type="button" class="btn"
+        hx-post="/ui/admin/retention/run?dry_run=true"
+        hx-target="#retention-result" hx-swap="innerHTML">Dry run</button>
+      <button type="button" class="btn" data-r158-run
+        hx-post="/ui/admin/retention/run?dry_run=false"
+        hx-target="#retention-result" hx-swap="innerHTML"
+        hx-confirm="Run retention now? This may delete or archive segments.">Run now</button>
+    </div>
+  </div>
+  {{- if .Saved}}
+  <p class="r158-msg r158-msg-ok" role="status" tabindex="-1" data-r158-message>
+    <span class="r158-msg-icon" aria-hidden="true">{{icon "check"}}</span>
+    <span>Policy saved. It applies at the next retention pass, within {{.Interval}}.
+      <button type="button" class="r158-inline" @click="runNow()">Run now</button> to apply it sooner.</span>
+  </p>
+  {{- end}}
+  {{- if .Unchanged}}
+  <p class="r158-msg r158-msg-ok" role="status" tabindex="-1" data-r158-message>
+    <span class="r158-msg-icon" aria-hidden="true">{{icon "check"}}</span>
+    <span>No change. That is the value already in effect.</span>
+  </p>
+  {{- end}}
+  {{- if .Refused}}
+  <p class="r158-msg r158-msg-bad" role="alert" tabindex="-1" data-r158-message>
+    <span class="r158-msg-icon" aria-hidden="true">{{icon "triangle-alert"}}</span>
+    <span><strong>Nothing was saved.</strong> {{.Refused}}</span>
+  </p>
+  {{- end}}
+  {{- if .NoLimit}}
+  <p class="r158-msg r158-msg-warn" data-r158-no-limit>
+    <span class="r158-msg-icon" aria-hidden="true">{{icon "triangle-alert"}}</span>
+    <span><strong>No limit set.</strong> Nothing is archived or deleted, so local disk use grows until the disk fills. Set a max age or a max disk size.</span>
+  </p>
+  {{- end}}
+  <p class="r158-msg r158-msg-bad" data-auth-error role="alert" hidden></p>
+  <table class="meta-table r158-table">
+    <thead>
+      <tr><th scope="col">Setting</th><th scope="col">Value</th><th scope="col">Source</th><th scope="col" class="actions"><span class="auth-sr">Actions</span></th></tr>
+    </thead>
+    <tbody>
+      {{- range .Rows}}
+      <tr data-r158-row="{{.Field}}" data-source="{{.Source}}"{{if .Review}} class="r158-reviewing"{{end}}>
+        <th scope="row">{{.Label}}</th>
+        <td class="r158-value-cell">
+          {{- if .Review}}
+            {{- if .Review.Changed}}
+            <span class="r158-diff"><s>{{.Review.From}}</s><span aria-hidden="true">→</span><span class="auth-sr">changes to</span><strong>{{.Review.To}}</strong></span>
+            {{- else}}
+            <strong>{{.Value}}</strong>
+            {{- end}}
+          {{- else}}
+          <strong class="r158-value"{{if .CanEdit}} x-show="open !== '{{.Field}}'"{{end}}>{{.Value}}</strong>
+          {{- if .CanEdit}}
+          <div class="r158-editor" x-show="open === '{{.Field}}'" x-cloak>
+            {{- if .IsBool}}
+            <label class="r158-check"><input type="checkbox" name="value" value="true"{{if .Checked}} checked{{end}}> Archive each segment before deleting it</label>
+            {{- else}}
+            <span class="r158-inputs">
+              <input type="number" name="value" min="1" step="1" inputmode="numeric" aria-label="{{.Label}}" value="{{.Number}}"
+                data-r158-number{{if .NoLimit}} disabled{{end}} :class="errors['{{.Field}}'] ? 'r158-invalid' : ''"
+                @input="check('{{.Field}}')" @keydown.enter.prevent="review('{{.Field}}')">
+              <select name="unit" aria-label="{{.Label}} unit" data-r158-unit{{if .NoLimit}} disabled{{end}} @change="check('{{.Field}}')">
+                {{- range .Units}}
+                <option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+                {{- end}}
+              </select>
+              <label class="r158-check"><input type="checkbox" name="no_limit" value="on" data-r158-no-limit-box{{if .NoLimit}} checked{{end}} @change="check('{{.Field}}')"> No limit</label>
+            </span>
+            <span class="r158-hint" x-show="!errors['{{.Field}}']">{{if eq .Field "max_age"}}At least 1 hour.{{else}}At least 100MB.{{end}}</span>
+            <span class="r158-row-error" role="alert" x-show="errors['{{.Field}}']" x-text="errors['{{.Field}}']" x-cloak></span>
+            {{- end}}
+          </div>
+          {{- end}}
+          {{- end}}
+        </td>
+        <td class="r158-source-cell">
+          {{- if and .Review .Review.SourceFrom}}
+          <span class="r158-diff"><s>{{.Review.SourceFrom}}</s><span aria-hidden="true">→</span><span class="auth-sr">changes to</span><span>{{.Review.SourceTo}}</span></span>
+          {{- else if eq .Source "ui"}}
+          <span class="r158-chip r158-chip-info">set here</span>
+          {{- else if eq .Source "default"}}
+          <span class="r158-chip">default</span>
+          {{- else}}
+          <span class="r158-chip"><span class="r158-chip-icon" aria-hidden="true">{{icon "lock"}}</span>{{if eq .Source "env"}}set in env var{{else}}set in config file{{end}}</span>
+          {{- if .Ignored}}
+          <span class="r158-chip r158-chip-warn">{{if eq .Source "env"}}env var{{else}}config file{{end}} wins, UI {{.UIValue}} ignored</span>
+          {{- end}}
+          {{- if eq .Source "env"}}
+          <span class="r158-hint">Set by <code>{{.EnvVar}}</code>. Unset it and restart to {{if .Ignored}}use the UI value{{else}}change it here{{end}}.</span>
+          {{- else}}
+          <span class="r158-hint">Change <code>{{.ConfigKey}}</code> in the config file{{if .ConfigPath}} (<code>{{.ConfigPath}}</code>){{end}}, then reload.</span>
+          {{- end}}
+          {{- end}}
+        </td>
+        <td class="actions">
+          {{- if .Review}}
+          <span class="r158-chip r158-chip-info">In review</span>
+          {{- else if .CanEdit}}
+          <span class="r158-actions" x-show="open !== '{{.Field}}'">
+            <button type="button" class="btn" data-r158-edit @click="edit('{{.Field}}')" :disabled="locked || open !== ''"{{if $.Locked}} disabled{{end}}>Edit<span class="auth-sr"> {{.Label}}</span></button>
+          </span>
+          <span class="r158-actions" x-show="open === '{{.Field}}'" x-cloak>
+            <button type="button" class="btn" @click="cancel()">Cancel</button>
+            <button type="button" class="btn btn-primary" data-r158-review
+              hx-get="/ui/admin/retention/policy/preview" hx-include="closest tr" hx-vals='{"field":"{{.Field}}"}'
+              :disabled="!!errors['{{.Field}}']">Review</button>
+          </span>
+          {{- else if and .Ignored $.Editable}}
+          <button type="button" class="btn" hx-delete="/ui/admin/retention/policy/{{.Field}}" hx-vals='{"base":"{{$.Base}}"}'
+            :disabled="locked || open !== ''"{{if $.Locked}} disabled{{end}}>Remove UI value<span class="auth-sr"> for {{.Label}}</span></button>
+          {{- end -}}
+        </td>
+      </tr>
+      {{- end}}
+    </tbody>
+  </table>
+  {{- with .Review}}{{template "fragments/retention_review.html" .}}{{end}}
+  <p class="r158-foot">
+    {{- if .ChangedBy}}Changed by {{.ChangedBy}} <time datetime="{{.Changed.ISO}}" title="{{.Changed.Title}}">{{.Changed.Text}}</time> · <a href="/admin/audit">Audit log</a>{{else}}Never changed here{{end}} · Checked every {{.Interval}} (<code>retention.evaluation_interval</code>, config only)
+  </p>
+</div>
+{{- end}}

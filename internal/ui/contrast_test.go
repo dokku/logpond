@@ -220,6 +220,13 @@ func TestThemeContrast(t *testing.T) {
 		contrastPair{fg: "--text-muted", bg: "--bg-panel", min: text},
 		contrastPair{fg: "--level-warn-text", bg: "--level-warn-bg", base: "--bg-surface", min: text},
 	)
+	// The retention policy review (#158): the ok, warn and danger lines
+	// and the confirm block on the panel's page background, and the
+	// filled danger button.
+	for _, lv := range []string{"info", "warn", "error"} {
+		pairs = append(pairs, contrastPair{fg: "--level-" + lv + "-text", bg: "--level-" + lv + "-bg", base: "--bg-page", min: text})
+	}
+	pairs = append(pairs, contrastPair{fg: "--accent-on", bg: "--status-failing", min: text})
 	// Level badges, on a row and on a hovered row.
 	for _, lv := range []string{"debug", "info", "warn", "error"} {
 		for _, base := range []string{"--bg-surface", "--bg-row-hover"} {

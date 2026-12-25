@@ -396,11 +396,13 @@ func run() error {
 	}
 	warnAuth(cfg, logger)
 
-	retentionEval, err = buildRetention(cfg, cat, archiveBackend, recorder, logger)
+	var retentionMgr *retention.Manager
+	retentionMgr, retentionEval, err = buildRetention(ctx, cfg, configPath, cat, archiveBackend, recorder, logger)
 	if err != nil {
 		return fmt.Errorf("configuring retention: %w", err)
 	}
 	retentionEval.SetHold(executor.HoldForRemoval)
+	logRetentionStartup(retentionMgr, logger)
 
 	jobManager, err := jobs.New(jobs.Options{Catalog: cat, Logger: logger})
 	if err != nil {
@@ -454,6 +456,7 @@ func run() error {
 		Promoted:         promoted,
 		Promotions:       promotions,
 		Retention:        retentionEval,
+		RetentionPolicy:  retentionMgr,
 		Catalog:          cat,
 		ArchiveBackend:   archiveBackend,
 		Jobs:             jobManager,
@@ -487,6 +490,7 @@ func run() error {
 		Jobs:             jobManager,
 		Catalog:          cat,
 		Retention:        retentionEval,
+		RetentionPolicy:  retentionMgr,
 		ArchiveBackend:   archiveBackend,
 		MaxTimeRange:     int64(maxTimeRange / time.Second),
 		MaxTermSortRange: maxTermSortRange,
@@ -495,7 +499,6 @@ func run() error {
 		RehydrationTTL:   rehydrationTTL,
 		SegmentWindow:    window,
 		Archive:          describeArchive(cfg, builtBackend),
-		RetentionInfo:    retentionInfo(cfg),
 		Auth:             authSvc,
 		Audit:            recorder,
 		AuditReader:      auditReader,
@@ -511,7 +514,7 @@ func run() error {
 	reloader.liveTail = liveTailLimits
 	wireConfig(reloader, srv)
 	watcherTTLDays := wireRehydrationTTL(reloader, srv, uiSrv)
-	wireRetention(reloader, retentionEval, uiSrv)
+	reloader.retention = retentionMgr
 	wireArchive(reloader, archiveBackend, scriptLock, scriptObserver, uiSrv)
 
 	importWatcher := api.NewImportWatcher(api.ImportWatcherOptions{
@@ -816,43 +819,70 @@ func retentionPolicy(cfg *config.Config) (retention.Policy, error) {
 	return p, nil
 }
 
-// buildRetention parses the retention block in cfg and returns a
-// ready-to-run evaluator. An empty policy still yields a valid
-// Evaluator; RunLoop waits for a policy (set by a reload) in that case.
-func buildRetention(cfg *config.Config, cat *catalog.Catalog, backend archive.Backend, recorder *audit.Recorder, logger *slog.Logger) (*retention.Evaluator, error) {
+// retentionLayer is the config side of the retention policy (#158):
+// the three values the Admin page can also set, where config set each,
+// and the interval. path is the config file, shown on the Admin page
+// when it exists.
+//
+// A Config not built by Load (tests) carries no sources, so a value
+// that can only be explicit counts as set by the file: a non-empty
+// limit, and archive_before_delete false, whose default is true.
+func retentionLayer(cfg *config.Config, path string) (retention.ConfigLayer, error) {
 	p, err := retentionPolicy(cfg)
 	if err != nil {
-		return nil, err
+		return retention.ConfigLayer{}, err
+	}
+	source := func(src string, explicit bool) retention.Source {
+		if src == "" && explicit {
+			return retention.SourceFile
+		}
+		return retention.Source(src)
+	}
+	l := retention.ConfigLayer{
+		MaxAge:                    cfg.Retention.MaxAge,
+		MaxSize:                   cfg.Retention.MaxSize,
+		ArchiveBeforeDelete:       cfg.Retention.ArchiveBeforeDelete,
+		MaxAgeSource:              source(cfg.Retention.MaxAgeSource, cfg.Retention.MaxAge != ""),
+		MaxSizeSource:             source(cfg.Retention.MaxSizeSource, cfg.Retention.MaxSize != ""),
+		ArchiveBeforeDeleteSource: source(cfg.Retention.ArchiveBeforeDeleteSource, !cfg.Retention.ArchiveBeforeDelete),
+		Interval:                  p.Interval,
+	}
+	if path != "" {
+		if _, err := os.Stat(path); err == nil {
+			l.Path = path
+		}
+	}
+	return l, nil
+}
+
+// buildRetention merges the retention block in cfg with the values
+// stored from the Admin page (#158) and returns the manager of that
+// merge and a ready-to-run evaluator. An empty policy still yields a
+// valid Evaluator; RunLoop waits for a policy (set by a reload or a
+// save) in that case.
+func buildRetention(ctx context.Context, cfg *config.Config, path string, cat *catalog.Catalog, backend archive.Backend, recorder *audit.Recorder, logger *slog.Logger) (*retention.Manager, *retention.Evaluator, error) {
+	layer, err := retentionLayer(cfg, path)
+	if err != nil {
+		return nil, nil, err
 	}
 	backendActive := backend != nil && backend.Capabilities().Name != "none"
-	return retention.New(retention.Options{
-		Catalog:             cat,
-		MaxAge:              p.MaxAge,
-		MaxSize:             p.MaxSize,
-		ArchiveBeforeDelete: p.ArchiveBeforeDelete,
-		EvaluationInterval:  p.Interval,
-		BackendActive:       backendActive,
-		Backend:             backend,
-		Logger:              logger,
-		Audit:               recorder,
+	return retention.BuildManager(ctx, retention.ManagerOptions{Catalog: cat, Config: layer}, retention.Options{
+		BackendActive: backendActive,
+		Backend:       backend,
+		Logger:        logger,
+		Audit:         recorder,
 	})
 }
 
-// retentionInfo is the Admin view's summary of cfg's retention block.
-func retentionInfo(cfg *config.Config) ui.RetentionInfo {
-	return ui.RetentionInfo{
-		MaxAge:              cfg.Retention.MaxAge,
-		MaxSize:             cfg.Retention.MaxSize,
-		ArchiveBeforeDelete: cfg.Retention.ArchiveBeforeDelete,
-	}
-}
-
-// wireRetention connects retention.* reloads (#207) to the evaluator and
-// the Admin view.
-func wireRetention(r *reloader, eval *retention.Evaluator, uiSrv *ui.Server) {
-	r.retentionSinks = []func(retention.Policy, *config.Config){
-		func(p retention.Policy, _ *config.Config) { eval.SetPolicy(p) },
-		func(_ retention.Policy, cfg *config.Config) { uiSrv.SetRetentionInfo(retentionInfo(cfg)) },
+// logRetentionStartup logs the effective retention policy with each
+// field's source, and its startup warnings (#158): a stored value that
+// is invalid or that config overrides, and a policy with no limit
+// while an archive backend waits for one.
+func logRetentionStartup(mgr *retention.Manager, logger *slog.Logger) {
+	info, warnings := mgr.StartupLines()
+	logger.Info(info)
+	for _, w := range warnings {
+		logger.Warn(w)
 	}
 }
 
@@ -1093,8 +1123,10 @@ type reloader struct {
 	// configSinks get the config a reload applied, for
 	// GET /api/admin/config (#202).
 	configSinks []func(*config.Config)
-	// retentionSinks get the new retention policy (#207).
-	retentionSinks []func(retention.Policy, *config.Config)
+	// retention gets the config side of the retention policy (#207,
+	// #158) and merges it with the values stored from the Admin page.
+	// nil skips.
+	retention *retention.Manager
 	// archive is swapped when a reload changes the active backend's
 	// settings (#207); nil skips the rebuild.
 	archive         *archive.Live
@@ -1229,9 +1261,15 @@ func (r *reloader) reload(ctx context.Context, dryRun bool) ([]string, []string,
 		return nil, nil, nil, &reloadViolation{fields: viol}
 	}
 	changed := diffFieldNames(r.current, next)
-	policy, err := retentionPolicy(next)
+	layer, err := retentionLayer(next, r.path)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	// #158: what the reload changes about where retention values come
+	// from, in the dry run too.
+	var retentionWarnings []string
+	if r.retention != nil {
+		retentionWarnings = r.retention.Describe(layer)
 	}
 	var newBackend archive.Backend
 	if r.archive != nil && archiveSettingsChanged(r.current, next) {
@@ -1244,7 +1282,7 @@ func (r *reloader) reload(ctx context.Context, dryRun bool) ([]string, []string,
 	// changed sources all take effect.
 	extractors := buildExtractors(next)
 	if dryRun {
-		return changed, r.limitWarnings(false), nil, nil
+		return changed, append(r.limitWarnings(false), retentionWarnings...), nil, nil
 	}
 	if r.facets != nil {
 		if err := r.facets.Load(ctx, next); err != nil {
@@ -1285,17 +1323,24 @@ func (r *reloader) reload(ctx context.Context, dryRun bool) ([]string, []string,
 			r.logger.Info("archive backend reloaded", "backend", next.Archive.Backend)
 		}
 	}
-	for _, set := range r.retentionSinks {
-		set(policy, next)
+	if r.retention != nil {
+		before := r.retention.View()
+		r.retention.SetConfig(layer)
+		after := r.retention.View()
+		if before.Base != after.Base || before.Interval != after.Interval {
+			// The effective values, after the merge with the values
+			// stored from the Admin page.
+			r.logger.Info("retention policy reloaded",
+				"max_age", after.Field(retention.FieldMaxAge).Value,
+				"max_size", after.Field(retention.FieldMaxSize).Value,
+				"archive_before_delete", after.ArchiveBeforeDelete(),
+				"evaluation_interval", after.Interval.String())
+		}
+		for _, w := range retentionWarnings {
+			r.logger.Warn(w)
+		}
 	}
-	if !reflect.DeepEqual(r.current.Retention, next.Retention) {
-		r.logger.Info("retention policy reloaded",
-			"max_age", next.Retention.MaxAge,
-			"max_size", next.Retention.MaxSize,
-			"archive_before_delete", next.Retention.ArchiveBeforeDelete,
-			"evaluation_interval", policy.Interval.String())
-	}
-	warnings := r.limitWarnings(true)
+	warnings := append(r.limitWarnings(true), retentionWarnings...)
 	r.logger.Info("config reload applied", "changed_fields", changed)
 	r.applyLogLevel(next.LogLevel)
 	r.current = next

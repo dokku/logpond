@@ -105,6 +105,12 @@ var browserOnly = map[string]bool{
 	"POST /ui/admin/sources/{source}/tokens/{id}/revoke":          true,
 	"POST /ui/admin/sources/{source}/tokens/{id}/restore":         true,
 	"DELETE /ui/admin/sources/{source}/tokens/{id}":               true,
+	// #158: retention policy writes.
+	"PUT /api/admin/retention/policy":           true,
+	"DELETE /api/admin/retention/policy":        true,
+	"PUT /ui/admin/retention/policy/{field}":    true,
+	"DELETE /ui/admin/retention/policy/{field}": true,
+	"DELETE /ui/admin/retention/policy":         true,
 }
 
 // Classify returns the policy for a method and chi route pattern. It is

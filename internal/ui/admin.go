@@ -22,6 +22,7 @@ import (
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/jobs"
 	"github.com/dokku/logpond/internal/rehydration"
+	"github.com/dokku/logpond/internal/retention"
 	"github.com/dokku/logpond/internal/segmentlock"
 	"github.com/dokku/logpond/internal/segments"
 	"github.com/dokku/logpond/internal/uploadbody"
@@ -111,7 +112,7 @@ func (s *Server) buildFacetTable() facetTableView {
 // file's growing on-disk size), so we leave its Count at the number of
 // active rows and SizeBytes at zero with a "—" display.
 func (s *Server) computeStorage(r *http.Request) storageView {
-	v := storageView{MaxSize: s.RetentionInfo().MaxSize, UpdatedAt: nowUTC().Format("15:04:05Z")}
+	v := storageView{MaxSize: s.retentionNow().Field(retention.FieldMaxSize).Value, UpdatedAt: nowUTC().Format("15:04:05Z")}
 	if s.catalog == nil {
 		return v
 	}
