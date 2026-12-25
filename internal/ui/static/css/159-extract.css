@@ -1,0 +1,114 @@
+/* #159: the Sources tab's sections and its Extraction rules (variant
+   A): the table of fields, the edit form with its preview, the sample
+   JSON with clickable keys, and the history. */
+.src-tabs { display: flex; gap: var(--size-px-4); border-bottom: 1px solid var(--border-subtle); font-size: var(--logpond-text-sm); font-weight: 550; overflow-x: auto; }
+.src-tab { padding: var(--size-px-2) 2px 6px; color: var(--text-muted); border-bottom: 2px solid transparent; white-space: nowrap; }
+.src-tab:hover { color: var(--text-body); text-decoration: none; }
+.src-tab.active { color: var(--text-body); font-weight: 650; border-bottom-color: var(--accent); }
+
+.ex-rules { display: flex; flex-direction: column; gap: var(--size-px-3); min-width: 0; }
+.ex-rules p { margin: 0; }
+.ex-intro { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--size-px-2) var(--size-px-3); }
+.ex-intro > p { max-width: 62ch; }
+.ex-intro-actions, .ex-preview-actions, .ex-footer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--size-px-2); }
+.ex-btn-sm { height: 26px; padding: 0 9px; font-size: var(--logpond-text-xs); }
+/* 160-sources.css loads after this file, so its .src-table width needs outranking. */
+.ex-rules .ex-table { min-width: 40rem; }
+.ex-rules .ex-orphan-table { min-width: 0; }
+.ex-table-box { display: flex; flex-direction: column; gap: var(--size-px-2); }
+.ex-sub { display: block; font-size: 11px; }
+
+/* A path: its number and the path in a chip. */
+.ex-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--size-px-1) var(--size-px-2); }
+.ex-chips-inline { display: inline-flex; vertical-align: middle; }
+.ex-chip-wrap { display: inline-flex; align-items: center; gap: var(--size-px-1); max-width: 100%; flex-wrap: wrap; }
+.ex-n { min-width: 14px; color: var(--text-muted); font-size: 11px; font-weight: 600; }
+.ex-chip { padding: 1px 7px; border: 1px solid var(--border-subtle); border-radius: var(--logpond-radius-control); background: var(--bg-field); overflow-wrap: anywhere; }
+.ex-chip-bad { border-color: var(--status-failing); }
+.ex-error { color: var(--text-danger); }
+.ex-conflict { margin-top: var(--size-px-2); }
+.ex-origin-config { color: var(--level-info-text); background: var(--level-info-bg); }
+.ex-origin-ui, .ex-current { color: var(--text-ok); background: color-mix(in srgb, var(--status-healthy) 14%, transparent); }
+
+.ex-history, .ex-preview { display: flex; flex-direction: column; gap: var(--size-px-2); padding: var(--size-px-3); border: 1px solid var(--border-subtle); border-radius: var(--logpond-radius-card); }
+.ex-preview { background: var(--bg-page); }
+.ex-history-head, .ex-preview-head, .ex-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--size-px-2) var(--size-px-3); }
+.ex-rules h3 { margin: 0; font-size: var(--logpond-text-base); font-weight: 600; }
+.ex-history-note { margin-left: var(--size-px-1); font-size: var(--logpond-text-sm); font-weight: 400; }
+.ex-change { display: block; overflow-wrap: anywhere; }
+.ex-viewing { color: var(--level-info-text); background: var(--level-info-bg); }
+
+/* The edit form. */
+.ex-edit { display: flex; flex-direction: column; gap: var(--size-px-3); min-width: 0; }
+.ex-field > * { display: block; width: fit-content; margin-bottom: var(--size-px-1); }
+.ex-paths { display: flex; flex-direction: column; gap: var(--size-px-2); }
+.ex-path { display: flex; flex-direction: column; gap: 3px; }
+.ex-path-row { display: flex; align-items: center; gap: 6px; }
+.ex-path > .ex-error { margin-left: 20px; }
+.ex-input {
+  flex: 1 1 auto;
+  min-width: 8rem;
+  width: 100%;
+  height: 30px;
+  padding: 0 var(--size-px-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--logpond-radius-control);
+  background: var(--bg-field);
+  color: var(--text-body);
+  font-family: var(--font-mono);
+  font-size: var(--logpond-text-xs);
+}
+.ex-input:focus-visible { border-color: var(--accent-fill); box-shadow: var(--focus-ring); outline: none; }
+.ex-input[aria-invalid="true"] { border-color: var(--status-failing); }
+.ex-paste { height: auto; padding: var(--size-px-2); line-height: 1.5; resize: vertical; }
+.ex-hits { flex: none; min-width: 52px; text-align: center; }
+.ex-icon { flex: none; width: 26px; height: 26px; padding: 0; justify-content: center; }
+.ex-add { align-self: flex-start; margin-left: 20px; }
+.ex-sample > * { display: block; }
+.ex-footer { padding-top: var(--size-px-2); border-top: 1px solid var(--border-subtle); }
+.ex-footer .btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+.ex-dialog { width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto; }
+.ex-save-list { margin: 0; padding-left: var(--size-px-4); }
+
+/* The stored | pasted switch. */
+.ex-seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--logpond-radius-control); overflow: hidden; }
+.ex-seg button { height: 26px; padding: 0 10px; border: 0; background: var(--bg-surface); color: var(--text-muted); font: inherit; font-size: var(--logpond-text-xs); font-weight: 550; cursor: pointer; }
+.ex-seg button[aria-pressed="true"] { background: var(--bg-panel); color: var(--text-body); }
+.ex-seg button:focus-visible { box-shadow: inset var(--focus-ring); outline: none; }
+
+/* The preview table scrolls sideways in its own box on a phone. */
+.ex-preview-body { display: flex; flex-direction: column; gap: var(--size-px-2); }
+.ex-preview-table { min-width: 46rem; background: var(--bg-surface); border: 1px solid var(--border-subtle); }
+.ex-preview-table td { vertical-align: top; overflow-wrap: anywhere; }
+.ex-preview-table tbody tr.ex-changed > td, .ex-preview-table tbody tr.ex-changed:hover > td { background: color-mix(in srgb, var(--status-healthy) 14%, transparent); }
+.ex-preview-table tbody tr.ex-tree-row > td, .ex-preview-table tbody tr.ex-tree-row:hover > td { background: var(--bg-surface); }
+/* An open event's JSON stays in view while the table scrolls sideways. */
+.ex-preview-wrap { container-type: inline-size; }
+.ex-tree-row > td > * { position: sticky; left: var(--size-px-2); box-sizing: border-box; max-width: calc(100cqw - 2 * var(--size-px-2)); }
+.ex-event-open { white-space: nowrap; }
+.ex-event-open:disabled { color: var(--text-muted); text-decoration: none; cursor: default; }
+
+/* A sample's JSON. Keys a rule picked are tinted and tagged. */
+.ex-json { margin: 0 0 var(--size-px-2); padding: var(--size-px-2) var(--size-px-3); border: 1px solid var(--border-subtle); border-radius: var(--logpond-radius-control); background: var(--bg-surface); font-size: var(--logpond-text-xs); line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ex-key { padding: 0 3px; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; }
+button.ex-key { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+button.ex-key:hover { background: var(--bg-panel); }
+button.ex-key:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+.ex-key-timestamp { color: var(--level-info-text); background: var(--level-info-bg); }
+.ex-key-level { color: var(--level-warn-text); background: var(--level-warn-bg); }
+.ex-key-message, .ex-key-service, .ex-key-host { color: var(--text-ok); background: color-mix(in srgb, var(--status-healthy) 14%, transparent); }
+.ex-key-tag { margin-left: var(--size-px-1); color: var(--text-muted); font-family: var(--font-sans); font-size: 11px; font-weight: 600; }
+.ex-json-cut { color: var(--text-muted); font-style: italic; }
+.ex-pick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--size-px-2); }
+
+@media (max-width: 640px) {
+  .ex-path-row { flex-wrap: wrap; }
+  .ex-input { flex-basis: calc(100% - 24px); }
+  .ex-rules .ex-edit-table { min-width: 0; }
+  .ex-edit-table, .ex-edit-table tbody, .ex-edit-table tr, .ex-edit-table td { display: block; width: auto; }
+  .ex-edit-table thead { display: none; }
+  .ex-edit-table td { border-bottom: 0; }
+  .ex-edit-table tr { padding: var(--size-px-2) 0; border-bottom: 1px solid var(--border-subtle); }
+  .ex-field > * { display: inline-block; margin-right: var(--size-px-2); }
+  .ex-footer-actions { width: 100%; }
+}

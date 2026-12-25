@@ -1,0 +1,348 @@
+{{define "fragments/sources_extract.html" -}}
+{{- /* #159: the Extraction rules tab of a source (variant A). View mode
+       is the table of fields; edit mode is the form with its live
+       preview; version mode shows a saved version and what it would do.
+       The form's state lives in the extractRules component. */ -}}
+<div class="ex-rules" x-data="extractRules({{if .Edit}}{{.Edit}}{{else}}null{{end}})" data-source="{{.Source}}" data-revision="{{.Revision}}"
+  x-on:htmx:after-request="afterRequest($event)">
+  {{- if eq .Mode "view"}}
+  {{- with .Saved}}
+  <p class="auth-message auth-message-ok" role="status">{{.Message}} New events on <code>{{$.Source}}</code> use these rules from the next request.
+    {{- if .UndoRestore}} <button type="button" class="src-link" data-restore="{{.UndoRestore}}" x-on:click="openRestore($el, $event)">Undo: restore version {{.UndoVersion}}</button>{{end}}
+    {{- if .UndoRemove}} <button type="button" class="src-link" x-on:click="openConfirm('remove', '', $event)">Undo: remove these rules</button>{{end}}
+  </p>
+  {{- end}}
+  <div class="ex-intro">
+    <p class="muted small">For each field, the first path that resolves in an event's JSON wins. Applies to events ingested after you save. Stored events are never rewritten.</p>
+    <div class="ex-intro-actions">
+      {{- if .Version}}<span class="muted small">{{.Version}}</span>{{end}}
+      {{- if .History}}<button type="button" class="btn ex-btn-sm" x-on:click="history = !history" x-bind:aria-expanded="history" aria-controls="ex-history">History</button>{{end}}
+      {{- if .UIRules}}<button type="button" class="btn ex-btn-sm" x-on:click="copyYAML()" x-text="copied ? 'Copied' : 'Copy as YAML'">Copy as YAML</button>{{end}}
+    </div>
+  </div>
+  <pre x-ref="yaml" hidden>{{.YAML}}</pre>
+  {{template "fragments/sources_extract_table.html" .}}
+  <p class="muted small">Fields set in the config are read-only here: {{if .EnvConfig}}change <code>LOGPOND_SOURCES_JSON</code>, then restart{{else}}edit <code>sources[].extract</code>, then reload{{end}}. The UI sets the fields the config leaves out.</p>
+
+  {{- if .History}}
+  <section id="ex-history" class="ex-history" x-show="history" x-cloak aria-labelledby="ex-history-title">
+    <div class="ex-history-head">
+      <h3 id="ex-history-title">History <span class="muted ex-history-note">the last 10 saved versions are kept</span></h3>
+      <button type="button" class="btn ex-btn-sm" x-on:click="history = false">Hide</button>
+    </div>
+    <div class="src-table-wrap">
+    <table class="meta-table src-table">
+      <thead><tr><th>Version</th><th>Saved</th><th>Change</th><th class="actions"><span class="auth-sr">Actions</span></th></tr></thead>
+      <tbody>
+        {{- range .History}}
+        <tr{{if .Folded}} x-show="older" x-cloak{{end}}>
+          <td><strong>v{{.Revision}}</strong></td>
+          <td><time datetime="{{.SavedISO}}">{{.Saved}}</time>{{if .By}} <span class="muted">by {{.By}}</span>{{end}}</td>
+          <td>{{range .Changes}}<span class="ex-change">{{.}}</span>{{end}}</td>
+          <td class="actions">
+            {{- if .Current}}<span class="role-badge ex-current">current</span>
+            {{- else}}
+            <button type="button" class="btn ex-btn-sm" hx-get="/ui/admin/sources/{{$.Source}}/extract/edit?version={{.Revision}}" hx-target="#sources-pane" hx-swap="outerHTML">Preview</button>
+            <button type="button" class="btn ex-btn-sm" data-restore="{{.Restore}}" x-on:click="openRestore($el, $event)">Restore</button>
+            {{- end}}
+          </td>
+        </tr>
+        {{- end}}
+        {{- if .Older}}
+        <tr x-show="!older"><td colspan="4"><button type="button" class="src-link" x-on:click="older = true">{{if eq .Older 1}}1 older version{{else}}{{.Older}} older versions{{end}}</button></td></tr>
+        {{- end}}
+      </tbody>
+    </table>
+    </div>
+  </section>
+  {{- end}}
+
+  {{- else}}
+  {{- with .Viewing}}
+  <p class="auth-message ex-viewing" role="status">You're looking at version {{.Revision}} ({{.Saved}}). The preview shows what it would do to the latest events.
+    <button type="button" class="src-link" data-restore="{{.Restore}}" x-on:click="openRestore($el, $event)">Restore version {{.Revision}}</button> ·
+    <button type="button" class="src-link" hx-get="/ui/admin/sources/{{$.Source}}?tab=rules" hx-target="#sources-pane" hx-swap="outerHTML">Back to version {{.Current}}</button>
+  </p>
+  {{- end}}
+  <div class="ex-edit" data-auth-form>
+    <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+    <p class="small" x-show="stale !== null" x-cloak>
+      <button type="button" class="src-link" x-on:click="reloadEdit()" x-text="stale > 0 ? 'Load version ' + stale : 'Load the current rules'">Load the current rules</button> ·
+      <button type="button" class="src-link" x-on:click="copyYAML()" x-text="copied ? 'Copied' : 'Copy your paths as YAML'">Copy your paths as YAML</button>
+    </p>
+    <p class="auth-message auth-message-warn" role="alert" x-show="errorCount() > 0" x-cloak x-text="errorSummary()"></p>
+    <p class="auth-message auth-message-warn" role="alert" x-show="message" x-cloak x-text="message"></p>
+    <div class="src-table-wrap">
+    <table class="meta-table src-table ex-table ex-edit-table">
+      <thead><tr><th>Field</th><th>Paths, tried in order</th><th>In the sample</th></tr></thead>
+      <tbody>
+        <template x-for="f in fields" :key="f.name">
+          <tr>
+            <td class="ex-field">
+              <code x-text="f.name"></code>
+              <span class="role-badge" x-show="f.readOnly" x-text="f.originLabel"></span>
+              <span class="role-badge role-readonly" x-show="edited(f)">edited</span>
+              <button type="button" class="src-link" x-show="mode === 'edit' && !f.readOnly && f.hasRule" x-on:click="openConfirm('reset', f.name, $event)">Reset</button>
+            </td>
+            <td>
+              <div class="ex-chips" x-show="f.readOnly">
+                <template x-for="(p, i) in f.paths" :key="i">
+                  <span class="ex-chip-wrap"><span class="ex-n" x-text="i + 1"></span><code class="ex-chip" x-text="p"></code></span>
+                </template>
+                <span class="muted" x-show="f.paths.length === 0">no paths</span>
+                <span class="muted small" x-show="readOnlyNote(f)" x-text="readOnlyNote(f)"></span>
+              </div>
+              <template x-if="!f.readOnly">
+              <div class="ex-paths">
+                <template x-for="(p, i) in f.paths" :key="i">
+                  <div class="ex-path">
+                    <div class="ex-path-row">
+                      <span class="ex-n" x-text="i + 1"></span>
+                      <input type="text" class="ex-input" x-model="f.paths[i]" x-on:input="changed()" x-bind:id="inputId(f, i)"
+                        x-bind:aria-label="f.name + ' path ' + (i + 1)" x-bind:aria-invalid="errorAt(f, i) ? 'true' : 'false'"
+                        x-bind:aria-describedby="errorAt(f, i) ? inputId(f, i) + '-err' : null" spellcheck="false" autocomplete="off" autocapitalize="off">
+                      <span class="role-badge ex-hits" x-show="hitsAt(f, i)" x-text="hitsAt(f, i)" title="Events in the sample this path matched"></span>
+                      <button type="button" class="btn ex-icon" x-bind:disabled="i === 0" x-on:click="move(f, i, -1)" x-bind:aria-label="'Move ' + f.name + ' path ' + (i + 1) + ' up'">↑</button>
+                      <button type="button" class="btn ex-icon" x-bind:disabled="i === f.paths.length - 1" x-on:click="move(f, i, 1)" x-bind:aria-label="'Move ' + f.name + ' path ' + (i + 1) + ' down'">↓</button>
+                      <button type="button" class="btn ex-icon" x-on:click="remove(f, i)" x-bind:aria-label="'Remove ' + f.name + ' path ' + (i + 1)">×</button>
+                    </div>
+                    <p class="ex-error small" x-show="errorAt(f, i)" x-text="errorAt(f, i)" x-bind:id="inputId(f, i) + '-err'"></p>
+                  </div>
+                </template>
+                <p class="muted small" x-show="f.paths.length === 0" x-text="'No paths: ' + f.name + ' is always ' + emptyWords(f) + '.'"></p>
+                <p class="ex-error small" x-show="f.fieldError" x-text="f.fieldError"></p>
+                <button type="button" class="btn ex-btn-sm ex-add" x-bind:disabled="f.paths.length >= maxPaths" x-on:click="add(f)">+ Add path</button>
+              </div>
+              </template>
+            </td>
+            <td class="ex-sample">
+              <strong x-text="sampleText(f)"></strong>
+              <span class="muted small" x-show="wasText(f)" x-text="wasText(f)"></span>
+              <span class="src-warn small" x-show="missText(f)" x-text="missText(f)"></span>
+              <span class="muted small" x-show="pastedText(f)" x-text="pastedText(f)"></span>
+            </td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
+    </div>
+
+    <section class="ex-preview" aria-labelledby="ex-preview-title">
+      <div class="ex-preview-head">
+        <h3 id="ex-preview-title">Preview <span class="muted ex-history-note">{{if .Viewing}}version {{.Viewing.Revision}}{{else}}your unsaved rules{{end}}, run on sample events</span></h3>
+        <div class="ex-preview-actions">
+          <div class="ex-seg" role="group" aria-label="Sample events">
+            <button type="button" x-bind:aria-pressed="view === 'stored' ? 'true' : 'false'" x-on:click="view = 'stored'">Latest 20 stored</button>
+            <button type="button" x-bind:aria-pressed="view === 'pasted' ? 'true' : 'false'" x-on:click="view = 'pasted'" x-text="'Pasted (' + (result ? result.pasted : 0) + ')'">Pasted (0)</button>
+          </div>
+          <button type="button" class="btn ex-btn-sm" x-on:click="refresh()">Refresh</button>
+        </div>
+      </div>
+      <p class="muted small" role="status" x-show="repinned" x-cloak>Sample refreshed.</p>
+      <p class="muted small" x-show="loading && !result">Loading the preview…</p>
+      <div id="extract-preview" x-ref="preview"></div>
+      <label class="caption" for="ex-paste">Pasted events, one JSON object per line</label>
+      <textarea id="ex-paste" class="ex-input ex-paste" rows="3" x-model="pasted" x-on:input="changed()" spellcheck="false" placeholder='{"ts": 1766659318, "level": "warn", "msg": "disk at 91%", "app": "backup"}'></textarea>
+      <p class="muted small">Up to 50 lines and 256 KiB. Samples are read through search and never stored or logged.</p>
+    </section>
+
+    <div class="ex-footer">
+      <span class="muted small" x-text="footerText()"></span>
+      <div class="ex-footer-actions">
+        {{- if .Viewing}}
+        <button type="button" class="btn" hx-get="/ui/admin/sources/{{.Source}}?tab=rules" hx-target="#sources-pane" hx-swap="outerHTML">Back to version {{.Viewing.Current}}</button>
+        <button type="button" class="btn btn-primary" data-restore="{{.Viewing.Restore}}" x-on:click="openRestore($el, $event)">Restore version {{.Viewing.Revision}}</button>
+        {{- else}}
+        <button type="button" class="btn" x-on:click="copyYAML()" x-text="copied ? 'Copied' : 'Copy as YAML'">Copy as YAML</button>
+        <button type="button" class="btn" hx-get="/ui/admin/sources/{{.Source}}?tab=rules" hx-target="#sources-pane" hx-swap="outerHTML">Cancel</button>
+        <button type="button" class="btn btn-primary" x-ref="saveButton" x-bind:aria-disabled="canSave() ? 'false' : 'true'" x-on:click="openSave($event)">Save rules</button>
+        {{- end}}
+      </div>
+    </div>
+  </div>
+
+  <div x-show="dialog === 'save'" x-cloak class="modal-overlay" x-on:click.self="closeDialog()" x-on:keydown.escape="closeDialog()">
+    <div class="modal src-dialog ex-dialog" role="alertdialog" aria-labelledby="ex-save-title">
+      <h3 id="ex-save-title">Save extraction rules for {{.Source}}?</h3>
+      <ul class="small ex-save-list">
+        <template x-for="line in saveLines()" :key="line"><li x-text="line"></li></template>
+      </ul>
+      <template x-for="w in saveWarnings()" :key="w"><p class="auth-message auth-message-warn" x-text="w"></p></template>
+      <p class="small muted">Applies to events ingested after you save. Stored events are never rewritten. Requests already in progress finish with the old rules.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" x-on:click="closeDialog()">Cancel</button>
+        <button type="button" class="btn btn-primary" x-ref="saveConfirm" x-on:click="save()">Save rules</button>
+      </div>
+    </div>
+  </div>
+  {{- end}}
+
+  <div x-show="dialog === 'restore'" x-cloak class="modal-overlay" x-on:click.self="closeDialog()" x-on:keydown.escape="closeDialog()">
+    <div class="modal src-dialog ex-dialog" role="alertdialog" aria-labelledby="ex-restore-title" data-auth-form>
+      <h3 id="ex-restore-title">Restore version <span x-text="restore.revision"></span>?</h3>
+      <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+      <p class="small">Saved <span x-text="restore.saved"></span>. It becomes version <span x-text="restore.next"></span>; the versions after it stay in the history.</p>
+      <div class="src-table-wrap" x-show="restore.rows.length">
+      <table class="meta-table">
+        <thead><tr><th>Field</th><th>Now (v<span x-text="restore.current"></span>)</th><th>After restore (v<span x-text="restore.revision"></span>)</th></tr></thead>
+        <tbody>
+          <template x-for="row in restore.rows" :key="row.field">
+            <tr><td><code x-text="row.field"></code></td><td class="mono small" x-text="pathsText(row.now, row.hasNow)"></td><td class="mono small" x-text="pathsText(row.after, row.hasAfter)"></td></tr>
+          </template>
+        </tbody>
+      </table>
+      </div>
+      <p class="small" x-show="!restore.rows.length">It has the same rules as now, so nothing would change.</p>
+      <p class="small src-warn" x-show="restore.ignored.length">The config sets <span x-text="restore.ignored.join(', ')"></span>, so the restored rule for it is stored and ignored.</p>
+      <p class="small muted">Applies to events ingested after you restore. Stored events are never rewritten.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" x-on:click="closeDialog()">Cancel</button>
+        <button type="button" class="btn btn-primary" x-ref="restoreConfirm" x-on:click="send('POST', 'extract/versions/' + restore.revision + '/restore', { revision: restore.current }, $el)">Restore version <span x-text="restore.revision"></span></button>
+      </div>
+    </div>
+  </div>
+
+  <div x-show="dialog === 'confirm'" x-cloak class="modal-overlay" x-on:click.self="closeDialog()" x-on:keydown.escape="closeDialog()">
+    <div class="modal src-dialog ex-dialog" role="alertdialog" aria-labelledby="ex-confirm-title" aria-describedby="ex-confirm-desc" data-auth-form>
+      <h3 id="ex-confirm-title" x-text="confirm.title"></h3>
+      <p class="auth-message auth-message-warn" role="alert" data-auth-error hidden></p>
+      <p id="ex-confirm-desc" class="small" x-text="confirm.body"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn" x-on:click="closeDialog()">Cancel</button>
+        <button type="button" class="btn btn-danger-fill" x-ref="confirmButton" x-on:click="send('DELETE', confirm.sub, { revision: revision() }, $el)" x-text="confirm.action">Confirm</button>
+      </div>
+    </div>
+  </div>
+</div>
+{{- end}}
+
+{{define "fragments/sources_extract_chips.html" -}}
+{{range .}}<span class="ex-chip-wrap"><span class="ex-n">{{.N}}</span><code class="ex-chip{{if .Error}} ex-chip-bad{{end}}"{{if .Error}} title="{{.Error}}"{{end}}>{{.Path}}</code>{{if .Error}}<span class="ex-error small">{{.Error}}</span>{{end}}</span>{{end}}
+{{- end}}
+
+{{define "fragments/sources_extract_table.html" -}}
+{{- /* The view's table. It renders at once with the hits column empty
+       and replaces itself with the counted one, so a slow search never
+       holds the tab. */ -}}
+<div id="extract-table" class="ex-table-box"{{if eq .HitsState "pending"}} hx-get="/ui/admin/sources/{{.Source}}/extract/hits" hx-trigger="load" hx-swap="outerHTML"{{end}}>
+  <div class="src-table-wrap">
+  <table class="meta-table src-table ex-table">
+    <thead><tr><th>Field</th><th>Paths, tried in order</th><th>Set by</th><th>Latest 20 events</th></tr></thead>
+    <tbody>
+      {{- range .Fields}}
+      <tr>
+        <td><code>{{.Field}}</code></td>
+        <td>
+          <div class="ex-chips">
+            {{- template "fragments/sources_extract_chips.html" .Chips}}
+            {{- if not .Chips}}<span class="muted">{{if eq .Origin "none"}}not set{{else}}no paths{{end}}</span>{{end}}
+          </div>
+          {{- if .Ignored}}
+          <div class="auth-message auth-message-warn ex-conflict"><strong>Config wins.</strong> The UI rule <span class="ex-chips ex-chips-inline">{{template "fragments/sources_extract_chips.html" .IgnoredChips}}{{if not .IgnoredChips}}(no paths){{end}}</span> is ignored since the config set <code>{{.Field}}</code>.
+            <button type="button" class="src-link" x-on:click="openConfirm('rule', '{{.Field}}', $event)">Delete the UI rule</button></div>
+          {{- end}}
+        </td>
+        <td><span class="role-badge ex-origin-{{.Origin}}">{{.OriginLabel}}</span>{{if .Ignored}} <span class="role-badge role-readonly">conflict</span>{{end}}{{if .SetBy}} <span class="muted small">{{.SetBy}}</span>{{end}}</td>
+        <td class="ex-hits-cell">
+          {{- if eq $.HitsState "pending"}}<span class="muted" aria-busy="true">…</span>
+          {{- else if .Hits}}{{.Hits}}{{if .HitsWarn}}<span class="src-warn small ex-sub">{{.HitsWarn}}</span>{{end}}
+          {{- else}}<span class="muted">-</span>{{end}}
+        </td>
+      </tr>
+      {{- end}}
+    </tbody>
+  </table>
+  </div>
+  {{- if ne .HitsState "pending"}}
+  <p class="{{if eq .HitsState "error"}}src-warn{{else}}muted{{end}} small ex-hits-note">{{.HitsNote}}
+    <button type="button" class="src-link" hx-get="/ui/admin/sources/{{.Source}}/extract/hits" hx-target="#extract-table" hx-swap="outerHTML">Refresh</button></p>
+  {{- end}}
+</div>
+{{- end}}
+
+{{define "fragments/sources_extract_orphan.html" -}}
+{{- /* The stored rules of a source that is not in the config. */ -}}
+<div class="ex-rules" x-data="extractRules(null)" data-source="{{.Source}}" data-revision="{{.Revision}}">
+  <h3 class="caption">Extraction rules <span class="src-caption-note">inactive</span></h3>
+  <div class="src-table-wrap">
+  <table class="meta-table src-table ex-table ex-orphan-table">
+    <tbody>
+      {{- range .Fields}}{{if .Chips}}
+      <tr><td><code>{{.Field}}</code></td><td><div class="ex-chips">{{template "fragments/sources_extract_chips.html" .Chips}}</div></td></tr>
+      {{- end}}{{end}}
+    </tbody>
+  </table>
+  </div>
+  {{- if .Version}}<p class="muted small">{{.Version}}</p>{{end}}
+  <pre x-ref="yaml" hidden>{{.YAML}}</pre>
+  <div class="ex-intro-actions">
+    <button type="button" class="btn ex-btn-sm" x-on:click="copyYAML()" x-text="copied ? 'Copied' : 'Copy as YAML'">Copy as YAML</button>
+    <button type="button" class="btn btn-danger ex-btn-sm" hx-delete="/ui/admin/sources/{{.Source}}/extract" hx-target="#sources-pane" hx-swap="outerHTML" hx-confirm="Delete the extraction rules of {{.Source}}? This can't be undone.">Delete rules</button>
+  </div>
+</div>
+{{- end}}
+
+{{define "fragments/sources_extract_preview.html" -}}
+{{- /* One preview's result. The editor reads data-result for the hit
+       badges, the errors and the sample pin, and shows the rows through
+       its own filters. */ -}}
+<div class="ex-preview-body" data-result="{{.Result}}">
+  {{- if .SamplesError}}<p class="src-warn small" role="status">{{.SamplesError}}</p>{{end}}
+  {{- if .Empty}}<p class="muted small" x-show="view === 'stored'">{{.Empty}}</p>{{end}}
+  {{- if .TooLarge}}<p class="muted small" x-show="view === 'stored'">{{if eq .TooLarge 1}}1 stored event is{{else}}{{.TooLarge}} stored events are{{end}} too large to preview.</p>{{end}}
+  {{- if .Rows}}
+  <div class="src-table-wrap ex-preview-wrap">
+  <table class="meta-table ex-preview-table">
+    <thead><tr><th>Event</th>{{range .Fields}}<th>{{.}}</th>{{end}}</tr></thead>
+    <tbody>
+      {{- range .Rows}}
+      <tr class="ex-event{{if .Changed}} ex-changed{{end}}" x-show="rowShown('{{if .Pasted}}pasted{{else}}stored{{end}}', {{.Changed}}, {{.Missed}}, {{if .Error}}true{{else}}false{{end}})">
+        <td class="small"><button type="button" class="src-link ex-event-open" x-on:click="toggleEvent({{.N}})" x-bind:aria-expanded="openEvent === {{.N}} ? 'true' : 'false'"{{if not .Tree}} disabled{{end}}>{{.Label}}</button></td>
+        {{- if .Error}}
+        <td colspan="5" class="ex-error small">{{.Error}}</td>
+        {{- else}}
+        {{- range .Cells}}
+        <td>
+          {{- if .Changed}}<s class="muted">{{.Old}}</s> {{end}}
+          {{- if .Miss}}<span class="src-warn">{{.Miss}}</span><span class="muted small ex-sub">no path matched</span>
+          {{- else}}{{if .Changed}}<strong>{{.Value}}</strong>{{else}}{{.Value}}{{end}}<code class="muted ex-sub">{{.Path}}</code>{{end}}
+        </td>
+        {{- end}}
+        {{- end}}
+      </tr>
+      {{- if .Tree}}
+      <tr class="ex-tree-row" x-show="openEvent === {{.N}}" x-cloak>
+        <td colspan="6">
+          <pre class="ex-json">{{.Tree}}</pre>
+          {{- if not $.ReadOnly}}
+          <p class="muted small" x-show="!picked">Choose a key to add its path to a field.</p>
+          <div class="ex-pick" x-show="picked" x-cloak>
+            <span class="small">Add <code x-text="picked"></code> to</span>
+            <template x-for="f in editableFields()" :key="f.name">
+              <button type="button" class="btn ex-btn-sm" x-on:click="addPicked(f)" x-text="f.name"></button>
+            </template>
+          </div>
+          {{- end}}
+        </td>
+      </tr>
+      {{- end}}
+      {{- end}}
+      {{- if .Stored}}
+      <tr x-show="view === 'stored'">
+        <td colspan="6" class="muted small">
+          <span x-show="filter === 'top'">{{if .Rest}}{{if eq .Rest 1}}1 more event, not changed.{{else}}{{.Rest}} more events, none changed.{{end}}{{end}}</span>
+          <button type="button" class="src-link" x-on:click="filter = 'all'" x-bind:aria-pressed="filter === 'all' ? 'true' : 'false'">Show all</button> ·
+          <button type="button" class="src-link" x-on:click="filter = 'changed'" x-bind:aria-pressed="filter === 'changed' ? 'true' : 'false'">Only changed ({{.Changed}})</button> ·
+          <button type="button" class="src-link" x-on:click="filter = 'missed'" x-bind:aria-pressed="filter === 'missed' ? 'true' : 'false'">Only misses ({{.Missed}})</button>
+          <span x-show="filter !== 'top'"> · <button type="button" class="src-link" x-on:click="filter = 'top'">Changed and misses first</button></span>
+        </td>
+      </tr>
+      {{- end}}
+    </tbody>
+  </table>
+  </div>
+  {{- end}}
+  {{- range .PastedNotes}}<p class="ex-error small" x-show="view === 'pasted'">{{.}}</p>{{end}}
+  {{- if not .Pasted}}<p class="muted small" x-show="view === 'pasted'">Paste lines below to try the rules on them.</p>{{end}}
+</div>
+{{- end}}

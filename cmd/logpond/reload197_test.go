@@ -14,6 +14,7 @@ import (
 	"github.com/dokku/logpond/internal/api"
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
+	"github.com/dokku/logpond/internal/extraction"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/ingesttoken"
 	"github.com/dokku/logpond/internal/metrics"
@@ -27,6 +28,8 @@ type reload197 struct {
 	r         *reloader
 	srv       *api.Server
 	buf       *ingest.Buffer
+	ext       *extraction.Registry
+	tokens    *ingesttoken.Registry
 }
 
 // web is open (no tokens).
@@ -64,10 +67,15 @@ func setup197(t *testing.T, yaml string) *reload197 {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cat.Close() })
-	tokens := ingesttoken.NewRegistry(cat, logger, nil)
-	if err := tokens.Load(context.Background(), cfg, buildExtractors(cfg)); err != nil {
+	h.ext = extraction.NewRegistry(cat, logger)
+	if err := h.ext.Load(context.Background(), cfg); err != nil {
 		t.Fatal(err)
 	}
+	tokens := ingesttoken.NewRegistry(cat, logger, nil)
+	if err := tokens.Load(context.Background(), cfg, h.ext.Extractors()); err != nil {
+		t.Fatal(err)
+	}
+	h.tokens = tokens
 	h.srv = api.New(api.Options{
 		Logger:     logger,
 		Buffer:     h.buf,
@@ -76,7 +84,8 @@ func setup197(t *testing.T, yaml string) *reload197 {
 		Reload:     h.r.HandleReload,
 	})
 	tokens.SetSink(h.srv.SetSources)
-	h.r.sourceSink = tokens.ApplyConfig
+	h.ext.SetPublish(tokens.ApplyConfig)
+	h.r.sourceSink = h.ext.ApplyConfig
 	return h
 }
 

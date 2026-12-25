@@ -145,6 +145,14 @@ func TestClassify_Rules(t *testing.T) {
 		{"GET", "/admin/users", "5", LevelAdmin, AccessRead, false},
 		{"POST", "/api/admin/users", "5", LevelAdmin, AccessWrite, true},
 		{"GET", "/api/admin/audit", "5", LevelAdmin, AccessRead, false},
+		// #159: a rules preview is a POST that only reads; the writes
+		// are browser-only.
+		{"POST", "/api/admin/sources/{source}/extract/preview", "5", LevelAdmin, AccessRead, false},
+		{"POST", "/ui/admin/sources/{source}/extract/preview", "5", LevelAdmin, AccessRead, false},
+		{"PUT", "/api/admin/sources/{source}/extract", "5", LevelAdmin, AccessWrite, true},
+		{"DELETE", "/ui/admin/sources/{source}/extract/{field}", "5", LevelAdmin, AccessWrite, true},
+		{"POST", "/api/admin/sources/{source}/extract/versions/{revision}/restore", "5", LevelAdmin, AccessWrite, true},
+		{"GET", "/api/admin/sources/{source}/extract/versions", "5", LevelAdmin, AccessRead, false},
 		{"GET", "/api/segments", "6", LevelAdmin, AccessRead, false},
 		{"POST", "/api/rehydrate", "6", LevelAdmin, AccessWrite, false},
 		{"POST", "/api/query", "7", LevelViewer, AccessRead, false},
@@ -161,6 +169,32 @@ func TestClassify_Rules(t *testing.T) {
 		if r.Num != c.num || r.Level != c.level || r.Access != c.access || r.BrowserOnly != c.browser {
 			t.Errorf("%s %s = %+v, want rule %s %s %s browser=%v", c.method, c.pattern, r, c.num, c.level, c.access, c.browser)
 		}
+	}
+}
+
+// Every adminReadPosts key is a POST under an admin prefix that is not
+// browser-only, so the map can only turn an admin write into an admin
+// read, never open a route up.
+func TestAdminReadPosts159(t *testing.T) {
+	for key := range adminReadPosts {
+		method, pattern, ok := strings.Cut(key, " ")
+		if !ok || method != http.MethodPost {
+			t.Errorf("%q is not a POST route key", key)
+			continue
+		}
+		if !strings.HasPrefix(pattern, "/api/admin/") && !strings.HasPrefix(pattern, "/ui/admin/") {
+			t.Errorf("%q is not under an admin prefix", key)
+		}
+		if browserOnly[key] {
+			t.Errorf("%q is both a read and browser-only", key)
+		}
+		if r := Classify(method, pattern); r.Level != LevelAdmin || r.Access != AccessRead {
+			t.Errorf("%q = %+v, want an admin read", key, r)
+		}
+	}
+	// The same pattern with another method stays a write.
+	if r := Classify(http.MethodPut, "/api/admin/sources/{source}/extract/preview"); r.Access != AccessWrite {
+		t.Errorf("PUT on the preview pattern = %+v, want a write", r)
 	}
 }
 

@@ -20,7 +20,7 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   }
   ```
 
-  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `invalid_retention_value`, `retention_conflict`, `confirmation_required`, `retention_unavailable`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `last_admin`, `internal_error`.
+  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `invalid_retention_value`, `retention_conflict`, `confirmation_required`, `retention_unavailable`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `extract_stale`, `config_conflict`, `last_admin`, `internal_error`.
 - **Redirects.** Trailing slashes redirect with `308`. Wrong method returns `405` with `Allow`.
 - **CORS.** `GET` and `OPTIONS` allow any origin. Mutations are same-origin only.
 - **Authentication.** With sign-in on (see [Authentication](authentication.md)), every route except `POST /ingest/:source_name` and `GET /healthz` needs a principal: a browser session cookie, a trusted proxy's user header, or `Authorization: Bearer lp_...`. A request with none gets `401 unauthorized`; one without the role gets `403 forbidden`; a read-only token on a write gets `403 forbidden`; a user who must change their password gets `403 password_change_required`; a cross-site browser write gets `403 cross_origin`. `GET /metrics` takes a token only. The roles:
@@ -34,7 +34,7 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   | `/api/admin/*` (including its `GET`s), `/api/segments`, `/api/jobs/:id`, `/api/archive`, `/api/rehydrate`, `/api/rehydrated/:id`, `/api/import`, and facet writes (`POST`/`PATCH`/`DELETE /api/facets`) | admin |
   | any other write | admin |
 
-  Token creation, user management writes, ingest token writes and retention policy writes also need a browser sign-in (`403 session_required` for a bearer token). Saved queries, alerts and facet sets carry `created_by: {id, name}` (`null` when made with sign-in off; name `"deleted user"` after the creator is deleted).
+  Token creation, user management writes, ingest token writes, extraction rule writes and retention policy writes also need a browser sign-in (`403 session_required` for a bearer token). Saved queries, alerts and facet sets carry `created_by: {id, name}` (`null` when made with sign-in off; name `"deleted user"` after the creator is deleted).
 
 ## `POST /ingest/:source_name`
 
@@ -1202,7 +1202,7 @@ A `ConfigToken` is `{ "origins", "env_var", "fingerprint", "last_used_at" }`. `o
 
 ### `GET /api/admin/sources`
 
-`{ "sources": [Source] }`: the configured sources in config order, then the sources not in the config that still have tokens.
+`{ "sources": [Source] }`: the configured sources in config order, then the sources not in the config that still have tokens or extraction rules. Each `Source` also has its `extract` (see [Extraction rules](#extraction-rules)).
 
 ### `GET /api/admin/sources/:source`
 
@@ -1231,6 +1231,83 @@ Restores a revoked token. **Response `200`** with the `IngestToken`. **Errors:**
 ### `DELETE /api/admin/sources/:source/ingest-tokens/:id`
 
 Deletes a revoked token, or any token of a source not in the config. **Response `204`.** **Errors:** `404 not_found`, `409 token_active` for an active token of a configured source (revoke it first).
+
+## Extraction rules
+
+A source's extraction rules, as the Admin Sources tab shows them (see [Sources and Extraction](sources-and-extraction.md#editing-extraction-rules-from-the-sources-tab)). These need an admin and work with sign-in off. With sign-in on, the writes (`PUT`, both `DELETE`s and the restore) need a browser sign-in: an admin API token gets `403 session_required`. The reads and the preview work with an admin API token, a read-only one included. Automation should put rules in the config's `sources[].extract`.
+
+`GET /api/admin/sources` and `GET /api/admin/sources/:source` carry the rules as the `Source`'s `extract`:
+
+```json
+{
+  "revision": 3, "updated_at": "2026-05-12T10:00:00Z", "updated_by": {"id": "...", "name": "admin"}, "conflicts": 0,
+  "fields": {
+    "timestamp": {"paths": ["ts"], "origin": "config", "config_origin": "file", "ui_paths": null, "ignored": false},
+    "service": {"paths": ["app", "service"], "origin": "ui", "ui_paths": ["app", "service"], "ignored": false}
+  }
+}
+```
+
+`fields` has all five fields. `paths` is what applies and `origin` says where it comes from: `config` (with `config_origin` `file` or `sources_json`), `ui`, `default` (the built-in paths) or `none`. `ui_paths` is the stored UI rule, `null` when there is none; `ignored` is `true` when the config sets the field too, and `conflicts` counts those. A stored path that no longer parses is listed under the field's `invalid` and skipped. `revision` is the current version, `0` when no rules were ever saved. A source that is not in the config but still has stored rules is listed with `configured: false`.
+
+Every write names the `revision` it read. When that is no longer the current one, the write answers `409 extract_stale` with `details.revision`, and nothing is stored. A write that changes nothing stores no version.
+
+### `PUT /api/admin/sources/:source/extract`
+
+`{ "revision": 3, "fields": { "service": ["app", "service"], "host": [] } }` replaces the UI rule of each field given and leaves the others. An empty list is a rule with no paths. A field takes up to 16 paths of up to 256 characters. **Response `200`** with the `Source`. **Errors:** `400 bad_request` (with `details.fields`, a list of `{ "field", "index", "message" }`), `404 unknown_source`, `409 extract_stale`, `409 config_conflict` when the config sets one of the fields (`details.fields` names them; nothing is saved), `413 payload_too_large` over 256KiB.
+
+### `DELETE /api/admin/sources/:source/extract/:field?revision=N`
+
+Removes one field's UI rule. **Response `200`** with the `Source`. **Errors:** `400 bad_request`, `404 unknown_source`, `409 extract_stale`.
+
+### `DELETE /api/admin/sources/:source/extract?revision=N`
+
+Removes every UI rule of the source, as a new version. **Response `200`** with the `Source`. For a source that is not in the config it deletes the stored rules and their history instead, needs no `revision`, and answers **`204`**. **Errors:** `400 bad_request`, `404 unknown_source`, `409 extract_stale`, `409 config_conflict` when a reload put the source back in the config before the delete.
+
+### `GET /api/admin/sources/:source/extract/versions`
+
+`{ "versions": [Version] }`, newest first: the last 10. A `Version` is `{ "revision", "action", "restored_from", "created_at", "created_by", "current", "fields", "changes" }`. `action` is `update`, `reset` or `restore`; `fields` is the whole set of UI rules at that version; `changes` maps each field that version changed to `{ "before", "after" }`, each a list of paths or `null` for no rule. **Errors:** `404 unknown_source`.
+
+### `POST /api/admin/sources/:source/extract/versions/:revision/restore`
+
+`{ "revision": 3 }` saves version `:revision` again as a new version. **Response `200`** with the `Source`. **Errors:** `400 bad_request`, `404 unknown_source`, `404 not_found` for a version that is not kept, `409 extract_stale`.
+
+### `POST /api/admin/sources/:source/extract/preview`
+
+Runs rules on sample events and saves nothing. It is a read: it is not audited as a change and works with a read-only admin token.
+
+```json
+{
+  "fields": { "service": ["app", "service"] },
+  "events": ["{\"app\":\"api\",\"msg\":\"hi\"}"],
+  "limit": 20,
+  "sample": { "to": "2026-05-12T10:00:00Z", "window": "24h" }
+}
+```
+
+All keys are optional. `fields` are UI rules to try in place of the stored ones; `version` previews a kept version instead (not both). `events` are pasted lines: up to 50, and 256KiB in total. `limit` (1-20, default 20) is how many of the source's latest stored events to sample, from the last 24 hours, or the last 7 days when that has fewer. `sample` is the `sample` of an earlier answer, to preview the same events again with one search; one that is malformed or too old is replaced, and the answer says so with `sample.repinned`.
+
+**Response `200`**, sent with `Cache-Control: no-store`:
+
+```json
+{
+  "source": "default", "revision": 3,
+  "sample": { "to": "2026-05-12T10:00:00Z", "window": "24h", "count": 20 },
+  "totals": { "events": 21, "changed": 2, "missed": 1, "too_large": 0 },
+  "fields": {
+    "service": { "origin": "ui", "paths": [{"path": "app", "hits": 18}, {"path": "service", "hits": 2}],
+                 "matched": 20, "total": 21, "matched_before": 18, "total_before": 20, "fallback": "empty" }
+  },
+  "events": [
+    { "pasted": false, "timestamp": "2026-05-12T09:59:58Z", "changed": true,
+      "fields": { "service": { "before": "", "after": "backup", "path": "service", "fallback_before": "empty", "changed": true } } }
+  ]
+}
+```
+
+`fields` has all five fields: `matched` of `total` previewed events got a value from a path, and `matched_before` of `total_before` is the same under the rules in effect, over the stored events only. `fallback` is what the field takes when no path matches (`ingest_time`, `info` or `empty`). Each event has the value each field would get (`after`), the path that gave it, and for stored events the value under the rules in effect (`before`). A pasted line that is not a JSON object has an `error`. A stored event whose line is over 64KiB has `too_large: true` and no fields. `sample.window` is `24h`, `7d`, or `none` when the source has no events in the last 7 days.
+
+`totals.missed` counts the events where a field that has paths matched none of them; a field with no paths doesn't count. When the stored events can't be read, the answer is still `200`, with the pasted lines' results and a `samples_error` sentence. **Errors:** `400 bad_request` (a bad path, with `details.fields`; over 50 lines or 256KiB of lines; `fields` and `version` together), `404 unknown_source`, `404 not_found` for a version that is not kept, `413 payload_too_large` for a body over 2MiB.
 
 ## Account (signed-in user)
 

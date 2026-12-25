@@ -1,7 +1,10 @@
 # Test-only Logpond for the Sources tab e2e and capture (#160), see
 # entrypoint.sh. default has a config token and an env token (the
 # entrypoint sets LOGPOND_INGEST_TOKEN__default), public and web are
-# open, and staging (kept last) is removed on the second start.
+# open, and staging (kept last) is removed on the second start. apps is
+# open and is the extraction rules spec's own source (#159), so the
+# token spec's writes to web can't change what it previews. The second
+# start adds host to public's extract, over a UI rule saved before it.
 port: 8080
 data_dir: /data/sources160
 segment_window: 1h
@@ -18,6 +21,10 @@ sources:
       timestamp: [timestamp]
       message: [message]
   - name: web
+    extract:
+      timestamp: [timestamp]
+      message: [message]
+  - name: apps
     extract:
       timestamp: [timestamp]
       message: [message]

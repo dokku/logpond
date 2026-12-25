@@ -72,6 +72,60 @@ var ErrInvalidJSON = errors.New("not a JSON object")
 // Extract parses line into an Event. If line is not a JSON object the
 // returned error is ErrInvalidJSON.
 func (e *Extractor) Extract(line []byte) (Event, error) {
+	return e.extract(line, nil)
+}
+
+// Fallbacks a Trace names.
+const (
+	FallbackIngestTime = "ingest_time" // timestamp: the time of the request
+	FallbackInfo       = "info"        // level
+	FallbackEmpty      = "empty"       // message, service, host
+)
+
+// FieldTrace says where one field's value came from: the position of
+// the candidate that matched among the extractor's parsed candidates,
+// or -1 and the fallback taken.
+type FieldTrace struct {
+	Index    int
+	Fallback string
+}
+
+// Trace is what ExtractTrace reports next to the Event (#159).
+type Trace struct {
+	Timestamp, Level, Message, Service, Host FieldTrace
+}
+
+// Field returns the trace of one of the five fields by name.
+func (t *Trace) Field(name string) FieldTrace {
+	switch name {
+	case "timestamp":
+		return t.Timestamp
+	case "level":
+		return t.Level
+	case "message":
+		return t.Message
+	case "service":
+		return t.Service
+	case "host":
+		return t.Host
+	}
+	return FieldTrace{Index: -1}
+}
+
+// ExtractTrace is Extract, and also reports which candidate gave each
+// field. It runs the same code as Extract, so the two can't disagree.
+// The rules preview uses it; ingest calls Extract.
+func (e *Extractor) ExtractTrace(line []byte) (Event, Trace, error) {
+	miss := func(fb string) FieldTrace { return FieldTrace{Index: -1, Fallback: fb} }
+	tr := Trace{Timestamp: miss(FallbackIngestTime), Level: miss(FallbackInfo),
+		Message: miss(FallbackEmpty), Service: miss(FallbackEmpty), Host: miss(FallbackEmpty)}
+	ev, err := e.extract(line, &tr)
+	return ev, tr, err
+}
+
+// extract is the one body behind Extract and ExtractTrace. tr is nil
+// for Extract.
+func (e *Extractor) extract(line []byte, tr *Trace) (Event, error) {
 	var obj map[string]any
 	// Decode straight from the line: converting it to a string first
 	// would copy every line once more than the Raw copy below. The
@@ -104,10 +158,13 @@ func (e *Extractor) Extract(line []byte) (Event, error) {
 		Raw:    validUTF8(line),
 	}
 
-	ts, tsPath, tsOK, tsOutOfRange := e.resolveTimestamp(obj)
+	ts, tsPath, tsAt, tsOK, tsOutOfRange := e.resolveTimestamp(obj)
 	if tsOK {
 		ev.Timestamp = ts
 		removePath(attrs, tsPath)
+		if tr != nil {
+			tr.Timestamp = FieldTrace{Index: tsAt}
+		}
 	} else {
 		// The candidates stay in the attributes, so a value out of
 		// range is kept as it was sent (#324).
@@ -118,10 +175,13 @@ func (e *Extractor) Extract(line []byte) (Event, error) {
 		}
 	}
 
-	lvl, lvlPath, lvlOK, lvlOriginal, lvlUnrecognized := e.resolveLevel(obj)
+	lvl, lvlPath, lvlAt, lvlOK, lvlOriginal, lvlUnrecognized := e.resolveLevel(obj)
 	if lvlOK {
 		ev.Level = lvl
 		removePath(attrs, lvlPath)
+		if tr != nil {
+			tr.Level = FieldTrace{Index: lvlAt}
+		}
 		if lvlOriginal != "" {
 			attrs["logpond_level_original"] = lvlOriginal
 		}
@@ -133,17 +193,26 @@ func (e *Extractor) Extract(line []byte) (Event, error) {
 		attrs["logpond_level_fallback"] = true
 	}
 
-	if msg, path, ok := e.resolveMessage(obj); ok {
+	if msg, path, at, ok := e.resolveMessage(obj); ok {
 		ev.Message = msg
 		removePath(attrs, path)
+		if tr != nil {
+			tr.Message = FieldTrace{Index: at}
+		}
 	}
-	if svc, path, ok := e.resolveString(obj, "service"); ok {
+	if svc, path, at, ok := e.resolveString(obj, "service"); ok {
 		ev.Service = svc
 		removePath(attrs, path)
+		if tr != nil {
+			tr.Service = FieldTrace{Index: at}
+		}
 	}
-	if host, path, ok := e.resolveString(obj, "host"); ok {
+	if host, path, at, ok := e.resolveString(obj, "host"); ok {
 		ev.Host = host
 		removePath(attrs, path)
+		if tr != nil {
+			tr.Host = FieldTrace{Index: at}
+		}
 	}
 
 	ev.Attributes = attrs
@@ -162,11 +231,11 @@ func (e *Extractor) now() time.Time {
 // the ingest time (#324).
 const TimestampOutOfRangeAttribute = "logpond_timestamp_out_of_range"
 
-// resolveTimestamp returns the first candidate that is a timestamp.
-// outOfRange reports that none was, and at least one was a number
-// outside the range a segment can store.
-func (e *Extractor) resolveTimestamp(obj map[string]any) (t time.Time, path fieldpath.Path, ok, outOfRange bool) {
-	for _, p := range e.candidates("timestamp") {
+// resolveTimestamp returns the first candidate that is a timestamp and
+// its position among the candidates. outOfRange reports that none was,
+// and at least one was a number outside the range a segment can store.
+func (e *Extractor) resolveTimestamp(obj map[string]any) (t time.Time, path fieldpath.Path, at int, ok, outOfRange bool) {
+	for i, p := range e.candidates("timestamp") {
 		v, found := lookup(obj, p)
 		if !found || v == nil {
 			continue
@@ -174,12 +243,12 @@ func (e *Extractor) resolveTimestamp(obj map[string]any) (t time.Time, path fiel
 		ts, res := coerceTimestamp(v)
 		switch res {
 		case tsOK:
-			return ts, p, true, false
+			return ts, p, i, true, false
 		case tsOutOfRange:
 			outOfRange = true
 		}
 	}
-	return time.Time{}, nil, false, outOfRange
+	return time.Time{}, nil, -1, false, outOfRange
 }
 
 // tsResult is what coerceTimestamp made of a value.
@@ -321,8 +390,8 @@ func storable(t time.Time) (time.Time, tsResult) {
 	return t, tsOK
 }
 
-func (e *Extractor) resolveLevel(obj map[string]any) (norm string, path fieldpath.Path, ok bool, original, unrecognized string) {
-	for _, p := range e.candidates("level") {
+func (e *Extractor) resolveLevel(obj map[string]any) (norm string, path fieldpath.Path, at int, ok bool, original, unrecognized string) {
+	for i, p := range e.candidates("level") {
 		v, found := lookup(obj, p)
 		if !found || v == nil {
 			continue
@@ -330,20 +399,20 @@ func (e *Extractor) resolveLevel(obj map[string]any) (norm string, path fieldpat
 		switch x := v.(type) {
 		case string:
 			n, orig, unk := normalizeLevelString(x)
-			return n, p, true, orig, unk
+			return n, p, i, true, orig, unk
 		case json.Number:
-			if i, err := x.Int64(); err == nil {
-				n, orig, unk := normalizeLevelString(strconv.FormatInt(i, 10))
-				return n, p, true, orig, unk
+			if n64, err := x.Int64(); err == nil {
+				n, orig, unk := normalizeLevelString(strconv.FormatInt(n64, 10))
+				return n, p, i, true, orig, unk
 			}
 		case float64:
 			n, orig, unk := normalizeLevelString(strconv.FormatInt(int64(x), 10))
-			return n, p, true, orig, unk
+			return n, p, i, true, orig, unk
 		case bool, []any, map[string]any:
 			continue
 		}
 	}
-	return "", nil, false, "", ""
+	return "", nil, -1, false, "", ""
 }
 
 // levelMap holds the level words and the syslog severities (RFC 5424
@@ -393,42 +462,42 @@ func normalizeLevelString(raw string) (norm, original, unrecognized string) {
 	return "info", "", trimmed
 }
 
-func (e *Extractor) resolveMessage(obj map[string]any) (string, fieldpath.Path, bool) {
-	for _, p := range e.candidates("message") {
+func (e *Extractor) resolveMessage(obj map[string]any) (string, fieldpath.Path, int, bool) {
+	for i, p := range e.candidates("message") {
 		v, ok := lookup(obj, p)
 		if !ok || v == nil {
 			continue
 		}
 		switch x := v.(type) {
 		case string:
-			return x, p, true
+			return x, p, i, true
 		case json.Number:
-			return x.String(), p, true
+			return x.String(), p, i, true
 		case bool:
-			return strconv.FormatBool(x), p, true
+			return strconv.FormatBool(x), p, i, true
 		case float64:
-			return strconv.FormatFloat(x, 'g', -1, 64), p, true
+			return strconv.FormatFloat(x, 'g', -1, 64), p, i, true
 		default:
 			b, err := json.Marshal(v)
 			if err == nil {
-				return string(b), p, true
+				return string(b), p, i, true
 			}
 		}
 	}
-	return "", nil, false
+	return "", nil, -1, false
 }
 
-func (e *Extractor) resolveString(obj map[string]any, field string) (string, fieldpath.Path, bool) {
-	for _, p := range e.candidates(field) {
+func (e *Extractor) resolveString(obj map[string]any, field string) (string, fieldpath.Path, int, bool) {
+	for i, p := range e.candidates(field) {
 		v, ok := lookup(obj, p)
 		if !ok || v == nil {
 			continue
 		}
 		if s, ok := v.(string); ok && s != "" {
-			return s, p, true
+			return s, p, i, true
 		}
 	}
-	return "", nil, false
+	return "", nil, -1, false
 }
 
 // lookup resolves a parsed path against an object. Bare segments of

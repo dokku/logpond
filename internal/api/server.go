@@ -25,6 +25,7 @@ import (
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/diskspace"
+	"github.com/dokku/logpond/internal/extraction"
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/ingesttoken"
@@ -65,6 +66,8 @@ type Server struct {
 	// swapped as one by SetSources (#197, #160).
 	sources         atomic.Pointer[ingesttoken.Published]
 	ingestTokens    *ingesttoken.Registry
+	extraction      *extraction.Registry
+	extractSampler  extraction.Sampler
 	executor        *query.Executor
 	facets          *facets.Registry
 	promoted        *promote.Set
@@ -160,6 +163,13 @@ type Options struct {
 	// IngestTokens manages ingest tokens from the API (#160). Nil leaves
 	// the /api/admin/sources endpoints answering 503.
 	IngestTokens *ingesttoken.Registry
+	// Extraction holds each source's extraction rules (#159), and
+	// ExtractSampler finds the stored events a rules preview reads. Nil
+	// Extraction leaves the extract endpoints answering 503 and the
+	// sources without an extract object; nil ExtractSampler previews
+	// pasted lines only.
+	Extraction     *extraction.Registry
+	ExtractSampler extraction.Sampler
 	// Alerts sends saved-query alert test notifications (§13.29). Nil
 	// leaves the alert endpoints storing rules but unable to send.
 	Alerts *alerts.Evaluator
@@ -246,6 +256,8 @@ func New(opts Options) *Server {
 		disk:            opts.Disk,
 		limits:          opts.Limits,
 		ingestTokens:    opts.IngestTokens,
+		extraction:      opts.Extraction,
+		extractSampler:  opts.ExtractSampler,
 	}
 	s.config.Store(opts.Config)
 	if s.auditReader == nil {

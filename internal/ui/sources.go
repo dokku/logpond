@@ -6,10 +6,12 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/dokku/logpond/internal/config"
+	"github.com/dokku/logpond/internal/extraction"
 	"github.com/dokku/logpond/internal/ingesttoken"
 	"github.com/go-chi/chi/v5"
 )
@@ -106,6 +108,12 @@ type sourceDetail struct {
 	Revoked        []ingestTokenRow
 	// ActiveSummary lists the active tokens for the switch-on confirm.
 	ActiveSummary []string
+	// Tab is the section shown, tokens or rules (#159); ActiveTokens is
+	// the Tokens tab's count and Rules the Extraction rules tab, nil
+	// when rules aren't managed here.
+	Tab          string
+	ActiveTokens int
+	Rules        *extractPane
 }
 
 func relativeTime(t, now time.Time) relTime {
@@ -153,6 +161,40 @@ func daysLeft(deletes *time.Time, now time.Time) string {
 }
 
 func (s *Server) buildSourcesPane(selected string) sourcesPane {
+	return s.buildSourcesPaneTab(selected, sourceTabTokens)
+}
+
+// rulesStatus is the part of a list row's status line about extraction
+// rules, and the number of rule conflicts (#159).
+func (s *Server) rulesStatus(v ingesttoken.SourceView) (string, int) {
+	if s.extraction == nil {
+		return "", 0
+	}
+	view, ok := s.extraction.View(v.Name)
+	if !ok {
+		return "", 0
+	}
+	ui, builtin := 0, false
+	for _, f := range view.Fields {
+		if f.HasUI {
+			ui++
+		}
+		builtin = builtin || f.Origin == extraction.OriginDefault
+	}
+	switch {
+	case !view.Configured && ui > 0:
+		return plural(ui, "inactive rule", "inactive rules"), 0
+	case ui > 0:
+		return plural(ui, "UI rule", "UI rules"), view.Conflicts
+	case builtin:
+		return "built-in rules", 0
+	}
+	return "", 0
+}
+
+// buildSourcesPaneTab builds the pane with the selected source's tab,
+// tokens or rules.
+func (s *Server) buildSourcesPaneTab(selected, tab string) sourcesPane {
 	pane := sourcesPane{}
 	if s.ingestTokens == nil {
 		pane.Error = "Ingest token management is not configured."
@@ -160,6 +202,14 @@ func (s *Server) buildSourcesPane(selected string) sourcesPane {
 	}
 	now := time.Now()
 	list := s.ingestTokens.List()
+	if s.extraction != nil {
+		// A source that left the config with stored rules and no tokens.
+		for _, name := range s.extraction.Orphans() {
+			if !slices.ContainsFunc(list, func(v ingesttoken.SourceView) bool { return v.Name == name }) {
+				list = append(list, ingesttoken.SourceView{Name: name, Endpoint: "/ingest/" + name})
+			}
+		}
+	}
 	var sel *ingesttoken.SourceView
 	for i, v := range list {
 		if v.Name == selected {
@@ -176,6 +226,8 @@ func (s *Server) buildSourcesPane(selected string) sourcesPane {
 	}
 	for _, v := range list {
 		row := sourceListRow{Name: v.Name, Conflicts: v.Conflicts, Selected: sel != nil && v.Name == sel.Name}
+		rules, ruleConflicts := s.rulesStatus(v)
+		row.Conflicts += ruleConflicts
 		if v.Configured {
 			active := len(v.Tokens) + len(v.ConfigTokens)
 			switch {
@@ -189,14 +241,32 @@ func (s *Server) buildSourcesPane(selected string) sourcesPane {
 			if n := len(v.Revoked); n > 0 {
 				row.Status += ", " + plural(n, "revoked", "revoked")
 			}
+			if rules != "" {
+				row.Status += " · " + rules
+			}
 			pane.Configured = append(pane.Configured, row)
 		} else {
-			row.Status = plural(len(v.Tokens)+len(v.Revoked), "inactive token", "inactive tokens")
+			var parts []string
+			if n := len(v.Tokens) + len(v.Revoked); n > 0 || rules == "" {
+				parts = append(parts, plural(n, "inactive token", "inactive tokens"))
+			}
+			if rules != "" {
+				parts = append(parts, rules)
+			}
+			row.Status = strings.Join(parts, " · ")
 			pane.Orphans = append(pane.Orphans, row)
 		}
 	}
 	if sel != nil {
 		pane.Selected = buildSourceDetail(*sel, now)
+		pane.Selected.Tab = sourceTabTokens
+		pane.Selected.ActiveTokens = len(sel.Tokens) + len(sel.ConfigTokens)
+		if rules, ok := s.buildExtractPane(sel.Name); ok {
+			pane.Selected.Rules = rules
+			if tab == sourceTabRules && sel.Configured {
+				pane.Selected.Tab = sourceTabRules
+			}
+		}
 	}
 	return pane
 }
@@ -293,13 +363,16 @@ func (s *Server) renderSourcesPane(w http.ResponseWriter, pane sourcesPane) {
 	u := "/admin/sources"
 	if pane.Selected != nil {
 		u += "?source=" + url.QueryEscape(pane.Selected.Name)
+		if pane.Selected.Tab == sourceTabRules {
+			u += "&tab=" + sourceTabRules
+		}
 	}
 	w.Header().Set("HX-Replace-Url", u)
 	s.renderHTML(w, "fragments/sources_pane.html", pane, http.StatusOK)
 }
 
 func (s *Server) handleSourcesPane(w http.ResponseWriter, r *http.Request) {
-	s.renderSourcesPane(w, s.buildSourcesPane(chi.URLParam(r, "source")))
+	s.renderSourcesPane(w, s.buildSourcesPaneTab(chi.URLParam(r, "source"), r.URL.Query().Get("tab")))
 }
 
 // sourcesWrite checks a write can run and parses its form.

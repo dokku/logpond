@@ -115,6 +115,8 @@ The digits are syslog severities (RFC 5424, 0 is the most severe): 0–3 (emerge
 
 > **⚖ Trade-off.** Removing extracted fields from `attributes` keeps the column small and avoids ambiguity (which field is canonical?), at the cost that users querying `attributes.level` will find nothing — they must query the `level` column. The UI's field autocomplete steers users toward the right column, and the original full event line lives in `raw` so no data is lost.
 
+**Rules from the UI (#159).** Each of the five fields takes its paths from the first of: the config (`sources[].extract` or `LOGPOND_SOURCES_JSON`), a rule an admin saved in Admin > Sources or through the API (§13.35), the built-in paths of the `default` source when the config defines no sources, or nothing. The config always wins for a field it sets, and a UI rule for that field is kept and ignored. UI rules are stored as versions in the catalog (§10.2) and apply to requests that start after the save, by the same swap a reload uses; stored events are never rewritten. A field holds at most 16 paths of at most 256 characters.
+
 **Compression.** `Content-Encoding: gzip` accepted; other encodings return 415.
 
 **Batch acceptance semantics.** 202 with `{"accepted": N, "skipped": M}`. Vector's disk buffer is the durability layer for crashes. At a stop, accepted events that could not be stored are written to the ingest journal and stored at the next start before anything accepted after it (#166, §8.3).
@@ -968,7 +970,7 @@ Added by #157. Off by default (`auth.enabled: false`); while off, every request 
 
 ### 7.15 Audit log
 
-Added by #157. Every write request is recorded in the `audit_events` table (§10.2), with sign-in on or off: who (name, kind, method, token name), client address, action (`<object>.<verb>`), target, a before/after diff with secrets dropped, HTTP status and error code. Handlers name their entries with `audit.Annotate`; background work (scheduled retention that archives or deletes, eviction, the import watcher, bootstrap, `SIGHUP` reloads, the purge of revoked ingest tokens) is recorded as `system`; the ingest token actions are listed in §13.33. Failed writes and failed sign-ins are aggregated per client, action and error within a minute, with a global cap of 120 failure entries a minute (the rest are counted in `audit.failures_suppressed`). Reads and ingest are not recorded. Entries are kept for `audit.retention` (default 90d, hot-reloadable) and deleted hourly after. Admins read them on the Audit log tab with a query language modelled on §7.3, facets for who, action and result, and a CSV export (100,000 rows, one at a time, formula-quoted cells).
+Added by #157. Every write request is recorded in the `audit_events` table (§10.2), with sign-in on or off: who (name, kind, method, token name), client address, action (`<object>.<verb>`), target, a before/after diff with secrets dropped, HTTP status and error code. Handlers name their entries with `audit.Annotate`; background work (scheduled retention that archives or deletes, eviction, the import watcher, bootstrap, `SIGHUP` reloads, the purge of revoked ingest tokens) is recorded as `system`; the ingest token actions are listed in §13.33 and the extraction rule actions in §13.35. Failed writes and failed sign-ins are aggregated per client, action and error within a minute, with a global cap of 120 failure entries a minute (the rest are counted in `audit.failures_suppressed`). Reads and ingest are not recorded. Entries are kept for `audit.retention` (default 90d, hot-reloadable) and deleted hourly after. Admins read them on the Audit log tab with a query language modelled on §7.3, facets for who, action and result, and a CSV export (100,000 rows, one at a time, formula-quoted cells).
 
 ## 8. Non-functional requirements
 
@@ -1436,6 +1438,8 @@ CREATE TABLE saved_query_alerts (
 
 #158 (§7.8) adds migration 13: `retention_settings(field TEXT PRIMARY KEY CHECK (field IN ('max_age','max_size','archive_before_delete')), value TEXT, updated_at TIMESTAMP NOT NULL, updated_by TEXT NOT NULL DEFAULT '')`. A row with a NULL `value` records who last removed the field's value.
 
+#159 (§7.1) adds migration 14: `source_extract_versions(source TEXT NOT NULL, revision INTEGER NOT NULL, fields_json TEXT NOT NULL, action TEXT NOT NULL, restored_from INTEGER, created_at TIMESTAMP NOT NULL, created_by TEXT, PRIMARY KEY (source, revision))`. `fields_json` is the whole set of UI rules at that version as JSON, `{"<field>": [paths]}`, holding only the fields with a UI rule. The newest row of a source is its current rules; the 10 newest are shown, and one more is kept so the oldest shown one can say what it changed. Rows of a source that leaves the config are kept.
+
 #160 (§7.1.5) adds migration 12: `ingest_tokens(id TEXT PRIMARY KEY, source TEXT NOT NULL, label TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, created_at TIMESTAMP NOT NULL, created_by TEXT, last_used_at TIMESTAMP, revoked_at TIMESTAMP, revoked_by TEXT)` with a unique index on `(source, label) WHERE revoked_at IS NULL`; `ingest_source_settings(source TEXT PRIMARY KEY, require_token INTEGER NOT NULL DEFAULT 0, updated_at TIMESTAMP NOT NULL, updated_by TEXT)`; and `ingest_token_usage(source, fingerprint, last_used_at, PRIMARY KEY (source, fingerprint))` for config and env tokens, whose secrets are never stored. Rows of sources not in the config are kept. A Logpond from before migration 12 ignores the tables. The statements are in `internal/catalog/ingest_tokens.go`.
 
 #130 (§7.12.5) adds migration 10: `segment_counts(segment_id TEXT PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE, parquet_sha256 TEXT NOT NULL, row_count INTEGER NOT NULL, counts BLOB NOT NULL, created_at TIMESTAMP NOT NULL)`, one row per sealed segment with its events counted per minute and level. The blob is a versioned varint encoding (`internal/catalog/segment_counts.go`). A row is used only while `parquet_sha256` and `row_count` match the segment's, and startup removes rows that no longer match or whose segment is `lost`. A Logpond from before migration 10 opens the catalog and ignores the table; deleting a segment there still removes its row.
@@ -1805,7 +1809,7 @@ The spacing above is the default, **Compact** mode. A **Comfortable** mode adds 
   }
   ```
 
-- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `invalid_retention_value`, `retention_conflict`, `confirmation_required`, `retention_unavailable`, `internal_error`.
+- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `extract_stale`, `config_conflict`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `invalid_retention_value`, `retention_conflict`, `confirmation_required`, `retention_unavailable`, `internal_error`.
 - Trailing slashes redirect (308). Wrong method returns 405 with `Allow`.
 - CORS: GET/OPTIONS allow `*`; mutations same-origin only.
 
@@ -2638,6 +2642,22 @@ A `Source` has `name`, `configured`, `endpoint`, `require_token` (in effect), `r
 
 A config-set field's `value` is the config's own string. Errors: `400 invalid_retention_value` (`details.field`), `409 retention_conflict` when the write sets or changes a field config sets (`details.field`, `source`, `env_var`; an ignored stored value sent back unchanged is not a conflict), `409 confirmation_required` with `details.preview` when the preview's `confirmation` is not `none` and `confirm` is not true. `503 retention_unavailable` on a server built without a policy manager. A save that writes no stored row writes no audit entry. `GET /api/admin/config` keeps showing the config's own `retention` block.
 
+### 13.35 Extraction rules: `/api/admin/sources/{source}/extract` (#159)
+
+**Purpose.** Read and change a source's UI extraction rules (§7.1), with a preview. Admin (rule 5); works with sign-in off. The writes are browser-only (rule 9a). The preview is a `POST` that only reads: rule 5 gives it read access, so a read-only admin token can run it, it is not audited as a change, and a cross-origin request with a session is still refused.
+
+| Route | Does | Audit action |
+|---|---|---|
+| `GET /api/admin/sources`, `GET /api/admin/sources/{source}` | each `Source` gains `extract`: `revision`, `updated_at`, `updated_by`, `conflicts` and, per field, `paths`, `origin` (`config`, `ui`, `default`, `none`), `config_origin`, `ui_paths`, `ignored`, `invalid`. Sources not in the config that have stored rules are listed too | - |
+| `PUT .../extract` | `{"revision", "fields": {"<field>": [paths]}}` replaces the UI rule of each field given; `409 extract_stale`, `409 config_conflict`, `400 bad_request` with `details.fields` | `source.extract.update` |
+| `DELETE .../extract/{field}?revision=N` | removes one field's UI rule | `source.extract.reset` |
+| `DELETE .../extract?revision=N` | removes every UI rule; for a source not in the config, deletes its stored rules (`204`) | `source.extract.reset`, `source.extract.delete` |
+| `GET .../extract/versions` | the last 10 versions, each with its fields and what it changed | - |
+| `POST .../extract/versions/{revision}/restore` | `{"revision"}` saves a kept version again as a new one; `404 not_found` | `source.extract.restore` |
+| `POST .../extract/preview` | `{"fields" or "version", "events", "limit", "sample"}`: runs rules on the source's latest stored events (20 at most, last 24 hours then 7 days) and on pasted lines (50 lines, 256KiB); answers per-path hits, per-field matches before and after, and each event's values. `Cache-Control: no-store`. A stored search that fails gives `200` with `samples_error` | - |
+
+Every write carries the revision it read; a write that changes nothing stores no version and no audit entry. Audit entries hold the changed fields' paths before and after and the new revision; a change whose details pass about 6KiB records `{"paths": <count>}` per field and `truncated: true`. Nothing from a sample or a pasted line reaches the catalog, the audit log or the server log.
+
 ## 14. Web UI sketches
 
 ### 14.1 Top bar (all views)
@@ -2863,7 +2883,21 @@ Add asks for a username, People or Service account, a role and an initial passwo
 
 **Retention policy section** (#158, §7.8, §13.34; Overview tab). A table of the three fields with each value and its source: set in config file or set in env var (read-only, with the key or variable to change), set here, or default. A stored value that config overrides shows "config file wins, UI 30d ignored" and a Remove UI value button. With no limit anywhere, a warning line says nothing is archived or deleted. Edit opens one row at a time (a number and a unit, or No limit; a checkbox for archive before delete) and Review swaps in the preview: three tiles (leaves local disk, archived first, deleted with no archive copy), where the oldest local data moves, the 50 oldest affected segments, and Back and Save policy. Save asks in place per the confirmation degree: nothing, a confirm block, or a block with a checkbox naming what is deleted for good. Reset to config goes through the same review. At phone width the rows stack. The section is swapped as a whole into `#retention-policy` by `/ui/admin/retention/policy` and its `preview`, `{field}` and reset routes; a refused save answers 200 with the message in place.
 
-**Sources tab** (#160, §7.1.5, §13.33; `/admin/sources`):
+**Sources tab** (#160, §7.1.5, §13.33; `/admin/sources`). Since #159 a configured source's detail has two sections, **Tokens** and **Extraction rules** (`?tab=rules`, §13.35):
+
+```
+default  POST /ingest/default                                        [Edit rules]
+Tokens 2   Extraction rules [1 conflict]
+Field      Paths, tried in order     Set by        Latest 20 events
+timestamp  1 timestamp  2 ts         config file   20 matched
+level      not set                   not set       0 matched · 20 fall back to info
+service    1 app  2 service          UI  Jan 2     19 matched · 1 left empty
+Version 3 · Jan 2 by admin   [History] [Copy as YAML]
+```
+
+Edit rules replaces the table with a form (a numbered input per path with its hit count, up, down and remove, + Add path, Reset), a preview of the latest stored events and of pasted lines with changed and missed events first, the sample's JSON with keys to click, and Copy as YAML, Cancel and Save rules. History lists the kept versions with Preview and Restore. A source not in the config shows its stored rules as inactive, with Copy as YAML and Delete rules.
+
+The token section:
 
 ```
 Sources                       ┌ default  POST /ingest/default          [+ Create token] ┐

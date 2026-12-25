@@ -81,7 +81,12 @@ type Config struct {
 	IngestTokenEnv  map[string][]string `yaml:"-" json:"-" secret:"true"`
 	IngestTokenFile map[string][]string `yaml:"-" json:"-" secret:"true"`
 	SourcesFromJSON bool                `yaml:"-" json:"-" secret:"false"`
-	Theme           Theme               `yaml:"theme" secret:"false"`
+	// SourcesBuiltin is true when neither the file nor
+	// LOGPOND_SOURCES_JSON has a sources key, so Sources is the built-in
+	// `default` source. Its paths are then defaults the Sources tab may
+	// override, not config (#159). Set by Load only.
+	SourcesBuiltin bool  `yaml:"-" json:"-" secret:"false"`
+	Theme          Theme `yaml:"theme" secret:"false"`
 }
 
 // PromotedAttribute names one attribute field to promote and its type
@@ -443,6 +448,7 @@ func Defaults() *Config {
 // and uses defaults plus env overrides.
 func Load(path string) (*Config, error) {
 	c := Defaults()
+	fileHasSources := false
 	if path != "" {
 		data, err := os.ReadFile(path)
 		switch {
@@ -451,6 +457,7 @@ func Load(path string) (*Config, error) {
 				return nil, fmt.Errorf("parsing %s: %w", path, err)
 			}
 			c.markRetentionFile(data)
+			fileHasSources = hasSourcesKey(data)
 		case errors.Is(err, os.ErrNotExist):
 			// Treat a missing file the same as no file: defaults + env.
 		default:
@@ -461,11 +468,27 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	c.markRetentionEnv()
+	c.SourcesBuiltin = !fileHasSources && !c.SourcesFromJSON
 	c.Auth.finishTrustedProxies()
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// hasSourcesKey reports whether the file's top level has a `sources`
+// key, whatever its value: an empty list and null both count. Load
+// unmarshals onto Defaults(), which already holds the built-in source,
+// so the value alone can't tell "no key" from a `default` source
+// written out in the file (#159).
+func hasSourcesKey(data []byte) bool {
+	var probe struct {
+		Sources yaml.Node `yaml:"sources"`
+	}
+	if err := yaml.Unmarshal(data, &probe); err != nil {
+		return false
+	}
+	return probe.Sources.Kind != 0
 }
 
 func applyEnv(c *Config) error {

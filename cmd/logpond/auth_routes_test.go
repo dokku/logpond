@@ -168,6 +168,62 @@ var auth157Routes = map[string]string{
 	"PUT /ui/admin/retention/policy/{field}":    "5+9a",
 	"DELETE /ui/admin/retention/policy/{field}": "5+9a",
 	"DELETE /ui/admin/retention/policy":         "5+9a",
+	// #159: extraction rules. The previews are POSTs that only read
+	// (auth's adminReadPosts); TestAuth159_PreviewsAreAdminReads pins
+	// their access.
+	"PUT /api/admin/sources/{source}/extract":                              "5+9a",
+	"DELETE /api/admin/sources/{source}/extract/{field}":                   "5+9a",
+	"DELETE /api/admin/sources/{source}/extract":                           "5+9a",
+	"GET /api/admin/sources/{source}/extract/versions":                     "5",
+	"POST /api/admin/sources/{source}/extract/versions/{revision}/restore": "5+9a",
+	"POST /api/admin/sources/{source}/extract/preview":                     "5",
+	"GET /ui/admin/sources/{source}/extract/hits":                          "5",
+	"GET /ui/admin/sources/{source}/extract/edit":                          "5",
+	"POST /ui/admin/sources/{source}/extract/preview":                      "5",
+	"PUT /ui/admin/sources/{source}/extract":                               "5+9a",
+	"DELETE /ui/admin/sources/{source}/extract/{field}":                    "5+9a",
+	"DELETE /ui/admin/sources/{source}/extract":                            "5+9a",
+	"POST /ui/admin/sources/{source}/extract/versions/{revision}/restore":  "5+9a",
+}
+
+// The only admin routes that take a non-GET method and still count as
+// reads are the two rules previews (#159): they are served, need admin
+// and are not browser-only, so an admin API token, read-only included,
+// can run them, and they are not audited as writes.
+func TestAuth159_PreviewsAreAdminReads(t *testing.T) {
+	want := map[string]bool{
+		"POST /api/admin/sources/{source}/extract/preview": true,
+		"POST /ui/admin/sources/{source}/extract/preview":  true,
+	}
+	got := map[string]bool{}
+	err := chi.Walk(auth157Router(t), func(method, pattern string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		rule := auth.Classify(method, pattern)
+		if rule.Num != "5" || rule.Access != auth.AccessRead {
+			return nil
+		}
+		switch method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			return nil
+		}
+		got[method+" "+pattern] = true
+		if rule.Level != auth.LevelAdmin || rule.BrowserOnly {
+			t.Errorf("%s %s = %+v, want an admin read that an API token can run", method, pattern, rule)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k := range want {
+		if !got[k] {
+			t.Errorf("%s is not served as an admin read", k)
+		}
+	}
+	for k := range got {
+		if !want[k] {
+			t.Errorf("%s is an admin route that writes with read access", k)
+		}
+	}
 }
 
 func auth157Router(t *testing.T) chi.Router {

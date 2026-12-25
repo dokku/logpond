@@ -379,6 +379,21 @@ const SHOTS = {
       await page.locator("#sources-pane .src-table").first().waitFor();
     },
   },
+  // #159 a source's Extraction rules in the edit form, with the live
+  // preview and one unsaved change.
+  "admin-sources-rules": {
+    baseURL: process.env.SOURCES_URL,
+    viewport: { width: 1440, height: 1500 },
+    async prepare(page) {
+      await page.goto("/admin/sources?source=default&tab=rules");
+      await page.getByRole("button", { name: "Edit rules" }).click();
+      await page.locator(".ex-preview-table").waitFor();
+      await page.getByRole("button", { name: "+ Add path" }).nth(0).click();
+      await page.getByLabel("level path 2", { exact: true }).fill("severity");
+      await page.locator(".ex-preview-table tr.ex-changed").first().waitFor();
+      await page.getByLabel("level path 2", { exact: true }).blur();
+    },
+  },
 };
 
 // The users the #157 shots show. A rerun answers 409; they are there.

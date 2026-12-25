@@ -111,6 +111,25 @@ var browserOnly = map[string]bool{
 	"PUT /ui/admin/retention/policy/{field}":    true,
 	"DELETE /ui/admin/retention/policy/{field}": true,
 	"DELETE /ui/admin/retention/policy":         true,
+	// #159: extraction rule writes.
+	"PUT /api/admin/sources/{source}/extract":                              true,
+	"DELETE /api/admin/sources/{source}/extract/{field}":                   true,
+	"DELETE /api/admin/sources/{source}/extract":                           true,
+	"POST /api/admin/sources/{source}/extract/versions/{revision}/restore": true,
+	"PUT /ui/admin/sources/{source}/extract":                               true,
+	"DELETE /ui/admin/sources/{source}/extract/{field}":                    true,
+	"DELETE /ui/admin/sources/{source}/extract":                            true,
+	"POST /ui/admin/sources/{source}/extract/versions/{revision}/restore":  true,
+}
+
+// rule 5, read access: admin POST routes that only read (#159). A rules
+// preview sends its proposed rules and pasted lines in a body and
+// changes nothing, so a read-only admin token can run it and it is not
+// audited as a write. The cross-origin check goes by the method, so a
+// preview from a browser is still checked.
+var adminReadPosts = map[string]bool{
+	"POST /api/admin/sources/{source}/extract/preview": true,
+	"POST /ui/admin/sources/{source}/extract/preview":  true,
 }
 
 // Classify returns the policy for a method and chi route pattern. It is
@@ -140,6 +159,9 @@ func classify(method, pattern string) Rule {
 		return Rule{Num: "4a", Level: LevelViewer, Access: AccessRead}
 	case pattern == "/admin" || strings.HasPrefix(pattern, "/admin/") ||
 		strings.HasPrefix(pattern, "/ui/admin/") || strings.HasPrefix(pattern, "/api/admin/"):
+		if adminReadPosts[key] {
+			return Rule{Num: "5", Level: LevelAdmin, Access: AccessRead}
+		}
 		return Rule{Num: "5", Level: LevelAdmin, Access: accessFor(method)}
 	case adminRoutes[key]:
 		return Rule{Num: "6", Level: LevelAdmin, Access: accessFor(method)}

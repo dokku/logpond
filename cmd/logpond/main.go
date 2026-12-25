@@ -35,6 +35,7 @@ import (
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/datadirlock"
+	"github.com/dokku/logpond/internal/extraction"
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/ingesttoken"
@@ -189,7 +190,13 @@ func run() error {
 	})
 	m.SetLimits(lim)
 
-	extractors := buildExtractors(cfg)
+	// #159: each source's extractor is built from its config and the
+	// rules saved from the Sources tab.
+	extractionReg := extraction.NewRegistry(cat, logger)
+	if err := extractionReg.Load(ctx, cfg); err != nil {
+		return fmt.Errorf("loading source extraction rules: %w", err)
+	}
+	extractors := extractionReg.Extractors()
 	// #160: config, env and UI ingest tokens, and each one's last use.
 	ingestTokens := ingesttoken.NewRegistry(cat, logger, nil)
 	if err := ingestTokens.Load(ctx, cfg, extractors); err != nil {
@@ -338,6 +345,8 @@ func run() error {
 	defer executor.Close()
 	executor.SetPromoted(promoted)
 	executor.SetHistogramObserver(metrics.HistogramObserver{M: m})
+	extractSampler := newExtractSampler(executor, maxTimeRange, m)
+	extractSampler.logger = logger
 	// #173: every sealed-segment read takes its memory from one pool of
 	// memory_limits.sealed_reads, and spills under data_dir/query-tmp.
 	if err := executor.SetSealedReads(sealedReadOptions(cfg, lim, diskMon, m)); err != nil {
@@ -475,6 +484,8 @@ func run() error {
 		Version:          version,
 		IngestAuth:       ingestTokens.Published(),
 		IngestTokens:     ingestTokens,
+		Extraction:       extractionReg,
+		ExtractSampler:   extractSampler,
 		Alerts:           alertEval,
 		Auth:             authSvc,
 		Audit:            recorder,
@@ -504,13 +515,19 @@ func run() error {
 		AuditReader:      auditReader,
 		Disk:             diskMon,
 		IngestTokens:     ingestTokens,
+		Extraction:       extractionReg,
+		ExtractSampler:   extractSampler,
 	}, LiveTailLimits: liveTailLimits})
 	if err != nil {
 		return err
 	}
 	ingestTokens.SetSink(srv.SetSources)
 	ingestTokens.SetAudit(recorder.Record)
-	reloader.sourceSink = ingestTokens.ApplyConfig
+	// A reload and a rules save both go through the extraction registry,
+	// which rebuilds the extractors and hands them to the ingest token
+	// registry: extractors and tokens are still published in one swap.
+	extractionReg.SetPublish(ingestTokens.ApplyConfig)
+	reloader.sourceSink = extractionReg.ApplyConfig
 	reloader.liveTail = liveTailLimits
 	wireConfig(reloader, srv)
 	watcherTTLDays := wireRehydrationTTL(reloader, srv, uiSrv)
@@ -1101,9 +1118,11 @@ type reloader struct {
 	facets  *facets.Registry
 	logger  *slog.Logger
 	// sourceSink publishes the new sources' extractors and ingest
-	// tokens together (#197, #160): the ingest token registry's
-	// ApplyConfig.
-	sourceSink func(*config.Config, map[string]*ingest.Extractor)
+	// tokens together (#197, #160). It is the extraction registry's
+	// ApplyConfig (#159), which builds every source's extractor from
+	// the new config and the saved rules and passes them to the ingest
+	// token registry. It does no I/O and can't fail.
+	sourceSink func(*config.Config)
 	// promotions re-merges UI promotions with the new config list.
 	promotions *promote.Registry
 	// audit gets the new audit.retention and records SIGHUP reloads
@@ -1278,9 +1297,6 @@ func (r *reloader) reload(ctx context.Context, dryRun bool) ([]string, []string,
 			return nil, nil, nil, fmt.Errorf("rebuilding archive backend: %w", err)
 		}
 	}
-	// #197: every source's extractor is rebuilt, so added, removed and
-	// changed sources all take effect.
-	extractors := buildExtractors(next)
 	if dryRun {
 		return changed, append(r.limitWarnings(false), retentionWarnings...), nil, nil
 	}
@@ -1293,9 +1309,11 @@ func (r *reloader) reload(ctx context.Context, dryRun bool) ([]string, []string,
 		}
 	}
 	if r.sourceSink != nil {
-		// One swap for extractors and tokens, so a removed source is
-		// never left with an extractor and no tokens (#197).
-		r.sourceSink(next, extractors)
+		// #197: every source's extractor is rebuilt, so added, removed
+		// and changed sources all take effect. One swap for extractors
+		// and tokens, so a removed source is never left with an
+		// extractor and no tokens.
+		r.sourceSink(next)
 	}
 	if added, removed, changedSrc := sourceChanges(r.current, next); len(added)+len(removed)+len(changedSrc) > 0 {
 		r.logger.Info("sources reloaded", "added", added, "removed", removed, "changed", changedSrc)
@@ -1437,15 +1455,6 @@ func (r *reloader) limitWarnings(apply bool) []string {
 		}
 	}
 	return append(warnings, w...)
-}
-
-// buildExtractors builds one extractor per configured source.
-func buildExtractors(cfg *config.Config) map[string]*ingest.Extractor {
-	out := make(map[string]*ingest.Extractor, len(cfg.Sources))
-	for _, src := range cfg.Sources {
-		out[src.Name] = ingest.NewExtractor(ingest.SourceFromConfig(src.Name, src.Extract))
-	}
-	return out
 }
 
 // sourceChanges names the sources added, removed and changed (their

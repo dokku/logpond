@@ -135,6 +135,10 @@ Logpond refuses to start, or a reload fails, because a `LOGPOND_INGEST_TOKEN__<n
 - **The suffix is uppercase.** Source names are lowercase; the error suggests the matching variable, for example `did you mean LOGPOND_INGEST_TOKEN__public?`.
 - **`LOGPOND_SOURCES_JSON` is set without the source.** It replaces the file's sources, including the built-in `default`.
 
+### A field is empty, or `level` is always `info`, on new events
+
+No path in the source's rule for that field resolves in the events. Open **Admin > Sources**, pick the source and look at **Extraction rules**: the last column counts how many of the latest 20 stored events each field's paths matched. **Edit rules** previews a change on those events, and on lines you paste, before it is saved; open an event there to see its keys. A field marked "config file" is set in `sources[].extract` and has to be changed there. A rule marked as a conflict was saved in the tab for a field the config now sets, and is ignored. See [Editing extraction rules from the Sources tab](sources-and-extraction.md#editing-extraction-rules-from-the-sources-tab).
+
 ### Events accepted but missing from the UI
 
 The endpoint returns `{"accepted": N, "skipped": 0}` but the UI shows nothing in the time range. Likely causes:
