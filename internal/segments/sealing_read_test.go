@@ -166,6 +166,72 @@ func holdAfterExport(mgr *segments.Manager) (reached <-chan struct{}, release fu
 	return r, func() { closeOnce(&lonce, l) }
 }
 
+// A QueryActive statement on a sealing segment keeps the reader's
+// semaphore and its grant until its rows close: a CountActive on the
+// same segment waits, and the grant is released only at the close.
+func TestSealing_OpenRowsHoldTheReader(t *testing.T) {
+	ctx := context.Background()
+	mgr, _, _, _ := sealingSetup(t)
+	gate := &fakeGate{}
+	mgr.SetSealingReads(gate)
+	reached, release := holdAfterExport(mgr)
+	defer release()
+	done := startSeal(mgr)
+	waitFor(t, reached, "the export")
+
+	rows, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT raw FROM events")
+	if err != nil || !open {
+		t.Fatalf("QueryActive: %v open=%v", err, open)
+	}
+	if !rows.Next() {
+		t.Fatalf("no first row: %v", rows.Err())
+	}
+	if acq, rel, _, _ := gate.counts(); acq != 1 || rel != 0 {
+		t.Fatalf("with the rows open: grants acquired %d, released %d, want 1 and 0", acq, rel)
+	}
+	got := make(chan int64, 1)
+	go func() {
+		n, _, err := mgr.CountActive(ctx, raceClosedID, "SELECT count(*) FROM events")
+		if err != nil {
+			t.Errorf("count: %v", err)
+		}
+		got <- n
+	}()
+	select {
+	case n := <-got:
+		t.Fatalf("the count returned %d while the rows were open", n)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if acq, rel, _, _ := gate.counts(); acq != 1 || rel != 0 {
+		t.Fatalf("while the count waits: grants acquired %d, released %d, want 1 and 0", acq, rel)
+	}
+	for rows.Next() {
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	select {
+	case n := <-got:
+		if n != sealRows {
+			t.Fatalf("count after the rows closed = %d, want %d", n, sealRows)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the count still waits after the rows closed")
+	}
+	acq, rel, _, _ := gate.counts()
+	for i := 0; i < 100 && rel < 2; i++ {
+		time.Sleep(10 * time.Millisecond)
+		acq, rel, _, _ = gate.counts()
+	}
+	if acq != 2 || rel != 2 {
+		t.Fatalf("after both statements: grants acquired %d, released %d, want 2 and 2", acq, rel)
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+}
+
 // During the seal every read form answers every row from the reader,
 // one grant per statement, each released; after it the segment is gone
 // from the manager and its files are removed.
