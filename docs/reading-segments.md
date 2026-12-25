@@ -83,13 +83,15 @@ logpond read --from 2h /data
 
 `--format` picks the output:
 
-- `text` (the default): one line per event with the time, level, service, host and message, like a row of the result list. An event without a message shows its raw line. Levels are colored when the output is a terminal and `NO_COLOR` is not set; `--color always` or `--color never` overrides that.
+- `text` (the default): one line per event with the time, level, service, host and message, like a row of the result list. An event without a message shows its raw line. Control characters in the event's text, other than tabs, are written as escapes, so each event stays on one line and log text can't send commands to your terminal: a newline as `\n`, a carriage return as `\r`, and the rest by their code, such as `\x00` for a NUL and `\x1b` for an escape. Color codes in a message therefore show as text, such as `\x1b[31m`. A backslash in the text is written as it is, so use `json` when you need the exact text. Levels are colored when the output is a terminal and `NO_COLOR` is not set; `--color always` or `--color never` overrides that.
 - `json`: NDJSON, one JSON object per line, the same shape as the search view's NDJSON export: `timestamp`, `service`, `level`, `message`, `host`, `source`, `attributes` (as a JSON object) and `raw`.
-- `csv`: the same columns as the search view's CSV export: `timestamp`, `level`, `service`, `host`, `source`, `message`, then one `attributes.<path>` column per attribute found in the matching events. As there, when one of the matching events holds a key that contains dots and the same path nested, the output has a column for each, `attributes."a.b"` and `attributes.a.b`, and every event's values go in the column of their own path. Text cells that start with `=`, `+`, `-` or `@` get a leading `'`. To find the attribute columns `read` goes over the matching events twice, once for the header and once for the rows.
+- `csv`: the same columns as the search view's CSV export: `timestamp`, `level`, `service`, `host`, `source`, `message`, then one `attributes.<path>` column per attribute found in the matching events. As there, when one of the matching events holds a key that contains dots and the same path nested, the output has a column for each, `attributes."a.b"` and `attributes.a.b`, and every event's values go in the column of their own path. Text cells that start with `=`, `+`, `-` or `@`, or with NUL bytes and then one of them, get a leading `'`. To find the attribute columns `read` goes over the matching events twice, once for the header and once for the rows.
 
 `--sort desc` (the default) prints the newest events first, as the search view does; `--sort asc` prints them oldest first. The order is by timestamp across all the files read, not file by file.
 
 `--limit` caps how many events are printed (default 100, the search view's page size). `--limit 0` prints every match.
+
+Only the text format is safe to print to a terminal. JSON and CSV keep the original characters of the log text, so send them to a file or another program.
 
 Output is written as it is read, so piping into other tools works on large reads:
 

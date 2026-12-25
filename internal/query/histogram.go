@@ -87,7 +87,7 @@ func (e *Executor) histogram(ctx context.Context, req Request) (HistogramResult,
 	if req.MaxTimeRange > 0 && req.To.Sub(req.From) > req.MaxTimeRange {
 		return HistogramResult{}, ErrTimeRangeTooLarge
 	}
-	if err := validateRequest(req); err != nil {
+	if err := e.checkRequest(ctx, req); err != nil {
 		return HistogramResult{}, err
 	}
 	from, to := req.From.UTC(), req.To.UTC()

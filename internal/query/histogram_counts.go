@@ -140,12 +140,50 @@ func (h *histCounts) refuse(k fillKey) {
 	h.refusedOrder = append(h.refusedOrder, k)
 }
 
-// levelEval evaluates a filter on level over level values, on a small
-// instance of its own that takes nothing from the sealed-read pool.
+// maxLevelFilterValues bounds the values a filter on level compares with
+// when it is evaluated on the level instance; past it the request reads
+// every segment as before. DuckDB plans a longer list for seconds or
+// minutes without stopping when the request ends, and every other level
+// histogram would wait for it (#406).
+const maxLevelFilterValues = 1000
+
+// levelEval is a small DuckDB instance of the executor's own, opened on
+// first use, that takes nothing from the sealed-read pool. The executor
+// has two: one evaluates a filter on level over level values (keep), the
+// other checks timestamp values (firstBadTime), so a slow level filter
+// never makes a timestamp check wait (#406). One caller uses an instance
+// at a time; lock guards conn and closed.
 type levelEval struct {
-	mu     sync.Mutex
-	conn   *duckdb.Connection
-	closed bool
+	slotOnce sync.Once
+	slot     chan struct{}
+	conn     *duckdb.Connection
+	closed   bool
+}
+
+// lock takes the instance, or gives up when ctx ends (#406).
+func (l *levelEval) lock(ctx context.Context) error {
+	l.slotOnce.Do(func() { l.slot = make(chan struct{}, 1) })
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case l.slot <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l *levelEval) unlock() { <-l.slot }
+
+// dropLocked closes the instance, so the next caller opens a new one: a
+// statement that failed or was interrupted may leave its connection
+// unusable. The caller holds the lock.
+func (l *levelEval) dropLocked() {
+	if l.conn != nil {
+		_ = l.conn.Close()
+		l.conn = nil
+	}
 }
 
 var errLevelEvalClosed = errors.New("level evaluation closed")
@@ -153,13 +191,11 @@ var errLevelEvalClosed = errors.New("level evaluation closed")
 // levelEvalOpen, when set by a test, replaces the instance's open.
 var levelEvalOpen func(ctx context.Context) (*duckdb.Connection, error)
 
-// keep reports, for each value, whether clause (a filter on level
-// alone, compiled with no layout) keeps it.
-func (l *levelEval) keep(ctx context.Context, clause Compiled, vals []sql.NullString) ([]bool, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+// openLocked opens the instance if it is not open. The caller holds
+// the lock.
+func (l *levelEval) openLocked(ctx context.Context) error {
 	if l.closed {
-		return nil, errLevelEvalClosed
+		return errLevelEvalClosed
 	}
 	if l.conn == nil {
 		open := levelEvalOpen
@@ -178,9 +214,22 @@ func (l *levelEval) keep(ctx context.Context, clause Compiled, vals []sql.NullSt
 		}
 		c, err := open(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("opening the level instance: %w", err)
+			return fmt.Errorf("opening the small instance: %w", err)
 		}
 		l.conn = c
+	}
+	return nil
+}
+
+// keep reports, for each value, whether clause (a filter on level
+// alone, compiled with no layout) keeps it.
+func (l *levelEval) keep(ctx context.Context, clause Compiled, vals []sql.NullString) (_ []bool, err error) {
+	if err := l.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer l.unlock()
+	if err := l.openLocked(ctx); err != nil {
+		return nil, err
 	}
 	out := make([]bool, len(vals))
 	if len(vals) == 0 {
@@ -189,15 +238,20 @@ func (l *levelEval) keep(ctx context.Context, clause Compiled, vals []sql.NullSt
 	rows := make([]string, len(vals))
 	args := make([]any, 0, len(vals)+len(clause.Args))
 	for i, v := range vals {
-		rows[i] = fmt.Sprintf("(%d, CAST(? AS VARCHAR))", i)
+		param, arg := "?", any(nil)
 		if v.Valid {
-			args = append(args, v.String)
-		} else {
-			args = append(args, nil)
+			param, arg = textParam(v.String)
 		}
+		rows[i] = fmt.Sprintf("(%d, CAST(%s AS VARCHAR))", i, param)
+		args = append(args, arg)
 	}
 	args = append(args, clause.Args...)
 	q := "SELECT i FROM (VALUES " + strings.Join(rows, ", ") + ") t(i, level) WHERE " + clause.SQL
+	defer func() {
+		if err != nil {
+			l.dropLocked()
+		}
+	}()
 	r, err := l.conn.Conn().QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -216,13 +270,10 @@ func (l *levelEval) keep(ctx context.Context, clause Compiled, vals []sql.NullSt
 }
 
 func (l *levelEval) close() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	_ = l.lock(context.Background()) // never ends
+	defer l.unlock()
 	l.closed = true
-	if l.conn != nil {
-		_ = l.conn.Close()
-		l.conn = nil
-	}
+	l.dropLocked()
 }
 
 // levelOnly reports whether every leaf of n is on the core field level.
@@ -242,6 +293,24 @@ func levelOnly(n Node) bool {
 		return x.Field == "level"
 	}
 	return false
+}
+
+// filterValues is how many values n's leaves compare with.
+func filterValues(n Node) int {
+	switch x := n.(type) {
+	case Group:
+		total := 0
+		for _, c := range x.Children {
+			total += filterValues(c)
+		}
+		return total
+	case Leaf:
+		if vals, ok := x.Value.([]any); ok {
+			return len(vals)
+		}
+		return 1
+	}
+	return 0
 }
 
 // countsPlan is one histogram's use of stored counts.
@@ -264,7 +333,7 @@ func (e *Executor) newCountsPlan(ctx context.Context, req Request, from, to time
 	if storedCountsOff.Load() || e.cat == nil || len(SearchTerms(req.Search)) > 0 {
 		return nil
 	}
-	if req.Filter != nil && !levelOnly(req.Filter) {
+	if req.Filter != nil && (!levelOnly(req.Filter) || filterValues(req.Filter) > maxLevelFilterValues) {
 		return nil
 	}
 	ivMs := iv.Milliseconds()

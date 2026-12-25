@@ -349,10 +349,17 @@ The ingest endpoint accepts:
 - Lines are terminated with `\n` or `\r\n`. Empty lines are silently skipped.
 - Lines that are not parseable JSON objects are skipped; the rest of the batch is accepted. The response's `skipped` field tells you how many lines were dropped, and `logpond_ingest_skipped_lines_total` increments. This lenient behavior exists so one bad line in a Vector batch does not force the whole batch to retry.
 - Lines with invalid UTF-8 are accepted; see [Invalid UTF-8](#invalid-utf-8).
+- NUL bytes in a string are kept; see [NUL bytes](#nul-bytes).
 
 ### Invalid UTF-8
 
 Logpond stores text as UTF-8. A line holding bytes that are not valid UTF-8, such as Latin-1 text or a cut-off multi-byte character, is accepted, and each invalid byte is replaced with the replacement character U+FFFD (`�`), in the `raw` column as well as in the message, the other core columns and attribute names and values. Live tail, the ingest journal and the stored row all hold the same text, and the rest of the line is kept as received. A search for the original bytes will not match; search for the text around them. To keep such text readable, convert it to UTF-8 before it reaches Logpond, for example with your shipper's encoding option.
+
+### NUL bytes
+
+A string that holds a NUL byte, written `\u0000` in JSON, is stored whole: the message, the other core columns and attribute values keep the NUL and everything after it. Search results, the event detail, live tail and exports return the same text. JSON answers and exports write the NUL as `\u0000`, and CSV exports hold the byte itself; `logpond read` writes it as `\x00` in its text format. A web page cannot hold a NUL, so the UI shows it as the replacement character U+FFFD (`�`), and filtering to such a value from an expanded row or a facet finds nothing; search for the text around the NUL, or send the filter to the [API](api-reference.md) with `\u0000` in the value.
+
+Events stored by a version of Logpond that cut these strings at the first NUL keep the cut text. Their `raw` column still holds the full line, except for a line with a bare NUL byte after its JSON object: its `raw` was cut there too, and the rest of the line is lost.
 
 Success returns `202 Accepted`:
 

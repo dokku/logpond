@@ -985,7 +985,7 @@ func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event, ca
 	}
 	for i := range events {
 		ev := &events[i]
-		if err := appender.AppendRow(
+		if err := appendRow(appender,
 			ev.Timestamp.UTC(),
 			nullableString(ev.Service),
 			nullableString(ev.Level),
@@ -1175,6 +1175,19 @@ func (c *Connection) attachLocked(ctx context.Context) error {
 func (c *Connection) afterAttachLocked() {
 	c.maybeStartLocked()
 	c.pokeLocked()
+}
+
+// appendRow appends a row with every string whole. The driver appends a
+// Go string as a C string, which ends at its first NUL byte, and a
+// []byte with its length (#406). A VARCHAR column takes both, so only a
+// string that holds a NUL is converted.
+func appendRow(a *duckdbdriver.Appender, vals ...driver.Value) error {
+	for i, v := range vals {
+		if s, ok := v.(string); ok && strings.IndexByte(s, 0) >= 0 {
+			vals[i] = []byte(s)
+		}
+	}
+	return a.AppendRow(vals...)
 }
 
 // newAppender opens an appender on catalog cat's events table, or the

@@ -597,6 +597,7 @@ func (c *footerCache) closeReaderLocked() {
 func (e *Executor) Close() {
 	e.footers.close()
 	e.hcounts.close()
+	e.times.close()
 	if c := e.matchCache(); c != nil {
 		c.flush()
 	}

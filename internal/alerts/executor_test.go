@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -196,4 +197,37 @@ func maxRSS() float64 {
 		return float64(ru.Maxrss) / (1 << 20)
 	}
 	return float64(ru.Maxrss) / 1024
+}
+
+// An alert whose saved filter compares timestamp with something that is
+// not a time records a clear error and keeps its state (#406).
+func TestEvaluator_BadTimestampFilter(t *testing.T) {
+	now := time.Date(2026, 12, 8, 10, 30, 0, 0, time.UTC)
+	cat, mgr, exec := realFixture(t, now)
+	flushEvents(t, mgr, now, 4)
+	ctx := context.Background()
+	for id, v := range map[string]string{"sq-junk": `"junk"`, "sq-nul": `"2026-12-08\u0000"`} {
+		if err := cat.InsertSavedQuery(ctx, catalog.SavedQuery{ID: id, Name: id,
+			QueryJSON: `{"filter":{"field":"timestamp","op":"gt","value":` + v + `}}`}); err != nil {
+			t.Fatal(err)
+		}
+		if err := cat.UpsertAlert(ctx, catalog.AlertRule{SavedQueryID: id, Enabled: true, Comparator: "above",
+			Threshold: 1, Window: "1h", Delivery: DeliveryWebhook, Target: "http://127.0.0.1:1/"}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := New(Options{Catalog: cat, Counter: exec, MaxTimeRange: 7 * 24 * time.Hour, WebhookTimeout: 100 * time.Millisecond,
+		RetryBackoff: time.Millisecond, Now: func() time.Time { return now }, Logger: discardLogger()})
+	if err := e.CheckAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"sq-junk", "sq-nul"} {
+		a, err := cat.GetAlert(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(a.LastError, "is not a time") || strings.Contains(a.LastError, "SELECT") || a.State == catalog.AlertStateTriggered {
+			t.Errorf("%s: state %s, error %q", id, a.State, a.LastError)
+		}
+	}
 }

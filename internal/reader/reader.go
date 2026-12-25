@@ -483,6 +483,11 @@ func promotedFromFiles(files []*file) promote.Snapshot {
 // compile groups the files by schema and compiles the query's WHERE
 // clause once per group, for the promoted columns that group stores.
 func (r *Reader) compile(ctx context.Context, pres parser.Result) error {
+	if err := query.CheckTimestampFilter(ctx, r.conn.Conn(), pres.Filter); errors.Is(err, query.ErrTimestampCheck) {
+		return err
+	} else if err != nil {
+		return &QueryError{Msg: err.Error()}
+	}
 	promoted := promotedFromFiles(r.files)
 	byKey := map[string]*group{}
 	for _, f := range r.files {

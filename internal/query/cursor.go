@@ -316,8 +316,9 @@ func keyConds(k SortKey, v any, before bool) (strict, eq, incl cond) {
 		}
 		return condFalse, isNull, isNull
 	}
-	strict = atom(col+" "+op+" ?", v)
-	incl = atom(col+" "+op+"= ?", v)
+	param, arg := textParam(v)
+	strict = atom(col+" "+op+" "+param, arg)
+	incl = atom(col+" "+op+"= "+param, arg)
 	if t, ok := v.(time.Time); ok && k.Field == colTimestamp {
 		strictOp, inclOp := OpLt, OpLte
 		if past {
@@ -328,7 +329,7 @@ func keyConds(k SortKey, v any, before bool) (strict, eq, incl cond) {
 	if nullable && !before {
 		strict, incl = or(strict, isNull), or(incl, isNull)
 	}
-	return strict, atom(col+" = ?", v), incl
+	return strict, atom(col+" = "+param, arg), incl
 }
 
 // clause is the WHERE fragment that keeps the rows of segment segID,

@@ -11,7 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/dokku/logpond/internal/csvcell"
 	"github.com/dokku/logpond/internal/flatattrs"
 	"github.com/dokku/logpond/internal/query"
 )
@@ -110,13 +113,14 @@ func (r *Reader) Write(ctx context.Context, w io.Writer, opts WriteOptions) (int
 
 // textLine renders one event like a row of the search view's result
 // list: time, level, service, host and message. An event without a
-// message shows its raw line instead.
+// message shows its raw line instead. Control characters in the event's
+// text are written visibly (visibleText).
 func textLine(ev query.ResultEvent, color bool) string {
 	var b strings.Builder
 	b.WriteString(ev.Timestamp.UTC().Format("2006-01-02T15:04:05.000000Z"))
 	if ev.Level.Valid && ev.Level.String != "" {
 		b.WriteByte(' ')
-		label := fmt.Sprintf("%-5s", strings.ToUpper(ev.Level.String))
+		label := fmt.Sprintf("%-5s", visibleText(strings.ToUpper(ev.Level.String)))
 		if color {
 			label = levelColor(ev.Level.String) + label + "\x1b[0m"
 		}
@@ -128,7 +132,7 @@ func textLine(ev query.ResultEvent, color bool) string {
 	}{{ev.Service.String, ev.Service.Valid}, {ev.Host.String, ev.Host.Valid}} {
 		if f.valid && f.s != "" {
 			b.WriteByte(' ')
-			b.WriteString(f.s)
+			b.WriteString(visibleText(f.s))
 		}
 	}
 	msg := ev.Message.String
@@ -137,11 +141,40 @@ func textLine(ev query.ResultEvent, color bool) string {
 	}
 	if msg != "" {
 		b.WriteByte(' ')
-		b.WriteString(strings.ReplaceAll(strings.TrimRight(msg, "\r\n"), "\n", `\n`))
+		b.WriteString(visibleText(strings.TrimRight(msg, "\r\n")))
 	}
 	b.WriteByte('\n')
 	return b.String()
 }
+
+// visibleText writes the control characters of s (C0 but tab, DEL and
+// C1) as escapes: a newline as `\n`, a carriage return as `\r` and the
+// rest as `\x1b` or `\u009b`. Log text could otherwise send escape
+// sequences to the reader's terminal, and a NUL makes grep treat the
+// output as binary (#406). A backslash in s is written as it is.
+func visibleText(s string) string {
+	if strings.IndexFunc(s, hiddenControl) < 0 {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case !hiddenControl(r):
+			b.WriteRune(r)
+		case r < utf8.RuneSelf:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		}
+	}
+	return b.String()
+}
+
+func hiddenControl(r rune) bool { return r != '\t' && unicode.IsControl(r) }
 
 func levelColor(level string) string {
 	switch strings.ToLower(level) {
@@ -195,11 +228,11 @@ func toJSONEvent(ev query.ResultEvent) jsonEvent {
 
 func csvRecord(record []string, ev query.ResultEvent, cols *flatattrs.Columns) {
 	record[0] = ev.Timestamp.UTC().Format(time.RFC3339Nano)
-	record[1] = csvText(ev.Level.String)
-	record[2] = csvText(ev.Service.String)
-	record[3] = csvText(ev.Host.String)
-	record[4] = csvText(ev.Source)
-	record[5] = csvText(ev.Message.String)
+	record[1] = csvcell.Safe(ev.Level.String)
+	record[2] = csvcell.Safe(ev.Service.String)
+	record[3] = csvcell.Safe(ev.Host.String)
+	record[4] = csvcell.Safe(ev.Source)
+	record[5] = csvcell.Safe(ev.Message.String)
 	cols.Fill(record[len(csvCoreColumns):], ev.Attributes, csvValue)
 }
 
@@ -208,7 +241,7 @@ func csvValue(v any) string {
 	case nil:
 		return ""
 	case string:
-		return csvText(x)
+		return csvcell.Safe(x)
 	case json.Number:
 		return x.String()
 	case bool:
@@ -220,19 +253,5 @@ func csvValue(v any) string {
 	if err := enc.Encode(v); err != nil {
 		return ""
 	}
-	return csvText(strings.TrimRight(buf.String(), "\n"))
-}
-
-// csvText guards a text cell against spreadsheet formula injection the
-// way the CSV export does: a cell starting with =, +, -, @, tab or
-// carriage return gets a leading apostrophe.
-func csvText(s string) string {
-	if s == "" {
-		return s
-	}
-	switch s[0] {
-	case '=', '+', '-', '@', '\t', '\r':
-		return "'" + s
-	}
-	return s
+	return csvcell.Safe(strings.TrimRight(buf.String(), "\n"))
 }

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/csvcell"
 )
 
 // Export limits (section 14a): one export at a time server-wide, read
@@ -29,21 +30,7 @@ func CSVRecord(e catalog.AuditEvent) []string {
 		e.Action, e.Outcome, status, e.ErrorCode, e.TargetType, e.TargetName, e.Request, e.DetailsJSON,
 	}
 	for i, c := range cells {
-		cells[i] = SafeCell(c)
+		cells[i] = csvcell.Safe(c)
 	}
 	return cells
-}
-
-// SafeCell prefixes a cell that a spreadsheet would read as a formula
-// (OWASP CSV injection rule): names are chosen by users, and anyone can
-// type a username at sign-in.
-func SafeCell(s string) string {
-	if s == "" {
-		return s
-	}
-	switch s[0] {
-	case '=', '+', '-', '@', '\t', '\r':
-		return "'" + s
-	}
-	return s
 }

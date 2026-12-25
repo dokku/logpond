@@ -397,8 +397,9 @@ func (e *Executor) candidateQuery(j *facetJob, promoted promote.Snapshot, base *
 			if err != nil {
 				return "", nil, err
 			}
+			cands, candArgs := textList(j.cands)
 			return "SELECT r, COUNT(*) FROM (SELECT " + render("pv") + " AS r FROM (SELECT " + value + " AS pv FROM " + src + where +
-				") WHERE pv IS NOT NULL) WHERE r IN (SELECT unnest(?::VARCHAR[])) GROUP BY r", append(args, j.cands), nil
+				") WHERE pv IS NOT NULL) WHERE r IN (SELECT " + cands + ") GROUP BY r", append(args, candArgs), nil
 		},
 		scan: func(rows *sql.Rows) error {
 			r, err := scanFacetRows(rows)

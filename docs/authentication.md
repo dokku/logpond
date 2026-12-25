@@ -199,7 +199,7 @@ The tab has a time range, a query box, filters for who, action and result, and a
 
 Free text matches the action, the actor, the target and the details. `AND`, `OR`, `NOT`/`-` and parentheses work as in search.
 
-**Export CSV** downloads the matching entries (up to 100,000 rows, one export at a time). Cells that start with `=`, `+`, `-` or `@` are prefixed with `'` so spreadsheets don't run them as formulas.
+**Export CSV** downloads the matching entries (up to 100,000 rows, one export at a time). Cells that start with `=`, `+`, `-` or `@`, or with NUL bytes and then one of them, are prefixed with `'` so spreadsheets don't run them as formulas.
 
 Entries are kept for `audit.retention` (90 days by default) and deleted hourly after that. Nobody can edit or delete an entry.
 

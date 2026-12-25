@@ -33,6 +33,10 @@ func (s *Server) handleCount(w http.ResponseWriter, r *http.Request) {
 		s.renderBusy(w)
 		return
 	}
+	if errors.Is(err, query.ErrTimestampCheck) {
+		s.renderTimestampCheckBusy(w)
+		return
+	}
 	if err != nil {
 		s.renderHTML(w, "fragments/count_indicator.html", countView{}, http.StatusOK)
 		return

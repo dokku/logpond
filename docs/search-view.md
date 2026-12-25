@@ -235,6 +235,6 @@ The download uses the query, time range and sort of the results being shown. A p
 
 An export stops at 10,000 rows, the newest first (or the oldest first for a search sorted oldest first). The menu notes the cap. When the count next to the search bar reads more than 10,000 events, the export holds only the first 10,000, so narrow the time range or the query to export the rest in parts.
 
-In the CSV, a text value that starts with `=`, `+`, `-` or `@` is written with a leading `'`, so a spreadsheet shows it as text instead of running it as a formula. Numbers are written as they are.
+In the CSV, a text value that starts with `=`, `+`, `-` or `@`, or with NUL bytes and then one of them, is written with a leading `'`, so a spreadsheet shows it as text instead of running it as a formula. Numbers are written as they are.
 
 The **Export** menu works from the keyboard like the **More** menu: Down or Up on the button opens it, the arrow keys, Home and End move between formats, Enter downloads, and Escape closes it. The button is hidden when nothing matches.
