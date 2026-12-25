@@ -30,6 +30,7 @@ jobs:
       - run: go vet -tags measure173 ./internal/query
       - run: go vet -tags soaksample ./...
       - run: go vet -tags measure200 ./internal/storage/duckdb
+      - run: go vet -tags measure143 ./internal/measure143
       - run: make fmt-check
 
   test:
