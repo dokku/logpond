@@ -695,16 +695,27 @@ func run() error {
 		logger.Info("shutting down")
 	}
 
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer shutdownCancel()
-	if err := httpServer.Shutdown(shutdownCtx); err != nil {
-		logger.Warn("http shutdown", "err", err)
-	}
+	shutdownHTTP(httpServer, recorder, logger)
 	wg.Wait()
+	// What a busy catalog kept the earlier flushes from writing, and what
+	// came from requests that outlived the server's 5 seconds.
+	recorder.FlushAtStop()
 	// A script probe started by a reload (#207) ends with the run
 	// context; wait for its script to stop before returning.
 	reloader.probes.Wait()
 	return nil
+}
+
+// shutdownHTTP stops the HTTP server and then writes the audit events that
+// are still held. recorder.Run writes them too when the stop signal
+// arrives, but the server finishes its last requests after that (#423).
+func shutdownHTTP(srv *http.Server, recorder *audit.Recorder, logger *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		logger.Warn("http shutdown", "err", err)
+	}
+	recorder.FlushAtStop()
 }
 
 // segmentFlusher is the part of the segment manager the flusher writes

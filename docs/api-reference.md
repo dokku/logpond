@@ -1393,7 +1393,7 @@ Query parameters: `q` (the [audit query language](authentication.md#audit-log)),
 
 ### `GET /api/admin/audit/:id`
 
-One event.
+One event. `details` is limited to 8KB: larger details have their long strings and lists cut and `truncated: true` added.
 
 ### `GET /api/admin/audit/export`
 
