@@ -8,11 +8,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/dokku/logpond/internal/flatattrs"
 	"github.com/dokku/logpond/internal/query"
 )
 
@@ -56,24 +56,18 @@ func (r *Reader) Write(ctx context.Context, w io.Writer, opts WriteOptions) (int
 	case FormatCSV:
 		// A first pass collects the attribute columns, as the search
 		// view's CSV export does; it reads only timestamps and
-		// attributes and holds only the set of keys.
-		seen := map[string]bool{}
+		// attributes and holds only the set of names.
+		c := flatattrs.NewCollector()
 		if _, err := r.Each(ctx, AttributesOnly, opts.Limit, func(ev query.ResultEvent) error {
-			for k := range flatAttributes(ev.Attributes) {
-				seen[k] = true
-			}
+			c.Add(ev.Attributes)
 			return nil
 		}); err != nil {
 			return 0, err
 		}
-		keys := make([]string, 0, len(seen))
-		for k := range seen {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
+		cols := c.Columns()
 		cw = csv.NewWriter(bw)
 		header := append([]string{}, csvCoreColumns...)
-		for _, k := range keys {
+		for _, k := range cols.Names() {
 			header = append(header, "attributes."+k)
 		}
 		if err := cw.Write(header); err != nil {
@@ -81,7 +75,7 @@ func (r *Reader) Write(ctx context.Context, w io.Writer, opts WriteOptions) (int
 		}
 		record := make([]string, len(header))
 		emit = func(ev query.ResultEvent) error {
-			csvRecord(record, ev, keys)
+			csvRecord(record, ev, cols)
 			return cw.Write(record)
 		}
 	default:
@@ -199,44 +193,14 @@ func toJSONEvent(ev query.ResultEvent) jsonEvent {
 	return out
 }
 
-// flatAttributes flattens nested attribute objects into dotted paths,
-// as the CSV export does.
-func flatAttributes(raw string) map[string]any {
-	out := map[string]any{}
-	dec := json.NewDecoder(strings.NewReader(raw))
-	dec.UseNumber()
-	var attrs map[string]any
-	if err := dec.Decode(&attrs); err != nil {
-		return out
-	}
-	var walk func(prefix string, m map[string]any)
-	walk = func(prefix string, m map[string]any) {
-		for k, v := range m {
-			if child, ok := v.(map[string]any); ok && len(child) > 0 {
-				walk(prefix+k+".", child)
-				continue
-			}
-			out[prefix+k] = v
-		}
-	}
-	walk("", attrs)
-	return out
-}
-
-func csvRecord(record []string, ev query.ResultEvent, keys []string) {
+func csvRecord(record []string, ev query.ResultEvent, cols *flatattrs.Columns) {
 	record[0] = ev.Timestamp.UTC().Format(time.RFC3339Nano)
 	record[1] = csvText(ev.Level.String)
 	record[2] = csvText(ev.Service.String)
 	record[3] = csvText(ev.Host.String)
 	record[4] = csvText(ev.Source)
 	record[5] = csvText(ev.Message.String)
-	if len(keys) == 0 {
-		return
-	}
-	attrs := flatAttributes(ev.Attributes)
-	for i, k := range keys {
-		record[len(csvCoreColumns)+i] = csvValue(attrs[k])
-	}
+	cols.Fill(record[len(csvCoreColumns):], ev.Attributes, csvValue)
 }
 
 func csvValue(v any) string {

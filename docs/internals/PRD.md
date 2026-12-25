@@ -2438,7 +2438,7 @@ X-Logpond-Export-Row-Cap: 10000
 `X-Logpond-Export-Truncated` is decided before the first byte: NDJSON runs the §13.5 count with a guard of cap + 1; CSV's first pass (below) reads up to cap + 1 rows.
 
 - NDJSON: one §13.4 event object per line, `attributes` copied through as stored.
-- CSV: header row, then `timestamp,level,service,host,source,message`, then one `attributes.<path>` column per flattened attribute key found in the exported rows (a first pass reads only the attributes), sorted by name. Arrays and empty objects are JSON text; null or missing is empty. Text cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading `'`. No `raw` column.
+- CSV: header row, then `timestamp,level,service,host,source,message`, then one `attributes.<path>` column per flattened attribute key found in the exported rows (a first pass reads only the attributes), sorted by name. A key that holds dots flattens to the same name as the nested path and shares its column; when one exported row holds two values under one name, that name gets a column per path instead, named in the quoted path form of §7.3.2 (`attributes."a.b"`, `attributes.a.b`) and placed together where the one column was (#384). Arrays and empty objects are JSON text; null or missing is empty. Text cells starting with `=`, `+`, `-`, `@`, tab or CR get a leading `'`. No `raw` column.
 
 Rows are sorted within each segment and segments are read in time order, as in §13.4.
 
