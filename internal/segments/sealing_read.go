@@ -183,17 +183,19 @@ func (m *Manager) readerReady(s *activeSegment) {
 // writer or the files. The state stays readerClosing until the caller
 // moves the segment on.
 func (m *Manager) closeReader(s *activeSegment) {
+	// Closing comes first, so a read that sees the cancel below waits
+	// on the state in routeRead instead of looping through withReader.
+	m.mu.Lock()
+	if s.rstate != readerNone {
+		s.setStateLocked(readerClosing)
+	}
+	m.mu.Unlock()
 	s.rd.mu.Lock()
 	if s.rd.cancel != nil {
 		s.rd.cancel()
 		s.rd.ctx, s.rd.cancel = nil, nil
 	}
 	s.rd.mu.Unlock()
-	m.mu.Lock()
-	if s.rstate != readerNone {
-		s.setStateLocked(readerClosing)
-	}
-	m.mu.Unlock()
 	rd := &s.rd
 	rd.mu.Lock()
 	rd.allowed = false
