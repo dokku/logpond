@@ -260,6 +260,15 @@ type Manager struct {
 	jobMu   sync.Mutex
 	jobStop context.CancelFunc
 	jobDone chan struct{}
+
+	// #392, guarded by mu: the open segments a SealNow call asked to
+	// seal, the calls waiting for their outcomes, the windows sealed on
+	// demand while current, for warnReopened's Info line, and whether
+	// the seal loop has stopped, which refuses new calls.
+	sealWant        map[string]bool
+	sealWaiters     []*sealRequest
+	sealedOnDemand  map[string]bool
+	sealLoopStopped bool
 }
 
 // errSealing is what writing to, or opening, a segment whose seal has
@@ -377,6 +386,8 @@ func New(opts Options) (*Manager, error) {
 		queued:         map[string]bool{},
 		lateFor:        map[string]string{},
 		kick:           make(chan struct{}, 1),
+		sealWant:       map[string]bool{},
+		sealedOnDemand: map[string]bool{},
 
 		holdThreshold:   sealCheckpointThreshold,
 		rowGroupSize:    opts.RowGroupSize,
@@ -921,6 +932,7 @@ func (m *Manager) Close() error {
 	m.stopJobs()
 	m.mu.Lock()
 	m.closing = true
+	ended := m.failAllWaitersLocked()
 	segs := make([]*activeSegment, 0, len(m.active))
 	for _, s := range m.active {
 		segs = append(segs, s)
@@ -936,6 +948,7 @@ func (m *Manager) Close() error {
 	m.sealUnresolved = map[string]*activeSegment{}
 	m.unresolved = map[string]unresolvedSeal{}
 	m.mu.Unlock()
+	endSealRequests(ended)
 	m.shrinkWG.Wait()
 	// Retired segments' seals have committed: their files go (#209).
 	m.reapRetired(true)
@@ -1049,9 +1062,21 @@ func (m *Manager) SealableNow() []string {
 
 // sealableLocked is SealableNow at now; m.mu is held.
 func (m *Manager) sealableLocked(now time.Time) []string {
+	return m.sealableWantLocked(now, nil)
+}
+
+// sealableWantLocked is sealableLocked plus the open ids in want, which
+// a SealNow call asked to seal now: their window need not have closed,
+// and a backoff after an earlier failure is skipped (#392). m.mu is
+// held.
+func (m *Manager) sealableWantLocked(now time.Time, want map[string]bool) []string {
 	cutoff := now.UTC().Add(-m.sealGrace)
 	out := []string{}
 	for id, s := range m.active {
+		if want[id] {
+			out = append(out, id)
+			continue
+		}
 		if b := m.backoff[id]; b != nil && now.Before(b.until) {
 			continue
 		}
@@ -1059,7 +1084,7 @@ func (m *Manager) sealableLocked(now time.Time) []string {
 			out = append(out, id)
 		}
 	}
-	sort.Strings(out)
+	sortSegmentIDs(out)
 	return out
 }
 
@@ -1072,15 +1097,32 @@ func (m *Manager) sealableLocked(now time.Time) []string {
 // those remain (#144). A seal delayed for lack of disk ends the pass.
 // A current window's due leftover job runs before each seal, and the
 // pass stops when ctx is done (#221).
+//
+// The pass also seals the open segments a SealNow call asked for, and
+// hands each one's outcome to the calls waiting; one it does not reach
+// fails for them with the reason the pass stopped (#392).
 func (m *Manager) SealOnce(ctx context.Context) ([]string, error) {
+	want := m.wantedSeals()
+	reported := map[string]bool{}
+	cause := "it was not open any more"
+	defer func() {
+		// A pass cut short by shutdown leaves the calls waiting to the
+		// seal loop's exit, or Close, which end them as shutting down.
+		if len(want) > 0 && ctx.Err() == nil {
+			m.failWanted(want, reported, cause)
+		}
+	}()
 	m.reapRetired(false)
 	m.resolveSeals(ctx)
 	m.retryReopens(ctx)
 	m.retryRemovals()
 	if !m.retryDeferred(ctx) {
+		cause = "seals are paused while recovery work waits for free disk"
 		return nil, nil
 	}
-	ids := m.SealableNow()
+	m.mu.Lock()
+	ids := m.sealableWantLocked(m.now(), want)
+	m.mu.Unlock()
 	var sealed []string
 	for _, id := range ids {
 		// A current window's job goes before each seal: its leftover
@@ -1090,16 +1132,36 @@ func (m *Manager) SealOnce(ctx context.Context) ([]string, error) {
 		// instances never run at once (#221).
 		m.runCurrentWindowJob(ctx)
 		if ctx.Err() != nil {
+			cause = "the seal loop stopped"
 			return sealed, nil
 		}
-		if err := m.sealOne(ctx, id); err != nil {
+		// The current window's segment, its own or a late one, sealed on
+		// demand: the late segment its events go to from the freeze on
+		// is expected, so its switch is logged at info (#392).
+		window := fileWindow(id)
+		onDemand := want[id] && window == m.SegmentID(m.now())
+		if onDemand {
+			m.markSealedOnDemand(window, true)
+		}
+		err := m.sealOne(ctx, id)
+		if onDemand && (err != nil || m.isOpen(id)) {
+			m.markSealedOnDemand(window, false)
+		}
+		if err != nil && ctx.Err() != nil {
+			return sealed, nil
+		}
+		m.reportSeal(ctx, id, err, want)
+		reported[id] = true
+		if err != nil {
 			if errors.Is(err, errSealDelayed) {
+				cause = "an earlier seal in the same pass was delayed for lack of free disk"
 				return sealed, nil
 			}
 			if errors.Is(err, errSealHandedOff) {
 				continue
 			}
 			m.logger.Error("sealing segment failed", "id", id, "err", err)
+			cause = fmt.Sprintf("the seal of %s failed first", id)
 			return sealed, err
 		}
 		sealed = append(sealed, id)
@@ -1323,6 +1385,8 @@ func (m *Manager) RunSealLoop(ctx context.Context, interval time.Duration) {
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
+	m.startSealRequests()
+	defer m.stopSealRequests()
 	for {
 		select {
 		case <-ctx.Done():

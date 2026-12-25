@@ -102,6 +102,7 @@ var auth157Routes = map[string]string{
 	"POST /api/admin/archive/verify":                  "5",
 	"POST /api/admin/reload":                          "5",
 	"POST /api/admin/retention/run":                   "5",
+	"POST /api/admin/segments/seal":                   "5",
 	"POST /api/admin/users":                           "5+9a",
 	"POST /api/admin/users/{id}/password":             "5+9a",
 	"POST /api/admin/users/{id}/tokens":               "5+9a",

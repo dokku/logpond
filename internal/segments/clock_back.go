@@ -199,6 +199,12 @@ func (m *Manager) lateIDFree(lid string, known, sealed map[string]string) bool {
 // files were removed, say) a neutral line is logged and nothing counted.
 func (m *Manager) warnReopened(window, lid, reason string, now time.Time, known map[string]string) {
 	newest := m.newestWindowAfter(window, known)
+	if newest == "" && m.takeSealedOnDemand(window) {
+		// An operator sealed the current window (#392): expected.
+		m.logger.Info("the current window was sealed on demand; writing its new events to a late segment",
+			"id", window, "late_id", lid)
+		return
+	}
 	if newest == "" {
 		m.logger.Warn("the current window is not writable; writing its events to a late segment",
 			"id", window, "late_id", lid, "row_state", reason)

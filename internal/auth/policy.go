@@ -31,6 +31,9 @@ type Rule struct {
 	// session_required. It is checked after the first matching rule,
 	// not as a rule of its own.
 	BrowserOnly bool
+	// CheckOrigin refuses a cross-origin browser request with sign-in off
+	// too. With sign-in on, every write is checked whatever this says.
+	CheckOrigin bool
 }
 
 func safeMethod(m string) bool {
@@ -132,6 +135,13 @@ var adminReadPosts = map[string]bool{
 	"POST /ui/admin/sources/{source}/extract/preview":  true,
 }
 
+// originChecked are the writes checked for cross-origin with sign-in off
+// as well (#392). To cover every write, set CheckOrigin in Classify for
+// Access == AccessWrite instead.
+var originChecked = map[string]bool{
+	"POST /api/admin/segments/seal": true,
+}
+
 // Classify returns the policy for a method and chi route pattern. It is
 // a pure function over the route table in section 7 of the #157 plan;
 // first match wins, and rule 9a is applied on top.
@@ -140,6 +150,7 @@ func Classify(method, pattern string) Rule {
 	if browserOnly[method+" "+pattern] {
 		r.BrowserOnly = true
 	}
+	r.CheckOrigin = originChecked[method+" "+pattern]
 	return r
 }
 

@@ -103,7 +103,7 @@ func Access(opts AccessOptions) func(http.Handler) http.Handler {
 
 			if rule.Open() {
 				if on && !safeMethod(r.Method) && rule.Num == "3" {
-					if err := s.cop.Check(r); err != nil {
+					if err := s.checkOrigin(r); err != nil {
 						action := "auth.sign_in"
 						if pattern == "/logout" {
 							action = "auth.sign_out"
@@ -125,7 +125,14 @@ func Access(opts AccessOptions) func(http.Handler) http.Handler {
 				p := AnonymousAdmin()
 				ctx := WithPrincipal(r.Context(), p)
 				ctx = audit.WithActor(ctx, p.Actor(r))
-				next.ServeHTTP(w, r.WithContext(ctx))
+				r = r.WithContext(ctx)
+				if rule.CheckOrigin {
+					if err := s.checkOrigin(r); err != nil {
+						s.reject(w, r, http.StatusForbidden, "cross_origin", "cross-origin request refused")
+						return
+					}
+				}
+				next.ServeHTTP(w, r)
 				return
 			}
 
@@ -172,7 +179,7 @@ func Access(opts AccessOptions) func(http.Handler) http.Handler {
 				return
 			}
 			if !safeMethod(r.Method) {
-				if err := s.cop.Check(r); err != nil {
+				if err := s.checkOrigin(r); err != nil {
 					s.reject(w, r, http.StatusForbidden, "cross_origin", "cross-origin request refused")
 					return
 				}

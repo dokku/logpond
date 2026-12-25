@@ -445,11 +445,12 @@ func (m *Manager) reserveOne(ctx context.Context, window, path string, queuedAt 
 	}
 	defer release()
 	lid, err := m.reserveLateFile(ctx, window, path)
-	if err != nil {
-		return err
+	if lid != "" {
+		// Renamed, even if syncing the folder then failed: a retry of
+		// this job no longer finds the file.
+		m.enqueue(leftoverJob{kind: jobSealReserved, id: window, lid: lid, path: filepath.Join(m.activeDir, lid+".duckdb.b"), queuedAt: queuedAt})
 	}
-	m.enqueue(leftoverJob{kind: jobSealReserved, id: window, lid: lid, path: filepath.Join(m.activeDir, lid+".duckdb.b"), queuedAt: queuedAt})
-	return nil
+	return err
 }
 
 // sealReserved seals a reserved late file. It is admitted like a
