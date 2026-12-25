@@ -72,6 +72,9 @@ type Server struct {
 	// retentionPolicy is the merged retention policy (#158); nil when
 	// the server was built without one. Read it through retentionNow.
 	retentionPolicy retention.PolicyManager
+	// now is the clock the retention policy's change times are read
+	// against; tests replace it.
+	now func() time.Time
 
 	// adminState carries the most-recent retention/verify/test results
 	// so the admin view can re-render them after a partial-page refresh.
@@ -198,6 +201,7 @@ func New(opts Options) (*Server, error) {
 		catalog:         opts.Catalog,
 		retention:       opts.Retention,
 		retentionPolicy: opts.RetentionPolicy,
+		now:             time.Now,
 		archiveBackend:  opts.ArchiveBackend,
 		tmpl:            tmpl,
 		staticHandler:   staticHandler,
