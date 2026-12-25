@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,7 +16,9 @@ import (
 
 	"github.com/dokku/logpond/internal/audit"
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/rehydration"
+	"github.com/dokku/logpond/internal/segmentlock"
 	"github.com/dokku/logpond/internal/segments"
 	"github.com/dokku/logpond/internal/uploadbody"
 )
@@ -111,7 +114,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "parquet part: "+err.Error(), nil)
 		return
 	}
-	if err := verifyParquetMagic(parquetTmp); err != nil {
+	if err := segments.VerifyParquetMagic(parquetTmp); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "parquet part: "+err.Error(), nil)
 		return
 	}
@@ -124,12 +127,12 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	manifest, err := segments.ReadManifestFile(manifestTmp)
+	manifest, err := segments.ReadImportManifest(manifestTmp)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "manifest_invalid", err.Error(), nil)
 		return
 	}
-	sha, _, err := segments.ParquetSHA256(parquetTmp)
+	sha, size, err := segments.ParquetSHA256(parquetTmp)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
 		return
@@ -192,8 +195,9 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	manifest = manifest.WithFileSize(size, s.logger)
 	windowStart, windowEnd := segments.ImportWindow(manifest, s.segmentWindow)
-	if err := s.catalog.InsertImportedSegment(r.Context(), catalog.ImportedSegment{
+	if err := segments.RegisterImport(r.Context(), s.catalog, catalog.ImportedSegment{
 		ID:             manifest.SegmentID,
 		TimeStart:      manifest.TimeStart,
 		TimeEnd:        manifest.TimeEnd,
@@ -206,9 +210,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		ParquetSHA256:  manifest.ParquetSHA256,
 		SourceNames:    sourcesJSON,
 		EvictAfter:     evict,
-	}); err != nil {
-		_ = os.Remove(parquetFinal)
-		_ = os.Remove(manifestFinal)
+	}, manifestFinal); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
 		return
 	}
@@ -222,44 +224,6 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		Persistent: importPersistent,
 		Overlaps:   overlaps,
 	})
-}
-
-// verifyParquetMagic rejects uploads that aren't Parquet by inspecting
-// the 4-byte file magic. PRD §7.10 + §13.12: the sideload endpoint must
-// accept only Parquet payloads; a wrong file type otherwise wastes the
-// SHA-256 hash and the rename into the rehydrated dir. Parquet files
-// start and end with the ASCII bytes "PAR1".
-func verifyParquetMagic(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if st.Size() < 8 {
-		return errors.New("file too small to be a Parquet")
-	}
-
-	head := make([]byte, 4)
-	if _, err := io.ReadFull(f, head); err != nil {
-		return fmt.Errorf("reading parquet header: %w", err)
-	}
-	if string(head) != "PAR1" {
-		return errors.New("not a Parquet file: missing PAR1 header")
-	}
-
-	tail := make([]byte, 4)
-	if _, err := f.ReadAt(tail, st.Size()-4); err != nil {
-		return fmt.Errorf("reading parquet footer: %w", err)
-	}
-	if string(tail) != "PAR1" {
-		return errors.New("not a Parquet file: missing PAR1 footer")
-	}
-	return nil
 }
 
 // savePart copies the form file name to dst through wrap, the disk
@@ -284,9 +248,11 @@ func savePart(r *http.Request, name, dst string, wrap func(io.Writer) io.Writer)
 
 // ImportWatcher polls the data/import/ directory every interval and
 // picks up triplets of segment-<id>.parquet, segment-<id>.manifest.json,
-// and segment-<id>.ready. On successful registration the files are moved
-// to import/imported/<id>/. On failure they go to import/failed/<id>/
-// with an error.txt explaining the rejection.
+// and segment-<id>.ready. Each file is copied into a private folder and
+// the copy is what is checked and registered (#410). On success the
+// originals are deleted and the .ready marker moves to
+// import/imported/<id>/. On failure the triplet goes to
+// import/failed/<stem>/ with an error.txt explaining the rejection.
 type ImportWatcher struct {
 	dataDir string
 	catalog *catalog.Catalog
@@ -295,6 +261,19 @@ type ImportWatcher struct {
 	window  time.Duration
 	logger  interface{ Warn(msg string, args ...any) }
 	audit   *audit.Recorder
+	disk    *diskspace.Monitor
+	// staged, when set by a test, runs once a triplet's files are copied
+	// and checked, before the copy is registered.
+	staged func(stem string)
+	// copied, when set by a test, runs after each file is copied.
+	copied func(name string)
+	// recovering, when set by a test, runs once finishImported has read
+	// the dropped file, and again once it has read the stored one.
+	recovering func(read string)
+	// stuck holds the triplets that stayed in import/ after they were
+	// imported or refused, by stem, with their signature then. They are
+	// left alone until they change (#410). Only Sweep uses it.
+	stuck map[string]string
 }
 
 // ImportWatcherOptions configures the watcher.
@@ -313,6 +292,9 @@ type ImportWatcherOptions struct {
 	// Audit records each import as a system event (#157). Nil records
 	// nothing.
 	Audit *audit.Recorder
+	// Disk admits the copy of each file into rehydrated/ against free
+	// space (#410). Nil checks nothing.
+	Disk *diskspace.Monitor
 }
 
 // NewImportWatcher constructs an ImportWatcher.
@@ -325,6 +307,8 @@ func NewImportWatcher(opts ImportWatcherOptions) *ImportWatcher {
 		window:  opts.SegmentWindow,
 		logger:  opts.Logger,
 		audit:   opts.Audit,
+		disk:    opts.Disk,
+		stuck:   map[string]string{},
 	}
 }
 
@@ -335,8 +319,13 @@ func (w *ImportWatcher) Run(ctx context.Context, interval time.Duration) {
 	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
+	if err := removeWatchStages(filepath.Join(w.dataDir, "rehydrated")); err != nil && w.logger != nil {
+		w.logger.Warn("import watcher: removing staging folders left by the last run", "err", err)
+	}
 	// Run once immediately so dropped files don't wait a full tick.
-	_ = w.Sweep(ctx)
+	if err := w.Sweep(ctx); err != nil && w.logger != nil {
+		w.logger.Warn("import watcher sweep", "err", err)
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -357,6 +346,11 @@ func (w *ImportWatcher) Sweep(ctx context.Context) error {
 	if err := os.MkdirAll(importDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir %s: %w", importDir, err)
 	}
+	root, err := os.OpenRoot(importDir)
+	if err != nil {
+		return fmt.Errorf("opening %s: %w", importDir, err)
+	}
+	defer root.Close()
 	entries, err := os.ReadDir(importDir)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", importDir, err)
@@ -368,56 +362,153 @@ func (w *ImportWatcher) Sweep(ctx context.Context) error {
 		}
 		name := e.Name()
 		if strings.HasSuffix(name, ".ready") {
-			ready[strings.TrimSuffix(name, ".ready")] = true
+			stem := strings.TrimSuffix(name, ".ready")
+			// These name no folder of their own under failed/.
+			if stem == "" || stem == "." || stem == ".." {
+				if w.logger != nil {
+					w.logger.Warn("import watcher: ignoring a marker with no name", "name", name)
+				}
+				continue
+			}
+			ready[stem] = true
 		}
+	}
+	for stem := range w.stuck {
+		if !ready[stem] {
+			delete(w.stuck, stem)
+		}
+	}
+	if len(ready) == 0 {
+		return nil
+	}
+	if err := checkParents(root); err != nil {
+		return err
 	}
 	for stem := range ready {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := w.processOne(ctx, importDir, stem); err != nil && w.logger != nil {
+		sig := signature(root, stem)
+		if old, ok := w.stuck[stem]; ok && old == sig {
+			continue
+		}
+		delete(w.stuck, stem)
+		err := w.processOne(ctx, root, stem)
+		if err != nil && w.logger != nil {
 			w.logger.Warn("import watcher: process", "stem", stem, "err", err)
+		}
+		if waits(ctx, err) {
+			continue
+		}
+		if _, lerr := root.Lstat(stem + ".ready"); lerr == nil && signature(root, stem) == sig {
+			w.stuck[stem] = sig
+			if w.logger != nil {
+				w.logger.Warn("import watcher: a triplet could not be moved out of import/ and is left alone until its files change or Logpond restarts", "stem", stem)
+			}
 		}
 	}
 	return nil
 }
 
-func (w *ImportWatcher) processOne(ctx context.Context, importDir, stem string) error {
-	parquetSrc := filepath.Join(importDir, stem+".parquet")
-	manifestSrc := filepath.Join(importDir, stem+".manifest.json")
-	readySrc := filepath.Join(importDir, stem+".ready")
+// waits reports whether err leaves a triplet in import/ for the next
+// sweep: a shutdown, a full disk, or a folder the operator has to fix.
+func waits(ctx context.Context, err error) bool {
+	var fe *folderError
+	return err != nil && (ctx.Err() != nil || diskspace.IsDiskFull(err) || diskspace.IsFull(err) || errors.As(err, &fe))
+}
 
-	manifest, importErr := segments.ReadManifestFile(manifestSrc)
-	if importErr != nil {
-		return w.moveToFailed(stem, parquetSrc, manifestSrc, readySrc, importErr)
+// processOne imports the triplet stem. A refused one is moved to
+// failed/; one that waits stays where it is for a later sweep.
+func (w *ImportWatcher) processOne(ctx context.Context, root *os.Root, stem string) error {
+	if err := checkChild(root, filepath.Join("failed", stem)); err != nil {
+		return err
 	}
-	sha, _, err := segments.ParquetSHA256(parquetSrc)
-	if err != nil {
-		return w.moveToFailed(stem, parquetSrc, manifestSrc, readySrc, err)
-	}
-	if !strings.EqualFold(sha, manifest.ParquetSHA256) {
-		return w.moveToFailed(stem, parquetSrc, manifestSrc, readySrc,
-			fmt.Errorf("parquet sha mismatch: got %s want %s", sha, manifest.ParquetSHA256))
-	}
-	if _, err := w.catalog.GetSegment(ctx, manifest.SegmentID); err == nil {
-		return w.moveToFailed(stem, parquetSrc, manifestSrc, readySrc,
-			fmt.Errorf("segment %s already exists", manifest.SegmentID))
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return w.moveToFailed(stem, parquetSrc, manifestSrc, readySrc, err)
-	}
-
 	rehydratedDir := filepath.Join(w.dataDir, "rehydrated")
-	if err := os.MkdirAll(rehydratedDir, 0o755); err != nil {
-		return w.moveToFailed(stem, parquetSrc, manifestSrc, readySrc, err)
+	err := os.MkdirAll(rehydratedDir, 0o755)
+	stageDir := ""
+	if err == nil {
+		stageDir, err = os.MkdirTemp(rehydratedDir, watchStagePrefix)
 	}
+	if err == nil {
+		defer os.RemoveAll(stageDir)
+		err = w.importOne(ctx, root, stem, stageDir, rehydratedDir)
+	}
+	if err == nil || waits(ctx, err) {
+		return err
+	}
+	reason := err.Error()
+	if stageDir != "" {
+		// The staging folder is gone by the time the reason is read.
+		reason = strings.ReplaceAll(reason, stageDir+string(filepath.Separator), "")
+	}
+	return w.moveToFailed(root, stem, errors.New(reason))
+}
+
+func (w *ImportWatcher) importOne(ctx context.Context, root *os.Root, stem, stageDir, rehydratedDir string) error {
+	readyName := stem + ".ready"
+	if _, err := checkRegular(root, readyName); err != nil {
+		return err
+	}
+	// The manifest first: a triplet it already rules out costs no copy
+	// of its Parquet.
+	manifestTmp := filepath.Join(stageDir, "manifest.json")
+	manifestSrc, err := w.stage(ctx, root, stem+".manifest.json", manifestTmp, segments.MaxManifestBytes)
+	if err != nil {
+		return err
+	}
+	manifest, err := segments.ReadImportManifest(manifestTmp)
+	if err != nil {
+		return err
+	}
+	if err := checkChild(root, filepath.Join("imported", manifest.SegmentID)); err != nil {
+		return err
+	}
+	if seg, err := w.catalog.GetSegment(ctx, manifest.SegmentID); err == nil {
+		if w.finishImported(ctx, root, stem, seg, manifest, manifestSrc) {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return fmt.Errorf("segment %s already exists", manifest.SegmentID)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	parquetTmp := filepath.Join(stageDir, "parquet")
+	parquetSrc, err := w.stage(ctx, root, stem+".parquet", parquetTmp, 0)
+	if err != nil {
+		return err
+	}
+	if err := segments.VerifyParquetMagic(parquetTmp); err != nil {
+		return fmt.Errorf("the .parquet file: %w", err)
+	}
+	if !strings.EqualFold(parquetSrc.sha256, manifest.ParquetSHA256) {
+		// error.txt is for whoever dropped the files, who may not be
+		// allowed to read what a hard link in import/ leads to, so the
+		// file's own hash goes to the log only.
+		if w.logger != nil {
+			w.logger.Warn("import watcher: parquet sha mismatch", "stem", stem, "got", parquetSrc.sha256, "want", manifest.ParquetSHA256)
+		}
+		return errors.New("parquet sha mismatch: the .parquet file does not hash to the manifest's parquet_sha256")
+	}
+	manifest = manifest.WithFileSize(parquetSrc.size, w.logger)
+	if w.staged != nil {
+		w.staged(stem)
+	}
+
 	parquetFinal := filepath.Join(rehydratedDir, segments.ParquetFilename(manifest.SegmentID))
 	manifestFinal := filepath.Join(rehydratedDir, segments.ManifestFilename(manifest.SegmentID))
-	if err := os.Rename(parquetSrc, parquetFinal); err != nil {
-		return w.moveToFailed(stem, parquetSrc, manifestSrc, readySrc, err)
+	if err := os.Rename(parquetTmp, parquetFinal); err != nil {
+		return err
 	}
-	if err := os.Rename(manifestSrc, manifestFinal); err != nil {
+	if err := os.Rename(manifestTmp, manifestFinal); err != nil {
 		_ = os.Remove(parquetFinal)
-		return w.moveToFailed(stem, parquetSrc, manifestSrc, readySrc, err)
+		return err
+	}
+	if err := syncDir(rehydratedDir); err != nil {
+		_ = os.Remove(parquetFinal)
+		_ = os.Remove(manifestFinal)
+		return err
 	}
 
 	var evict *time.Time
@@ -436,7 +527,7 @@ func (w *ImportWatcher) processOne(ctx context.Context, importDir, stem string) 
 		}
 	}
 	windowStart, windowEnd := segments.ImportWindow(manifest, w.window)
-	if err := w.catalog.InsertImportedSegment(ctx, catalog.ImportedSegment{
+	if err := segments.RegisterImport(ctx, w.catalog, catalog.ImportedSegment{
 		ID:             manifest.SegmentID,
 		TimeStart:      manifest.TimeStart,
 		TimeEnd:        manifest.TimeEnd,
@@ -449,37 +540,120 @@ func (w *ImportWatcher) processOne(ctx context.Context, importDir, stem string) 
 		ParquetSHA256:  manifest.ParquetSHA256,
 		SourceNames:    sourcesJSON,
 		EvictAfter:     evict,
-	}); err != nil {
-		_ = os.Remove(parquetFinal)
-		_ = os.Remove(manifestFinal)
-		return w.moveToFailed(stem, parquetSrc, manifestSrc, readySrc, err)
-	}
-	// Success: relocate the source-side ready marker (parquet/manifest
-	// already renamed into /rehydrated/). The imported/<id>/ marker is
-	// what an operator looks at to confirm pickup.
-	importedDir := filepath.Join(w.dataDir, "import", "imported", manifest.SegmentID)
-	if err := os.MkdirAll(importedDir, 0o755); err != nil {
+	}, manifestFinal); err != nil {
 		return err
 	}
-	_ = os.Rename(readySrc, filepath.Join(importedDir, stem+".ready"))
 	sys := audit.System
-	w.audit.Record(ctx, audit.Event{Actor: &sys, Action: "import.watch",
+	w.audit.Record(context.WithoutCancel(ctx), audit.Event{Actor: &sys, Action: "import.watch",
 		Target: audit.Target{Type: "segment", ID: manifest.SegmentID}, Details: map[string]any{"persistent": manifest.Persistent}})
+	w.finish(root, readyName, manifest.SegmentID, parquetSrc, manifestSrc)
 	return nil
 }
 
-func (w *ImportWatcher) moveToFailed(stem, parquetSrc, manifestSrc, readySrc string, cause error) error {
-	failedDir := filepath.Join(w.dataDir, "import", "failed", stem)
-	if err := os.MkdirAll(failedDir, 0o755); err != nil {
-		return err
+// finishImported finishes a triplet a stop left in import/ after its row
+// was inserted, and reports whether it did. seg must be that import: the
+// row is rehydrated, and the manifest, the dropped Parquet and the
+// stored file all have its hash.
+//
+// finish deletes the dropped copy, so the stored one is read in full
+// first: it may have been changed, or evicted while the dropped one was
+// read. That read and finish run under the segment's lock. Meanwhile an
+// evict answers 409, retention and the evictor leave the segment for
+// their next pass, and a rehydrate of it waits; searches do not.
+func (w *ImportWatcher) finishImported(ctx context.Context, root *os.Root, stem string, seg catalog.Segment, m segments.Manifest, manifestSrc stagedFile) bool {
+	same := func(seg catalog.Segment) bool {
+		return seg.State == catalog.StateRehydrated && strings.EqualFold(seg.ParquetSHA256.String, m.ParquetSHA256)
 	}
-	for _, src := range []string{parquetSrc, manifestSrc, readySrc} {
-		if _, err := os.Stat(src); err != nil {
+	if !same(seg) {
+		return false
+	}
+	parquetSrc, ok := matches(ctx, root, stem+".parquet", m.ParquetSHA256)
+	if !ok {
+		return false
+	}
+	if w.recovering != nil {
+		w.recovering("dropped")
+	}
+	unlock, err := segmentlock.Lock(ctx, m.SegmentID)
+	if err != nil {
+		return false
+	}
+	defer unlock()
+	seg, err = w.catalog.GetSegment(ctx, m.SegmentID)
+	if err != nil || !same(seg) {
+		return false
+	}
+	dir, err := os.OpenRoot(filepath.Dir(seg.LocalPath.String))
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	if _, ok := matches(ctx, dir, filepath.Base(seg.LocalPath.String), m.ParquetSHA256); !ok {
+		return false
+	}
+	if w.recovering != nil {
+		w.recovering("stored")
+	}
+	w.finish(root, stem+".ready", m.SegmentID, parquetSrc, manifestSrc)
+	return true
+}
+
+// finish tidies import/ after segment id is registered: the marker goes
+// to imported/<id>/, which is what an operator looks at to confirm the
+// pickup, and the originals are deleted. The import is done by then, so
+// a failure is only logged.
+func (w *ImportWatcher) finish(root *os.Root, readyName, id string, sources ...stagedFile) {
+	warn := func(msg string, err error) {
+		if w.logger != nil {
+			w.logger.Warn(msg, "segment_id", id, "err", err)
+		}
+	}
+	dir := filepath.Join("imported", id)
+	err := root.MkdirAll(dir, 0o755)
+	if err == nil {
+		err = root.Rename(readyName, filepath.Join(dir, readyName))
+	}
+	if err != nil {
+		// Without this the next sweep would take the triplet for a new
+		// one.
+		warn("import watcher: the segment is imported, but its marker could not move to imported/", errors.Join(err, root.Remove(readyName)))
+	}
+	for _, src := range sources {
+		if err := src.removeSource(root); err != nil {
+			warn("import watcher: the segment is imported, but a file it came from is left in import/", err)
+		}
+	}
+}
+
+// moveToFailed moves the triplet stem to failed/<stem>/, whatever kinds
+// of file it is made of (a link is moved, not followed), and writes
+// cause to its error.txt. It returns cause.
+func (w *ImportWatcher) moveToFailed(root *os.Root, stem string, cause error) error {
+	failedDir := filepath.Join("failed", stem)
+	if err := root.MkdirAll(failedDir, 0o755); err != nil {
+		return errors.Join(cause, err)
+	}
+	var failed error
+	for _, suffix := range []string{".parquet", ".manifest.json", ".ready"} {
+		name := stem + suffix
+		if _, err := root.Lstat(name); err != nil {
 			continue
 		}
-		dst := filepath.Join(failedDir, filepath.Base(src))
-		_ = os.Rename(src, dst)
+		// What an earlier refusal left under that name goes, but not a
+		// folder with something in it: anyone who can write to import/
+		// may have moved it there.
+		_ = root.Remove(filepath.Join(failedDir, name))
+		if err := root.Rename(name, filepath.Join(failedDir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = errors.Join(failed, err)
+		}
 	}
-	_ = os.WriteFile(filepath.Join(failedDir, "error.txt"), []byte(cause.Error()+"\n"), 0o644)
-	return cause
+	// A new file, so what is already under that name is not written to.
+	reason := filepath.Join(failedDir, "error.txt")
+	_ = root.Remove(reason)
+	f, err := root.OpenFile(reason, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err == nil {
+		_, err = f.WriteString(cause.Error() + "\n")
+		err = errors.Join(err, f.Close())
+	}
+	return errors.Join(cause, failed, err)
 }

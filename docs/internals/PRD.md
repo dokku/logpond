@@ -768,11 +768,15 @@ These follow `sysexits.h` conventions.
 
 **Sideload.** `POST /api/import` with multipart Parquet + manifest. Validates schema version and `parquet_sha256`. Always works regardless of backend.
 
+**Segment ids on import (#410).** An id becomes a file name, an archive key and a folder name, so every import route accepts only `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` and refuses anything else before it writes outside its staging folder. That holds every id Logpond writes: a window id (12 digits) at any `segment_window` and a late seal's `<window>-late-<n>`. A row from an earlier version whose id breaks the rule but holds no path separator still archives, rehydrates and evicts its own file. One whose id holds a separator is never archived or retrieved, and retention, the evictor and a manual evict update its row without deleting the file at its `local_path`, logging the path.
+
 **Time-overlap on sideload.** Accepted; UI flags overlap with a yellow indicator.
 
 > **⚖ Trade-off.** Rejecting overlapping sideloads would prevent merging logs from different environments. We accept; the UI warning surfaces the situation.
 
-**Watched directory.** `/data/import/` polled every 30s. Files picked up with a `.ready` marker. On success: moved to `imported/{id}/`. On failure: `failed/{id}/` with `error.txt`.
+**Watched directory.** `/data/import/` polled every 30s. Files picked up with a `.ready` marker. Each must be a regular file. It is opened once and copied into a private folder in `rehydrated/`, and the copy is what is checked and registered (#410), so nothing that still holds the original can change the segment; the copy is admitted against free disk (§8.3), and a triplet that does not fit waits for a later sweep. On success the originals are deleted and the marker moves to `imported/{id}/`. On failure the triplet moves to `failed/{stem}/`, the files' common name, with `error.txt`. Links under `import/` are never followed out of it. `imported/` and `failed/` are checked before anything is copied: while one of them cannot take files (a link out of `import/`, a mount, a file), every triplet waits and the log names the folder. A triplet left by a stop between the insert and the move is recognized by its hash and finished.
+
+**Sizes on import (#410).** The catalog records the received file's size, whatever the manifest gives; a difference is logged. Negative counts, a manifest over 1MiB and a file without Parquet's magic bytes are refused.
 
 **Time limits and persistence.** Each rehydrated segment has its own limit (`evict_after`), chosen when rehydrating: 1 to 365 days or kept until removed (`persistent`, no limit). The default is `rehydration.ttl_days` (7 days, at most 365, reloadable). The rehydrate dialog offers 1, 7 and 30 days (plus a non-preset default) and Until removed. Extend (§13.11a) adds days to the current limit, or to now once it has passed, and the result is at most 365 days from now. Changes to a limit are compare-and-set on `evict_after`, and the evictor claims an expired segment against the value it read, so an Extend that lands first keeps the segment (#156).
 
@@ -2221,7 +2225,7 @@ Changes a rehydrated segment's time limit (#156). One of `{ "extend_days": N }` 
 }
 ```
 
-**Other responses.** 400, 409, 413, 429 (`disk_full`, from `Content-Length` before the body is read, or when the reserve is reached while it is read; §8.3).
+**Other responses.** 400 (including a `segment_id` that breaks §7.10's rule), 409, 413, 429 (`disk_full`, from `Content-Length` before the body is read, or when the reserve is reached while it is read; §8.3).
 
 ### 13.13 `POST /api/saved-queries`
 

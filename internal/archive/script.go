@@ -276,6 +276,9 @@ func (b *ScriptBackend) probeMode(ctx context.Context, mode string) capabilitySt
 //   - Capture stdout/stderr (bounded), parse LOGPOND_ARCHIVE_REF=.
 //   - Map exit codes per PRD §7.9.3.
 func (b *ScriptBackend) Archive(ctx context.Context, ref SegmentRef) (ArchiveResult, error) {
+	if err := segments.CheckPathID(ref.ID); err != nil {
+		return ArchiveResult{}, err
+	}
 	if err := b.acquire(ctx, ModeArchive); err != nil {
 		return ArchiveResult{}, err
 	}
@@ -357,6 +360,9 @@ func (b *ScriptBackend) Archive(ctx context.Context, ref SegmentRef) (ArchiveRes
 
 // Retrieve implements Backend.
 func (b *ScriptBackend) Retrieve(ctx context.Context, ref SegmentRef, outDir string) (RetrieveResult, error) {
+	if err := segments.CheckPathID(ref.ID); err != nil {
+		return RetrieveResult{}, err
+	}
 	if err := b.acquire(ctx, ModeRetrieve); err != nil {
 		return RetrieveResult{}, err
 	}

@@ -1,6 +1,7 @@
 package retention
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -602,8 +603,12 @@ func TestEvaluator_MaxSize_EvictsRehydrated(t *testing.T) {
 	// The rehydrated segment is the oldest local data and pushes the
 	// total over the cap, so size pressure evicts it even though
 	// max_age alone would not.
-	gb := int64(1 << 30)
+	gb := int64(1 << 20) // in miniature
 	rehydratedFile, manifest := writeRehydratedFiles(t, dir, "rehydrated")
+	// A rehydrated segment counts with its file's size (#410).
+	if err := os.WriteFile(rehydratedFile, bytes.Repeat([]byte("x"), int(5*gb)), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	insertSegment(t, c, "rehydrated", now.Add(-30*24*time.Hour), segOpts{
 		state: catalog.StateRehydrated, hasArchive: true, localPath: rehydratedFile, sizeBytes: 5 * gb,
 	})
@@ -656,6 +661,9 @@ func TestEvaluator_MaxSize_SideloadWithoutArchiveBecomesLost(t *testing.T) {
 	// it under size pressure leaves nothing to rehydrate from, so it
 	// goes to lost, as the TTL evictor does.
 	file, _ := writeRehydratedFiles(t, dir, "sideload")
+	if err := os.WriteFile(file, bytes.Repeat([]byte("x"), 2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	insertSegment(t, c, "sideload", now.Add(-48*time.Hour), segOpts{
 		state: catalog.StateRehydrated, localPath: file, sizeBytes: 2048,
 	})

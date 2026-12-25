@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,12 +22,12 @@ import (
 	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/facets"
 	"github.com/dokku/logpond/internal/jobs"
+	"github.com/dokku/logpond/internal/pathparam"
 	"github.com/dokku/logpond/internal/rehydration"
 	"github.com/dokku/logpond/internal/retention"
 	"github.com/dokku/logpond/internal/segmentlock"
 	"github.com/dokku/logpond/internal/segments"
 	"github.com/dokku/logpond/internal/uploadbody"
-	"github.com/go-chi/chi/v5"
 )
 
 // buildArchiveView shapes the archive pane for either the S3 or script
@@ -193,10 +194,10 @@ func (s *Server) buildSegmentsTable(r *http.Request, state string, offset, limit
 		if prev < 0 {
 			prev = 0
 		}
-		t.PrevURL = fmt.Sprintf("/ui/admin/segments?state=%s&offset=%d&limit=%d", state, prev, limit)
+		t.PrevURL = fmt.Sprintf("/ui/admin/segments?state=%s&offset=%d&limit=%d", url.QueryEscape(state), prev, limit)
 	}
 	if t.HasNext {
-		t.NextURL = fmt.Sprintf("/ui/admin/segments?state=%s&offset=%d&limit=%d", state, end, limit)
+		t.NextURL = fmt.Sprintf("/ui/admin/segments?state=%s&offset=%d&limit=%d", url.QueryEscape(state), end, limit)
 	}
 	return t
 }
@@ -266,6 +267,11 @@ func toSegmentRowAt(seg catalog.Segment, now time.Time) segmentRowView {
 		row.Action = segmentActionView{Kind: "none", Tooltip: "file lost"}
 	default:
 		row.Action = segmentActionView{Kind: "none"}
+	}
+	if (seg.ID == "." || seg.ID == "..") && row.Action.Kind != "none" {
+		// A browser resolves these in a URL even when they are escaped, so
+		// the button would send its request to another route (#410).
+		row.Action = segmentActionView{Kind: "none", Tooltip: "this ID cannot be used in a link; use the API"}
 	}
 	return row
 }
@@ -454,7 +460,7 @@ func (s *Server) handleAdminFacetPatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "facets registry not configured", http.StatusServiceUnavailable)
 		return
 	}
-	name := chi.URLParam(r, "name")
+	name := pathparam.Get(r, "name")
 	audit.Annotate(r.Context(), "facet.update", audit.Target{Type: "facet", ID: name, Name: name}, nil)
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -518,7 +524,7 @@ func (s *Server) handleAdminFacetDelete(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "facets registry not configured", http.StatusServiceUnavailable)
 		return
 	}
-	name := chi.URLParam(r, "name")
+	name := pathparam.Get(r, "name")
 	audit.Annotate(r.Context(), "facet.delete", audit.Target{Type: "facet", ID: name, Name: name}, nil)
 	// DeleteUI returns what it deleted: a UI facet, or the UI facet a
 	// config facet hid (#185), not the config facet.
@@ -590,7 +596,7 @@ func (s *Server) handleAdminSegments(w http.ResponseWriter, r *http.Request) {
 // handleAdminSegmentArchive kicks off an archive job for a single
 // segment, replacing the action cell with a polling indicator.
 func (s *Server) handleAdminSegmentArchive(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id := pathparam.Get(r, "id")
 	audit.Annotate(r.Context(), "archive.run", audit.Target{Type: "segment", ID: id, Name: id}, nil)
 	// The job keeps the backend resolved here across a reload (#207).
 	backend := archive.Resolve(s.archiveBackend)
@@ -630,7 +636,7 @@ func (s *Server) handleAdminSegmentArchive(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleAdminSegmentRehydrate(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id := pathparam.Get(r, "id")
 	audit.Annotate(r.Context(), "rehydrate.start", audit.Target{Type: "segment", ID: id, Name: id}, nil)
 	// The job keeps the backend resolved here across a reload (#207).
 	backend := archive.Resolve(s.archiveBackend)
@@ -695,7 +701,7 @@ func (s *Server) handleAdminSegmentRehydrate(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleAdminRehydratedDelete(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id := pathparam.Get(r, "id")
 	audit.Annotate(r.Context(), "rehydrated.delete", audit.Target{Type: "segment", ID: id, Name: id}, nil)
 	if s.catalog == nil {
 		http.Error(w, "catalog not configured", http.StatusInternalServerError)
@@ -764,7 +770,7 @@ func (s *Server) evictRehydrated(ctx context.Context, id string) (int, string) {
 // handleAdminJob renders a small fragment with the current progress of
 // a job, suitable for HTMX polling at 2s intervals.
 func (s *Server) handleAdminJob(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id := pathparam.Get(r, "id")
 	segID := r.URL.Query().Get("segment_id")
 	if s.jobs == nil {
 		http.Error(w, "jobs unavailable", http.StatusServiceUnavailable)
@@ -803,8 +809,9 @@ func (s *Server) handleAdminJob(w http.ResponseWriter, r *http.Request) {
 		if seg, err := s.catalog.GetSegment(r.Context(), segID); err == nil {
 			// The poll targets the action cell; a whole row swapped in
 			// there would nest a <tr> with a duplicate id (#156), so
-			// retarget the row itself.
-			w.Header().Set("HX-Retarget", "#segment-"+segID)
+			// retarget the row itself. Its id is not used: one that an
+			// older version imported need not be a valid selector (#410).
+			w.Header().Set("HX-Retarget", "closest tr")
 			w.Header().Set("HX-Reswap", "outerHTML")
 			s.renderHTML(w, "fragments/admin_segment_row.html", toSegmentRow(seg), http.StatusOK)
 			return
@@ -880,6 +887,11 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
+	if err := segments.VerifyParquetMagic(parquetTmp); err != nil {
+		view.Error = "parquet: " + err.Error()
+		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
+		return
+	}
 	if err := saveFormFile(r, "manifest", manifestTmp, s.disk.Writer); err != nil {
 		view.Error = "manifest: " + err.Error()
 		if upload.IsDiskFull(err) {
@@ -888,13 +900,13 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
-	manifest, err := segments.ReadManifestFile(manifestTmp)
+	manifest, err := segments.ReadImportManifest(manifestTmp)
 	if err != nil {
 		view.Error = "manifest invalid: " + err.Error()
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
-	sha, _, err := segments.ParquetSHA256(parquetTmp)
+	sha, size, err := segments.ParquetSHA256(parquetTmp)
 	if err != nil {
 		view.Error = err.Error()
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
@@ -949,8 +961,9 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 			sourcesJSON = string(buf)
 		}
 	}
+	manifest = manifest.WithFileSize(size, s.logger)
 	windowStart, windowEnd := segments.ImportWindow(manifest, s.segmentWindow)
-	if err := s.catalog.InsertImportedSegment(r.Context(), catalog.ImportedSegment{
+	if err := segments.RegisterImport(r.Context(), s.catalog, catalog.ImportedSegment{
 		ID:             manifest.SegmentID,
 		TimeStart:      manifest.TimeStart,
 		TimeEnd:        manifest.TimeEnd,
@@ -963,9 +976,7 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 		ParquetSHA256:  manifest.ParquetSHA256,
 		SourceNames:    sourcesJSON,
 		EvictAfter:     evict,
-	}); err != nil {
-		_ = os.Remove(parquetFinal)
-		_ = os.Remove(manifestFinal)
+	}, manifestFinal); err != nil {
 		view.Error = err.Error()
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
@@ -1045,6 +1056,11 @@ func (s *Server) runSegmentRehydrate(ctx context.Context, backend archive.Backen
 		if err != nil {
 			return catalog.RehydrateUpdate{}, err
 		}
+		size, err := segments.FileSize(res.ParquetPath)
+		if err != nil {
+			return catalog.RehydrateUpdate{}, err
+		}
+		res.Manifest = res.Manifest.WithFileSize(size, s.logger)
 		sourcesJSON := ""
 		if len(res.Manifest.SourceNames) > 0 {
 			if buf, err := json.Marshal(res.Manifest.SourceNames); err == nil {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -79,13 +80,13 @@ func (m Manifest) Validate() error {
 // ManifestFilename returns the canonical manifest filename for a given
 // segment id: segment-{id}.manifest.json.
 func ManifestFilename(segmentID string) string {
-	return "segment-" + segmentID + ".manifest.json"
+	return fileStem(segmentID) + ".manifest.json"
 }
 
 // ParquetFilename returns the canonical parquet filename for a given
 // segment id: segment-{id}.parquet.
 func ParquetFilename(segmentID string) string {
-	return "segment-" + segmentID + ".parquet"
+	return fileStem(segmentID) + ".parquet"
 }
 
 // WriteManifestFile writes m to path atomically (tmp + rename + fsync).
@@ -114,13 +115,30 @@ func WriteManifestFile(m Manifest, path string) error {
 	return nil
 }
 
+// MaxManifestBytes is the largest manifest Logpond reads (#410). One it
+// writes takes about 700 bytes plus, for each source in the segment, the
+// name (at most 64 characters) and 8 bytes: 1 MiB holds over 14,000
+// sources in one segment.
+const MaxManifestBytes = 1 << 20
+
+// ErrManifestTooLarge is a manifest over MaxManifestBytes.
+var ErrManifestTooLarge = fmt.Errorf("the manifest is larger than %d bytes", MaxManifestBytes)
+
 // ReadManifestFile parses the manifest at path, returning the decoded
 // struct plus a validation error if the document is missing required
-// fields.
+// fields. It reads at most MaxManifestBytes.
 func ReadManifestFile(path string) (Manifest, error) {
-	buf, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("reading %s: %w", path, err)
+	}
+	defer f.Close()
+	buf, err := io.ReadAll(io.LimitReader(f, MaxManifestBytes+1))
+	if err != nil {
+		return Manifest{}, fmt.Errorf("reading %s: %w", path, err)
+	}
+	if len(buf) > MaxManifestBytes {
+		return Manifest{}, fmt.Errorf("%s: %w", path, ErrManifestTooLarge)
 	}
 	var m Manifest
 	if err := json.Unmarshal(buf, &m); err != nil {

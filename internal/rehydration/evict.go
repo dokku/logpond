@@ -43,7 +43,7 @@ func removeLocalFiles(seg catalog.Segment) error {
 // files first, then the catalog row goes back to archived (or lost).
 // The caller holds the segment's lock.
 func Evict(ctx context.Context, cat *catalog.Catalog, seg catalog.Segment) error {
-	if err := removeLocalFiles(seg); err != nil {
+	if err := removeLocalFiles(segments.RemovableLocal(seg, nil)); err != nil {
 		return err
 	}
 	return cat.ClearLocalFile(ctx, seg.ID, NextState(seg))
@@ -60,5 +60,5 @@ func EvictExpired(ctx context.Context, cat *catalog.Catalog, seg catalog.Segment
 	if err != nil || !ok {
 		return false, err
 	}
-	return true, removeLocalFiles(seg)
+	return true, removeLocalFiles(segments.RemovableLocal(seg, nil))
 }

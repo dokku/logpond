@@ -186,7 +186,7 @@ func TestImportWatcher_Window(t *testing.T) {
 			if err := os.MkdirAll(importDir, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			parquet := []byte("payload-watch")
+			parquet := parquetBytes("payload-watch")
 			stem := "segment-" + tc.id
 			buf, _ := importManifest(tc.id, parquet, tc.window).Encode()
 			for name, data := range map[string][]byte{stem + ".parquet": parquet, stem + ".manifest.json": buf, stem + ".ready": []byte("go")} {

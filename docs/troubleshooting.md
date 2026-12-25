@@ -271,6 +271,16 @@ sha256sum segment-202604120100.parquet
 
 Compare with `parquet_sha256` in the manifest JSON. If they disagree, either the manifest was generated from a different file or the file was modified after the manifest was written. Regenerate the manifest from the current file and retry.
 
+`manifest segment_id ... is not allowed` means the ID is not a plain file name: use 1 to 128 letters, digits, `-`, `_` and `.`, starting with a letter or a digit. `... is not a regular file` means one of the three files is a symbolic link, a named pipe or a folder: copy the file itself into `import/`.
+
+### `the folder "import/failed" cannot take files from import/` in the log
+
+`import/failed` or `import/imported` (or a folder in one of them) is a link that leads out of `import/`, a mount, a file, or a folder Logpond cannot write to. Nothing is imported meanwhile, or, for a folder in one of them, that triplet is not. Replace it with a plain folder, or remove it and Logpond creates it; the triplets in `import/` are then picked up on the next scan. See [Watched directory](rehydration-and-import.md#via-the-watched-directory).
+
+### `not deleting a segment's local file` in the log
+
+The segment was imported by an older version under an ID with a `/` in it, so the file at the logged path may belong to something else, and Logpond leaves it alone. The segment itself is gone from searches. Check the file and delete it yourself if nothing else needs it. See [Segment IDs](rehydration-and-import.md#segment-ids).
+
 ## Live tail
 
 ### Connection closed with code `4003`

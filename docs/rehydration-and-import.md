@@ -202,28 +202,113 @@ The `.ready` marker tells Logpond the other two files have finished transferring
 On successful import:
 
 ```
-imported/202604120100/segment-202604120100.parquet
-imported/202604120100/manifest.json
-imported/202604120100/ready
+rehydrated/segment-202604120100.parquet
+rehydrated/segment-202604120100.manifest.json
+import/imported/202604120100/segment-202604120100.ready
 ```
 
-The triplet is moved into `imported/<id>/` so the watcher does not pick it up again.
+The Parquet and the manifest you dropped are deleted from `import/`, and the marker moves to `imported/<id>/`, which confirms the import.
+
+Logpond copies each file into a private folder in `rehydrated/`, checks the copy and registers that copy, so a process that still has the original open cannot change the segment afterwards. Until the import finishes, a watched Parquet therefore takes its size twice on disk, and importing it takes one read and one write of the file. The copy keeps the original's permissions, less any beyond `0644`: a file dropped as `0600` is stored as `0600`, owned by the account Logpond runs as. The copy is checked against [free disk space](configuration.md#free-disk-space) like an upload: when it does not fit, the triplet stays in `import/`, the log says so, and Logpond tries again on the next scan. `import/` itself may be on another filesystem, or a link to one.
+
+All three files must be regular files. A symbolic link, a named pipe or a folder in place of one of them is refused, so copy the file itself into `import/`. A hard link works, but only where whoever can write to `import/` cannot make one to a file they may not read: Linux ensures that with `fs.protected_hardlinks=1`, the default on most distributions (`sysctl fs.protected_hardlinks`). With `0`, someone who can write to `import/` could have Logpond read such a file for them.
+
+`imported/` and `failed/` must be writable folders inside `import/`, on the same filesystem as it. When one of them is a link that leads out of `import/`, a mount or a file, nothing is imported until it is fixed: the triplets wait in `import/`, and every scan logs which folder it is. Replace it with a folder, or remove it and let Logpond create it. A triplet that cannot be moved out of `import/` for another reason is logged once and left alone until its files change or Logpond restarts.
+
+If Logpond stops after it has stored a segment but before it has moved the marker, the next start recognizes the triplet by its hash and finishes the import. For the same reason, dropping a triplet again while its segment is still there counts as imported. Logpond reads both the dropped Parquet and the stored one in full to be sure, only in this case, and moves the triplet to `failed/` when the segment or its stored file is no longer the same. While it reads the stored file, a second or two per GB on an SSD, evicting that segment answers `409` and a rehydrate of it waits; searches go on.
 
 On failure:
 
 ```
-failed/202604120100/segment-202604120100.parquet
-failed/202604120100/manifest.json
-failed/202604120100/error.txt
+import/failed/segment-202604120100/segment-202604120100.parquet
+import/failed/segment-202604120100/segment-202604120100.manifest.json
+import/failed/segment-202604120100/segment-202604120100.ready
+import/failed/segment-202604120100/error.txt
 ```
 
-`error.txt` contains the rejection reason - typically a SHA-256 mismatch between the manifest's `parquet_sha256` and the actual file. Recompute the hash locally and verify:
+The folder is named after the files. `error.txt` contains the rejection reason - typically a SHA-256 mismatch between the manifest's `parquet_sha256` and the actual file. It does not give the file's hash, which is in Logpond's log (`parquet sha mismatch`). Recompute it and compare:
 
 ```bash
 sha256sum segment-202604120100.parquet
 ```
 
 The watched path is more forgiving than the HTTP endpoint: it does not enforce the multipart upload limits, so locally-produced Parquet from any tool is accepted as long as it parses, the schema matches, and the SHA-256 is right.
+
+### Segment IDs
+
+The manifest's `segment_id` names the segment's files, so an import accepts only 1 to 128 letters, digits, `-`, `_` and `.`, starting with a letter or a digit. Every ID Logpond writes fits, such as `202604120100` and `202604120100-late-1`, and so does one you make up, such as `staging-2026-04-12`. Anything else is refused before the segment is stored: `400 manifest_invalid` from the endpoint, an error in the Admin view's import form, and `import/failed/` in the watched directory.
+
+An ID imported by an older version that breaks this rule keeps working, unless it holds a `/` and so names another folder. Such a segment can still be searched, but Logpond does not archive or rehydrate it, and removing or evicting it updates the catalog and leaves its file on disk with a warning in the log (`not deleting a segment's local file`) that gives the path. Check that file and delete it yourself. Its **Evict** button in the Admin view works as usual; in the API, percent-encode the ID (`DELETE /api/rehydrated/x%2Fy`).
+
+### Sizes and limits
+
+Logpond records the size of the Parquet it received, not the manifest's `size_bytes` and `size_compressed`, because [`max_size`](retention.md) adds up the recorded sizes. A manifest whose sizes differ, for example one that gives the uncompressed size, is still imported, and the difference is logged (`the manifest's sizes are not its Parquet file's`). A negative `row_count`, `size_bytes` or `size_compressed` is refused, and so is a manifest over 1MiB, which is room for more than 14,000 source names.
+
+### Checking for earlier imports
+
+Versions up to v0.1.4 did not check segment IDs, followed symbolic links in `import/`, and registered the dropped file itself. If people you don't fully trust could import, or write to `import/`, look for what that may have left. Run these on the host, in the folder mounted at `/data` (the image has no `curl`, `jq` or `sqlite3`):
+
+1. List the imported segments. `GET /api/segments` gives every segment's `id`, `state`, `size_bytes` and `local_path`, at most 1,000 at a time. Repeat the command with `offset=1000`, `offset=2000` and so on until you have passed the `total` in the answer.
+
+   ```bash
+   curl -s 'http://localhost:8080/api/segments?limit=1000&offset=0' \
+     | jq -ac '.total, (.segments[] | select(.id | test("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$") | not) | [.id, .state, .local_path])'
+   ```
+
+   The first line is the total. The `-a` and `-c` options keep the names quoted and escaped, since one can hold characters that control your terminal.
+
+   Look at every state, `lost` included: a segment that was evicted has no `local_path` any more, but its ID still says which file it was, `rehydrated/segment-<id>.parquet`. That import wrote or replaced this file, and an older version deleted it on the eviction. With sign-in on, add `-H "Authorization: Bearer $LOGPOND_TOKEN"`.
+
+2. Look for links and for files that belong to another account in `rehydrated/`:
+
+   ```bash
+   find rehydrated -type l
+   find rehydrated -type f -printf '%u %p\n'
+   ```
+
+   Searches still follow such a link, and the owner of a file that isn't Logpond's account (`root` in the image) can still change it. [Replace the segment](#replacing-a-segment-you-dont-trust).
+
+3. Compare the sealed files with the hashes in the catalog, since an import could replace one:
+
+   ```bash
+   sqlite3 -readonly catalog.db "SELECT parquet_sha256 || '  ' || replace(local_path, '/data/', '') FROM segments WHERE local_path != '' AND parquet_sha256 != '';" | sha256sum --check --quiet | cat -v
+   ```
+
+   A file reported as `FAILED` is not the one that was sealed or imported. Restore it from the [archive](archival.md) or a backup.
+
+Segments imported through the watched directory by an older version were registered without a copy, so whoever dropped them could change them afterwards. [Replace](#replacing-a-segment-you-dont-trust) the ones you don't trust.
+
+The Admin view, `GET /api/segments` and the metrics show the sizes the catalog has, so a segment an older version imported with a false size in its manifest still shows that size there, and in their totals. `max_size` uses the size on disk instead. The shown size goes away when you replace the segment.
+
+### Replacing a segment you don't trust
+
+You need the Parquet and its manifest from a source you trust, not the copy in `rehydrated/`. An evicted segment with no archive copy stays in the catalog as `lost` and keeps its ID, so the same ID is refused with `409 segment_conflict`: give the replacement a new one. Here the old ID is `202604120100` and the new one `202604120100-replaced`.
+
+1. Write a manifest with the new ID. Everything else in it stays as it is:
+
+   ```bash
+   jq '.segment_id = "202604120100-replaced"' segment-202604120100.manifest.json > replaced.manifest.json
+   ```
+
+2. Evict the old segment, with **Evict** on the Admin view's Segments tab or:
+
+   ```bash
+   curl -X DELETE http://localhost:8080/api/rehydrated/202604120100
+   ```
+
+   If this leaves it `archived` rather than `lost`, it has an archive copy: when you trust that one, [rehydrate](#rehydration) it and stop here.
+
+3. Import the Parquet with the new manifest, through the endpoint:
+
+   ```bash
+   curl -X POST http://localhost:8080/api/import \
+     -F 'parquet=@segment-202604120100.parquet' \
+     -F 'manifest=@replaced.manifest.json'
+   ```
+
+   Don't use the watched directory for this while people you don't trust can write to `import/`: they could swap the files before Logpond reads them, or leave a link there that makes your copy overwrite another file.
+
+With sign-in on, add `-H "Authorization: Bearer $LOGPOND_TOKEN"` to the `curl` commands.
 
 ### A worked migration
 

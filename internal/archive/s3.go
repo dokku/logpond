@@ -163,6 +163,9 @@ func (b *S3Backend) Archive(ctx context.Context, ref SegmentRef) (ArchiveResult,
 	if ref.ParquetPath == "" {
 		return ArchiveResult{}, errors.New("s3 archive: ParquetPath required")
 	}
+	if err := segments.CheckPathID(ref.ID); err != nil {
+		return ArchiveResult{}, err
+	}
 	st, err := os.Stat(ref.ParquetPath)
 	if err != nil {
 		return ArchiveResult{}, fmt.Errorf("stat %s: %w", ref.ParquetPath, err)
@@ -370,6 +373,9 @@ func (b *S3Backend) uploadMultipart(ctx context.Context, key, path, sha string) 
 // into outDir, validates the SHA-256 against the manifest, and returns
 // the local paths.
 func (b *S3Backend) Retrieve(ctx context.Context, ref SegmentRef, outDir string) (RetrieveResult, error) {
+	if err := segments.CheckPathID(ref.ID); err != nil {
+		return RetrieveResult{}, err
+	}
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return RetrieveResult{}, fmt.Errorf("mkdir %s: %w", outDir, err)
 	}

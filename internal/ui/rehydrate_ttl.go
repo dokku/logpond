@@ -8,9 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-
 	"github.com/dokku/logpond/internal/audit"
+	"github.com/dokku/logpond/internal/pathparam"
 	"github.com/dokku/logpond/internal/rehydration"
 )
 
@@ -62,7 +61,7 @@ func (s *Server) rehydrateDialog(view string, isAdmin bool) *rehydrateDialogView
 // extend=<days> or keep=persistent. The UI can't time-limit a pinned
 // segment, so the API's set-from-now operation isn't offered here.
 func (s *Server) handleAdminRehydratedPatch(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
+	id := pathparam.Get(r, "id")
 	audit.Annotate(r.Context(), "rehydrated.extend", audit.Target{Type: "segment", ID: id, Name: id}, nil)
 	if s.catalog == nil {
 		http.Error(w, "catalog not configured", http.StatusInternalServerError)
