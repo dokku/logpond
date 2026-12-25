@@ -32,6 +32,11 @@ type Event struct {
 	// while the process shuts down. For an entry that says what was done
 	// besides what failed; the caller bounds how many it writes.
 	Unmerged bool
+	// MergeRepeats bounds the rows of a success that a request can cause
+	// at any rate: a user's first few in a window are written at once,
+	// and the rest are merged into a row for each client, with a repeat
+	// count and the distinct values of Details["q"].
+	MergeRepeats bool
 }
 
 // Options configures a Recorder.
@@ -62,6 +67,8 @@ type Recorder struct {
 	dropN atomic.Int64
 	aggMu sync.Mutex
 	agg   *aggregator
+
+	repeats repeats
 }
 
 // queueSize is the failure queue length.
@@ -190,6 +197,20 @@ func (r *Recorder) Record(ctx context.Context, e Event) {
 		r.enqueueFailure(row, failureKey(a, e.Pattern, e.Action, e.Target.ID, e.Status, e.Code))
 		return
 	}
+	if e.MergeRepeats {
+		q, _ := e.Details["q"].(string)
+		client := a.Method + "\x00" + a.TokenID + "\x00" + a.ClientIP
+		write, closed := r.repeats.add(row, ActorKey(a)+"\x00"+e.Action, client, q, r.now())
+		if len(closed) > 0 {
+			if err := r.cat.InsertAuditEvents(context.WithoutCancel(ctx), closed); err != nil {
+				r.logger.Warn("audit: writing merged events failed", "action", row.Action, "err", err)
+			}
+		}
+		if !write {
+			r.count(row.Outcome)
+			return
+		}
+	}
 	r.write(ctx, row)
 }
 
@@ -300,7 +321,7 @@ func (r *Recorder) purge(ctx context.Context) {
 }
 
 // Flush drains the failure queue and writes every open aggregation
-// window now. Tests call it before reading rows.
+// window and merged repeat now. Tests call it before reading rows.
 func (r *Recorder) Flush() {
 	if r == nil {
 		return
@@ -326,6 +347,7 @@ func (r *Recorder) process(closeAll bool) {
 		break
 	}
 	rows = append(rows, r.agg.tick(now, closeAll)...)
+	rows = append(rows, r.repeats.tick(now, closeAll)...)
 	if n := r.dropN.Swap(0); n > 0 {
 		rows = append(rows, catalog.AuditEvent{At: now.UTC(), ActorName: "system", ActorKind: KindSystem, AuthMethod: MethodNone,
 			Action: "audit.dropped", Outcome: OutcomeFailure, DetailsJSON: encodeDetails(map[string]any{"count": n}), RepeatCount: 1})
@@ -334,6 +356,6 @@ func (r *Recorder) process(closeAll bool) {
 		return
 	}
 	if err := r.cat.InsertAuditEvents(context.Background(), rows); err != nil {
-		r.logger.Warn("audit: writing failure batch failed", "rows", len(rows), "err", err)
+		r.logger.Warn("audit: writing event batch failed", "rows", len(rows), "err", err)
 	}
 }

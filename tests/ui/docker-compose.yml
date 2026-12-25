@@ -22,6 +22,8 @@ services:
       # Keeps the unauthenticated banner out of every existing spec and
       # capture; the logpond-auth service below tests sign-in.
       LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER: "true"
+      # Sign-in is off, so the name the specs open has to be listed (#412).
+      LOGPOND_AUTH_ALLOWED_HOSTS: logpond
       # #155: a built-in cap set in config (10 is level's default, so
       # nothing else changes), for the facet caps spec and capture.
       LOGPOND_FACETS_BUILTIN_LEVEL_CAP: "10"
@@ -47,6 +49,7 @@ services:
     environment:
       SEED: ${SEED:-42}
       LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER: "true"
+      LOGPOND_AUTH_ALLOWED_HOSTS: logpond-archive
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/ready"]
       interval: 2s
@@ -67,6 +70,7 @@ services:
       - ./facets185:/opt/facets185:ro
     environment:
       LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER: "true"
+      LOGPOND_AUTH_ALLOWED_HOSTS: logpond-facets185
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/ready"]
       interval: 2s
@@ -88,6 +92,7 @@ services:
       - ./diskfull287:/opt/diskfull287:ro
     environment:
       LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER: "true"
+      LOGPOND_AUTH_ALLOWED_HOSTS: logpond-diskfull
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/ready"]
       interval: 2s
@@ -110,6 +115,7 @@ services:
       - ./sources160:/opt/sources160:ro
     environment:
       LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER: "true"
+      LOGPOND_AUTH_ALLOWED_HOSTS: logpond-sources160
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/ready"]
       interval: 2s
@@ -134,6 +140,7 @@ services:
     environment:
       SEED: ${SEED:-42}
       LOGPOND_AUTH_HIDE_UNAUTHENTICATED_BANNER: "true"
+      LOGPOND_AUTH_ALLOWED_HOSTS: logpond-retention158
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/ready"]
       interval: 2s

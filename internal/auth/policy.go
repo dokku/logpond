@@ -31,9 +31,18 @@ type Rule struct {
 	// session_required. It is checked after the first matching rule,
 	// not as a rule of its own.
 	BrowserOnly bool
-	// CheckOrigin refuses a cross-origin browser request with sign-in off
-	// too. With sign-in on, every write is checked whatever this says.
-	CheckOrigin bool
+	// AnyHost serves the route whatever host name the request uses, with
+	// sign-in off (#412): the health check, for load balancers, and
+	// ingest, whose handler calls RefuseIngest once it knows the source.
+	AnyHost bool
+	// OwnPages refuses a GET that another site made a browser send, as a
+	// write is refused (#412): it writes something, costs a search, or is
+	// a fragment that only Logpond's own pages load.
+	OwnPages bool
+	// Page is a page of the UI. Another site may link to it, but not load
+	// it as an image, a script, a fetch or a frame (#412): some pages run
+	// a search, and only a link or a tab can use the answer.
+	Page bool
 }
 
 func safeMethod(m string) bool {
@@ -135,11 +144,15 @@ var adminReadPosts = map[string]bool{
 	"POST /ui/admin/sources/{source}/extract/preview":  true,
 }
 
-// originChecked are the writes checked for cross-origin with sign-in off
-// as well (#392). To cover every write, set CheckOrigin in Classify for
-// Access == AccessWrite instead.
-var originChecked = map[string]bool{
-	"POST /api/admin/segments/seal": true,
+// ownPagesGets are the API's GETs that write or do costly work. The
+// others are cheap lookups, and a link to one from another site is
+// harmless: its answer can't be read there.
+var ownPagesGets = map[string]bool{
+	"/api/query/export":                           true,
+	"/api/admin/audit":                            true,
+	"/api/admin/audit/export":                     true, // writes an audit entry
+	"/api/admin/promoted-attributes/suggest-type": true,
+	"/api/admin/retention/policy/preview":         true,
 }
 
 // Classify returns the policy for a method and chi route pattern. It is
@@ -150,7 +163,8 @@ func Classify(method, pattern string) Rule {
 	if browserOnly[method+" "+pattern] {
 		r.BrowserOnly = true
 	}
-	r.CheckOrigin = originChecked[method+" "+pattern]
+	r.OwnPages = method == http.MethodGet && (ownPagesGets[pattern] || strings.HasPrefix(pattern, "/ui/"))
+	r.Page = method == http.MethodGet && !r.OwnPages && !r.Open() && r.Level != LevelMetrics && !strings.HasPrefix(pattern, "/api/")
 	return r
 }
 
@@ -158,9 +172,9 @@ func classify(method, pattern string) Rule {
 	key := method + " " + pattern
 	switch {
 	case pattern == "/healthz" && method == http.MethodGet:
-		return Rule{Num: "1", Level: LevelOpen}
+		return Rule{Num: "1", Level: LevelOpen, AnyHost: true}
 	case pattern == "/ingest/{source_name}" && method == http.MethodPost:
-		return Rule{Num: "2", Level: LevelOpen}
+		return Rule{Num: "2", Level: LevelOpen, AnyHost: true}
 	case pattern == "/static/*", pattern == "/login" && (method == http.MethodGet || method == http.MethodPost),
 		pattern == "/logout" && method == http.MethodPost:
 		return Rule{Num: "3", Level: LevelOpen}

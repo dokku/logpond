@@ -77,7 +77,7 @@ The body is NDJSON: one JSON object per line, terminated with `\n`. The endpoint
 
 ## See it in the UI
 
-Open <http://localhost:8080/> in a browser. The search bar lives at the top, the facet sidebar on the left, the result list in the middle. Set the time range to "Last 1 hour" (the default `5m` will exclude an event timestamped exactly one minute ago less precisely than you might want) and your event appears.
+Open <http://localhost:8080/> in a browser. To open Logpond by another host name, add it to the `docker run` command with `-e LOGPOND_AUTH_ALLOWED_HOSTS=logs.example.com`; an IP address works as it is (see [With sign-in off](authentication.md#with-sign-in-off)). The search bar lives at the top, the facet sidebar on the left, the result list in the middle. Set the time range to "Last 1 hour" (the default `5m` will exclude an event timestamped exactly one minute ago less precisely than you might want) and your event appears.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/search-dark.webp">

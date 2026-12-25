@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -404,7 +405,7 @@ func run() error {
 		Events:    m.AuditEventsTotal,
 		Dropped:   m.AuditDroppedTotal,
 	})
-	authSvc, err := auth.New(ctx, auth.Options{Config: cfg.Auth, Catalog: cat, Audit: recorder, Logger: logger, Failures: m.AuthFailuresTotal})
+	authSvc, err := auth.New(ctx, auth.Options{Config: cfg.Auth, ListenAddress: cfg.ListenAddress, Catalog: cat, Audit: recorder, Logger: logger, Failures: m.AuthFailuresTotal})
 	if err != nil {
 		return fmt.Errorf("configuring auth: %w", err)
 	}
@@ -1658,13 +1659,28 @@ func newRouter(d routerDeps) (*api.Server, *ui.Server, error) {
 	return srv, uiSrv, nil
 }
 
-// warnAuth logs the startup warnings for sign-in (#157): auth off, a
-// plain-HTTP cookie, and wide trusted_proxies entries with proxy-header
-// sign-in.
+// warnAuth logs the startup warnings for sign-in (#157): auth off
+// (with the hosts Logpond then answers to, #412), a plain-HTTP cookie,
+// and wide trusted_proxies entries with proxy-header sign-in.
 func warnAuth(cfg *config.Config, logger *slog.Logger) {
 	a := cfg.Auth
 	if !a.Enabled {
 		logger.Warn("auth: sign-in is off; anyone who can reach the UI or API can change settings and delete data (set auth.enabled)")
+		hosts := a.AllowedHosts
+		listen := listenName(cfg.ListenAddress)
+		if listen != "" {
+			hosts = append(slices.Clone(hosts), listen)
+		}
+		switch {
+		case len(a.AllowedHosts) == 0 && listen != "":
+			logger.Warn("auth: with sign-in off, only requests for localhost, an IP address or listen_address are answered; if you reach Logpond by another host name, list it in auth.allowed_hosts (LOGPOND_AUTH_ALLOWED_HOSTS)", "listen_address", listen)
+		case len(a.AllowedHosts) == 0:
+			logger.Warn("auth: with sign-in off, only requests for localhost or an IP address are answered; if you reach Logpond by a host name, list it in auth.allowed_hosts (LOGPOND_AUTH_ALLOWED_HOSTS)")
+		case slices.Contains(a.AllowedHosts, "*"):
+			logger.Warn("auth: auth.allowed_hosts has *, so with sign-in off any website can point a host name at Logpond and read and change it through a visitor's browser; list the names you use instead")
+		default:
+			logger.Info("auth: with sign-in off, only requests for localhost, an IP address or a listed host name are answered", "allowed_hosts", hosts)
+		}
 		return
 	}
 	if a.Session.SecureCookie == "never" {
@@ -1679,6 +1695,15 @@ func warnAuth(cfg *config.Config, logger *slog.Logger) {
 				"user_header", a.Proxy.UserHeader, "entries", wide)
 		}
 	}
+}
+
+// listenName is listen_address when it is a host name that has to be
+// named as answered with sign-in off, or "".
+func listenName(addr string) string {
+	if _, err := netip.ParseAddr(strings.Trim(addr, "[]")); err == nil || strings.EqualFold(addr, "localhost") {
+		return ""
+	}
+	return addr
 }
 
 // sealingGate hands the segment manager's sealing reads their grants

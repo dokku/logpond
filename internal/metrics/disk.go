@@ -34,6 +34,11 @@ const (
 	// RefusedShuttingDown is a request that arrived once Logpond had
 	// begun to stop (#166), answered 503.
 	RefusedShuttingDown = "shutting_down"
+	// A browser's request from another website (#412), answered 403:
+	// cross_origin, or host_not_allowed for a host name that is not in
+	// auth.allowed_hosts. The reasons are the error codes.
+	RefusedCrossOrigin    = "cross_origin"
+	RefusedHostNotAllowed = "host_not_allowed"
 )
 
 func newDiskMetrics(reg *prometheus.Registry) *diskMetrics {
@@ -72,7 +77,7 @@ func newDiskMetrics(reg *prometheus.Registry) *diskMetrics {
 		}, []string{"reason"}),
 		IngestRefusedTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "logpond_ingest_refused_total",
-			Help: "Ingest requests refused, by reason: buffer_full and ingest_busy (rate refusals), disk_full, or shutting_down.",
+			Help: "Ingest requests refused, by reason: buffer_full and ingest_busy (rate refusals), disk_full, shutting_down, or cross_origin and host_not_allowed (sent by a browser from another website).",
 		}, []string{"reason"}),
 		SegmentWindowsReopened: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "logpond_segment_windows_reopened_total",

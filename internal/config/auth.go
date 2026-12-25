@@ -12,11 +12,15 @@ import (
 // Auth configures sign-in for the UI and API (issue #157). Every key is
 // read once at startup; a reload that changes one is refused.
 type Auth struct {
-	Enabled                   bool        `yaml:"enabled" reloadable:"false" secret:"false"`
-	BootstrapAdmin            string      `yaml:"bootstrap_admin" reloadable:"false" secret:"password"`
-	HideUnauthenticatedBanner bool        `yaml:"hide_unauthenticated_banner" reloadable:"false" secret:"false"`
-	Session                   AuthSession `yaml:"session"`
-	Proxy                     AuthProxy   `yaml:"proxy"`
+	Enabled                   bool   `yaml:"enabled" reloadable:"false" secret:"false"`
+	BootstrapAdmin            string `yaml:"bootstrap_admin" reloadable:"false" secret:"password"`
+	HideUnauthenticatedBanner bool   `yaml:"hide_unauthenticated_banner" reloadable:"false" secret:"false"`
+	// AllowedHosts are the host names Logpond answers to with sign-in
+	// off, besides localhost and IP addresses (#412): a name,
+	// *.example.com for every subdomain, or * for any name.
+	AllowedHosts []string    `yaml:"allowed_hosts" reloadable:"false" secret:"false"`
+	Session      AuthSession `yaml:"session"`
+	Proxy        AuthProxy   `yaml:"proxy"`
 }
 
 // AuthSession configures the built-in sign-in session cookie.
@@ -173,8 +177,28 @@ func (p AuthProxy) WideTrustedEntries() []string {
 	return out
 }
 
+// allowedHostRE is a host name, or * in place of its first label.
+// Underscores are not valid in DNS but Docker and Compose use them.
+var allowedHostRE = regexp.MustCompile(`^(\*\.)?[A-Za-z0-9_]([A-Za-z0-9_-]{0,62})(\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,62}))*\.?$`)
+
+func validAllowedHost(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "*" {
+		return true
+	}
+	if _, err := netip.ParseAddr(s); err == nil {
+		return true
+	}
+	return len(s) <= 253 && allowedHostRE.MatchString(s)
+}
+
 func (a Auth) validate() []string {
 	var errs []string
+	for i, h := range a.AllowedHosts {
+		if !validAllowedHost(h) {
+			errs = append(errs, fmt.Sprintf("auth.allowed_hosts[%d]: %q is not a host name; use a name such as logs.example.com, *.example.com for its subdomains, or * for any name, with no scheme, port or path", i, RedactURL(h)))
+		}
+	}
 	if a.BootstrapAdmin != "" {
 		name, pw, ok := a.BootstrapCredentials()
 		switch {

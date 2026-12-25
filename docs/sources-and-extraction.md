@@ -278,6 +278,8 @@ Last-used times are shown to the minute and written to the catalog once a minute
 
 The tab works with sign-in off. With sign-in on, it needs an admin, and every change on it needs a browser session: an admin API token can list sources and tokens through `GET /api/admin/sources`, but creating, renaming, revoking, restoring or deleting a token, or flipping the switch, answers `403 session_required`. For automation, put tokens in the config file or the env var. See [API Reference](api-reference.md#ingest-tokens).
 
+Ingest that a browser sends from another website is refused unless the source requires a token (see [Ingest from a browser](authentication.md#ingest-from-a-browser)).
+
 ### Tokens in the config
 
 ```yaml

@@ -68,6 +68,14 @@ These were measured with the data on a local disk; on a network block volume the
 
 ### Step 2: configure with environment variables
 
+With sign-in off, the default, Logpond answers only to `localhost`, IP addresses and the host names you list. Dokku doesn't pass an app's domains to its container, so list them yourself, or the UI and API answer `403 host_not_allowed`:
+
+```bash
+dokku config:set logpond LOGPOND_AUTH_ALLOWED_HOSTS=logpond.example.com
+```
+
+List every domain you use, separated by commas (`dokku domains:report logpond --domains-app-vhosts` prints them), and set it again when you change the domains. Add `logpond.web` if another container calls the API or scrapes `/metrics` by that name; Vector's ingest doesn't need it. With [sign-in on](#step-6-turn-on-sign-in) the setting isn't used. See [With sign-in off](authentication.md#with-sign-in-off).
+
 For a typical S3-backed deployment (Cloudflare R2 shown - swap the endpoint for AWS or MinIO):
 
 ```bash
@@ -175,7 +183,7 @@ If an auth proxy in front of Logpond already signs people in, set `LOGPOND_AUTH_
 curl -s -H 'X-Forwarded-User: admin' https://logpond.example.com/api/account
 ```
 
-`dokku http-auth` (Basic auth in front) is not a Logpond sign-in: Logpond doesn't see the user. See [Behind an auth proxy](authentication.md#behind-an-auth-proxy).
+`dokku http-auth` (Basic auth in front) is not a Logpond sign-in: Logpond doesn't see the user, and with sign-in off the domain still has to be in `LOGPOND_AUTH_ALLOWED_HOSTS`. See [Behind an auth proxy](authentication.md#behind-an-auth-proxy).
 
 ## 2. Wire Dokku to ship logs to Logpond
 

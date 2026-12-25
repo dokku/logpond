@@ -40,6 +40,9 @@ type Actor struct {
 	// Key is the failure aggregation key for an actor with no user id
 	// (the client address, or its /64 for IPv6).
 	Key string
+	// TokenID tells tokens with the same name apart when events are
+	// merged. It is not stored.
+	TokenID string
 }
 
 // System is the actor for background work.

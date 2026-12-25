@@ -13,6 +13,8 @@ These are the right hooks for "is it up?" and "is it well?" respectively. The Ad
 curl http://localhost:8080/healthz
 ```
 
+It needs no sign-in and answers whatever host name the request uses.
+
 Returns `200 OK` when the service is healthy:
 
 ```json
@@ -37,6 +39,8 @@ scrape_configs:
       - targets: ["logpond.internal:8080"]
 ```
 
+With sign-in off, leave `authorization` out. A scrape by host name then gets `403 host_not_allowed` until the name is listed, `LOGPOND_AUTH_ALLOWED_HOSTS=logpond.internal` here; a scrape by IP address needs nothing (see [With sign-in off](authentication.md#with-sign-in-off)).
+
 The metrics divide cleanly into a few groups:
 
 ### Ingest
@@ -51,7 +55,7 @@ The metrics divide cleanly into a few groups:
 | `logpond_ingest_request_duration_seconds{code}`  | Histogram per HTTP status code (`202`, `401`, `429`, ...). Watch the `202` p99 - the budget is under 50 ms sustained. Its buckets around the budget are 25, 37.5, 50, 75, 100 and 150 ms. It times the ingest handler only: time spent before the handler starts, such as a request waiting while the container's CPU quota holds the process, is seen only by the client (see [CPU limits and ingest latency](configuration.md#cpu-limits-and-ingest-latency)). |
 | `logpond_ring_buffer_fill_ratio`                 | Gauge, 0-1. Estimated bytes held by the ingest buffer against `memory_limits.ring_buffer`. Anything above ~0.5 sustained means the writer is not keeping up. |
 | `logpond_ingest_inflight_bytes`                  | Gauge, bytes. Decoded request bodies held by ingest requests that are still being read or extracted, against `memory_limits.ingest_requests`. Near the limit means requests are getting `429 ingest_busy`. |
-| `logpond_ingest_refused_total{reason}`           | Counter, ingest requests refused, by reason: `buffer_full` and `ingest_busy` (rate refusals, `429`), `disk_full` (free disk space at the reserve, `429`) or `shutting_down` (Logpond is stopping, `503`). |
+| `logpond_ingest_refused_total{reason}`           | Counter, ingest requests refused, by reason: `buffer_full` and `ingest_busy` (rate refusals, `429`), `disk_full` (free disk space at the reserve, `429`), `shutting_down` (Logpond is stopping, `503`), or `cross_origin` and `host_not_allowed` (sent by a browser from another website, `403`; see [Ingest from a browser](authentication.md#ingest-from-a-browser)). |
 | `logpond_ingest_journal_pending_events`          | Gauge, events in the [ingest journal](troubleshooting.md#the-ingest-journal) not stored yet. Above 0 after a start that found events a stop could not store; falls to 0 as they are stored. |
 | `logpond_ingest_journal_replayed_events_total`   | Counter, journalled events stored after a restart. |
 | `logpond_ingest_journal_bytes`                   | Gauge, bytes of the ingest journal's files on disk, at most twice `memory_limits.ring_buffer` plus one segment file. |

@@ -533,6 +533,10 @@ func applyEnv(c *Config) error {
 		c.Auth.Proxy.TrustedProxies = parseCommaList(v)
 	}
 
+	if v, ok := os.LookupEnv(EnvPrefix + "AUTH_ALLOWED_HOSTS"); ok {
+		c.Auth.AllowedHosts = parseCommaList(v)
+	}
+
 	const scriptEnvPrefix = EnvPrefix + "ARCHIVE_SCRIPT_ENV__"
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, scriptEnvPrefix) {

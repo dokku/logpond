@@ -334,7 +334,9 @@ func TestAuth157_AuthOffManagementIsDisabled(t *testing.T) {
 	}
 	defer cat.Close()
 	rec := audittest.NewWithCatalog(t, cat)
-	svc, _ := auth.New(context.Background(), auth.Options{Config: config.Defaults().Auth, Catalog: cat})
+	off := config.Defaults().Auth
+	off.AllowedHosts = []string{"example.com"} // httptest.NewRequest's host
+	svc, _ := auth.New(context.Background(), auth.Options{Config: off, Catalog: cat})
 	srv := New(Options{Buffer: ingest.NewBuffer(1 << 10), Extractors: map[string]*ingest.Extractor{}, Catalog: cat, Auth: svc, Audit: rec.Recorder})
 	rr := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rr, httptest.NewRequest("GET", "/api/admin/users", nil))
