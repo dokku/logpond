@@ -20,10 +20,10 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   }
   ```
 
-  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `invalid_retention_value`, `retention_conflict`, `confirmation_required`, `retention_unavailable`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `extract_stale`, `config_conflict`, `last_admin`, `internal_error`.
+  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `seal_failed`, `seal_busy`, `segment_unavailable`, `sealed_reads_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `invalid_retention_value`, `retention_conflict`, `confirmation_required`, `retention_unavailable`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `extract_stale`, `config_conflict`, `last_admin`, `internal_error`.
 - **Redirects.** Trailing slashes redirect with `308`. Wrong method returns `405` with `Allow`.
 - **CORS.** `GET` and `OPTIONS` allow any origin. Mutations are same-origin only.
-- **Authentication.** With sign-in on (see [Authentication](authentication.md)), every route except `POST /ingest/:source_name` and `GET /healthz` needs a principal: a browser session cookie, a trusted proxy's user header, or `Authorization: Bearer lp_...`. A request with none gets `401 unauthorized`; one without the role gets `403 forbidden`; a read-only token on a write gets `403 forbidden`; a user who must change their password gets `403 password_change_required`; a cross-site browser write gets `403 cross_origin`. `GET /metrics` takes a token only. The roles:
+- **Authentication.** With sign-in on (see [Authentication](authentication.md)), every route except `POST /ingest/:source_name` and `GET /healthz` needs a principal: a browser session cookie, a trusted proxy's user header, or `Authorization: Bearer lp_...`. A request with none gets `401 unauthorized`; one without the role gets `403 forbidden`; a read-only token on a write gets `403 forbidden`; a user who must change their password gets `403 password_change_required`; a cross-site browser write gets `403 cross_origin` (`POST /api/admin/segments/seal` with sign-in off too). `GET /metrics` takes a token only. The roles:
 
   | Routes | Needs |
   | --- | --- |
@@ -840,6 +840,34 @@ Run the retention evaluator manually.
 `window_end` is the end of the segment's window, which `max_age` counts from; `time_end` is its latest event.
 
 An action that failed has `error`. An action left for the next run has `skipped` instead, with `executed: false`: `"segment is being rehydrated"` when a rehydrate job is working on the segment, or `"segment changed since planning"` when its state or local file changed between planning and acting.
+
+## `POST /api/admin/segments/seal`
+
+Seal every open segment now, without waiting for its window to close, and wait for the seals to finish. `logpond seal` calls it (see [Sealing the open segments now](troubleshooting.md#sealing-the-open-segments-now)). It seals the current window's segment, a closed window's that is still waiting for its seal, and late segments, oldest first (a window's late segments by number), each through the normal seal; a seal already running is waited for and reported too. Unsealed files that no open segment holds are reported as not sealed, with the reason: a seal whose catalog write could not be confirmed (resolved on a later pass), a reopen that has not succeeded yet (for lack of disk, say), or a queued leftover job (a copy check or a late seal) on the seal loop. Events that arrive during and after the seal go to a new active segment, `<id>-late-<n>`, marked `attributes.logpond_late:true` like events for any sealed window. The request can take as long as the seals (minutes for a large hour); if the client goes away, the seals carry on. It needs an admin principal that can write, an admin API token included. A cross-site browser request is refused with `403 cross_origin`, with sign-in off too.
+
+A request that waits for a seal has two entries in the audit log: `segment.seal_requested` when it is accepted, with the ids it waits for (`requested`), and `segment.seal` when the last of them ends, with the `sealed`, `empty` and `failed` ids and the first `error`. Both are written at once and never merged with others, whether or not the client is still there, some seals fail or Logpond is stopping (error code `shutting_down`). A request that waits for none (refused, or nothing open) has one `segment.seal` entry.
+
+**Body:** none.
+
+**Response `200 OK`:**
+
+```json
+{
+  "segments": [
+    {
+      "id": "202605121400",
+      "status": "sealed",
+      "segment": { "id": "202605121400", "state": "sealed", "row_count": 1754012, "size_bytes": 90211544, "local_path": "/data/segments/sealed/segment-202605121400.parquet", "...": "..." },
+      "error": null
+    }
+  ],
+  "message": "sealed 1 segment(s)"
+}
+```
+
+`segment` is the sealed segment as [`GET /api/segments`](#get-apisegments) shows it. `status` is `sealed`, or `empty` for a segment that held no events, which is removed rather than sealed (`segment` is `null`). With nothing to seal, `segments` is empty and `message` is `no open segment to seal`.
+
+**Errors:** `500 seal_failed` when any segment was not sealed: `message` names the first failure and `details.segments` lists every segment as above, a failed one with `status: "failed"` and its `error`. A segment whose seal failed stays open and searchable, and the seal loop retries it; one whose seal's catalog write could not be confirmed is not open for writes, and the seal loop resolves it on a later pass. A seal delayed for lack of free disk is a failure here, and so are the leftovers above. `429 seal_busy`, with `Retry-After: 30`, while 16 requests are unfinished, counting those whose client has gone but whose seals still run; the refused request asks for no seal. `503 shutting_down` once Logpond has begun stopping, including for a request still waiting when it does; that answer does not list segments the request had already sealed, which its `segment.seal` audit entry lists and [`GET /api/segments`](#get-apisegments) shows after the next start.
 
 ## Retention policy
 

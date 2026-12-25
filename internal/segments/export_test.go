@@ -358,3 +358,23 @@ func ReaderOpen(m *Manager, id string) bool {
 
 // RetiredMax is retiredMax for tests.
 const RetiredMax = retiredMax
+
+// SortSegmentIDs sorts file ids oldest first, late segments by number
+// (#392).
+func SortSegmentIDs(ids []string) { sortSegmentIDs(ids) }
+
+// EnqueueSealReserved queues the seal of window's reserved late file
+// lid, as recovery does.
+func EnqueueSealReserved(m *Manager, window, lid, path string) {
+	m.enqueue(leftoverJob{kind: jobSealReserved, id: window, lid: lid, path: path})
+}
+
+// MaxSealCalls is maxSealCalls for tests.
+const MaxSealCalls = maxSealCalls
+
+// SealWaiters is the number of SealNow calls waiting (#392).
+func SealWaiters(m *Manager) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.sealWaiters)
+}

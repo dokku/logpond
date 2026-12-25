@@ -27,6 +27,11 @@ type Event struct {
 	Code    string
 	// Pattern is the route pattern for the failure aggregation key.
 	Pattern string
+	// Unmerged writes a failure as a success is written: at once, as its
+	// own row, outside the aggregation and the cap on failures, and also
+	// while the process shuts down. For an entry that says what was done
+	// besides what failed; the caller bounds how many it writes.
+	Unmerged bool
 }
 
 // Options configures a Recorder.
@@ -153,7 +158,8 @@ func actorKeyOf(a Actor) string {
 	return "ip:" + a.ClientIP
 }
 
-// Record writes an event. A failure goes through the async writer.
+// Record writes an event. A failure goes through the async writer
+// unless it is Unmerged.
 func (r *Recorder) Record(ctx context.Context, e Event) {
 	if r == nil {
 		return
@@ -170,15 +176,16 @@ func (r *Recorder) Record(ctx context.Context, e Event) {
 		outcome = OutcomeSuccess
 	}
 	row := toRow(e.At, a, e.Action, outcome, e.Target, e.Request, e.Details, e.Status, e.Code)
-	if outcome == OutcomeFailure {
+	if outcome == OutcomeFailure && !e.Unmerged {
 		r.enqueueFailure(row, failureKey(a, e.Pattern, e.Action, e.Target.ID, e.Status, e.Code))
 		return
 	}
-	r.writeSuccess(ctx, row)
+	r.write(ctx, row)
 }
 
-func (r *Recorder) writeSuccess(ctx context.Context, row catalog.AuditEvent) {
-	r.count(OutcomeSuccess)
+// write inserts row now, whether or not ctx has ended.
+func (r *Recorder) write(ctx context.Context, row catalog.AuditEvent) {
+	r.count(row.Outcome)
 	if err := r.cat.InsertAuditEvent(context.WithoutCancel(ctx), row); err != nil {
 		r.logger.Warn("audit: writing event failed", "action", row.Action, "err", err)
 	}
@@ -215,7 +222,7 @@ func (r *Recorder) Finish(ctx context.Context, p *Pending, status int, code stri
 		r.enqueueFailure(row, failureKey(a, request, action, target.ID, status, code))
 		return
 	}
-	r.writeSuccess(ctx, row)
+	r.write(ctx, row)
 }
 
 // failureKey builds the aggregation key: actor, route pattern, action,

@@ -141,14 +141,13 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		maxLife:  opts.Config.MaxLifetimeDuration(),
 		hasher:   newHasher(),
 		streams:  newStreamRegistry(),
-		cop:      http.NewCrossOriginProtection(),
+		cop:      newCrossOrigin(),
 		warn:     &warnTimer{},
 	}
 	// With trusted_proxies explicitly empty every client may share the
 	// proxy's address, so the per-IP block could lock everyone out.
 	ipRule := !(opts.Config.Proxy.TrustedProxiesExplicit && len(opts.Config.Proxy.TrustedProxies) == 0)
 	s.limiter = newLimiter(ipRule)
-	s.cop.AddInsecureBypassPattern("/ingest/")
 	if !opts.Config.Enabled {
 		return s, nil
 	}
@@ -169,6 +168,25 @@ func New(ctx context.Context, opts Options) (*Service, error) {
 		s.secret = sec
 	}
 	return s, nil
+}
+
+func newCrossOrigin() *http.CrossOriginProtection {
+	cop := http.NewCrossOriginProtection()
+	cop.AddInsecureBypassPattern("/ingest/")
+	return cop
+}
+
+// defaultCrossOrigin is the check for a nil Service.
+var defaultCrossOrigin = newCrossOrigin()
+
+// checkOrigin refuses a browser's cross-origin request that can change
+// something, by Sec-Fetch-Site or else Origin. A client that sends
+// neither (curl, a script, `logpond seal`) passes. A nil Service checks.
+func (s *Service) checkOrigin(r *http.Request) error {
+	if s == nil || s.cop == nil {
+		return defaultCrossOrigin.Check(r)
+	}
+	return s.cop.Check(r)
 }
 
 // Enabled reports whether sign-in is on. A nil Service is off.

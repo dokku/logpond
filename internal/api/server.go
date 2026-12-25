@@ -108,6 +108,8 @@ type Server struct {
 	// GET /api/admin/config (#202). Either may be nil.
 	config atomic.Pointer[config.Config]
 	limits *limits.Result
+	// sealer seals the open segments on demand (#392).
+	sealer Sealer
 }
 
 // Metrics is the subset of the central metrics struct that the API
@@ -192,6 +194,9 @@ type Options struct {
 	// startup, shown by GET /api/admin/config (#202). Nil shows null.
 	Config *config.Config
 	Limits *limits.Result
+	// Sealer seals the open segments on demand for
+	// POST /api/admin/segments/seal (#392). Nil answers 503.
+	Sealer Sealer
 }
 
 // New builds a Server with all currently-implemented routes registered.
@@ -258,6 +263,7 @@ func New(opts Options) *Server {
 		ingestTokens:    opts.IngestTokens,
 		extraction:      opts.Extraction,
 		extractSampler:  opts.ExtractSampler,
+		sealer:          opts.Sealer,
 	}
 	s.config.Store(opts.Config)
 	if s.auditReader == nil {

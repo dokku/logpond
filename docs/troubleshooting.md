@@ -322,6 +322,36 @@ The lock ends with the process that holds it, however it ends (a crash or `SIGKI
 
 On a filesystem that does not support file locks (an NFS mount without a lock service, some FUSE filesystems), the start logs `the data directory's filesystem does not support file locks; starting without the data directory lock, so nothing stops a second Logpond process from using it` with the error, and starts without the lock; make sure only one process uses the directory. A data directory shared between hosts over a network filesystem is not supported: some mounts (NFS with `nolock`) accept the lock but enforce it on one host only.
 
+### Sealing the open segments now
+
+A segment seals once its window has closed and the seal grace has passed. To seal now, for example before a downgrade, run `logpond seal` next to the running server, or call [`POST /api/admin/segments/seal`](api-reference.md#post-apiadminsegmentsseal):
+
+```bash
+dokku enter logpond web logpond seal
+```
+
+`dokku enter` runs it inside the running container. Without `-url` or `LOGPOND_URL`, the command reads the same config as the server (`LOGPOND_CONFIG`, or `/etc/logpond/config.yaml`, with the `LOGPOND_*` variables and Dokku's `PORT`) and connects to the server's `port` and `listen_address`, on `127.0.0.1` when the server listens on every address. Elsewhere pass `-url` or set `LOGPOND_URL`. The command follows no redirects, and uses a proxy from the environment (`HTTP_PROXY` and so on) only with a URL you gave it.
+
+With sign-in on, the command needs an admin API token that can write (a read-only token gets `403 forbidden`). Run it in a terminal with `-token-file -` and paste the token at the prompt, which does not show it:
+
+```bash
+dokku enter logpond web logpond seal -token-file -
+```
+
+From a script, put the token in a file the container can read, for example in the `/data` mount, and remove it afterwards:
+
+```bash
+sudo install -m 600 seal-token /var/lib/dokku/data/storage/logpond/seal-token
+dokku enter logpond web logpond seal -token-file /data/seal-token
+sudo rm /var/lib/dokku/data/storage/logpond/seal-token
+```
+
+Without a terminal `dokku enter` does not pass on its standard input, so a token piped to it never arrives (`no API token in standard input`); elsewhere `-token-file -` reads a piped token too. The command also takes the token from `LOGPOND_API_TOKEN`. Do not set that in the command line (`dokku enter logpond web env LOGPOND_API_TOKEN=lp_... logpond seal`): the token is then in the host's process list and your shell history.
+
+The command seals every open segment, oldest first: the current window's, a closed window's that is still waiting for its seal, and late segments (by number). A seal that is already running is waited for and reported too. Each seal is a normal seal, with the same memory limits, disk check and catalog write, and the sealed segment is then archived and deleted by retention like any other. The command waits until the seals are done and prints one line for each segment, for example `sealed 202605121400: 3598221 events, 183921002 bytes /data/segments/sealed/segment-202605121400.parquet`. A segment that held no events is removed instead (`removed <id>: it held no events`). With nothing to seal it prints `no open segment to seal` and exits 0. If any seal fails, the command prints the error for that segment and exits 1. A segment whose seal failed stays open and searchable, and the seal loop retries it as usual. A seal whose catalog write could not be confirmed is reported as such: the segment is not open for writes, and the seal loop resolves it on a later pass. A seal delayed for lack of free disk counts as a failure here and is not waited for. Files that are waiting to be sealed but are not an open segment are reported as not sealed too, with the reason: a seal whose catalog write is awaiting resolution, a reopen that has not succeeded yet (for lack of disk, say), or a leftover job (a copy check or a late seal) queued on the seal loop; run the command again once that clears. The command does not report files Logpond has set aside in `orphans/`, files in `segments/active/` whose name is not a segment id (Logpond ignores them), or events not yet written to a segment. When Logpond stops while the command waits, it gets `503 shutting_down`, which does not list the segments the call had already sealed; the audit log and, after the next start, the Segments view show them. At most 16 calls can be unfinished at once, counting those whose caller gave up while their seals still run; one more gets `429 seal_busy`. `-timeout` (default `1h`, `0` for no limit) sets how long the command waits; when it gives up, or when you interrupt it, the seals it started still run. `-json` prints the API's JSON response. Control and invisible characters in what the server sends are printed escaped.
+
+The seal of the current window does not stop ingest. Events that arrive while it runs, and after it, go to a new active segment, a late segment `<id>-late-<n>` for the same window, which seals into its own Parquet when the window closes (or at the next `logpond seal`). As with any window that has sealed, those events are marked `attributes.logpond_late:true` with the window as `attributes.logpond_intended_segment`, and the switch is logged at info as `the current window was sealed on demand; writing its new events to a late segment`. The audit log records each request that waits for a seal twice, with who made it: `segment.seal_requested` when it is accepted, with the segment ids, and `segment.seal` when its last seal ends, with the ids that were sealed, empty and failed, also when the caller has gone or Logpond is stopping.
+
 ### Late Parquet files after a downgrade
 
 A Logpond from before the two-file segments reads only `<id>.duckdb`. After a downgrade it does not search the rows in an open segment's second file, `<id>.duckdb.b`, and if it seals that segment it leaves the second file behind. The next start of a newer Logpond seals that file into its own Parquet, `segments/sealed/segment-<id>-late-<n>.parquet`, with each row marked `attributes.logpond_late:true` and `attributes.logpond_intended_segment:"<id>"`. It shows in the Segments view as segment `<id>-late-<n>`, and its rows are found by their event time as usual. To avoid the gap in searches, let the open segments seal before you downgrade.

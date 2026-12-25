@@ -47,7 +47,7 @@ The settings, all read at start (none hot-reload):
 There are two roles:
 
 - **Viewer**: search, live tail, saved queries, facet sets, alerts (create, edit, test and delete any alert), and their own API tokens and password.
-- **Admin**: everything a viewer can do, plus the Admin tabs (storage, retention and its policy, archive, segments, facets and promoted fields, users and the audit log), rehydrate, changing a rehydrated segment's time limit and import, and config reload.
+- **Admin**: everything a viewer can do, plus the Admin tabs (storage, retention and its policy, archive, segments, facets and promoted fields, users and the audit log), rehydrate, changing a rehydrated segment's time limit and import, sealing the open segments (`logpond seal`), and config reload.
 
 Saved queries, alerts and facet sets are shared: anyone signed in can use, edit and delete them. Lists group them into **Yours**, **Others** (with "by <name>") and **Before sign-in** (made while sign-in was off).
 
@@ -81,7 +81,7 @@ Changing your password signs out your other sessions; an admin's reset, a disabl
 
 To sign everyone out at once, set a new `auth.session.secret` (or, if you never set one, delete the `session_hmac` row from the catalog's `auth_secrets` table) and restart.
 
-With sign-in on, writes from a browser, sign-in and sign-out included, are refused with `403 cross_origin` when they come from another site (Logpond checks `Sec-Fetch-Site` and `Origin`), and a live tail WebSocket must come from the same origin. Tools that send neither header, such as `curl`, are not affected.
+With sign-in on, writes from a browser, sign-in and sign-out included, are refused with `403 cross_origin` when they come from another site (Logpond checks `Sec-Fetch-Site` and `Origin`), and a live tail WebSocket must come from the same origin. Tools that send neither header, such as `curl`, are not affected. `POST /api/admin/segments/seal` is checked this way with sign-in off too.
 
 ## API tokens
 
@@ -170,7 +170,7 @@ A service account by that name is never used. Remove the variable when you are b
 
 Logpond records every change, with sign-in on or off, in an audit log that admins read on the **Audit log** tab (`/admin/audit`). It records:
 
-- each write request (sign-in, sign-out, password changes, users and tokens, saved queries, alerts and alert tests, facets (`facet.create`, `.update` and `.delete`, including built-in facet caps) and facet sets, promoted fields (`promoted_attribute.create`, `.update` and `.delete`), retention runs, retention policy changes (`retention.policy.update` and `retention.policy.reset`, with each changed field's value before and after), archive, verify, rehydrate, import, extending or pinning rehydrated segments (`rehydrated.extend`, `rehydrated.pin` and `rehydrated.set_limit`), deleting rehydrated segments, and config reloads), with who, from which address, what changed (before and after, with secrets left out) and the result;
+- each write request (sign-in, sign-out, password changes, users and tokens, saved queries, alerts and alert tests, facets (`facet.create`, `.update` and `.delete`, including built-in facet caps) and facet sets, promoted fields (`promoted_attribute.create`, `.update` and `.delete`), retention runs, retention policy changes (`retention.policy.update` and `retention.policy.reset`, with each changed field's value before and after), archive, verify, rehydrate, import, extending or pinning rehydrated segments (`rehydrated.extend`, `rehydrated.pin` and `rehydrated.set_limit`), deleting rehydrated segments, sealing the open segments on demand (`segment.seal_requested` with the segment ids when a request is accepted, and `segment.seal` with each one's outcome when its seals end; neither is aggregated), and config reloads), with who, from which address, what changed (before and after, with secrets left out) and the result;
 - failed writes and failed sign-ins, aggregated: repeats of the same failure from the same client within a minute become one entry with a repeat count, and at most 120 failure entries are written a minute (the rest are counted in an `audit.failures_suppressed` entry);
 - background work as `system`: scheduled retention runs that archive or delete, rehydrated segment eviction, the import watcher, the first-start bootstrap and `SIGHUP` reloads.
 

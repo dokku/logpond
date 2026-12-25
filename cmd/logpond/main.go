@@ -65,6 +65,15 @@ func main() {
 	}
 }
 
+// configPathFromEnv is the config file's path: $LOGPOND_CONFIG, or
+// /etc/logpond/config.yaml.
+func configPathFromEnv() string {
+	if p := os.Getenv("LOGPOND_CONFIG"); p != "" {
+		return p
+	}
+	return "/etc/logpond/config.yaml"
+}
+
 func run() error {
 	// Subcommands are dispatched before flag.Parse so they can each
 	// own their own flag handling without colliding with the server's
@@ -75,6 +84,8 @@ func run() error {
 			return runGenToken(os.Args[2:])
 		case "read":
 			return runRead(os.Args[2:], os.Stdout, os.Stderr)
+		case "seal":
+			return runSeal(os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
 		}
 	}
 
@@ -85,10 +96,7 @@ func run() error {
 		return nil
 	}
 
-	configPath := os.Getenv("LOGPOND_CONFIG")
-	if configPath == "" {
-		configPath = "/etc/logpond/config.yaml"
-	}
+	configPath := configPathFromEnv()
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
@@ -492,6 +500,7 @@ func run() error {
 		AuditReader:      auditReader,
 		Config:           cfg,
 		Limits:           &lim,
+		Sealer:           mgr,
 	}, UI: ui.Options{
 		Logger:           logger,
 		Executor:         executor,

@@ -260,7 +260,9 @@ func (m *Manager) reserveLateFile(ctx context.Context, id, path string) (string,
 		return "", fmt.Errorf("reserving %s as %s: %w", path, dest, err)
 	}
 	if err := fsyncDir(m.activeDir); err != nil {
-		return "", err
+		// The file is renamed: its id goes back with the error, so the
+		// caller still queues its seal (#392).
+		return lid, err
 	}
 	m.logger.Warn("recovery: sealing a leftover file of a window that is no longer open late",
 		"id", id, "path", path, "late_id", lid)
