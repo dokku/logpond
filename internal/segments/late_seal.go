@@ -210,6 +210,7 @@ func (m *Manager) markSealedFromDisk(ctx context.Context, id, path string) error
 		SourceNames:    string(sourcesJSON),
 		TimeStart:      lo,
 		TimeEnd:        hi,
+		SchemaVersion:  m.schemaOnDisk(id, path),
 	})
 }
 

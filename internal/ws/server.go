@@ -996,7 +996,7 @@ func eventToPayload(f EventFrame) eventPayload {
 	out := eventPayload{
 		Timestamp: ev.Timestamp.UTC().Format(time.RFC3339Nano),
 		Source:    ev.Source,
-		Raw:       ev.Raw,
+		Raw:       ev.RawLine(),
 		ID:        f.ID,
 	}
 	// The event's strings and attribute map are shared with every other
@@ -1006,8 +1006,8 @@ func eventToPayload(f EventFrame) eventPayload {
 		if n := int64(len(ev.Message)); n > f.BodyLimit {
 			ev.Message, cut.Message = query.CutText(ev.Message, f.BodyLimit), n
 		}
-		if n := int64(len(ev.Raw)); n > f.BodyLimit {
-			out.Raw, cut.Raw = query.CutText(ev.Raw, f.BodyLimit), n
+		if n := int64(len(out.Raw)); n > f.BodyLimit {
+			out.Raw, cut.Raw = query.CutText(out.Raw, f.BodyLimit), n
 		}
 	}
 	out.Attributes, cut.Attributes = query.CutSharedAttributes(ev.Attributes, f.BodyLimit)

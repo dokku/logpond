@@ -41,6 +41,15 @@ Manifests are optional. When a manifest sits next to a Parquet file (`segment-<i
 
 Segments sealed by any Logpond version work, including the older ones with a plain timestamp and a plain string `attributes` column, and segments with [promoted attribute columns](configuration.md#promoting-attributes). Files of different kinds can be read together.
 
+### Schema versions
+
+A segment file has a row schema version, which `read` tells from the file's columns:
+
+- **Version 1** stores each event's original line in a `raw` column.
+- **Version 2** stores the line once. It has no `raw` column: `rest` holds the line with the message's value cut out, and `message_at` the byte offset where the message goes back, written as a JSON string. A row whose `message_at` is NULL holds the whole line in `rest`.
+
+`read` reads both, together, and prints the same events for both: the `raw` field of the `json` and `csv` output is the rebuilt line. Free text matches in the message or in `rest` on a version 2 file. A manifest names its file's version in `schema_version`; `read` accepts manifest versions `1` and `2`.
+
 ## The query
 
 Give the query with `--query` (or `-q`), or as the last argument:

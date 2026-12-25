@@ -458,9 +458,8 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 	}
 
 	promoted := e.promotedSnapshot()
-	searchC := CompileSearch(req.Search)
 	timeC := timeSpan(req.From.UTC(), req.To.UTC())
-	baseWhere, err := newSegmentWhere(req.Filter, promoted, []Compiled{timeC}, searchC)
+	baseWhere, err := newSegmentWhere(req.Filter, promoted, []Compiled{timeC}, req.Search)
 	if err != nil {
 		return Response{}, err
 	}
@@ -617,7 +616,7 @@ func (e *Executor) Count(ctx context.Context, req Request, limitGuard int) (int6
 	}
 
 	timeC := timeSpan(req.From.UTC(), req.To.UTC())
-	where, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{timeC}, CompileSearch(req.Search))
+	where, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{timeC}, req.Search)
 	if err != nil {
 		return 0, false, 0, 0, err
 	}
@@ -896,8 +895,6 @@ func andCompiled(a, b Compiled) Compiled {
 // decode into a map; the cast returns the stored JSON text unchanged and
 // is a no-op on VARCHAR (active segments, older sealed segments).
 const attributesColumn = `CAST(attributes AS VARCHAR) AS attributes`
-
-const selectColumns = `"timestamp", service, level, message, host, source, ` + attributesColumn + `, raw`
 
 // queryActive returns the first limit rows of an open segment that
 // match where, in the order sortKeys give. It picks them by their keys

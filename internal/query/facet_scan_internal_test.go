@@ -127,7 +127,7 @@ func TestFacetScan_TimeOnlyRouting(t *testing.T) {
 		{"term", nil, "needle", false},
 		{"@attr:x", Leaf{Field: "attributes.attr", Op: OpEq, Value: "x"}, "", false},
 	} {
-		w, err := newSegmentWhere(c.filter, promote.Snapshot{}, nil, CompileSearch(c.search))
+		w, err := newSegmentWhere(c.filter, promote.Snapshot{}, nil, c.search)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
@@ -159,7 +159,7 @@ func TestFacetScan_Explain(t *testing.T) {
 	if _, err := db.ExecContext(ctx, facetUnorderedSQL); err != nil {
 		t.Fatal(err)
 	}
-	w, err := newSegmentWhere(nil, promote.Snapshot{}, nil, CompileSearch("needle"))
+	w, err := newSegmentWhere(nil, promote.Snapshot{}, nil, "needle")
 	if err != nil {
 		t.Fatal(err)
 	}

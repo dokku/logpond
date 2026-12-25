@@ -264,3 +264,55 @@ Nothing is implemented yet. The implementation touches `internal/segments` and `
 - Option 2 was split into 2a, 2b and 2c, since "store each body once" does not say which copy stays; the two storage shapes behind them were both measured.
 - The estimates scale §8.6's constants by measured ratios instead of replacing them with this run's own figures, so the "today" column stays §8.6's. PRD §8 was not edited.
 - The harness is a test under the `measure143` build tag in its own package, `internal/measure143`, so no product code and no other ticket's package is touched.
+
+## Implementation
+
+### PR 1 (#393): read schema version 2 segments
+
+The read side lands first, so no commit on main writes a version 2 row before main can read it. A running Logpond behaves as before: the active table, every seal and every manifest it writes are version 1.
+
+- **A file's version comes from its columns.** A file with `rest` and no `raw` is version 2. `query.Layout`, the per-file map the compiler already takes for promoted columns, carries the version under a reserved key that no column can have, so every place that compiles per layout got the version without a signature change.
+- **Free text and the `raw` leaf compile per version.** `newSegmentWhere` takes the search text instead of a compiled tail, and caches one clause per row schema version when the filter names no promoted field. An open segment's layout is version 1 until PR 2 changes the active table.
+- **One scanner.** `storedRow` in `internal/query/event_form.go` replaces `scanFetched`'s body, the two scanners in `export.go` and the one in `reader.window`. Both versions select the same list; a version 1 file's `raw` stands in for `rest` with no offset.
+- **The sealed need.** A read set and a footer's chunks keep naming the line column `raw` whatever the file calls it, so the need formula and its fitted tables are unchanged.
+- **Time ids.** `TimeSum` in Go and `Layout.timeSumSQL` in SQL give the sums of PRD §13.32.
+- **The file set.** `segments.LocalFiles` names a local segment's Parquet and manifest; retention's two deletes, the evictor, `settle.go`'s cleanups, the three import paths and the script backend's retrieve cleanup use it.
+- **Version 2 files in tests** come from `internal/schema2test`, which rewrites a version 1 Parquet. `testdata/main-487c411` there is a data directory written by main at 487c411 (a sealed segment with its manifest, an active pair with its WAL, the catalog and an ingest journal), which the tests read with the new code.
+
+Divergences from the plan and decisions made while implementing:
+
+- **A manifest without `schema_version` is version 1.** The plan said to validate `schema_version` in {1, 2}. The field was never checked before, and a hand-written manifest may leave it out, so 0 reads as 1; any other value is refused.
+- **A manifest that names a bodies file is refused** until the code that reads one lands (#395), rather than imported with its large events missing.
+- **This build writes `manifest_version` 1 for everything it seals.** An imported segment is `rehydrated` and every archive path needs `sealed`, so an imported version 2 segment is never archived. A version 2 Parquet becomes `sealed` here only through recovery: a file in `segments/sealed/` with no catalog row, or one placed beside an `active` row (a crash or a full disk between the seal's rename and its catalog write). Both paths record the version the columns tell and log a warning when they cannot read it. An archive does not rely on the row: `manifestFor` reads the version from the Parquet's columns, which also covers rows registered before this change, and falls back to the row with a warning only when the footer's schema cannot be read.
+- **The schema version of a file Logpond did not write comes from its footer, read in Go.** `segments.ParquetSchemaVersion` reads the column names from the first megabyte of the footer with a small Thrift reader, so the three import paths, which open no DuckDB instance today, still open none and the memory bounds of #304 are untouched. Recovery already has an instance open on the file and could have used a DESCRIBE; it uses the same reader so there is one rule in one place. A footer that names more than 100,000 schema elements is refused. Import refuses a manifest whose `schema_version` disagrees with the columns; a footer that cannot be read is not checked.
+- **A stored `message_at` below 0 is a whole-line row** in SQL and in Go alike. Only a file Logpond did not write can hold one.
+- **`ingest.Event` keeps `Raw`** until #394 replaces it with `Rest` and `MessageAt`. `RawLine()` exists and the journal, the store, the dead letter file, the live tail's id and its frame use it.
+- **A message with a NUL byte does not split.** go-duckdb (v2.4.3, `setBytes`) appends a Go string through a C string, so `message` is stored cut at its first NUL; `raw` is intact because its NUL is escaped. The same happens to service, level, host and source, on main too, and has its own ticket. The split rule therefore compares the line with the message as stored (PRD §7.2): #394 must do the same, or a split row would rebuild without the bytes after the NUL and its live tail id would never resolve.
+
+
+Read benchmarks, on the droplet `bench-a` (`s-2vcpu-4gb`): 300,000 events of 1KB and 100,000 of 4KB in one sealed hour, main at 3ba0cb0 against this branch at 2385979 on the same version 1 file and against a version 2 rewrite of it. Medians of 20 rounds with the order rotated, in ms. An earlier run on the laptop was too noisy to read and is not kept here.
+
+| Action | 1KB main | 1KB branch | 1KB delta | 1KB version 2 | 4KB main | 4KB branch | 4KB delta | 4KB version 2 |
+|---|---|---|---|---|---|---|---|---|
+| Page, UI form | 101.19 | 102.52 | +1.3% | -3.9% | 100.52 | 101.09 | +0.6% | -14.6% |
+| Page, API form | 111.25 | 112.76 | +1.4% | -7.4% | 144.17 | 147.68 | +2.4% | -37.5% |
+| Page, full form | 108.41 | 110.17 | +1.6% | -6.7% | 146.12 | 148.48 | +1.6% | -40.8% |
+| Page with a term | 1669.69 | 1663.69 | -0.4% | -43.9% | 1975.37 | 1995.97 | +1.0% | -46.7% |
+| Page with an attribute | 247.81 | 249.98 | +0.9% | -2.2% | 152.17 | 153.02 | +0.6% | -9.3% |
+| Count with a term | 3086.91 | 3107.42 | +0.7% | -43.7% | 3623.32 | 3812.71 | +5.2% | -47.4% |
+| Count with an attribute | 98.13 | 100.40 | +2.3% | +1.2% | 91.50 | 99.78 | +9.1% | +2.5% |
+| Histogram with a term | 1662.38 | 1613.68 | -2.9% | -45.2% | 1951.66 | 2036.35 | +4.3% | -46.7% |
+| Facets with a term | 1764.83 | 1798.18 | +1.9% | -40.0% | 2112.66 | 2207.14 | +4.5% | -44.6% |
+| Event fetch | 3206.09 | 3171.16 | -1.1% | -16.7% | 5373.47 | 5502.37 | +2.4% | -24.2% |
+| Export with a term | 3490.82 | 3410.48 | -2.3% | -43.9% | 4174.03 | 4231.00 | +1.4% | -47.7% |
+| Export, everything | 435.38 | 447.90 | +2.9% | -7.3% | 1127.65 | 1164.01 | +3.2% | -14.0% |
+| Open segment page | 18.12 | 17.94 | -1.0% | +1.9% | 13.46 | 14.86 | +10.4% | +4.2% |
+| Open segment page, API form | 16.55 | 16.54 | -0.0% | -0.0% | 15.52 | 16.18 | +4.3% | +2.1% |
+| Open segment count with a term | 101.81 | 101.73 | -0.1% | +1.1% | 105.16 | 106.53 | +1.3% | +1.4% |
+
+The delta columns are the branch against main on the version 1 file; the version 2 columns are the branch on the version 2 file against main on the version 1 file.
+
+- **1KB: every action is within the plan's 5% of main on version 1 files.**
+- **4KB: three actions are over 5% on version 1 files**: the open segment's page +10.4% (13.46 to 14.86ms, slower in 17 of 20 rounds), a count with an attribute +9.1% (91.5 to 99.8ms) and a count with a term +5.2% (3.62 to 3.81s). The user accepted the three and chose to merge.
+- **Version 2 files: every action is within 5% of main or faster**, and free text searches are 40% to 47% faster.
+- **Version 2 files were about half the size** in the laptop's build of the same shapes: 210MB to 110MB at 1KB, 264MB to 134MB at 4KB.

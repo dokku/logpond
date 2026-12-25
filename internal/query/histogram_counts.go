@@ -443,7 +443,7 @@ func (p *countsPlan) segment(ctx context.Context, s catalog.Segment, add func(b,
 	w, err := newSegmentWhere(p.req.Filter, p.e.promotedSnapshot(), []Compiled{
 		timeSpan(from, to),
 		{SQL: "(" + strings.Join(parts, " OR ") + ")", Args: args, rule: ruleOrOf(rules...)},
-	})
+	}, "")
 	if err != nil {
 		return true, err
 	}

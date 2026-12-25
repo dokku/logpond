@@ -142,6 +142,10 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("parquet sha mismatch: got %s want %s", sha, manifest.ParquetSHA256), nil)
 		return
 	}
+	if err := segments.CheckManifestSchema(manifest, parquetTmp); err != nil {
+		writeError(w, http.StatusBadRequest, "manifest_invalid", err.Error(), nil)
+		return
+	}
 
 	if _, err := s.catalog.GetSegment(r.Context(), manifest.SegmentID); err == nil {
 		writeError(w, http.StatusConflict, "segment_conflict",
@@ -169,14 +173,9 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	parquetFinal := filepath.Join(rehydratedDir, segments.ParquetFilename(manifest.SegmentID))
-	manifestFinal := filepath.Join(rehydratedDir, segments.ManifestFilename(manifest.SegmentID))
-	if err := os.Rename(parquetTmp, parquetFinal); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
-		return
-	}
-	if err := os.Rename(manifestTmp, manifestFinal); err != nil {
-		_ = os.Remove(parquetFinal)
+	final := segments.LocalFilesIn(rehydratedDir, manifest.SegmentID)
+	parquetFinal := final.Parquet
+	if err := (segments.LocalFiles{Parquet: parquetTmp, Manifest: manifestTmp}).MoveTo(final); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
 		return
 	}
@@ -210,7 +209,8 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		ParquetSHA256:  manifest.ParquetSHA256,
 		SourceNames:    sourcesJSON,
 		EvictAfter:     evict,
-	}, manifestFinal); err != nil {
+		SchemaVersion:  manifest.SchemaVersion,
+	}, final.Manifest); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
 		return
 	}
@@ -491,23 +491,21 @@ func (w *ImportWatcher) importOne(ctx context.Context, root *os.Root, stem, stag
 		}
 		return errors.New("parquet sha mismatch: the .parquet file does not hash to the manifest's parquet_sha256")
 	}
+	if err := segments.CheckManifestSchema(manifest, parquetTmp); err != nil {
+		return err
+	}
 	manifest = manifest.WithFileSize(parquetSrc.size, w.logger)
 	if w.staged != nil {
 		w.staged(stem)
 	}
 
-	parquetFinal := filepath.Join(rehydratedDir, segments.ParquetFilename(manifest.SegmentID))
-	manifestFinal := filepath.Join(rehydratedDir, segments.ManifestFilename(manifest.SegmentID))
-	if err := os.Rename(parquetTmp, parquetFinal); err != nil {
-		return err
-	}
-	if err := os.Rename(manifestTmp, manifestFinal); err != nil {
-		_ = os.Remove(parquetFinal)
+	final := segments.LocalFilesIn(rehydratedDir, manifest.SegmentID)
+	parquetFinal := final.Parquet
+	if err := (segments.LocalFiles{Parquet: parquetTmp, Manifest: manifestTmp}).MoveTo(final); err != nil {
 		return err
 	}
 	if err := syncDir(rehydratedDir); err != nil {
-		_ = os.Remove(parquetFinal)
-		_ = os.Remove(manifestFinal)
+		final.RemoveAll(nil)
 		return err
 	}
 
@@ -540,7 +538,8 @@ func (w *ImportWatcher) importOne(ctx context.Context, root *os.Root, stem, stag
 		ParquetSHA256:  manifest.ParquetSHA256,
 		SourceNames:    sourcesJSON,
 		EvictAfter:     evict,
-	}, manifestFinal); err != nil {
+		SchemaVersion:  manifest.SchemaVersion,
+	}, final.Manifest); err != nil {
 		return err
 	}
 	sys := audit.System

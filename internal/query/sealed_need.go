@@ -23,7 +23,9 @@ import (
 // footer. k is 1 for a column only filtered on as text, 2 for one in
 // the select list, 4 for JSON over attributes.
 
-// Body columns.
+// Body columns. colRaw also stands for the line column of a version 2
+// file, rest (#143): a readSet and a footer's chunks name the line
+// column by it whatever the file calls it.
 const (
 	colMessage    = "message"
 	colRaw        = "raw"
@@ -339,14 +341,13 @@ func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
 		name, _ := vals[0].(string)
 		typ, _ := vals[1].(string)
 		types[name] = typ
-		if strings.HasPrefix(name, AttributePrefix) {
-			f.layout[name] = typ
-		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	f.layout = LayoutOf(types)
+	line := f.layout.lineColumn()
 	q := `SELECT path_in_schema, max(total_uncompressed_size), max(total_compressed_size), count(DISTINCT row_group_id), max(row_group_num_rows),
 		max(ceil(total_uncompressed_size / greatest(row_group_num_rows, 1)))::BIGINT, ` + fileStatsAggs + `
 		FROM parquet_metadata('` + src + `') GROUP BY path_in_schema`
@@ -365,14 +366,16 @@ func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
 		}
 		stats.add(name, sr)
 		switch name {
-		case colMessage, colRaw, colAttributes:
+		case colMessage, colAttributes:
 			f.chunks[name] = [2]int64{u, z}
+		case line:
+			f.chunks[colRaw] = [2]int64{u, z}
 		}
 		f.perRow[name] = perRow
 		if int(groups) > f.rowGroups {
 			f.rowGroups = int(groups)
 		}
-		if name == colRaw {
+		if name == line {
 			f.rows = perGroup * groups
 		}
 	}

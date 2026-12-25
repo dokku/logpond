@@ -255,7 +255,7 @@ func TestSealedReadNeed(t *testing.T) {
 func TestSealedReadSet_MixedLayouts(t *testing.T) {
 	promoted := promote.NewSnapshot([]promote.Field{{Name: "attributes.status", Type: promote.TypeNumber}})
 	filter := Leaf{Field: "attributes.status", Op: OpEq, Value: int64(500)}
-	w, err := newSegmentWhere(filter, promoted, nil)
+	w, err := newSegmentWhere(filter, promoted, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestFacetCandidates_HashJoin(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE ev AS SELECT 'h-' || (i % 5000) AS host, '{}' AS attributes FROM range(100000) r(i)`); err != nil {
 		t.Fatal(err)
 	}
-	w, err := newSegmentWhere(nil, promote.Snapshot{}, nil)
+	w, err := newSegmentWhere(nil, promote.Snapshot{}, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

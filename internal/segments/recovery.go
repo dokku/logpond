@@ -397,9 +397,14 @@ func (m *Manager) registerSealedFromDisk(ctx context.Context, id, path string) e
 	if err != nil {
 		return err
 	}
+	var schema sql.NullInt64
+	if v := m.schemaOnDisk(id, path); v > SchemaVersion1 {
+		schema = sql.NullInt64{Int64: int64(v), Valid: true}
+	}
 	now := m.now().UTC()
 	if err := m.catalog.InsertSegment(ctx, catalog.Segment{
 		ID:             id,
+		SchemaVersion:  schema,
 		State:          catalog.StateSealed,
 		TimeStart:      start,
 		TimeEnd:        end,
@@ -712,4 +717,18 @@ func inspectWith(ctx context.Context, c *sql.Conn, path string, memory int64, th
 
 func escapeSingleQuotes(s string) string {
 	return strings.ReplaceAll(s, "'", "''")
+}
+
+// schemaOnDisk is the row schema version the columns of the sealed
+// Parquet at path tell (#143), for the catalog row of a file found on
+// disk. A footer whose schema cannot be read is logged and counts as
+// version 1; an archive reads the file again for its manifest.
+func (m *Manager) schemaOnDisk(id, path string) int {
+	v, err := ParquetSchemaVersion(path)
+	if err != nil {
+		m.logger.Warn("recovery: reading a sealed parquet's schema version failed; its catalog row is left at version 1",
+			"id", id, "path", path, "err", err)
+		return SchemaVersion1
+	}
+	return v
 }

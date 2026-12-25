@@ -2,10 +2,6 @@ package rehydration
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/segments"
@@ -26,17 +22,11 @@ func NextState(seg catalog.Segment) string {
 // removeLocalFiles deletes a rehydrated segment's parquet and the
 // manifest beside it.
 func removeLocalFiles(seg catalog.Segment) error {
-	if !seg.LocalPath.Valid || seg.LocalPath.String == "" {
-		return nil
+	path := ""
+	if seg.LocalPath.Valid {
+		path = seg.LocalPath.String
 	}
-	if err := os.Remove(seg.LocalPath.String); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("removing %s: %w", seg.LocalPath.String, err)
-	}
-	manifestPath := filepath.Join(filepath.Dir(seg.LocalPath.String), segments.ManifestFilename(seg.ID))
-	if err := os.Remove(manifestPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("removing %s: %w", manifestPath, err)
-	}
-	return nil
+	return segments.LocalFilesBeside(path, seg.ID).Remove()
 }
 
 // Evict removes a rehydrated segment's local copy (manual evict): the

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -371,5 +372,68 @@ func TestImportWatcher_BadSHA_MovesToFailed(t *testing.T) {
 		t.Fatalf("bad segment should not be registered")
 	} else if err != sql.ErrNoRows {
 		t.Fatalf("unexpected err: %v", err)
+	}
+}
+
+// #143: an import takes a manifest of either version and records the
+// segment's row schema version; a version the code does not know is
+// refused.
+func TestImport_ManifestVersions(t *testing.T) {
+	start := time.Date(2026, 4, 12, 1, 0, 0, 0, time.UTC)
+	post := func(srv *Server, m segments.Manifest, parquet []byte) *httptest.ResponseRecorder {
+		buf, err := m.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, ct := buildMultipartBody(t, parquet, buf)
+		req := httptest.NewRequest(http.MethodPost, "/api/import", body)
+		req.Header.Set("Content-Type", ct)
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		return rr
+	}
+	srv, cat, dataDir := newImportServer(t)
+	parquet := parquetBytes("v2-content")
+	m := sampleManifest("202604120100", parquet, start)
+	m.ManifestVersion, m.SchemaVersion = segments.ManifestVersion2, segments.SchemaVersion2
+	if rr := post(srv, m, parquet); rr.Code != http.StatusCreated {
+		t.Fatalf("version 2: %d %s", rr.Code, rr.Body.String())
+	}
+	seg, err := cat.GetSegment(context.Background(), "202604120100")
+	if err != nil || seg.Schema() != 2 {
+		t.Fatalf("version 2 row: schema %d, %v", seg.Schema(), err)
+	}
+	m1 := sampleManifest("202604120200", parquet, start.Add(time.Hour))
+	if rr := post(srv, m1, parquet); rr.Code != http.StatusCreated {
+		t.Fatalf("version 1: %d %s", rr.Code, rr.Body.String())
+	}
+	if seg, _ := cat.GetSegment(context.Background(), "202604120200"); seg.Schema() != 1 {
+		t.Fatalf("version 1 row: schema %d", seg.Schema())
+	}
+	bad := sampleManifest("202604120300", parquet, start.Add(2*time.Hour))
+	bad.ManifestVersion, bad.SchemaVersion = 3, 3
+	if rr := post(srv, bad, parquet); rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "unsupported manifest_version 3") {
+		t.Fatalf("version 3: %d %s", rr.Code, rr.Body.String())
+	}
+
+	// The watched directory does the same.
+	importDir := filepath.Join(dataDir, "import")
+	if err := os.MkdirAll(importDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wm := sampleManifest("watch-v2", parquet, start.Add(3*time.Hour))
+	wm.ManifestVersion, wm.SchemaVersion = segments.ManifestVersion2, segments.SchemaVersion2
+	buf, _ := wm.Encode()
+	for name, data := range map[string][]byte{".parquet": parquet, ".manifest.json": buf, ".ready": []byte("go")} {
+		if err := os.WriteFile(filepath.Join(importDir, "segment-watch-v2"+name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := NewImportWatcher(ImportWatcherOptions{DataDir: dataDir, Catalog: cat, TTL: time.Hour})
+	if err := w.Sweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if seg, err := cat.GetSegment(context.Background(), "watch-v2"); err != nil || seg.Schema() != 2 {
+		t.Fatalf("watched version 2 row: schema %d, %v", seg.Schema(), err)
 	}
 }

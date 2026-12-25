@@ -22,3 +22,9 @@ type Event struct {
 	// so it survives Manager.Flush's grouping and FlushError.
 	journalSeq uint64
 }
+
+// RawLine is the NDJSON line the event was sent as (after #323's
+// replacement of invalid UTF-8). Code that needs the whole line calls
+// it instead of reading a field, so the line can be stored in parts
+// (#143).
+func (e Event) RawLine() string { return e.Raw }

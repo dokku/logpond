@@ -127,5 +127,9 @@ func rehydrateSet(u RehydrateUpdate, withState bool) ([]string, []any) {
 		setParts = append(setParts, "source_names = ?")
 		args = append(args, sql.NullString{String: u.SourceNames, Valid: true})
 	}
+	if u.SchemaVersion > 1 {
+		setParts = append(setParts, "schema_version = ?")
+		args = append(args, u.SchemaVersion)
+	}
 	return setParts, args
 }

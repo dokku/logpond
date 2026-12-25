@@ -338,7 +338,7 @@ func (e *Executor) exportRequest(req Request) ([]SortKey, *segmentWhere, error) 
 		}
 	}
 	timeC := timeSpan(req.From.UTC(), req.To.UTC())
-	w, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{timeC}, CompileSearch(req.Search))
+	w, err := newSegmentWhere(req.Filter, e.promotedSnapshot(), []Compiled{timeC}, req.Search)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -701,12 +701,13 @@ func (x *Export) EachAttributes(ctx context.Context, fn func(ResultEvent) error)
 	return nil
 }
 
-// columnsFor is the select list for cols.
-func columnsFor(cols StreamColumns) string {
+// columnsFor is the select list for cols on a segment with the given
+// layout: a storedRow's, whole.
+func columnsFor(cols StreamColumns, layout Layout) string {
 	if cols == StreamAttributes {
-		return `"timestamp", ` + attributesColumn
+		return attributesOnlyList
 	}
-	return selectColumns
+	return fetchCols{}.list(false, layout)
 }
 
 // missingRow is the error of a key whose row a fetch did not find.
@@ -762,13 +763,13 @@ func (x *Export) readSubRun(ctx context.Context, cols StreamColumns, s *exportSe
 	err := x.e.runSealed(ctx, sealedStmt{
 		seg: s.ss.seg, form: formExport, hold: holdCaller, started: func() bool { return x.started },
 		reads: func(l Layout) readSet { return exportReads(cols).union(x.where.reads(l)) },
-		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, _ *footer) (bool, error) {
+		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			buf = buf[:0]
 			lo, hi := keys[0].num, keys[0].num
 			for _, k := range keys {
 				lo, hi = min(lo, k.num), max(hi, k.num)
 			}
-			q := "SELECT " + columnsFor(cols) + ", file_row_number FROM " + parquetSource(seg.LocalPath.String) + " WHERE file_row_number BETWEEN ? AND ?"
+			q := "SELECT " + columnsFor(cols, f.layout) + ", file_row_number FROM " + parquetSource(seg.LocalPath.String) + " WHERE file_row_number BETWEEN ? AND ?"
 			args := []any{lo, hi}
 			if hi-lo+1 != int64(len(keys)) && s.where.SQL != "" {
 				q += " AND (" + s.where.SQL + ")"
@@ -916,9 +917,9 @@ func (x *Export) fetchGroup(ctx context.Context, cols StreamColumns, s *exportSe
 		err := x.e.runSealed(ctx, sealedStmt{
 			seg: s.ss.seg, form: formExport, hold: holdCaller, started: func() bool { return x.started },
 			reads: func(l Layout) readSet { return exportReads(cols).union(x.where.reads(l)) },
-			run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, _ *footer) (bool, error) {
+			run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 				buf = buf[:0]
-				return x.started, x.fetchGroupSealed(ctx, conn, cols, s, seg.LocalPath.String, part, func(k exportKey, ev ResultEvent) error {
+				return x.started, x.fetchGroupSealed(ctx, conn, cols, s, seg.LocalPath.String, f.layout, part, func(k exportKey, ev ResultEvent) error {
 					buf = append(buf, got{k, ev})
 					return nil
 				})
@@ -956,7 +957,7 @@ func attrRowSize(ev ResultEvent) int64 { return int64(len(ev.Attributes) + 64) }
 
 // fetchGroupSealed is fetchGroup's statements on a sealed segment, on
 // conn.
-func (x *Export) fetchGroupSealed(ctx context.Context, conn *sql.Conn, cols StreamColumns, s *exportSegment, path string, keys []exportKey, each func(exportKey, ResultEvent) error) error {
+func (x *Export) fetchGroupSealed(ctx context.Context, conn *sql.Conn, cols StreamColumns, s *exportSegment, path string, layout Layout, keys []exportKey, each func(exportKey, ResultEvent) error) error {
 	id := s.ss.seg.ID
 	run := func(sqlText string, args []any, want map[int64]exportKey) (int, error) {
 		rows, err := conn.QueryContext(ctx, sqlText, args...)
@@ -991,7 +992,7 @@ func (x *Export) fetchGroupSealed(ctx context.Context, conn *sql.Conn, cols Stre
 			want[k.num] = k
 			lo, hi = min(lo, k.num), max(hi, k.num)
 		}
-		q := "SELECT " + columnsFor(cols) + ", file_row_number FROM " + parquetSource(path) + " WHERE file_row_number BETWEEN ? AND ?"
+		q := "SELECT " + columnsFor(cols, layout) + ", file_row_number FROM " + parquetSource(path) + " WHERE file_row_number BETWEEN ? AND ?"
 		args := []any{lo, hi}
 		if hi-lo+1 != int64(len(keys)) && s.where.SQL != "" {
 			q += " AND (" + s.where.SQL + ")"
@@ -1011,7 +1012,7 @@ func (x *Export) fetchGroupSealed(ctx context.Context, conn *sql.Conn, cols Stre
 			want[k.num] = k
 			args[i] = k.num
 		}
-		q := "SELECT " + columnsFor(cols) + ", file_row_number FROM " + parquetSource(path) +
+		q := "SELECT " + columnsFor(cols, layout) + ", file_row_number FROM " + parquetSource(path) +
 			" WHERE file_row_number IN (" + strings.TrimSuffix(strings.Repeat("?, ", len(part)), ", ") + ")"
 		if _, err := run(q, args, want); err != nil {
 			return err
@@ -1135,7 +1136,7 @@ func (e *Executor) streamSegment(ctx context.Context, ss snapSegment, w *segment
 			// Ties go in the order Run pages them in (#232).
 			desc := strings.EqualFold(sortKeys[0].Order, "desc")
 			tail += " ORDER BY " + orderBy + ", " + parquetRowOrder(desc) + fmt.Sprintf(" LIMIT %d", limit)
-			rows, err := conn.QueryContext(ctx, "SELECT "+columnsFor(cols)+" FROM "+parquetSource(seg.LocalPath.String)+tail, where.Args...)
+			rows, err := conn.QueryContext(ctx, "SELECT "+columnsFor(cols, f.layout)+" FROM "+parquetSource(seg.LocalPath.String)+tail, where.Args...)
 			if err != nil {
 				return n > 0, fmt.Errorf("segment %s: querying sealed: %w", seg.ID, err)
 			}
@@ -1154,26 +1155,12 @@ func (e *Executor) streamSegment(ctx context.Context, ss snapSegment, w *segment
 // scanStream hands each row of rows to fn, as Stream does.
 func scanStream(rows *sql.Rows, segmentID string, cols StreamColumns, fn func(ResultEvent) error) (int, error) {
 	n := 0
+	row := storedRow{attrsOnly: cols == StreamAttributes}
 	for rows.Next() {
-		var ev ResultEvent
-		var attrs, raw sql.NullString
-		var err error
-		if cols == StreamAttributes {
-			err = rows.Scan(&ev.Timestamp, &attrs)
-		} else {
-			err = rows.Scan(&ev.Timestamp, &ev.Service, &ev.Level, &ev.Message, &ev.Host, &ev.Source, &attrs, &raw)
-		}
-		if err != nil {
+		if err := rows.Scan(row.dest()...); err != nil {
 			return n, fmt.Errorf("segment %s: scan: %w", segmentID, err)
 		}
-		ev.Attributes = "{}"
-		if attrs.Valid {
-			ev.Attributes = attrs.String
-		}
-		ev.Raw = raw.String
-		ev.SegmentID = segmentID
-		ev.Timestamp = ev.Timestamp.UTC()
-		if err := fn(ev); err != nil {
+		if err := fn(row.event(segmentID)); err != nil {
 			return n, err
 		}
 		n++
@@ -1479,10 +1466,11 @@ func rowKeysOf(id string, keys [][]any) ([]rowKey, error) {
 // found, when one was not. With StreamAll, a search's page reads the
 // columns its request's form asks for (#142).
 func (e *Executor) fetchActivePage(ctx context.Context, segmentID string, cols StreamColumns, keys []rowKey) ([]ResultEvent, *rowKey, bool, error) {
-	columns := columnsFor(cols)
+	// An open segment's table has no layout of its own.
+	columns := columnsFor(cols, nil)
 	fc := fetchColsOf(ctx)
 	if cols == StreamAll {
-		columns = fc.list(true)
+		columns = fc.list(true, nil)
 	}
 	ids := [2][]any{}
 	for _, k := range keys {
@@ -1554,30 +1542,5 @@ func asInt64(v any) (int64, bool) {
 // file_row_number), the column after the event's. An error from fn
 // stops it and is returned.
 func scanRows(rows *sql.Rows, segmentID string, cols StreamColumns, fn func(ResultEvent, int64) error) error {
-	for rows.Next() {
-		var ev ResultEvent
-		var attrs, raw sql.NullString
-		var pos int64
-		dest := []any{&ev.Timestamp, &attrs, &pos}
-		if cols != StreamAttributes {
-			dest = []any{&ev.Timestamp, &ev.Service, &ev.Level, &ev.Message, &ev.Host, &ev.Source, &attrs, &raw, &pos}
-		}
-		if err := rows.Scan(dest...); err != nil {
-			return fmt.Errorf("segment %s: scan: %w", segmentID, err)
-		}
-		ev.Attributes = "{}"
-		if attrs.Valid {
-			ev.Attributes = attrs.String
-		}
-		ev.Raw = raw.String
-		ev.SegmentID = segmentID
-		ev.Timestamp = ev.Timestamp.UTC()
-		if err := fn(ev, pos); err != nil {
-			return err
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("segment %s: %w", segmentID, err)
-	}
-	return nil
+	return scanStored(rows, segmentID, fetchCols{}, cols == StreamAttributes, fn)
 }

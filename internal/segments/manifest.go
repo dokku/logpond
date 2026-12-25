@@ -16,8 +16,30 @@ import (
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
-// ManifestVersion is the current manifest schema version (PRD §10.3).
+// ManifestVersion is the manifest version of a segment whose Parquet
+// has row schema version 1 (PRD §10.3).
 const ManifestVersion = 1
+
+// ManifestVersion2 is the manifest version of a segment whose Parquet
+// has row schema version 2 (#143). An older Logpond refuses it, which
+// is what keeps it from importing or rehydrating a file it cannot read.
+const ManifestVersion2 = 2
+
+// Row schema versions (PRD §7.2). Version 1 stores the line in raw;
+// version 2 stores it as message and rest.
+const (
+	SchemaVersion1 = 1
+	SchemaVersion2 = 2
+)
+
+// ManifestVersionFor is the manifest version written for a segment of
+// the given row schema version.
+func ManifestVersionFor(schema int) int {
+	if schema >= SchemaVersion2 {
+		return ManifestVersion2
+	}
+	return ManifestVersion
+}
 
 // Manifest mirrors the JSON document described in PRD §10.3. It is
 // produced at archive time when no manifest exists yet alongside a
@@ -44,6 +66,28 @@ type Manifest struct {
 	// value is left out when encoding and means absent.
 	WindowStart time.Time `json:"window_start,omitzero"`
 	WindowEnd   time.Time `json:"window_end,omitzero"`
+	// The bodies file of a version 2 segment (#143): its name beside
+	// the Parquet, its checksum and size, and the largest window of
+	// bodies one statement reads. All four are absent for a segment
+	// without a bodies file.
+	BodiesFilename    string `json:"bodies_filename,omitempty"`
+	BodiesSHA256      string `json:"bodies_sha256,omitempty"`
+	BodiesSize        int64  `json:"bodies_size,omitempty"`
+	BodiesWindowBytes int64  `json:"bodies_window_bytes,omitempty"`
+}
+
+// Schema is the row schema version the manifest names: schema_version,
+// or 1 for a manifest that has none.
+func (m Manifest) Schema() int {
+	if m.SchemaVersion == 0 {
+		return SchemaVersion1
+	}
+	return m.SchemaVersion
+}
+
+// HasBodies reports whether the manifest names a bodies file.
+func (m Manifest) HasBodies() bool {
+	return m.BodiesFilename != "" || m.BodiesSHA256 != "" || m.BodiesSize != 0 || m.BodiesWindowBytes != 0
 }
 
 // Encode renders the manifest as canonical pretty JSON. The same bytes
@@ -56,8 +100,23 @@ func (m Manifest) Encode() ([]byte, error) {
 // Validate enforces the invariants the rest of the codebase relies on
 // when reading a manifest from disk or S3.
 func (m Manifest) Validate() error {
-	if m.ManifestVersion != ManifestVersion {
+	if m.ManifestVersion != ManifestVersion && m.ManifestVersion != ManifestVersion2 {
 		return fmt.Errorf("unsupported manifest_version %d", m.ManifestVersion)
+	}
+	// A manifest with no schema_version is version 1; the field was
+	// not checked before #143.
+	switch m.Schema() {
+	case SchemaVersion1:
+	case SchemaVersion2:
+		if m.ManifestVersion != ManifestVersion2 {
+			return fmt.Errorf("manifest_version %d cannot carry schema_version %d", m.ManifestVersion, m.SchemaVersion)
+		}
+	default:
+		return fmt.Errorf("unsupported schema_version %d", m.SchemaVersion)
+	}
+	if m.HasBodies() {
+		// Reading a bodies file arrives with the code that writes one.
+		return fmt.Errorf("manifest names a bodies file, which this version of Logpond cannot read")
 	}
 	if m.SegmentID == "" {
 		return fmt.Errorf("manifest missing segment_id")

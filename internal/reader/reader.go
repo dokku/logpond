@@ -41,8 +41,15 @@ const (
 	DefaultThreads     = 2
 )
 
-// requiredColumns are the PRD §7.2 row schema columns every segment has.
-var requiredColumns = []string{"timestamp", "service", "level", "message", "host", "source", "attributes", "raw"}
+// requiredColumns are the PRD §7.2 row schema columns every segment
+// has, whatever its schema version. lineColumns are the columns that
+// hold the event's line, by schema version (#143).
+var requiredColumns = []string{"timestamp", "service", "level", "message", "host", "source", "attributes"}
+
+var lineColumns = map[int][]string{
+	query.SchemaV1: {"raw"},
+	query.SchemaV2: {"rest", "message_at", "line_bytes"},
+}
 
 // Options configures a Reader.
 type Options struct {
@@ -117,8 +124,9 @@ type file struct {
 // group is the files sharing one schema, read with one read_parquet
 // call and one compiled WHERE clause.
 type group struct {
-	files []*file
-	where query.Compiled
+	files  []*file
+	where  query.Compiled
+	layout query.Layout
 }
 
 // Reader reads events from a set of segment files.
@@ -373,8 +381,9 @@ func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
 	if err := rows.Err(); err != nil {
 		return nil, &InputError{Path: s.Path, Msg: "reading Parquet schema: " + firstLine(err.Error())}
 	}
+	layout := query.LayoutOf(cols)
 	var missing []string
-	for _, c := range requiredColumns {
+	for _, c := range append(append([]string{}, requiredColumns...), lineColumns[layout.SchemaVersion()]...) {
 		if _, ok := cols[c]; !ok {
 			missing = append(missing, c)
 		}
@@ -385,12 +394,7 @@ func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
 	if t := cols["timestamp"]; t != "TIMESTAMP" && t != "TIMESTAMP WITH TIME ZONE" {
 		return nil, &InputError{Path: s.Path, Msg: "not a Logpond segment (timestamp column is " + t + ")"}
 	}
-	f := &file{segmentFile: s, schemaKey: strings.Join(schema, "\x00"), layout: query.Layout{}, types: cols}
-	for name, typ := range cols {
-		if strings.HasPrefix(name, query.AttributePrefix) {
-			f.layout[name] = typ
-		}
-	}
+	f := &file{segmentFile: s, schemaKey: strings.Join(schema, "\x00"), layout: layout, types: cols}
 
 	stats, err := db.QueryContext(ctx, `SELECT row_group_num_rows,
 		epoch_us(TRY_CAST(stats_min_value AS TIMESTAMPTZ)), epoch_us(TRY_CAST(stats_max_value AS TIMESTAMPTZ))
@@ -451,7 +455,7 @@ func promotedFromFiles(files []*file) promote.Snapshot {
 	}
 	picks := map[string]pick{}
 	for _, f := range files {
-		for name, sqlType := range f.layout {
+		f.layout.Promoted(func(name, sqlType string) {
 			var t promote.Type
 			switch sqlType {
 			case "VARCHAR":
@@ -461,12 +465,12 @@ func promotedFromFiles(files []*file) promote.Snapshot {
 			case "BOOLEAN":
 				t = promote.TypeBool
 			default:
-				continue
+				return
 			}
 			if p, ok := picks[name]; !ok || f.max > p.at {
 				picks[name] = pick{typ: t, at: f.max}
 			}
-		}
+		})
 	}
 	fields := make([]promote.Field, 0, len(picks))
 	for name, p := range picks {
@@ -480,7 +484,6 @@ func promotedFromFiles(files []*file) promote.Snapshot {
 // clause once per group, for the promoted columns that group stores.
 func (r *Reader) compile(ctx context.Context, pres parser.Result) error {
 	promoted := promotedFromFiles(r.files)
-	search := query.CompileSearch(pres.Search)
 	byKey := map[string]*group{}
 	for _, f := range r.files {
 		g, ok := byKey[f.schemaKey]
@@ -493,7 +496,9 @@ func (r *Reader) compile(ctx context.Context, pres parser.Result) error {
 				}
 				filterC = c
 			}
-			g = &group{where: query.CombineAnd(filterC, search)}
+			// Free text reads the file's line column, raw or rest, so
+			// it compiles per group like the filter (#143).
+			g = &group{where: query.CombineAnd(filterC, query.CompileSearchFor(pres.Search, f.layout)), layout: f.layout}
 			byKey[f.schemaKey] = g
 			r.groups = append(r.groups, g)
 		}
@@ -673,10 +678,10 @@ func searchBound(lo, hi int64, ok func(int64) bool) int64 {
 // window reads the events in [a, b) (UTC microseconds) across every
 // file that overlaps it, sorted, at most n of them (n <= 0: all).
 func (r *Reader) window(ctx context.Context, cols Columns, a, b int64, n int) ([]query.ResultEvent, error) {
-	selectCols := `CAST("timestamp" AS TIMESTAMPTZ) AS "timestamp", filename AS lp_file, file_row_number AS lp_row, service, level, message, host, source, CAST(attributes AS VARCHAR) AS attributes, raw`
-	if cols == AttributesOnly {
-		selectCols = `CAST("timestamp" AS TIMESTAMPTZ) AS "timestamp", filename AS lp_file, file_row_number AS lp_row, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, source, CAST(attributes AS VARCHAR) AS attributes, NULL::VARCHAR`
-	}
+	// Each group selects a stored row's columns for its own schema
+	// version, in the same order, so the groups union.
+	const ts = `CAST("timestamp" AS TIMESTAMPTZ) AS "timestamp"`
+	attrsOnly := cols == AttributesOnly
 	from := time.UnixMicro(a).UTC()
 	to := time.UnixMicro(b).UTC()
 	var parts []string
@@ -697,7 +702,8 @@ func (r *Reader) window(ctx context.Context, cols Columns, a, b int64, n int) ([
 			where += " AND (" + g.where.SQL + ")"
 			args = append(args, g.where.Args...)
 		}
-		parts = append(parts, "SELECT "+selectCols+" FROM read_parquet(["+strings.Join(paths, ", ")+
+		parts = append(parts, "SELECT "+query.StoredRowSelect(g.layout, attrsOnly, ts)+
+			", filename AS lp_file, file_row_number AS lp_row FROM read_parquet(["+strings.Join(paths, ", ")+
 			"], filename=true, file_row_number=true) WHERE "+where)
 	}
 	if len(parts) == 0 {
@@ -718,20 +724,12 @@ func (r *Reader) window(ctx context.Context, cols Columns, a, b int64, n int) ([
 	defer rows.Close()
 	var out []query.ResultEvent
 	for rows.Next() {
-		var ev query.ResultEvent
 		var file string
 		var row int64
-		var source, attrs, raw sql.NullString
-		if err := rows.Scan(&ev.Timestamp, &file, &row, &ev.Service, &ev.Level, &ev.Message, &ev.Host, &source, &attrs, &raw); err != nil {
+		ev, err := query.ScanStoredRow(rows, attrsOnly, &file, &row)
+		if err != nil {
 			return nil, fmt.Errorf("scanning row: %w", err)
 		}
-		ev.Timestamp = ev.Timestamp.UTC()
-		ev.Source = source.String
-		ev.Attributes = "{}"
-		if attrs.Valid {
-			ev.Attributes = attrs.String
-		}
-		ev.Raw = raw.String
 		ev.SegmentID = file
 		out = append(out, ev)
 	}

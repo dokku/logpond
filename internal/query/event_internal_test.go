@@ -100,7 +100,7 @@ func TestFetchCols_Forms(t *testing.T) {
 		t.Errorf("UI prefix %d, want at least the check's %d", ui.prefix, CheckBytes)
 	}
 	for _, open := range []bool{false, true} {
-		l := ui.list(open)
+		l := ui.list(open, nil)
 		if strings.Contains(l, "attributes AS VARCHAR") || strings.Contains(l, ", raw") || strings.Contains(l, "left(raw") {
 			t.Errorf("UI list reads raw or attributes: %s", l)
 		}
@@ -112,8 +112,8 @@ func TestFetchCols_Forms(t *testing.T) {
 		t.Errorf("UI reads %v", r)
 	}
 	api := fetchColsFor(Request{Form: FormAPI, DisplayLimit: 8192})
-	if api.prefix != 8192 || !strings.Contains(api.list(false), "left(raw, 8192)") {
-		t.Errorf("API fetch %+v: %s", api, api.list(false))
+	if api.prefix != 8192 || !strings.Contains(api.list(false, nil), "left(raw, 8192)") {
+		t.Errorf("API fetch %+v: %s", api, api.list(false, nil))
 	}
 	if fetchColsFor(Request{Form: FormAPI}) != (fetchCols{}) {
 		t.Error("API form with no limit should read every column whole")
@@ -135,7 +135,7 @@ func TestEventCandidates_Reads(t *testing.T) {
 		t.Errorf("time id reads %v", r)
 	}
 	for _, id := range []eventID{place, tm} {
-		c := candidateCols(id)
+		c := candidateCols(id, nil)
 		if strings.Contains(c, "attributes") || strings.Contains(c, "raw") != (id.kind == idTime) {
 			t.Errorf("kind %c: %s", id.kind, c)
 		}

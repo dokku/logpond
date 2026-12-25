@@ -380,8 +380,8 @@ func (b *S3Backend) Retrieve(ctx context.Context, ref SegmentRef, outDir string)
 		return RetrieveResult{}, fmt.Errorf("mkdir %s: %w", outDir, err)
 	}
 
-	parquetPath := filepath.Join(outDir, segments.ParquetFilename(ref.ID))
-	manifestPath := filepath.Join(outDir, segments.ManifestFilename(ref.ID))
+	files := segments.LocalFilesIn(outDir, ref.ID)
+	parquetPath, manifestPath := files.Parquet, files.Manifest
 
 	pkey, err := b.fetchManifest(ctx, ref, manifestPath)
 	if err != nil {

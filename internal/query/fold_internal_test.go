@@ -37,7 +37,7 @@ func TestFold_Explain(t *testing.T) {
 	if _, err := db.ExecContext(ctx, facetUnorderedSQL); err != nil {
 		t.Fatal(err)
 	}
-	w, err := newSegmentWhere(nil, promote.Snapshot{}, nil, CompileSearch("needle"))
+	w, err := newSegmentWhere(nil, promote.Snapshot{}, nil, "needle")
 	if err != nil {
 		t.Fatal(err)
 	}

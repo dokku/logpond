@@ -50,7 +50,7 @@ func (e *Executor) querySealedFullRow(ctx context.Context, s catalog.Segment, w 
 			if err != nil {
 				return false, err
 			}
-			sqlText := "SELECT " + fc.list(false) + ", file_row_number FROM " + parquetSource(seg.LocalPath.String)
+			sqlText := "SELECT " + fc.list(false, f.layout) + ", file_row_number FROM " + parquetSource(seg.LocalPath.String)
 			if where.SQL != "" {
 				sqlText += " WHERE " + where.SQL
 			}
@@ -157,7 +157,7 @@ func (e *Executor) fetchSealedRows(ctx context.Context, s catalog.Segment, sameF
 				for _, p := range part {
 					args = append(args, p)
 				}
-				q := "SELECT " + fc.list(false) + ", file_row_number FROM " + parquetSource(seg.LocalPath.String) + " WHERE "
+				q := "SELECT " + fc.list(false, f.layout) + ", file_row_number FROM " + parquetSource(seg.LocalPath.String) + " WHERE "
 				if window.SQL != "" {
 					q += "(" + window.SQL + ") AND "
 				}

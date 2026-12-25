@@ -25,33 +25,43 @@ func (e *Executor) promotedSnapshot() promote.Snapshot {
 // segmentWhere is a query's WHERE clause before it meets a segment. A
 // filter on a promoted field compiles differently on segments that
 // store the field's column and on segments that don't, so it compiles
-// once per segment; otherwise one compilation serves every segment.
+// once per segment. Free text and a filter on raw read the segment's
+// line column, raw or rest (#143), so they compile once per row schema
+// version. Otherwise one compilation serves every segment.
 type segmentWhere struct {
 	head     []Compiled
 	filter   Node
-	tail     []Compiled
 	promoted promote.Snapshot
-	static   *Compiled
-	// search is set when the tail holds a free-text search, which reads
-	// message and raw (#173).
+	// text is the request's free-text search; search is set when it
+	// has a term, which reads message and the line column (#173).
+	text   string
 	search bool
+	// static holds the clause per row schema version (index version-1)
+	// when the filter names no promoted field.
+	static [SchemaV2]*Compiled
 }
 
-// newSegmentWhere compiles filter between head and tail. A filter that
-// does not compile returns the error wrapped in ErrInvalidFilter.
-func newSegmentWhere(filter Node, promoted promote.Snapshot, head []Compiled, tail ...Compiled) (*segmentWhere, error) {
-	w := &segmentWhere{head: head, filter: filter, tail: tail, promoted: promoted}
-	for _, t := range tail {
-		if t.SQL != "" {
-			w.search = true
-		}
-	}
+// newSegmentWhere compiles filter between head and the free-text
+// search text. A filter that does not compile returns the error
+// wrapped in ErrInvalidFilter.
+func newSegmentWhere(filter Node, promoted promote.Snapshot, head []Compiled, text string) (*segmentWhere, error) {
+	w := &segmentWhere{head: head, filter: filter, text: text, promoted: promoted}
+	w.search = len(SearchTerms(text)) > 0
 	c, err := w.compile(nil)
 	if err != nil {
 		return nil, err
 	}
-	if !referencesPromoted(filter, promoted) {
-		w.static = &c
+	if referencesPromoted(filter, promoted) {
+		return w, nil
+	}
+	w.static[SchemaV1-1] = &c
+	w.static[SchemaV2-1] = &c
+	if w.search || readsLine(filter) {
+		c2, err := w.compile(Layout(nil).WithSchema(SchemaV2))
+		if err != nil {
+			return nil, err
+		}
+		w.static[SchemaV2-1] = &c2
 	}
 	return w, nil
 }
@@ -65,7 +75,10 @@ func (w *segmentWhere) compile(layout Layout) (Compiled, error) {
 		}
 		filterC = c
 	}
-	parts := append(append(append([]Compiled{}, w.head...), filterC), w.tail...)
+	parts := append(append([]Compiled{}, w.head...), filterC)
+	if w.search {
+		parts = append(parts, CompileSearchFor(w.text, layout))
+	}
 	return CombineAnd(parts...), nil
 }
 
@@ -74,10 +87,26 @@ func (w *segmentWhere) window() Compiled { return CombineAnd(w.head...) }
 
 // forLayout returns the clause for a segment with the given layout.
 func (w *segmentWhere) forLayout(layout Layout) (Compiled, error) {
-	if w.static != nil {
-		return *w.static, nil
+	if c := w.static[layout.SchemaVersion()-1]; c != nil {
+		return *c, nil
 	}
 	return w.compile(layout)
+}
+
+// readsLine reports whether n holds a leaf that reads the segment's
+// line column: a free-text search leaf or a filter on raw.
+func readsLine(n Node) bool {
+	switch x := n.(type) {
+	case Group:
+		for _, c := range x.Children {
+			if readsLine(c) {
+				return true
+			}
+		}
+	case Leaf:
+		return x.Op == OpSearch || x.Field == colRaw
+	}
+	return false
 }
 
 func referencesPromoted(n Node, promoted promote.Snapshot) bool {

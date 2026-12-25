@@ -1318,7 +1318,7 @@ func readRecords(f *os.File, fn func(typ byte, payload []byte) error) (int64, er
 // attributes are the exact JSON the segment would store.
 func encodeEvent(seq uint64, ev Event) []byte {
 	attrs := EncodeAttributes(ev.Attributes)
-	fields := [7]string{ev.Service, ev.Level, ev.Message, ev.Host, ev.Source, ev.Raw, attrs}
+	fields := [7]string{ev.Service, ev.Level, ev.Message, ev.Host, ev.Source, ev.RawLine(), attrs}
 	n := 8 + 8 + 8 + 4 + 7*4
 	for _, s := range fields {
 		n += len(s)

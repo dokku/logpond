@@ -7,6 +7,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strconv"
+	"strings"
+
+	"github.com/dokku/logpond/internal/ingest"
 )
 
 // Form is the columns a search's page rows are read with (#142). A
@@ -76,14 +79,22 @@ func fetchColsOf(ctx context.Context) fetchCols {
 	return fc
 }
 
-// list is the select list, before the row's position: timestamp,
-// service, level, message, host, source, attributes, raw, message's
-// and raw's full lengths, and, on an open segment, md5(raw), which a
-// row's id is made of when raw is not read whole.
-func (fc fetchCols) list(open bool) string {
+// list is the select list of a fetch on a segment with the given
+// layout, before the row's position: the stored row's columns (see
+// storedRow) with message and the line read to the form's prefix,
+// their full lengths, and the sum a time id is made of, which an open
+// segment's rows need when the line is not read whole.
+func (fc fetchCols) list(open bool, layout Layout) string {
+	v2 := layout.SchemaVersion() >= SchemaV2
+	line, at, lineLen := colRaw, "NULL::INTEGER", "strlen(raw)"
+	if v2 {
+		line, at, lineLen = colRest, colMessageAt, "coalesce(line_bytes, strlen(rest))"
+	}
 	sum := "NULL::VARCHAR"
-	if open && fc.form != FormFull {
-		sum = "md5(coalesce(raw, ''))"
+	// A split row's sum is not the line's md5, so a version 2 row
+	// always takes it from SQL.
+	if open && (fc.form != FormFull || v2) {
+		sum = layout.timeSumSQL()
 	}
 	left := func(col string) string {
 		if fc.prefix <= 0 {
@@ -93,13 +104,14 @@ func (fc fetchCols) list(open bool) string {
 	}
 	switch fc.form {
 	case FormAPI:
-		return `"timestamp", service, level, ` + left("message") + `, host, source, ` + attributesColumn + `, ` + left("raw") +
-			`, strlen(message), strlen(raw), ` + sum
+		return `"timestamp", service, level, ` + left("message") + `, host, source, ` + attributesColumn + `, ` + left(line) +
+			`, ` + at + `, strlen(message), ` + lineLen + `, ` + sum
 	case FormUI:
-		return `"timestamp", service, level, ` + left("message") + `, host, source, NULL::VARCHAR AS attributes, NULL::VARCHAR AS raw` +
-			`, strlen(message), NULL::BIGINT, ` + sum
+		return `"timestamp", service, level, ` + left("message") + `, host, source, NULL::VARCHAR AS attributes, NULL::VARCHAR AS ` + line +
+			`, NULL::INTEGER, strlen(message), NULL::BIGINT, ` + sum
 	}
-	return selectColumns + `, NULL::BIGINT, NULL::BIGINT, ` + sum
+	return `"timestamp", service, level, message, host, source, ` + attributesColumn + `, ` + line +
+		`, ` + at + `, NULL::BIGINT, NULL::BIGINT, ` + sum
 }
 
 // reads is the body columns the select list decodes.
@@ -110,45 +122,99 @@ func (fc fetchCols) reads() readSet {
 	return fetchReads()
 }
 
-// scanFetched reads the rows of a statement whose select list is
-// fc.list, then the row's position, and hands each to fn.
-func scanFetched(rows *sql.Rows, segmentID string, fc fetchCols, fn func(ResultEvent, int64) error) error {
+// attributesOnlyList is the select list of a statement that reads only
+// an event's time and attributes (the CSV export's header pass).
+const attributesOnlyList = `"timestamp", ` + attributesColumn
+
+// storedRow is one stored row as a statement selected it, and the one
+// place that turns it into an event (#143). The columns are those of
+// fetchCols.list, or of attributesOnlyList when attrsOnly is set:
+// version 1 and version 2 files select the same list, a version 1
+// file's raw standing in for rest with no message offset, so every
+// reader of stored rows goes through here.
+type storedRow struct {
+	fc        fetchCols
+	attrsOnly bool
+
+	ev                       ResultEvent
+	source, attrs, line, sum sql.NullString
+	at, mlen, llen           sql.NullInt64
+}
+
+// dest is the scan destinations for the row's columns, followed by
+// extra (the row's position, for the statements that select it).
+func (r *storedRow) dest(extra ...any) []any {
+	*r = storedRow{fc: r.fc, attrsOnly: r.attrsOnly}
+	if r.attrsOnly {
+		return append([]any{&r.ev.Timestamp, &r.attrs}, extra...)
+	}
+	return append([]any{&r.ev.Timestamp, &r.ev.Service, &r.ev.Level, &r.ev.Message, &r.ev.Host, &r.source,
+		&r.attrs, &r.line, &r.at, &r.mlen, &r.llen, &r.sum}, extra...)
+}
+
+// event is the scanned row as an event of segmentID, in the fetch's
+// form. Full rebuilds the line from message and rest. API has the
+// line's first characters, rebuilt from the first characters of each
+// part, and both full lengths. UI has message alone.
+func (r *storedRow) event(segmentID string) ResultEvent {
+	ev := r.ev
+	ev.SegmentID = segmentID
+	ev.Timestamp = ev.Timestamp.UTC()
+	if r.attrsOnly || r.fc.form != FormUI {
+		ev.Attributes = "{}"
+		if r.attrs.Valid {
+			ev.Attributes = r.attrs.String
+		}
+	}
+	if r.attrsOnly {
+		return ev
+	}
+	// A file Logpond did not write can hold a NULL source.
+	ev.Source = r.source.String
+	ev.MessageBytes = int64(len(ev.Message.String))
+	if r.mlen.Valid {
+		ev.MessageBytes = r.mlen.Int64
+	}
+	ev.Raw = r.line.String
+	// A split row: the line is rest with the message put back. A
+	// negative offset, which only a file Logpond did not write can
+	// hold, is a whole-line row here as in timeSumSQL.
+	split := r.at.Valid && r.at.Int64 >= 0 && r.line.Valid
+	switch {
+	case split && r.fc.form == FormFull:
+		ev.Raw = ingest.RebuildLine(ev.Message.String, r.line.String, int(r.at.Int64))
+	case split:
+		whole := ev.MessageBytes == int64(len(ev.Message.String))
+		ev.Raw = ingest.RebuildLinePrefix(ev.Message.String, whole, r.line.String, int(r.at.Int64))
+	}
+	if r.fc.form != FormUI {
+		ev.RawBytes = int64(len(ev.Raw))
+		if r.llen.Valid {
+			ev.RawBytes = r.llen.Int64
+		}
+	}
+	if r.sum.Valid {
+		if b, err := hex.DecodeString(r.sum.String); err == nil && len(b) >= rawSumBytes {
+			copy(ev.mint.rawSum[:], b)
+			ev.mint.hasSum = true
+		}
+	}
+	// A whole-line row read whole: its sum is its line's md5.
+	ev.mint.rawWhole = r.fc.form == FormFull && !split
+	return ev
+}
+
+// scanStored reads the rows of a statement whose select list is a
+// storedRow's (fc.list, or attributesOnlyList when attrsOnly), then the
+// row's position, and hands each to fn.
+func scanStored(rows *sql.Rows, segmentID string, fc fetchCols, attrsOnly bool, fn func(ResultEvent, int64) error) error {
+	row := storedRow{fc: fc, attrsOnly: attrsOnly}
 	for rows.Next() {
-		var ev ResultEvent
-		var attrs, raw, sum sql.NullString
-		var mlen, rlen sql.NullInt64
 		var pos int64
-		if err := rows.Scan(&ev.Timestamp, &ev.Service, &ev.Level, &ev.Message, &ev.Host, &ev.Source,
-			&attrs, &raw, &mlen, &rlen, &sum, &pos); err != nil {
+		if err := rows.Scan(row.dest(&pos)...); err != nil {
 			return fmt.Errorf("segment %s: scan: %w", segmentID, err)
 		}
-		if fc.form != FormUI {
-			ev.Attributes = "{}"
-			if attrs.Valid {
-				ev.Attributes = attrs.String
-			}
-		}
-		ev.Raw = raw.String
-		ev.MessageBytes = int64(len(ev.Message.String))
-		if mlen.Valid {
-			ev.MessageBytes = mlen.Int64
-		}
-		if fc.form != FormUI {
-			ev.RawBytes = int64(len(ev.Raw))
-			if rlen.Valid {
-				ev.RawBytes = rlen.Int64
-			}
-		}
-		if sum.Valid {
-			if b, err := hex.DecodeString(sum.String); err == nil && len(b) >= rawSumBytes {
-				copy(ev.mint.rawSum[:], b)
-				ev.mint.hasSum = true
-			}
-		}
-		ev.mint.rawWhole = fc.form == FormFull
-		ev.SegmentID = segmentID
-		ev.Timestamp = ev.Timestamp.UTC()
-		if err := fn(ev, pos); err != nil {
+		if err := fn(row.event(segmentID), pos); err != nil {
 			return err
 		}
 	}
@@ -156,6 +222,34 @@ func scanFetched(rows *sql.Rows, segmentID string, fc fetchCols, fn func(ResultE
 		return fmt.Errorf("segment %s: %w", segmentID, err)
 	}
 	return nil
+}
+
+// scanFetched is scanStored for a page fetch's rows.
+func scanFetched(rows *sql.Rows, segmentID string, fc fetchCols, fn func(ResultEvent, int64) error) error {
+	return scanStored(rows, segmentID, fc, false, fn)
+}
+
+// StoredRowSelect is the select list that reads whole events from a
+// Parquet file with the given layout: every column whole, or only the
+// time and attributes when attrsOnly is set. timestamp is the
+// expression for the event's time. ScanStoredRow reads its rows.
+func StoredRowSelect(layout Layout, attrsOnly bool, timestamp string) string {
+	list := attributesOnlyList
+	if !attrsOnly {
+		list = fetchCols{}.list(false, layout)
+	}
+	return timestamp + strings.TrimPrefix(list, `"timestamp"`)
+}
+
+// ScanStoredRow reads the current row of a statement whose select list
+// is StoredRowSelect's followed by the columns extra receives, and
+// returns its event. The event has no segment id.
+func ScanStoredRow(rows *sql.Rows, attrsOnly bool, extra ...any) (ResultEvent, error) {
+	row := storedRow{attrsOnly: attrsOnly}
+	if err := rows.Scan(row.dest(extra...)...); err != nil {
+		return ResultEvent{}, err
+	}
+	return row.event(""), nil
 }
 
 // mintInfo is what an event's id is made of beyond its columns: the
