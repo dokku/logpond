@@ -467,14 +467,17 @@ func (c *compiler) eq(l Leaf, col, stored string) (string, *rule, error) {
 	// That gives the lenient coercion of PRD §7.3.4 ("500" matches 500)
 	// and keeps LOWER() and the VARCHAR column from meeting a BIGINT.
 	val = scalarString(val)
-	left, right := col, "?"
+	left := col
 	lower := shouldLower(l)
 	if lower {
 		left = "LOWER(" + col + ")"
-		right = "LOWER(?)"
 		val = lowerString(val)
 	}
-	c.args = append(c.args, val)
+	right, arg := textParam(val)
+	if lower {
+		right = "LOWER(" + right + ")"
+	}
+	c.args = append(c.args, arg)
 	return left + " = " + right, eqRule(stored, val, lower), nil
 }
 
@@ -526,11 +529,12 @@ func (c *compiler) inSQL(col, left string, values []any, placeholder string, has
 	var alts []*rule
 	if len(values) > 0 {
 		placeholders := make([]string, len(values))
-		for i := range placeholders {
-			placeholders[i] = placeholder
+		for i, v := range values {
+			param, arg := textParam(v)
+			placeholders[i] = strings.Replace(placeholder, "?", param, 1)
+			c.args = append(c.args, arg)
 		}
 		parts = append(parts, left+" IN ("+strings.Join(placeholders, ", ")+")")
-		c.args = append(c.args, values...)
 		alts = append(alts, ruleOrOf(rules...))
 	}
 	if hasNull {
@@ -556,13 +560,16 @@ func (c *compiler) like(l Leaf, col, leftWild, rightWild string) (string, error)
 	}
 	pattern := leftWild + escapeLike(val) + rightWild
 	left := col
-	patternExpr := "?"
-	if shouldLower(l) {
+	lower := shouldLower(l)
+	if lower {
 		left = "LOWER(" + col + ")"
-		patternExpr = "LOWER(?)"
 		pattern = strings.ToLower(pattern)
 	}
-	c.args = append(c.args, pattern)
+	patternExpr, arg := textParam(pattern)
+	if lower {
+		patternExpr = "LOWER(" + patternExpr + ")"
+	}
+	c.args = append(c.args, arg)
 	return left + " LIKE " + patternExpr + ` ESCAPE '\'`, nil
 }
 
@@ -579,11 +586,13 @@ func (c *compiler) contains(l Leaf, col string) (string, error) {
 	}
 	needle := fmt.Sprintf("%v", val)
 	if shouldLower(l) {
-		c.args = append(c.args, strings.ToLower(needle))
-		return "contains(LOWER(" + col + "), LOWER(?))", nil
+		param, arg := textParam(strings.ToLower(needle))
+		c.args = append(c.args, arg)
+		return "contains(LOWER(" + col + "), LOWER(" + param + "))", nil
 	}
-	c.args = append(c.args, needle)
-	return "contains(" + col + ", ?)", nil
+	param, arg := textParam(needle)
+	c.args = append(c.args, arg)
+	return "contains(" + col + ", " + param + ")", nil
 }
 
 func (c *compiler) rangeOp(l Leaf, col string, isAttr bool, stored string) (string, *rule, error) {
@@ -605,7 +614,8 @@ func (c *compiler) rangeOp(l Leaf, col string, isAttr bool, stored string) (stri
 			return "TRY_CAST(" + col + " AS DOUBLE) " + op + " ?", nil, nil
 		}
 	}
-	c.args = append(c.args, val)
+	param, arg := textParam(val)
+	c.args = append(c.args, arg)
 	// Only a string argument compares the column as it is stored. A
 	// number or bool against text (a core column, or an attribute with a
 	// bool) may not bind in DuckDB, so, as for timestamp leaves, no file
@@ -622,7 +632,7 @@ func (c *compiler) rangeOp(l Leaf, col string, isAttr bool, stored string) (stri
 			r = &rule{kind: ruleStrRange, col: stored, op: l.Op, s: s}
 		}
 	}
-	return col + " " + op + " ?", r, nil
+	return col + " " + op + " " + param, r, nil
 }
 
 func sqlRangeOp(o Op) string {
@@ -783,7 +793,8 @@ func searchTermSQL(t SearchTerm) (string, string) {
 			return searchRegexpSQL, p
 		}
 	}
-	return searchContainsSQL, strings.ToLower(t.Text)
+	param, arg := textArg(strings.ToLower(t.Text))
+	return strings.ReplaceAll(searchContainsSQL, "?", param), arg
 }
 
 // CombineAnd joins two compiled WHERE fragments with AND. Empty

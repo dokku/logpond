@@ -45,17 +45,6 @@ func TestChange_DiffAndRedaction(t *testing.T) {
 	}
 }
 
-func TestSafeCell(t *testing.T) {
-	for in, want := range map[string]string{
-		"=SUM(A1)": "'=SUM(A1)", "+1": "'+1", "-1": "'-1", "@x": "'@x", "\tx": "'\tx",
-		"plain": "plain", "": "",
-	} {
-		if got := audit.SafeCell(in); got != want {
-			t.Errorf("SafeCell(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestCompileQuery_Errors(t *testing.T) {
 	if _, err := audit.CompileQuery("nosuchfield:x"); err == nil {
 		t.Error("unknown field accepted")

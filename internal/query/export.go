@@ -177,7 +177,7 @@ type exportKey struct {
 // come before a response is started: an open segment sealing when the
 // export starts or during this step is ErrSegmentSealing.
 func (e *Executor) PrepareExport(ctx context.Context, req Request) (*Export, error) {
-	sortKeys, w, err := e.exportRequest(req)
+	sortKeys, w, err := e.exportRequest(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -315,14 +315,14 @@ func (s *exportSegment) free() {
 }
 
 // exportRequest validates req as Stream did, and compiles its where.
-func (e *Executor) exportRequest(req Request) ([]SortKey, *segmentWhere, error) {
+func (e *Executor) exportRequest(ctx context.Context, req Request) ([]SortKey, *segmentWhere, error) {
 	if !req.To.After(req.From) {
 		return nil, nil, ErrInvalidTimeRange
 	}
 	if req.MaxTimeRange > 0 && req.To.Sub(req.From) > req.MaxTimeRange {
 		return nil, nil, ErrTimeRangeTooLarge
 	}
-	if err := validateRequest(req); err != nil {
+	if err := e.checkRequest(ctx, req); err != nil {
 		return nil, nil, err
 	}
 	sortKeys := req.Sort

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dokku/logpond/internal/csvcell"
 	"github.com/dokku/logpond/internal/flatattrs"
 	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/query/parser"
@@ -276,11 +277,11 @@ func exportCSVKeys(r *http.Request, x *query.Export) (*flatattrs.Columns, error)
 // cell per attribute column (empty when the row lacks it).
 func exportCSVRecord(record []string, ev query.ResultEvent, cols *flatattrs.Columns) {
 	record[0] = ev.Timestamp.UTC().Format(time.RFC3339Nano)
-	record[1] = exportCSVText(ev.Level.String)
-	record[2] = exportCSVText(ev.Service.String)
-	record[3] = exportCSVText(ev.Host.String)
-	record[4] = exportCSVText(ev.Source)
-	record[5] = exportCSVText(ev.Message.String)
+	record[1] = csvcell.Safe(ev.Level.String)
+	record[2] = csvcell.Safe(ev.Service.String)
+	record[3] = csvcell.Safe(ev.Host.String)
+	record[4] = csvcell.Safe(ev.Source)
+	record[5] = csvcell.Safe(ev.Message.String)
 	cols.Fill(record[len(exportCoreColumns):], ev.Attributes, exportCSVValue)
 }
 
@@ -292,7 +293,7 @@ func exportCSVValue(v any) string {
 	case nil:
 		return ""
 	case string:
-		return exportCSVText(x)
+		return csvcell.Safe(x)
 	case json.Number:
 		return x.String()
 	case bool:
@@ -304,23 +305,7 @@ func exportCSVValue(v any) string {
 	if err := enc.Encode(v); err != nil {
 		return ""
 	}
-	return exportCSVText(strings.TrimRight(buf.String(), "\n"))
-}
-
-// exportCSVText guards a text cell against spreadsheet formula
-// injection: log text is written by whoever sends logs, and a cell that
-// starts with =, +, -, @, tab or carriage return would run as a formula
-// when the file is opened in a spreadsheet. Such cells get a leading
-// apostrophe (OWASP's recommendation). Numbers are never text cells.
-func exportCSVText(s string) string {
-	if s == "" {
-		return s
-	}
-	switch s[0] {
-	case '=', '+', '-', '@', '\t', '\r':
-		return "'" + s
-	}
-	return s
+	return csvcell.Safe(strings.TrimRight(buf.String(), "\n"))
 }
 
 func toExportEvent(ev query.ResultEvent) exportEvent {

@@ -317,6 +317,8 @@ func (s *Server) renderQueryError(w http.ResponseWriter, err error) {
 		s.renderReopening(w, err)
 	case errors.Is(err, query.ErrSealedReadsBusy):
 		s.renderBusy(w)
+	case errors.Is(err, query.ErrTimestampCheck):
+		s.renderTimestampCheckBusy(w)
 	case errors.Is(err, query.ErrSealedReadOutOfMemory):
 		s.logger.Warn("ui query ran out of memory", "err", err)
 		s.renderError(w, http.StatusOK, "query_out_of_memory", err.Error())
@@ -354,6 +356,18 @@ const sealedReadsBusyMessage = "Searches are busy. Try again in a few seconds."
 func (s *Server) renderBusy(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "1")
 	s.renderError(w, http.StatusOK, "sealed_reads_busy", sealedReadsBusyMessage)
+}
+
+// timestampCheckBusyMessage is what the Search view shows in place of
+// results, the count or the histogram when the filter's timestamp values
+// could not be checked in time (#406).
+const timestampCheckBusyMessage = "The time in this filter could not be checked. Try again in a few seconds."
+
+// renderTimestampCheckBusy shows timestampCheckBusyMessage as renderBusy
+// does its own, with a 200 and the API's Retry-After.
+func (s *Server) renderTimestampCheckBusy(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	s.renderError(w, http.StatusOK, "timestamp_check_busy", timestampCheckBusyMessage)
 }
 
 func (s *Server) renderError(w http.ResponseWriter, status int, code, msg string) {

@@ -844,3 +844,74 @@ func TestHistogramCounts_CloseStopsFills(t *testing.T) {
 		t.Fatal("a fill started after Close")
 	}
 }
+
+// cancelOnScan cancels a request when its first segment is scanned.
+type cancelOnScan struct {
+	pathCounter
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnScan) ObserveHistogramSegment(path string) {
+	c.pathCounter.ObserveHistogramSegment(path)
+	if path == query.HistogramPathScanned {
+		c.cancel()
+	}
+}
+
+// A filter with more than 1,000 level values is not evaluated on the
+// level instance, which it could hold for minutes: the segments are
+// scanned, with the same counts, and the scan stops when the request
+// ends (#406).
+func TestHistogramCounts_ManyLevelValues(t *testing.T) {
+	exec, _, _, _ := countsFixture(t)
+	_, base := countsDay()
+	many := func(n int) query.Leaf {
+		vals := []any{"error", "warn"}
+		for i := len(vals); i < n; i++ {
+			vals = append(vals, fmt.Sprintf("l%d", i))
+		}
+		return query.Leaf{Field: "level", Op: query.OpIn, Value: vals}
+	}
+	run := func(ctx context.Context, f query.Node, obs query.HistogramObserver) (query.HistogramResult, error) {
+		req := base
+		req.Filter = f
+		exec.SetHistogramObserver(obs)
+		return exec.Histogram(ctx, req)
+	}
+	want := base
+	want.Filter = many(2)
+	scan := scanHistogram(t, exec, want)
+	var segs int
+	for _, c := range []struct {
+		name    string
+		filter  query.Node
+		scanned bool
+	}{
+		{"1000 values", many(1000), false},
+		{"1001 values", many(1001), true},
+		{"1001 values in two leaves", query.Group{Op: query.OpOr, Children: []query.Node{many(501), many(500)}}, true},
+	} {
+		obs := &pathCounter{}
+		got, err := run(context.Background(), c.filter, obs)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if !histEqual(got, scan) || got.Total == 0 {
+			t.Errorf("%s: %d events, want %d", c.name, got.Total, scan.Total)
+		}
+		n := obs.take()
+		if (n[query.HistogramPathScanned] > 0) != c.scanned || (n[query.HistogramPathCounts]+n[query.HistogramPathFilled] > 0) == c.scanned {
+			t.Errorf("%s: paths %v, want scanned %v", c.name, n, c.scanned)
+		}
+		segs = max(segs, n[query.HistogramPathScanned])
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	obs := &cancelOnScan{cancel: cancel}
+	if _, err := run(ctx, many(1001), obs); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled scan: %v, want context.Canceled", err)
+	}
+	if n := obs.take()[query.HistogramPathScanned]; n != 1 || segs < 2 {
+		t.Errorf("cancelled scan read %d of %d segments, want 1", n, segs)
+	}
+}

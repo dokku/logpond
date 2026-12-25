@@ -22,6 +22,10 @@ const segmentReopeningRetryAfter = "5"
 // sealed_reads_busy, in seconds (#173).
 const sealedReadsBusyRetryAfter = "1"
 
+// timestampCheckRetryAfter is the Retry-After of a 503
+// timestamp_check_busy, in seconds (#406).
+const timestampCheckRetryAfter = "1"
+
 // queryRequest is the wire shape of POST /api/query (§13.4). The
 // handler accepts Form A (`q`), Form B (`filter`), and Form C
 // (`filters`); only one may be set.
@@ -435,6 +439,11 @@ func (s *Server) writeQueryError(w http.ResponseWriter, err error) {
 		w.Header().Set("Retry-After", sealedReadsBusyRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "sealed_reads_busy",
 			"searches are busy; try again in a few seconds", nil)
+	case errors.Is(err, query.ErrTimestampCheck):
+		// The filter's timestamp values could not be checked within the
+		// check's 2s (#406). The executor logged why.
+		w.Header().Set("Retry-After", timestampCheckRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "timestamp_check_busy", err.Error(), nil)
 	case errors.Is(err, query.ErrSegmentTooLarge):
 		// An export's segment is too large for memory_limits.sealed_reads,
 		// found before its first byte (#173).

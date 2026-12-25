@@ -319,6 +319,8 @@ type Executor struct {
 
 	// hcounts is the histogram's stored-counts state (#130).
 	hcounts histCounts
+	// times checks the timestamp values of filters (#406).
+	times levelEval
 }
 
 // NewExecutor constructs an Executor. The active source may be nil if
@@ -432,7 +434,7 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 		return Response{}, ErrTimeRangeTooLarge
 	}
 
-	if err := validateRequest(req); err != nil {
+	if err := e.checkRequest(ctx, req); err != nil {
 		return Response{}, err
 	}
 
@@ -611,7 +613,7 @@ func (e *Executor) Count(ctx context.Context, req Request, limitGuard int) (int6
 	if req.MaxTimeRange > 0 && req.To.Sub(req.From) > req.MaxTimeRange {
 		return 0, false, 0, 0, ErrTimeRangeTooLarge
 	}
-	if err := validateRequest(req); err != nil {
+	if err := e.checkRequest(ctx, req); err != nil {
 		return 0, false, 0, 0, err
 	}
 

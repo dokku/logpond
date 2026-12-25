@@ -25,6 +25,7 @@ func TestQueryErrors173(t *testing.T) {
 		retryAfter string
 	}{
 		{fmt.Errorf("segment x: %w", query.ErrSealedReadsBusy), http.StatusServiceUnavailable, "sealed_reads_busy", "1"},
+		{query.ErrTimestampCheck, http.StatusServiceUnavailable, "timestamp_check_busy", "1"}, // #406
 		{&query.OutOfMemoryError{Segment: "202605121000", Limit: 64_000_000}, http.StatusInternalServerError, "query_out_of_memory", ""},
 		{tooLarge, http.StatusUnprocessableEntity, "segment_too_large", ""},
 	} {
