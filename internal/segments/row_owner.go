@@ -64,6 +64,7 @@ func (m *Manager) idTaken(id, path string, existed bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.openPending, id)
+	delete(m.unopened, id)
 	m.enqueueLocked(leftoverJob{kind: jobLateSeal, id: id})
 }
 
@@ -82,7 +83,7 @@ func (m *Manager) sealedFile(ctx context.Context, j leftoverJob, row catalog.Seg
 	defer release()
 	o := m.privateOptions(j.lid+".count", 0)
 	defer func() { _ = os.RemoveAll(o.TempDir) }()
-	n, err := duckdb.CountFiles(ctx, []string{j.path}, o)
+	n, err := duckdb.CountFilesRaised(ctx, []string{j.path}, o, m.raiseReplay(j.id))
 	if err != nil {
 		if fileDamaged(ctx, err) {
 			err = fmt.Errorf("%w: %w", errUnreadableLateFile, err)

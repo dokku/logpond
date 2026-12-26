@@ -94,6 +94,9 @@ func (s *Server) writeEventError(w http.ResponseWriter, err error) {
 		w.Header().Set("Retry-After", eventSealingRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "segment_sealing",
 			"the event's hour is being sealed; try again once the seal has finished", nil)
+	case errors.Is(err, diskspace.ErrNeedsMemory):
+		w.Header().Set("Retry-After", needsMemoryRetryAfter)
+		writeError(w, http.StatusServiceUnavailable, "segment_unavailable", needsMemoryMessage(err), nil)
 	case errors.Is(err, diskspace.ErrSegmentUnavailable):
 		w.Header().Set("Retry-After", segmentReopeningRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "segment_unavailable",

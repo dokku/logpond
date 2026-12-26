@@ -130,14 +130,17 @@ func (m *Manager) retryDeferred(ctx context.Context) bool {
 			insertPending[a.id] = true
 		}
 	}
-	var opens []string
+	opens := make(map[string]string, len(m.openPending))
 	for id := range m.openPending {
-		opens = append(opens, id)
+		opens[id] = ""
 	}
 	m.mu.Unlock()
-	for _, id := range opens {
+	for _, id := range m.openOrder(opens) {
 		if ctx.Err() != nil {
 			break
+		}
+		if m.waitForRoom(id) {
+			continue
 		}
 		if _, err := m.open(wctx, id, !insertPending[id]); err != nil {
 			m.logger.Debug("recovery: a deferred reopen failed again", "id", id, "err", err)
@@ -183,6 +186,12 @@ func (m *Manager) sweep() {
 	for _, e := range entries {
 		name := e.Name()
 		path := filepath.Join(m.activeDir, name)
+		if file, ok := duckdb.IsReplayMarker(name); ok {
+			if !names[file] {
+				_ = os.Remove(path) // its segment is gone (#443)
+			}
+			continue
+		}
 		switch {
 		case e.IsDir() && strings.HasSuffix(name, ".duckdb.tmp"):
 			id := strings.TrimSuffix(name, ".duckdb.tmp")

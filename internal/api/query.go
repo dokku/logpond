@@ -89,7 +89,7 @@ func unavailableWarnings(ids []string) []warningDTO {
 // (#411), plus a segment_too_large warning for the segments skipped as
 // too large.
 func (s *Server) segmentWarnings(ids []string, wrong map[string]string, tooLarge []query.TooLargeSegment) []warningDTO {
-	out := unavailableWarnings(query.ReadableLater(ids, wrong))
+	out := s.openWarnings(query.ReadableLater(ids, wrong))
 	if len(wrong) > 0 {
 		segs := slices.Sorted(maps.Keys(wrong))
 		out = append(out, warningDTO{

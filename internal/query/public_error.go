@@ -47,6 +47,15 @@ func PublicMessage(err error) string {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "the query ran out of time"
 	}
+	// One that needs more memory to open is not the disk's fault, and says
+	// what to do (#443).
+	var nm diskspace.NeedsMemoryError
+	if errors.As(err, &nm) {
+		return nm.Error()
+	}
+	if errors.Is(err, diskspace.ErrNeedsMemory) {
+		return diskspace.ErrNeedsMemory.Error()
+	}
 	// These two are wrapped with the segment, and with why it can't be
 	// opened.
 	for _, named := range []error{duckdb.ErrReopening, diskspace.ErrSegmentUnavailable} {

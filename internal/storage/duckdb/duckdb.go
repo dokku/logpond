@@ -65,6 +65,10 @@ type Connection struct {
 	// one succeeds (#233). With broken and no reopen in progress, it is
 	// why the connection cannot be read.
 	reopenErr error
+	// unreadable is what ReopenState answers, nil for a connection that
+	// can be read: closed, broken, reopenErr and ck.stopping as they were
+	// last changed (noteStateLocked).
+	unreadable atomic.Pointer[unreadable]
 	// set holds the memory_limit and threads in effect, which the
 	// connector applies on every new connection and a reopen keeps
 	// (#217).
@@ -118,6 +122,10 @@ type Connection struct {
 	// reopen starts the new instance without the cap, so detachLocked
 	// clears it.
 	spillCap int64
+	// memoryFailedAt is the highest memory limit a checkpoint ran out at
+	// since the last one that succeeded, 0 for none: a reopen folds the
+	// files with more, or not at all (#443).
+	memoryFailedAt atomic.Int64
 	// privateTemp is PrivateOptions.TempDir for a private instance, ""
 	// otherwise; guarded by mu. ExportParquet puts its parts there.
 	privateTemp string
@@ -143,6 +151,12 @@ type OpenOptions struct {
 	// checkpoints, and the value SetCheckpointThreshold("") restores;
 	// 0 means DefaultCheckpointBytes.
 	CheckpointBytes int64
+	// RaiseReplay, when set, grants more memory than MemoryLimit for one
+	// replay of the files' WALs that needs it (#443). Nil never raises.
+	RaiseReplay RaiseReplay
+	// MemoryFailedAt is a memory limit a checkpoint of the files is known
+	// to have run out at, 0 for none.
+	MemoryFailedAt int64
 	// Observer, when set, is told about each background checkpoint,
 	// each write that waited for one and each write past the WAL cap.
 	Observer CheckpointObserver
@@ -318,12 +332,13 @@ func Open(ctx context.Context, path string, memoryLimit string) (*Connection, er
 func OpenWith(ctx context.Context, path string, opts OpenOptions) (*Connection, error) {
 	opts = opts.withDefaults()
 	set := newSettings(opts)
-	h, err := openDB(ctx, path, set, opts.RowGroupSize)
+	h, failed, err := openFiles(ctx, path, set, opts, opts.MemoryFailedAt)
 	if err != nil {
 		return nil, err
 	}
 	c := &Connection{path: path, db: h.db, conn: h.conn, ckptConn: h.ckptConn, set: set, checkpointBytes: opts.CheckpointBytes, opts: opts}
 	c.scope.Store(newReadScope())
+	c.memoryFailedAt.Store(failed)
 	if path != "" {
 		if opts.OnAttach != nil {
 			opts.OnAttach()
@@ -388,7 +403,7 @@ func openDB(ctx context.Context, path string, set *settings, rowGroupSize int) (
 	// also opened long after Open returns, so they do not use its ctx.
 	var attachOnce sync.Once
 	var attachErr error
-	connector, err := duckdbdriver.NewConnector(instanceDSN, func(execer driver.ExecerContext) error {
+	connector, err := newConnector(func(execer driver.ExecerContext) error {
 		ctx := context.Background()
 		exec := func(ctx context.Context, stmt string) error {
 			_, err := execer.ExecContext(ctx, stmt, nil)
@@ -764,7 +779,7 @@ func (c *Connection) drain(db *sql.DB, gen uint64) {
 	warned := false
 	poll := time.Millisecond
 	for {
-		open := db.Stats().OpenConnections
+		open := openConns(db)
 		if open == 0 {
 			return
 		}
@@ -1084,6 +1099,9 @@ func (c *Connection) ensureOpenLocked(ctx context.Context) error {
 	if c.ck.stopping {
 		return errReopening
 	}
+	if needsReopen(c.reopenErr) {
+		return c.reopenErr
+	}
 	return c.attachLocked(ctx)
 }
 
@@ -1137,6 +1155,7 @@ func (c *Connection) detachLocked() (*sql.DB, uint64) {
 	c.ck.gen++
 	c.rt.setGen(c.ck.gen)
 	c.broken = true
+	c.noteStateLocked()
 	c.spillCap = 0
 	return c.db, gen
 }
@@ -1152,16 +1171,20 @@ func (c *Connection) attachLocked(ctx context.Context) error {
 		err = c.opts.BeforeAttach()
 	}
 	if err == nil {
-		h, err = openDB(ctx, c.path, c.set, c.opts.withDefaults().RowGroupSize)
+		var failed int64
+		h, failed, err = openFiles(ctx, c.path, c.set, c.opts.withDefaults(), c.memoryFailedAt.Load())
+		c.memoryFailedAt.Store(failed)
 	}
 	if err != nil {
 		c.reopenErr = fmt.Errorf("reopening %s: %w", c.path, err)
+		c.noteStateLocked()
 		return c.reopenErr
 	}
 	c.reopenErr = nil
 	c.hmu.Lock()
 	c.db, c.conn, c.ckptConn, c.broken = h.db, h.conn, h.ckptConn, false
 	c.hmu.Unlock()
+	c.noteStateLocked()
 	if c.opts.OnAttach != nil {
 		c.opts.OnAttach()
 	}
@@ -1194,11 +1217,8 @@ func appendRow(a *duckdbdriver.Appender, vals ...driver.Value) error {
 // default catalog's when cat is "".
 func (c *Connection) newAppender(cat string) (*duckdbdriver.Appender, error) {
 	var appender *duckdbdriver.Appender
-	err := c.conn.Raw(func(driverConn any) error {
-		dc, ok := driverConn.(driver.Conn)
-		if !ok {
-			return fmt.Errorf("driver connection does not implement driver.Conn (got %T)", driverConn)
-		}
+	err := c.conn.Raw(func(raw any) error {
+		dc := driverConn(raw)
 		var a *duckdbdriver.Appender
 		var err error
 		if cat == "" {
@@ -1578,6 +1598,7 @@ func (c *Connection) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closed = true
+	c.noteStateLocked()
 	c.releaseFrozenLocked()
 	_, err := c.closeHandlesLocked()
 	return err

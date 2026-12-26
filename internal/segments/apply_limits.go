@@ -17,6 +17,14 @@ func (o *Options) ApplyLimits(r limits.Result) {
 	o.SealCheckpointBytes = r.SealCheckpoint.Bytes
 	o.EventSize = r.Load.EventSize
 	o.MaxThreads = limits.MaxThreads(r.Host.CPUs)
+	host := func() limits.Host {
+		if r.Host.MemoryBytes > 0 {
+			return limits.DetectHost() // a container's limit can be raised while it runs
+		}
+		return r.Host
+	}
+	o.ReplayCeiling = func(use limits.ReplayUse) int64 { return limits.ReplayCeiling(r, host(), use) }
+	o.SpareOpen = func() int { return limits.SpareOpen(r, host()) }
 	o.SealedReadLimit = r.SealedReads.Bytes
 	o.SealThreads = r.SealThreads
 	o.SealSliceBytes = r.SealSliceBytes

@@ -27,6 +27,7 @@ type Unavailable struct {
 	seed     map[string]bool // for an export: the ids known unavailable when it started
 	tooLarge map[string]TooLargeSegment
 	wrong    map[string]string // of ids, those skipped for their columns (#411)
+	memory   map[string]string // of ids, those that need more memory to open, with what to do (#443)
 }
 
 // WithUnavailable returns ctx carrying a collector, or the one ctx
@@ -122,6 +123,13 @@ func skipUnavailable(ctx context.Context, id string, err error) bool {
 	if u, ok := ctx.Value(unavailableKey{}).(*Unavailable); ok && u != nil {
 		u.mu.Lock()
 		u.ids[id] = true
+		var nm diskspace.NeedsMemoryError
+		if errors.As(err, &nm) {
+			if u.memory == nil {
+				u.memory = map[string]string{}
+			}
+			u.memory[id] = nm.Advice
+		}
 		u.mu.Unlock()
 	}
 	return true

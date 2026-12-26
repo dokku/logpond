@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/dokku/logpond/internal/storage/duckdb"
@@ -117,6 +118,16 @@ func SetDiskHooks(m *Manager, h DiskHooks) {
 	} else {
 		m.hooks.queueJob = nil
 	}
+}
+
+// DescribeUnopened is describeUnopened (#443).
+var DescribeUnopened = describeUnopened
+
+// ReplayGrant443 is the grant of a raised replay of segment id, released.
+func ReplayGrant443(m *Manager, id string) duckdb.ReplayGrant {
+	g := m.raiseReplay(id)()
+	g.Release()
+	return g
 }
 
 // State lists the ids in each of m's maps, sorted.
@@ -403,4 +414,20 @@ func SealingConn(m *Manager, id string) *duckdb.Connection {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.sealing[id].conn
+}
+
+// SetReplayNeedsMemory443 makes each fold of segment id fail for memory.
+func SetReplayNeedsMemory443(m *Manager, id string) {
+	next := m.hooks.openFile
+	m.hooks.openFile = func(path string) error {
+		if strings.HasSuffix(path, "/"+id+".duckdb") {
+			err := &duckdb.ReplayMemoryError{Path: path, Need: 2, Ceiling: 1}
+			m.markUnopened(id, err)
+			return err
+		}
+		if next != nil {
+			return next(path)
+		}
+		return nil
+	}
 }

@@ -45,6 +45,7 @@ type Metrics struct {
 	*diskMetrics
 	// #141: the seal backlog and the seal copy's threads.
 	*sealMetrics
+	*unopenedMetrics
 	// #166: the ingest journal.
 	journalMetrics
 	deadLetterMetrics
@@ -95,6 +96,7 @@ func New(opts Options) *Metrics {
 	m.limitMetrics = newLimitMetrics(reg)
 	m.diskMetrics = newDiskMetrics(reg)
 	m.sealMetrics = newSealMetrics(reg)
+	m.unopenedMetrics = newUnopenedMetrics(reg)
 	m.journalMetrics = newJournalMetrics(reg)
 	m.deadLetterMetrics = newDeadLetterMetrics(reg)
 	m.sealedReadMetrics = newSealedReadMetrics(reg)

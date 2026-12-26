@@ -1,0 +1,22 @@
+{{define "slots/admin-segments/443-needs-memory.html" -}}
+{{- /* #443: open segments that need more memory to open. Uses the
+       rehydrate banner's warning style. */ -}}
+{{with .Unopened}}
+<section class="rh39 rh39-warn" aria-label="Segments that need more memory" role="status">
+  <span class="rh39-icon rh39-icon-warn">{{icon "triangle-alert"}}</span>
+  <div class="rh39-body rh39-col">
+  {{range .}}
+  <div class="rh39-row">
+    <span class="rh39-msg">{{if .Waits -}}
+      Open segment {{.ID}} is closed because there is no memory to have it open beside the others of its hour. Its events are kept and are missing from searches{{with .Since}} since {{.}}{{end}}. Once the hour has ended it opens when one of them has sealed, or takes turns with them if their seals fail. If this lasts, the log says why the seals fail (<code>sealing segment failed</code>). With more memory and a restart, more of them are open at once.
+    {{- else if .Deaths -}}
+      Logpond ended during each of the last {{.Deaths}} tries to open segment {{.ID}} with more memory, so it is left closed for a while. Its events are kept and are missing from searches{{with .Since}} since {{.}}{{end}}. To try again at once, delete <code>segments/active/{{.Marker}}</code> and restart.
+    {{- else -}}
+      Open segment {{.ID}} needs more memory to open than the {{.Given}} Logpond can give it{{with .Need}}, an estimated {{.}}{{end}}. Its events are kept and are missing from searches{{with .Since}} since {{.}}{{end}}. Raise <code>memory_limits.duckdb</code> above {{.Given}}, or give Logpond more memory, and restart.
+    {{- end}}{{with .NextTry}} The next try is at {{.}}.{{end}}</span>
+  </div>
+  {{end}}
+  </div>
+</section>
+{{- end}}
+{{- end}}

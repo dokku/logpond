@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrBufferFull is returned by Buffer.Append when the batch does not
@@ -71,6 +72,53 @@ func valueSize(v any) int64 {
 	}
 }
 
+// writtenSize is EventSize with the event's attributes as they are
+// written: encoded as JSON, where some characters of a string take 6
+// bytes (#443). It is what a flush's transaction is capped by.
+func writtenSize(ev Event, size int64) int64 {
+	if len(ev.Attributes) == 0 {
+		return size
+	}
+	return size + escapeBytes(ev.Attributes)
+}
+
+// escapeBytes is how many bytes v's strings grow by when encoded.
+func escapeBytes(v any) int64 {
+	switch t := v.(type) {
+	case string:
+		n := int64(0)
+		for i := 0; i < len(t); i++ {
+			switch c := t[i]; {
+			case c >= utf8.RuneSelf:
+				r, size := utf8.DecodeRuneInString(t[i:])
+				if r == utf8.RuneError && size == 1 || r == 0x2028 || r == 0x2029 {
+					n += int64(6 - size)
+				}
+				i += size - 1
+			case c == '"', c == '\\', c == '\n', c == '\r', c == '\t', c == '\b', c == '\f':
+				n++
+			case c < 0x20, c == '<', c == '>', c == '&':
+				n += 5
+			}
+		}
+		return n
+	case map[string]any:
+		n := int64(0)
+		for k, e := range t {
+			n += escapeBytes(k) + escapeBytes(e)
+		}
+		return n
+	case []any:
+		n := int64(0)
+		for _, e := range t {
+			n += escapeBytes(e)
+		}
+		return n
+	default:
+		return 0
+	}
+}
+
 // Buffer is the in-memory queue of accepted events, bounded by the
 // estimated bytes it holds (EventSize) rather than an event count, so a
 // stream of large events cannot hold more memory than the configured
@@ -80,6 +128,7 @@ type Buffer struct {
 	mu     sync.Mutex
 	events []Event
 	sizes  []int64 // EventSize of each entry in events
+	writes []int64 // writtenSize of each entry in events
 	used   int64   // sum of sizes
 	limit  int64
 	notify chan struct{}
@@ -141,10 +190,11 @@ func (b *Buffer) Append(events []Event) error {
 	}
 	// Size the batch before taking the lock: walking attributes is the
 	// only non-trivial cost and needs no shared state.
-	sizes := make([]int64, len(events))
+	sizes, writes := make([]int64, len(events)), make([]int64, len(events))
 	var total int64
 	for i := range events {
 		sizes[i] = EventSize(events[i])
+		writes[i] = writtenSize(events[i], sizes[i])
 		total += sizes[i]
 	}
 
@@ -159,6 +209,7 @@ func (b *Buffer) Append(events []Event) error {
 	}
 	b.events = append(b.events, events...)
 	b.sizes = append(b.sizes, sizes...)
+	b.writes = append(b.writes, writes...)
 	b.used += total
 	used := b.used
 	b.fill.Store(used)
@@ -191,7 +242,7 @@ func (b *Buffer) Drain(maxN int) []Event {
 }
 
 // DrainBytes is Drain that also stops before the events' estimated
-// bytes (EventSize) pass maxBytes. It always takes at least the head
+// bytes, as they are written (writtenSize), pass maxBytes. It always takes at least the head
 // event, however large, so an event over maxBytes still drains (#381).
 // more reports whether a cap left events behind.
 func (b *Buffer) DrainBytes(maxN int, maxBytes int64) (out []Event, more bool) {
@@ -204,13 +255,14 @@ func (b *Buffer) DrainBytes(maxN int, maxBytes int64) (out []Event, more bool) {
 		return nil, false
 	}
 	n := min(maxN, len(b.events))
-	var drained int64
-	for i, s := range b.sizes[:n] {
-		if i > 0 && drained+s > maxBytes {
+	var drained, written int64
+	for i, w := range b.writes[:n] {
+		if i > 0 && written+w > maxBytes {
 			n = i
 			break
 		}
-		drained += s
+		written += w
+		drained += b.sizes[i]
 	}
 	out = make([]Event, n)
 	copy(out, b.events[:n])
@@ -219,12 +271,14 @@ func (b *Buffer) DrainBytes(maxN int, maxBytes int64) (out []Event, more bool) {
 	if rest > 0 {
 		copy(b.events, b.events[n:])
 		copy(b.sizes, b.sizes[n:])
+		copy(b.writes, b.writes[n:])
 	}
 	// Zero the vacated tail so the backing array does not keep drained
 	// events' strings and attribute maps reachable.
 	clear(b.events[rest:old])
 	b.events = b.events[:rest]
 	b.sizes = b.sizes[:rest]
+	b.writes = b.writes[:rest]
 	b.used -= drained
 	b.fill.Store(b.used)
 	return out, rest > 0

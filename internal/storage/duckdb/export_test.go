@@ -101,6 +101,7 @@ func SetBrokenForTest(c *Connection, broken bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.broken = broken
+	c.noteStateLocked()
 	if !broken {
 		c.afterAttachLocked()
 	}

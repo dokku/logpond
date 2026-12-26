@@ -59,6 +59,8 @@ func (m *Manager) pickTarget(ctx context.Context, now time.Time) (*activeSegment
 	switch {
 	case m.sealing[window] != nil, m.sealUnresolved[window] != nil, m.reopenPending[window] != nil, m.retired[window] != nil:
 		reason = "sealing"
+	case m.unopened[window] != nil:
+		reason = "needs memory"
 	case m.queued[window]:
 		reason = "queued"
 	}
@@ -78,6 +80,8 @@ func (m *Manager) pickTarget(ctx context.Context, now time.Time) (*activeSegment
 				reason = "queued"
 			case errors.Is(oerr, errIDTaken):
 				reason = "imported"
+			case needsMemory(oerr):
+				reason = "needs memory" // it had waited for disk (#443)
 			default:
 				return s, oerr
 			}
@@ -169,9 +173,14 @@ func (m *Manager) openNextLate(ctx context.Context, window, reason string, now t
 	}
 	m.mu.Unlock()
 	if pending != "" {
-		return m.openOrCreate(ctx, pending)
+		if s, err := m.openOrCreate(ctx, pending); !needsMemory(err) {
+			return s, err
+		}
 	}
 
+	if t := m.lateNotBefore(window); m.now().Before(t) {
+		return nil, fmt.Errorf("opening a late segment of %s: %w until %s; its events are held and ingest is refused if the buffer fills", window, errTooManyClosed, t.UTC().Format(time.RFC3339))
+	}
 	known, err := m.knownSegmentIDs(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("reading the catalog for a late segment of %s: %w", window, err)
@@ -226,7 +235,7 @@ func (m *Manager) lateIDFree(lid string, known, sealed map[string]string) bool {
 	if _, ok := m.retired[lid]; ok {
 		return false
 	}
-	return !m.openPending[lid] && !m.queued[lid]
+	return !m.openPending[lid] && m.unopened[lid] == nil && !m.queued[lid]
 }
 
 // warnReopened logs a late segment opened for window. When a later

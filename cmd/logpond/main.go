@@ -299,6 +299,8 @@ func run() error {
 	// #141: the seal backlog, read at scrape time.
 	m.SetSealBacklog(func() (int, time.Duration) { return mgr.SealBacklog(time.Now()) })
 
+	m.SetSegmentsUnopened(func() int { return len(mgr.Unopened()) }) // #443
+
 	rec, err := mgr.Recover(ctx)
 	if err != nil {
 		return fmt.Errorf("recovering segments: %w", err)
@@ -311,6 +313,8 @@ func run() error {
 		"tombstones", len(rec.Tombstones),
 		"deferred", rec.Deferred,
 		"open_pending", len(rec.OpenPending),
+		"needing_memory", len(rec.Unopened),
+		"waiting_for_memory", len(rec.Waiting),
 	)
 
 	fanout := ingest.NewFanout()

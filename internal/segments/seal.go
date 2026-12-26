@@ -440,7 +440,11 @@ func (m *Manager) preSealCheck(ctx context.Context, seg *activeSegment, a int64)
 	defer m.mu.Unlock()
 	if d.OK {
 		delete(m.delayed, seg.id)
+		seg.delayedAt = time.Time{}
 		return true
+	}
+	if seg.delayedAt.IsZero() {
+		seg.delayedAt = m.now()
 	}
 	last, warned := m.delayed[seg.id]
 	if now := time.Now(); !warned || now.Sub(last) >= delayWarnEvery {
@@ -720,6 +724,11 @@ func (m *Manager) failSeal(ctx context.Context, seg *activeSegment, tmpPath stri
 		return
 	}
 	m.recordFailure(seg.id, cause)
+	if needsMemory(cause) {
+		m.closeReader(seg)
+		m.closeUnopened(seg, m.sealing, cause) // its reopen just failed (#443)
+		return
+	}
 	m.reopenAndRestore(ctx, seg, m.sealing)
 }
 
@@ -741,6 +750,10 @@ func (m *Manager) reopenAndRestore(ctx context.Context, seg *activeSegment, from
 	}
 	if err == nil {
 		err = seg.conn.Reopen(wctx)
+	}
+	if needsMemory(err) {
+		m.closeUnopened(seg, from, err)
+		return false
 	}
 	if err != nil {
 		m.mu.Lock()
@@ -830,12 +843,20 @@ func (m *Manager) recordFailure(id string, cause error) {
 		m.backoff[id] = b
 	}
 	b.failures++
+	for _, set := range []map[string]*activeSegment{m.active, m.sealing, m.sealUnresolved} {
+		if s := set[id]; s != nil {
+			s.sealFailed = true
+		}
+	}
 	d := backoffMin << min(b.failures-1, 5)
 	if d > backoffMax {
 		d = backoffMax
 	}
 	b.until = m.now().Add(d)
 	b.disk = isDiskCause(cause)
+	if needsMemory(cause) {
+		return // closeUnopened logs it: the segment does not stay open (#443)
+	}
 	kind := "other"
 	switch {
 	case b.disk:

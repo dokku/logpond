@@ -227,7 +227,7 @@ func (m *Manager) reserveLateFile(ctx context.Context, id, path string) (string,
 	if m.hooks.fold != nil {
 		m.hooks.fold(path)
 	}
-	if err := duckdb.FoldWALWith(ctx, path, o); err != nil {
+	if err := duckdb.FoldWALRaised(ctx, path, o, m.raiseReplay(id)); err != nil {
 		return "", err
 	}
 	if _, err := os.Stat(path + ".wal"); err == nil {
@@ -286,7 +286,7 @@ func (m *Manager) sealLate(ctx context.Context, lid, path string, o duckdb.Priva
 		}
 	}()
 	if _, err := os.Stat(path + ".wal"); err == nil {
-		if err := duckdb.FoldWALWith(ctx, path, o); err != nil {
+		if err := duckdb.FoldWALRaised(ctx, path, o, m.raiseReplay(lid)); err != nil {
 			return false, err
 		}
 	}

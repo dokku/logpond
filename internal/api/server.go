@@ -371,6 +371,9 @@ type healthzResponse struct {
 	UptimeSeconds int64  `json:"uptime_seconds"`
 	Version       string `json:"version"`
 	Reason        string `json:"reason,omitempty"`
+	// Warnings name trouble that a restart does not help and that
+	// ingest works beside (#443); the answer stays 200.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -379,6 +382,9 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		Status:        "ok",
 		UptimeSeconds: uptime,
 		Version:       s.version,
+	}
+	if w := s.executor.UnopenedWarning(); w != "" {
+		resp.Warnings = []string{w}
 	}
 	if s.healthCheck != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)

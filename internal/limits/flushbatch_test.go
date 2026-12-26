@@ -9,13 +9,13 @@ func TestFlushBatchFor(t *testing.T) {
 		events int
 		bytes  int64
 	}{
-		// 2 × rows events and OpenRowsBytes, max(128MB, 4 × rows × S):
-		// the floor binds up to 8KB.
-		{500, 32768, 128 * mb},
-		{1 * kb, 32768, 128 * mb},
-		{2 * kb, 16384, 128 * mb},
-		{4 * kb, 8192, 128 * mb},
-		{8 * kb, 4096, 128 * mb},
+		// 2 × rows events, and what replays under the lower of the open
+		// and seal limits (#443) up to 8KB; above, OpenRowsBytes.
+		{500, 32768, ReplayFits(64 * mb)},
+		{1 * kb, 32768, ReplayFits(64 * mb)},
+		{2 * kb, 16384, ReplayFits(2 * kb * 32768)},
+		{4 * kb, 8192, ReplayFits(128 * mb)},
+		{8 * kb, 4096, ReplayFits(2 * 2048 * 32 * kb)},
 		{32 * kb, 4096, 4 * 2048 * 32 * kb},
 	} {
 		r := derive(tc.size, 1000)
@@ -31,7 +31,7 @@ func TestFlushBatchFor(t *testing.T) {
 	// An explicit row group raises the count; the bytes bind before the
 	// count, though at about 2GB neither caps a real ring buffer.
 	r := Derive(Load{4 * kb, 1000}, Overrides{RowGroupRows: 122880}, GoMem{}, noHost, PRD86)
-	if got := FlushBatchFor(r); got.Events != 245760 || got.Bytes != max(r.OpenRowsBytes, 122881*(2*4*kb+256)) {
+	if got := FlushBatchFor(r); got.Events != 245760 || got.Bytes != 122881*(2*4*kb+256) {
 		t.Errorf("explicit row group: got %+v", got)
 	}
 	// A small explicit open limit would put a 32KB drain under a row
