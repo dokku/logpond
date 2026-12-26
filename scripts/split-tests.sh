@@ -30,9 +30,11 @@ if [ "${1:-}" = --one ]; then
   fi
   # Without -v, a test that passed prints only PASS.
   if [ "$(cat "$out")" != PASS ]; then
-    until mkdir "$dir/printing" 2>/dev/null; do sleep 0.1; done
+    # With noclobber, only one process can create the file. The mkdir of
+    # uutils coreutils (Ubuntu 26.04) can report success to two at once.
+    until (set -o noclobber && : >"$dir/printing") 2>/dev/null; do sleep 0.1; done
     cat "$out"
-    rmdir "$dir/printing"
+    rm -f "$dir/printing"
   fi
   [ "$status" = 0 ]
   exit
