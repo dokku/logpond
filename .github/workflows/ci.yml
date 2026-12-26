@@ -47,7 +47,9 @@ jobs:
       # Go's default limit is 10 minutes for each package, which
       # internal/query reaches on a slow runner. A test that hangs is still
       # stopped, and named in the log.
-      - run: go test -timeout 20m ./...
+      # split-tests.sh runs internal/query's tests side by side, each in a
+      # process of its own, as the package took most of this job's time.
+      - run: go test -timeout 20m -exec "'$PWD/scripts/split-tests.sh'" ./...
 
   parquet-readers:
     # PRD §19 #5: a sealed segment must open in the duckdb CLI and pyarrow
@@ -121,4 +123,4 @@ jobs:
       # With the registry unreachable: a warm cache still vendors, a
       # missing or tampered tarball fails.
       - run: bash scripts/test-vendor.sh
-      - run: shellcheck scripts/vendor.sh scripts/test-vendor.sh scripts/ui-test-cache.sh scripts/go-mod-cache.sh
+      - run: shellcheck scripts/vendor.sh scripts/test-vendor.sh scripts/ui-test-cache.sh scripts/go-mod-cache.sh scripts/split-tests.sh
