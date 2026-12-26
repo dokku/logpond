@@ -148,12 +148,21 @@ func timestampValues(n Node, out []string) ([]string, error) {
 	return out, nil
 }
 
-// checkRequest is validateRequest and CheckTimestampFilter. The values
-// are read on an instance of their own, which takes nothing from the
-// sealed-read pool.
+// checkRequest is validateRequest, the size and type checks (#416) and
+// CheckTimestampFilter. The values are read on an instance of their own,
+// which takes nothing from the sealed-read pool.
 func (e *Executor) checkRequest(ctx context.Context, req Request) error {
 	if err := validateRequest(req); err != nil {
 		return err
+	}
+	if err := checkSortKeys(req.Sort); err != nil {
+		return err
+	}
+	if err := checkFilterSize(req.Filter, req.Search); err != nil {
+		return err
+	}
+	if err := CheckFilterTypes(req.Filter); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidFilter, err)
 	}
 	values, err := uncheckedTimes(req.Filter)
 	if err != nil {

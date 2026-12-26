@@ -89,8 +89,7 @@ func (v histogramView) Summary() string {
 func svgNum(f float64) string { return strconv.FormatFloat(f, 'f', 2, 64) }
 
 func (s *Server) handleHistogram(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		s.renderError(w, http.StatusBadRequest, "bad_request", err.Error())
+	if !s.parseQueryForm(w, r) {
 		return
 	}
 	in := readQueryForm(r)
@@ -117,7 +116,11 @@ func (s *Server) handleHistogram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.logger.Debug("histogram failed", "err", err)
+		if query.Expected(err) {
+			s.logger.Debug("histogram failed", "err", err)
+		} else {
+			s.logger.Error("ui histogram failed", "err", err)
+		}
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -144,8 +147,8 @@ func histogramPin(e exportSearch) string {
 		return ""
 	}
 	b, _ := json.Marshal(map[string]string{
-		"pinned_from": e.From.UTC().Format(time.RFC3339Nano),
-		"pinned_to":   e.To.UTC().Format(time.RFC3339Nano),
+		"pinned_from": query.JSONTime(e.From).Format(time.RFC3339Nano),
+		"pinned_to":   query.JSONTime(e.To).Format(time.RFC3339Nano),
 	})
 	return string(b)
 }

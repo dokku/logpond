@@ -36,8 +36,7 @@ type facetSelection struct {
 }
 
 func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		s.renderError(w, http.StatusBadRequest, "bad_request", err.Error())
+	if !s.parseQueryForm(w, r) {
 		return
 	}
 	in := readQueryForm(r)
@@ -58,6 +57,23 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 	view.Rehydrate = s.rehydrateBanner(r.Context(), req.From, req.To)
 	setSearchHistoryHeader(w, r, in)
 	s.renderHTML(w, "fragments/result_list.html", view, http.StatusOK)
+}
+
+// parseQueryForm reads a search form of at most query.MaxBody bytes,
+// the API's limit on a query (#416), or renders the error.
+func (s *Server) parseQueryForm(w http.ResponseWriter, r *http.Request) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, query.MaxBody)
+	err := r.ParseForm()
+	var mbe *http.MaxBytesError
+	switch {
+	case err == nil:
+		return true
+	case errors.As(err, &mbe):
+		s.renderError(w, http.StatusRequestEntityTooLarge, "payload_too_large", query.BodyTooLarge(r.ContentLength))
+	default:
+		s.renderError(w, http.StatusBadRequest, "bad_request", err.Error())
+	}
+	return false
 }
 
 func (s *Server) handleLoadMore(w http.ResponseWriter, r *http.Request) {
@@ -164,7 +180,7 @@ type savedRequest struct {
 }
 
 func savedFromRequest(r query.Request) savedRequest {
-	out := savedRequest{From: r.From, To: r.To, Search: r.Search, Sort: r.Sort, Limit: r.Limit}
+	out := savedRequest{From: query.JSONTime(r.From), To: query.JSONTime(r.To), Search: r.Search, Sort: r.Sort, Limit: r.Limit}
 	// We don't preserve the filter tree directly; we re-parse from `q`
 	// on each load-more. The handler reconstructs Q from req.Search for
 	// load-more requests issued from a tree-only filter; that branch is
@@ -310,6 +326,8 @@ func (s *Server) renderQueryError(w http.ResponseWriter, err error) {
 		s.renderError(w, http.StatusBadRequest, "bad_request", err.Error())
 	case query.IsFilterTooDeep(err):
 		s.renderError(w, http.StatusBadRequest, "filter_too_deep", err.Error())
+	case errors.Is(err, query.ErrFilterTooLarge):
+		s.renderError(w, http.StatusBadRequest, "filter_too_large", err.Error())
 	case errors.Is(err, query.ErrInvalidSearch):
 		s.renderError(w, http.StatusBadRequest, "invalid_query_syntax", err.Error())
 	case errors.Is(err, query.ErrInvalidFilter):
@@ -325,7 +343,7 @@ func (s *Server) renderQueryError(w http.ResponseWriter, err error) {
 		s.renderError(w, http.StatusOK, "query_out_of_memory", err.Error())
 	default:
 		s.logger.Error("ui query failed", "err", err)
-		s.renderError(w, http.StatusInternalServerError, "internal_error", err.Error())
+		s.renderError(w, http.StatusInternalServerError, "internal_error", query.PublicMessage(err))
 	}
 }
 

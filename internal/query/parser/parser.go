@@ -127,7 +127,15 @@ type parser struct {
 	// everything since #321 and were the literal `*` before; the
 	// startup warning reads it (FreeTextChanges).
 	starWords int
+	// depth is how many parentheses are open around the next token.
+	depth int
 }
+
+// maxParens caps nested parentheses. The parser recurses into each, and
+// a megabyte of them would overflow the stack, which ends the process
+// (#416). Ones that change nothing, `((a))`, make no group, so
+// query.MaxFilterDepth doesn't bound them.
+const maxParens = 256
 
 func (p *parser) peek() token { return p.toks[p.pos] }
 
@@ -256,8 +264,12 @@ func (p *parser) parseAtom() (pNode, error) {
 	t := p.peek()
 	switch t.kind {
 	case tkLParen:
+		if p.depth++; p.depth > maxParens {
+			return nil, ParseError{Col: t.col, Msg: fmt.Sprintf("parentheses are nested more than %d deep", maxParens)}
+		}
 		p.advance()
 		node, err := p.parseDisjunction()
+		p.depth--
 		if err != nil {
 			return nil, err
 		}

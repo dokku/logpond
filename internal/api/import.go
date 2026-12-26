@@ -91,7 +91,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 
 	rehydratedDir := filepath.Join(s.dataDir, "rehydrated")
 	if err := os.MkdirAll(rehydratedDir, 0o755); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "import: making rehydrated/", err)
 		return
 	}
 
@@ -99,7 +99,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	// nuke the whole thing without affecting the live tree.
 	stageDir, err := os.MkdirTemp(rehydratedDir, ".import-")
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "import: making the staging folder", err)
 		return
 	}
 	defer os.RemoveAll(stageDir)
@@ -135,7 +135,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	}
 	sha, size, err := segments.ParquetSHA256(parquetTmp)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "import: reading the Parquet", err)
 		return
 	}
 	if !strings.EqualFold(sha, manifest.ParquetSHA256) {
@@ -158,13 +158,13 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("segment %s already exists in catalog", manifest.SegmentID), nil)
 		return
 	} else if !errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "import: loading segment", err)
 		return
 	}
 
 	overlapping, err := s.catalog.SegmentsOverlapping(r.Context(), manifest.TimeStart, manifest.TimeEnd)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "import: listing segments", err)
 		return
 	}
 	overlaps := make([]OverlapID, 0, len(overlapping))
@@ -215,8 +215,12 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	}); errors.Is(err, segments.ErrImportConflict) {
 		writeError(w, http.StatusConflict, "segment_conflict", err.Error(), nil)
 		return
+	} else if errors.Is(err, segments.ErrImportRetry) {
+		s.logger.Error("import did not finish", "segment_id", manifest.SegmentID, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", segments.ImportRetryMessage, nil)
+		return
 	} else if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "import failed", err)
 		return
 	}
 

@@ -299,7 +299,7 @@ func (s *Server) handleAdminRetentionRun(w http.ResponseWriter, r *http.Request)
 	res, err := s.retention.Run(r.Context(), dryRun)
 	view := &retentionResultView{DryRun: dryRun, Evaluated: res.Evaluated}
 	if err != nil {
-		view.Error = err.Error()
+		view.Error = s.internalError("retention run failed", err)
 		s.saveRetentionResult(view)
 		s.renderRetentionResult(w, view)
 		return
@@ -615,7 +615,7 @@ func (s *Server) handleAdminSegmentArchive(w http.ResponseWriter, r *http.Reques
 			http.Error(w, "segment not found", http.StatusNotFound)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		s.writeInternalError(w, "loading segment", err)
 		return
 	}
 	if seg.State != catalog.StateSealed || !seg.LocalPath.Valid {
@@ -628,7 +628,7 @@ func (s *Server) handleAdminSegmentArchive(w http.ResponseWriter, r *http.Reques
 		return s.runSegmentArchive(ctx, backend, jid, seg)
 	})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		s.writeInternalError(w, "starting archive job", err)
 		return
 	}
 	s.renderHTML(w, "fragments/admin_job_row.html", jobRowView{
@@ -655,7 +655,7 @@ func (s *Server) handleAdminSegmentRehydrate(w http.ResponseWriter, r *http.Requ
 			http.Error(w, "segment not found", http.StatusNotFound)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		s.writeInternalError(w, "loading segment", err)
 		return
 	}
 	if !(seg.S3URL.Valid || seg.ArchiveRef.Valid) {
@@ -693,7 +693,7 @@ func (s *Server) handleAdminSegmentRehydrate(w http.ResponseWriter, r *http.Requ
 	})
 	if err != nil {
 		ticket.Release()
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		s.writeInternalError(w, "starting rehydrate job", err)
 		return
 	}
 	s.renderHTML(w, "fragments/admin_job_row.html", jobRowView{
@@ -714,7 +714,7 @@ func (s *Server) handleAdminRehydratedDelete(w http.ResponseWriter, r *http.Requ
 			http.Error(w, "segment not found", http.StatusNotFound)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		s.writeInternalError(w, "loading segment", err)
 		return
 	}
 	if seg.State != catalog.StateRehydrated {
@@ -757,13 +757,13 @@ func (s *Server) evictRehydrated(ctx context.Context, id string) (int, string) {
 	// changed the row since the first read.
 	seg, err := s.catalog.GetSegment(ctx, id)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return http.StatusInternalServerError, err.Error()
+		return http.StatusInternalServerError, s.internalError("loading segment", err)
 	}
 	if err != nil || seg.State != catalog.StateRehydrated {
 		return http.StatusConflict, "segment is not rehydrated"
 	}
 	if err := rehydration.Evict(ctx, s.catalog, seg); err != nil {
-		return http.StatusInternalServerError, err.Error()
+		return http.StatusInternalServerError, s.internalError("evicting rehydrated segment", err)
 	}
 	return 0, ""
 }
@@ -778,8 +778,12 @@ func (s *Server) handleAdminJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, err := s.jobs.Get(r.Context(), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "job not found", http.StatusNotFound)
+		return
+	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		s.writeInternalError(w, "loading job", err)
 		return
 	}
 	row := jobRowView{
@@ -866,13 +870,13 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 	persistent := r.FormValue("persistent") == "true"
 	rehydratedDir := filepath.Join(s.dataDir, "rehydrated")
 	if err := os.MkdirAll(rehydratedDir, 0o755); err != nil {
-		view.Error = err.Error()
+		view.Error = s.internalError("import: making rehydrated/", err)
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
 	stage, err := os.MkdirTemp(rehydratedDir, ".import-")
 	if err != nil {
-		view.Error = err.Error()
+		view.Error = s.internalError("import: making the staging folder", err)
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
@@ -909,7 +913,7 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 	}
 	sha, size, err := segments.ParquetSHA256(parquetTmp)
 	if err != nil {
-		view.Error = err.Error()
+		view.Error = s.internalError("import: reading the Parquet", err)
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
@@ -932,7 +936,7 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	} else if !errors.Is(err, sql.ErrNoRows) {
-		view.Error = err.Error()
+		view.Error = s.internalError("import: loading segment", err)
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
@@ -978,9 +982,16 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 			SchemaVersion:  manifest.SchemaVersion,
 		},
 	}); err != nil {
-		view.Error = err.Error()
-		if errors.Is(err, segments.ErrImportExists) {
+		switch {
+		case errors.Is(err, segments.ErrImportExists):
 			view.Error = "segment already exists: " + manifest.SegmentID
+		case errors.Is(err, segments.ErrImportConflict):
+			view.Error = err.Error()
+		case errors.Is(err, segments.ErrImportRetry):
+			s.logger.Error("import did not finish", "segment_id", manifest.SegmentID, "err", err)
+			view.Error = segments.ImportRetryMessage
+		default:
+			view.Error = s.internalError("import failed", err)
 		}
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return

@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -139,7 +140,7 @@ func writeIngestTokenError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ingesttoken.ErrActive):
 		writeError(w, http.StatusConflict, "token_active", err.Error(), nil)
 	default:
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		writeInternalError(slog.Default(), w, "ingest token request failed", err)
 	}
 }
 

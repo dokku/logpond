@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
@@ -256,7 +257,7 @@ func writePromotedAttributeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, promote.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "promoted attribute not found", nil)
 	default:
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		writeInternalError(slog.Default(), w, "promoted attribute operation failed", err)
 	}
 }
 
@@ -291,7 +292,7 @@ func (s *Server) handleSuggestPromotedType(w http.ResponseWriter, r *http.Reques
 	defer cancel()
 	sample, err := s.executor.SamplePromoteFit(ctx, field, promoteSampleValues, s.facetSampleSize)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "sampling attribute values", err)
 		return
 	}
 	out := suggestPromotedTypeResponse{

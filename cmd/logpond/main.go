@@ -448,7 +448,9 @@ func run() error {
 			return fmt.Errorf("catalog not initialized")
 		}
 		if err := cat.DB().PingContext(ctx); err != nil {
-			return fmt.Errorf("catalog unreachable: %w", err)
+			// The cause can name files, and /healthz needs no sign-in.
+			logger.Error("health check: catalog unreachable", "err", err)
+			return errors.New("catalog unreachable")
 		}
 		// A full disk first: held events then fill the buffer too.
 		if reason := diskMon.HealthReason(); reason != "" {

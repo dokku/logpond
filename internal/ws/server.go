@@ -919,11 +919,11 @@ func parseSubscribe(data []byte) (*subscription, error) {
 		summary = "filter:tree"
 	}
 
+	if err := query.CheckNewFilter(root, search); err != nil {
+		return nil, err
+	}
 	var match query.Node
 	if root != nil {
-		if err := query.Validate(root); err != nil {
-			return nil, err
-		}
 		// Search leaves are prepared once; promoted fields are still
 		// read per event (#321).
 		match = query.PrepareSearchLeaves(root)
@@ -1044,5 +1044,5 @@ func truncateReason(s string) string {
 	if len(s) <= max {
 		return s
 	}
-	return s[:max]
+	return query.CutText(s, max)
 }

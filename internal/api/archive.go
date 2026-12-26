@@ -72,6 +72,10 @@ func (s *Server) handleArchive(w http.ResponseWriter, r *http.Request) {
 	}
 
 	segs, err := s.selectArchiveCandidates(r.Context(), req)
+	if errors.As(err, &catalogError{}) {
+		s.writeInternalError(w, "archive: selecting segments", err)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 		return
@@ -94,7 +98,7 @@ func (s *Server) handleArchive(w http.ResponseWriter, r *http.Request) {
 		return s.runArchiveJob(ctx, backend, id, segs)
 	})
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "starting archive job", err)
 		return
 	}
 
@@ -120,7 +124,7 @@ func (s *Server) selectArchiveCandidates(ctx context.Context, req archiveRequest
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, nil
 			}
-			return nil, err
+			return nil, catalogError{err}
 		}
 		if seg.State != catalog.StateSealed {
 			return nil, fmt.Errorf("segment %s is not sealed (state=%s)", seg.ID, seg.State)
@@ -140,7 +144,7 @@ func (s *Server) selectArchiveCandidates(ctx context.Context, req archiveRequest
 	cutoff := time.Now().UTC().Add(-d)
 	sealed, err := s.catalog.ListSegmentsByState(ctx, catalog.StateSealed)
 	if err != nil {
-		return nil, err
+		return nil, catalogError{err}
 	}
 	out := []catalog.Segment{}
 	for _, seg := range sealed {
@@ -242,7 +246,7 @@ func (s *Server) checkVerifyIDs(w http.ResponseWriter, r *http.Request, ids []st
 		if errors.Is(err, sql.ErrNoRows) {
 			unknown = append(unknown, id)
 		} else if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+			s.writeInternalError(w, "loading segment", err)
 			return nil, false
 		}
 	}
@@ -326,7 +330,7 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "job not found", nil)
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "loading job", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, view)

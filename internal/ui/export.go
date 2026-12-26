@@ -38,7 +38,7 @@ func newExportSearch(req query.Request, q string) exportSearch {
 	if len(req.Sort) > 0 && req.Sort[0].Field == "timestamp" && req.Sort[0].Order == "asc" {
 		sort = "asc"
 	}
-	return exportSearch{Q: q, From: req.From.UTC(), To: req.To.UTC(), Sort: sort}
+	return exportSearch{Q: q, From: query.JSONTime(req.From), To: query.JSONTime(req.To), Sort: sort}
 }
 
 // Ready reports whether the results came from a search the export can

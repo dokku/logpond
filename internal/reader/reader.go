@@ -173,6 +173,9 @@ func Open(ctx context.Context, opts Options) (*Reader, error) {
 		if err := query.Validate(pres.Filter); err != nil {
 			return nil, &QueryError{Msg: err.Error()}
 		}
+		if err := query.CheckFilterTypes(pres.Filter); err != nil {
+			return nil, &QueryError{Msg: err.Error()}
+		}
 	}
 
 	segs, err := resolve(opts.Paths)

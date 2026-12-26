@@ -456,6 +456,53 @@ describe("tailView", () => {
     expect(tail.status).toBe("live");
   });
 
+  // #416: the server's reason for refusing a filter.
+  describe("a connection the server closed", () => {
+    function refused(code, reason) {
+      const t = newTail();
+      const tmpl = t.document.createElement("template");
+      tmpl.id = "tail-closed";
+      tmpl.innerHTML = '<section class="rh39"><span class="rh39-msg"></span></section>';
+      t.root.append(tmpl);
+      t.events.setAttribute("ws-connect", "/ui/query/stream");
+      t.window.htmx.process = vi.fn();
+      t.first = t.open();
+      t.setFilter("service:>5");
+      t.tail.start();
+      t.fire("htmx:wsClose", { event: { code, reason } });
+      t.banner = t.document.querySelector("#tail-banner");
+      return t;
+    }
+
+    it.each([4001, 4002, 4004])("%i shows the reason as text", (code) => {
+      const { tail, banner } = refused(code, "bad <img src=x>");
+      expect(banner.querySelector(".rh39-msg").textContent).toBe("The live tail was refused: bad <img src=x>");
+      expect(banner.querySelector("img")).toBe(null);
+      expect(tail.status).toBe("error");
+      expect(tail.running).toBe(false);
+    });
+
+    it("another close leaves the banner", () => {
+      const { banner, tail } = refused(1006, "");
+      expect(banner.textContent).toBe("");
+      expect(tail.running).toBe(true);
+    });
+
+    it("start() opens a new connection and subscribes on it", () => {
+      const { tail, banner, first, events, window, open, setFilter, sent } = refused(4002, "no");
+      first.send.mockClear();
+      setFilter("service:api");
+      tail.start();
+      expect(banner.textContent).toBe("");
+      expect(first.send).not.toHaveBeenCalled();
+      expect(window.htmx.process).toHaveBeenCalledWith(events);
+      expect(events.getAttribute("ws-connect")).toBe("/ui/query/stream?connect=1");
+      expect(tail.status).toBe("connecting");
+      expect(sent(open())).toEqual([{ q: "service:api" }]);
+      expect(tail.status).toBe("live");
+    });
+  });
+
   it("a reconnect while stopped does not subscribe", () => {
     const { open } = newTail();
     open();

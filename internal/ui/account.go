@@ -190,7 +190,7 @@ func (s *Server) accountTokensCard(r *http.Request, p *auth.Principal) tokensCar
 	card := tokensCard{Base: "/ui/account/tokens", Target: "#account-tokens", CanCreate: p.Browser(), Limit: catalog.MaxTokensPerUser}
 	rows, err := s.buildTokenRows(r, p.User)
 	if err != nil {
-		card.Error = err.Error()
+		card.Error = s.internalError("listing tokens", err)
 	}
 	card.Tokens = rows
 	return card

@@ -175,7 +175,7 @@ func (s *Server) renderHTML(w http.ResponseWriter, name string, data any, status
 	body, err := s.tmpl.render(name, data)
 	if err != nil {
 		s.logger.Error("template render failed", "name", name, "err", err)
-		http.Error(w, "template error: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, internalErrorMessage, http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

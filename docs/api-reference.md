@@ -20,7 +20,9 @@ These `/api/*` endpoints are the supported public contract for scripting. The we
   }
   ```
 
-  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `seal_failed`, `seal_busy`, `segment_unavailable`, `sealed_reads_busy`, `timestamp_check_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `invalid_retention_value`, `retention_conflict`, `confirmation_required`, `retention_unavailable`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `host_not_allowed`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `extract_stale`, `config_conflict`, `last_admin`, `internal_error`.
+  Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `filter_too_large`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_busy`, `segment_conflict`, `segment_reopening`, `segment_sealing`, `seal_failed`, `seal_busy`, `segment_unavailable`, `sealed_reads_busy`, `timestamp_check_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `archive_unsupported`, `verify_unsupported`, `rehydrate_unsupported`, `jobs_unavailable`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `facet_set_conflict`, `saved_query_conflict`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `invalid_retention_value`, `retention_conflict`, `confirmation_required`, `retention_unavailable`, `bad_request`, `invalid_from`, `invalid_to`, `invalid_limit`, `invalid_offset`, `not_found`, `payload_too_large`, `client_closed`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `host_not_allowed`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `extract_stale`, `config_conflict`, `last_admin`, `internal_error`.
+
+  `internal_error` is a failure of Logpond itself, such as a database error. Its message is a general one, and the server log has the full error.
 - **Redirects.** Trailing slashes redirect with `308`. Wrong method returns `405` with `Allow`.
 - **Requests from other sites.** Logpond sends no CORS headers and answers no preflight (`OPTIONS`) requests, so a page on another site can't read a response. A request that isn't a plain read, or a live tail WebSocket, that a browser sends from another site is refused with `403 cross_origin`, with sign-in off and on. That includes a `GET` that does costly work or writes an audit entry: `/api/query/export`, `/api/admin/audit`, `/api/admin/audit/export`, `/api/admin/promoted-attributes/suggest-type` and `/api/admin/retention/policy/preview`. A page of the UI is refused too unless the browser is opening it, as from a link. Ingest to a source that requires a token is the exception.
 - **Frames.** Every response has `X-Frame-Options: SAMEORIGIN` and `Content-Security-Policy: frame-ancestors 'self'`, so only Logpond's own pages can frame it (see [Frames and links from other sites](authentication.md#frames-and-links-from-other-sites)).
@@ -91,7 +93,7 @@ Parse a search-bar string into the canonical filter tree without executing.
 }
 ```
 
-**Errors:** `400 invalid_query_syntax` (with a column number in `details`).
+**Errors:** `400 invalid_query_syntax` (with a column number in `details`; also for parentheses nested more than 256 deep), `413 payload_too_large` for a body over 1MiB.
 
 ## `POST /api/query`
 
@@ -138,9 +140,21 @@ Execute a query across the time range. The body accepts one of three filter form
 
 A filter leaf's `field` is a core column or `attributes.` followed by a path in the search bar's syntax, so a key that contains dots is a quoted segment, with the quotes escaped in JSON: `{"field": "attributes.label.\"com.dokku.process-type\"", "op": "eq", "value": "web"}` (see [Keys that contain dots](search-syntax.md#keys-that-contain-dots)). A path with a key named `*`, an empty key (`attributes.a..b`) or brackets outside quotes (`attributes.items[0].id`; array elements can't be filtered on, so quote the key if it really holds brackets, `attributes."items[0]"`) is a `400 invalid_filter`.
 
+A leaf's `value` can be text, a number or a boolean, and the comparison is lenient: `eq` with `200` also finds the text `"200"`. These values are a `400 invalid_filter` that names the field:
+
+| Field | Operators | Refused values |
+| --- | --- | --- |
+| any | `in`, `not_in` | anything but a non-empty list, and a list holding an object or a list |
+| any | the others, except `exists` | `null`, an object, a list |
+| `service`, `level`, `message`, `host`, `source`, `raw` | `gt`, `gte`, `lt`, `lte` | a number or a boolean; these compare text, so send `"5"` |
+| `attributes.*` | `gt`, `gte`, `lt`, `lte` | a boolean; use `eq` |
+| `timestamp` | see below | anything but a time as a string |
+
 A leaf on `timestamp` takes `gt`, `gte`, `lt`, `lte` and `exists`, and with `"case_sensitive": true` also `eq`, `neq`, `in` and `not_in`. Its values are times as strings, in RFC 3339 (`2026-05-12T14:00:00Z`) or another form DuckDB reads as a timestamp, such as `2026-05-12` or `2026-05-12 14:00:00`. One value can have at most 100 bytes, and a filter can compare `timestamp` with at most 1,000 values over all its leaves. Any other value or operator is a `400 invalid_filter`. A saved query that holds one still loads, and running it returns that error; an alert on it shows the error as its last check.
 
-`q`, `filter`, and `filters` are mutually exclusive (one or none). `facets`, `sort`, `limit`, `cursor` and `body_limit` are optional. Limit defaults to 100, max 1000 (silently clamped). The time range is required and its span cannot exceed `query.max_time_range` (default 7 days).
+A query can hold at most 1,000 conditions, counted over its filter and its free text together: each comparison, each `and`/`or` group and each free-text word is one. An `in` or `not_in` list is one condition however long it is, and all lists together can hold at most 5,000 values. The free-text words together can take at most 256KiB as the search patterns they run as, where a letter takes 4 bytes, a letter outside ASCII up to about 20 and a `?` or `*` about 20, so about 65,000 letters. Past any of these the answer is `400 filter_too_large`, and past 32 levels of nesting `400 filter_too_deep`; the message gives the limit and what was sent. To match many values of one field, use one `in` list rather than an `or` of comparisons.
+
+`q`, `filter`, and `filters` are mutually exclusive (one or none). `facets`, `sort`, `limit`, `cursor` and `body_limit` are optional. Limit defaults to 100, max 1000 (silently clamped). `sort` takes at most 5 keys, a facet named more than once in `facets` is computed once, and the body can be at most 1MiB (`413 payload_too_large`). The time range is required and its span cannot exceed `query.max_time_range` (default 7 days).
 
 **Paging.** When more events match than `limit`, the response has a `next_cursor`; send it back as `cursor`, with the same query, time range and sort, for the next page. Events with the same timestamp always come back in the same order, so paging through them returns each event once. Events written after the first page that sort before the cursor are not shown. Every sort pages, on any keys: the cursor holds the last event's value for each sort key and its place among events with the same values. Events with no `service`, `level` or `host` sort after every value, in both directions. A sort whose first key is not `timestamp` reads every hour in the time range for each page, so over a long range it is much slower than a sort on `timestamp`: with a word term (free text, or a `message` or `raw` filter) it reads every event's message and raw in the range, and its span is capped by `query.max_term_sort_range` (default 24 hours, `400 time_range_too_large` past it); filtered only on other fields, attributes included, it is not capped but still reads every hour. While such a request runs it holds a place in the sealed-read queue, so several at once can make other searches answer `503 sealed_reads_busy`. A cursor sent with a different sort, another key or the other direction, gets `410 cursor_invalidated`, as does one that does not decode or whose segment was deleted. A cursor held while its hour's segment seals, or one from an older version of Logpond, can return events with the same sort values that an earlier page already showed, once; on a field with few values, such as `level`, that can be many events.
 
@@ -247,7 +261,7 @@ A facet over a field with many distinct values is approximate (see [Facets](face
 }
 ```
 
-**Errors:** `400 bad_request` (an unknown `sort` field or order), `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large` (also a search with a word term sorted first on a field other than `timestamp` over more than `query.max_term_sort_range`), `400 filter_too_deep`, `410 cursor_invalidated`, `500 query_out_of_memory` (a statement on a sealed segment ran out of memory within its share of `memory_limits.sealed_reads`, again after a retry on one thread with the whole pool), `503 sealed_reads_busy` with `Retry-After: 1` (the request's first statement on a sealed segment waited 30 seconds for memory while more than four other requests were queued ahead of it; otherwise it keeps waiting, so one Search page alone never gets it; see [Troubleshooting](troubleshooting.md#searches-are-busy)), and `503 timestamp_check_busy` with `Retry-After: 1` (the filter's `timestamp` values could not be checked within 2 seconds; retry, or write them in RFC 3339, which needs no wait). Count and histogram return the same errors.
+**Errors:** `400 bad_request` (an unknown `sort` field or order, or more than 5 sort keys), `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large` (also a search with a word term sorted first on a field other than `timestamp` over more than `query.max_term_sort_range`), `400 filter_too_deep`, `400 filter_too_large`, `410 cursor_invalidated`, `413 payload_too_large`, `500 query_out_of_memory` (a statement on a sealed segment ran out of memory within its share of `memory_limits.sealed_reads`, again after a retry on one thread with the whole pool), `503 sealed_reads_busy` with `Retry-After: 1` (the request's first statement on a sealed segment waited 30 seconds for memory while more than four other requests were queued ahead of it; otherwise it keeps waiting, so one Search page alone never gets it; see [Troubleshooting](troubleshooting.md#searches-are-busy)), and `503 timestamp_check_busy` with `Retry-After: 1` (the filter's `timestamp` values could not be checked within 2 seconds; retry, or write them in RFC 3339, which needs no wait). Count and histogram return the same errors.
 
 ## `GET /api/events/:id`
 
@@ -322,7 +336,7 @@ timestamp,level,service,host,source,message,attributes.http.status_code,attribut
 
 Rows come out in the requested order across all segments, including segments whose time ranges overlap (late events, an [import](rehydration-and-import.md)), and rows with the same timestamp in the order search pages show them. A CSV export reads the rows twice, once to find its columns and once to write them.
 
-**Errors:** returned with the usual envelope before any row is sent: `400 bad_request` (unknown `format` or `sort`), `400 invalid_time_range`, `400 time_range_too_large`, `400 invalid_query_syntax`, `400 invalid_filter`, `400 filter_too_deep`, `503 segment_reopening` (an open segment's database is being reopened, as for `/api/query`), and `503 segment_sealing` (an open segment in the range is being sealed and cannot be read now, which is rare: a sealing hour is read through its seal and the switch to its Parquet; its rows can be read once the seal ends). Both `503`s carry `Retry-After: 5`. `422 segment_too_large` means a sealed segment the export would read needs more memory than `memory_limits.sealed_reads` holds; the message names it and what it needs. `503 sealed_reads_busy`, `503 timestamp_check_busy` and `500 query_out_of_memory` are as for `/api/query`. `503 sealed_reads_busy` can also answer for the open hour while it seals, since its reads take memory from the same pool. A failure after rows have been sent, such as a segment that cannot be read, an export still reading an hour 15 minutes after its seal, or a client that stops reading for 5 minutes, closes the connection without finishing the body, so the download fails instead of ending early as if it were complete.
+**Errors:** returned with the usual envelope before any row is sent: `400 bad_request` (unknown `format` or `sort`), `400 invalid_time_range`, `400 time_range_too_large`, `400 invalid_query_syntax`, `400 invalid_filter`, `400 filter_too_deep`, `400 filter_too_large`, `503 segment_reopening` (an open segment's database is being reopened, as for `/api/query`), and `503 segment_sealing` (an open segment in the range is being sealed and cannot be read now, which is rare: a sealing hour is read through its seal and the switch to its Parquet; its rows can be read once the seal ends). Both `503`s carry `Retry-After: 5`. `422 segment_too_large` means a sealed segment the export would read needs more memory than `memory_limits.sealed_reads` holds; the message names it and what it needs. `503 sealed_reads_busy`, `503 timestamp_check_busy` and `500 query_out_of_memory` are as for `/api/query`. `503 sealed_reads_busy` can also answer for the open hour while it seals, since its reads take memory from the same pool. A failure after rows have been sent, such as a segment that cannot be read, an export still reading an hour 15 minutes after its seal, or a client that stops reading for 5 minutes, closes the connection without finishing the body, so the download fails instead of ending early as if it were complete.
 
 ## `POST /api/query/count`
 
@@ -362,11 +376,11 @@ The bucket width is picked from the range: the smallest of 1, 2, 5, 10, 15 or 30
 }
 ```
 
-`total` is the sum of the bucket counts, which is the exact number of matching events (it has no 10,000 cap, unlike `/api/query/count`). An event exactly at `to` is counted in the last bucket.
+`total` is the sum of the bucket counts, which is the exact number of matching events (it has no 10,000 cap, unlike `/api/query/count`). An event exactly at `to` is counted in the last bucket. Times are in UTC, except one that would leave the years 0 to 9999 there, which a range sent with an offset can reach: it comes back with an offset, as the same instant.
 
 Each sealed segment keeps its events counted per minute and level. A histogram with no free-text terms, a filter that is absent or names only `level` with at most 1,000 values, and buckets of a minute or more adds up those counts instead of reading the segment. A sealed segment answered from its stored counts is not read, so it gives the histogram no `segment_too_large` or `segment_unavailable` warning even when the search over the same range warns about it; only a segment the histogram reads, or the partial minute it reads at each end of the range, can warn.
 
-**Errors:** `400 bad_request`, `400 invalid_time_range`, `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large`, `400 filter_too_deep`.
+**Errors:** `400 bad_request`, `400 invalid_time_range`, `400 invalid_filter`, `400 invalid_query_syntax`, `400 time_range_too_large`, `400 filter_too_deep`, `400 filter_too_large`, `413 payload_too_large`.
 
 ## `POST /api/search-suggest`
 
@@ -377,6 +391,8 @@ Context-aware autocomplete suggestions for a partial query.
 ```json
 { "q": "service:api level:", "cursor_pos": 18, "time_range": { "from": "now-1h", "to": "now" } }
 ```
+
+The body can be at most 1MiB (`413 payload_too_large`).
 
 **Response - value context (`200 OK`):**
 
@@ -480,7 +496,7 @@ Trigger an archive job. Body has exactly one of `segment_id` or `older_than`.
 { "job_id": "arc-7c1f", "segments": ["202605121400"], "status_url": "/api/jobs/arc-7c1f" }
 ```
 
-**Errors:** `400 bad_request`, `404 segment_not_found`, `501` (when `archive.backend: none`), `503 s3_unavailable` or `503 script_unavailable`.
+**Errors:** `400 bad_request`, `404 not_found` (no sealed segment matches), `501 archive_unsupported` (when `archive.backend: none`), `503 s3_unavailable` or `503 script_unavailable`.
 
 ## `POST /api/rehydrate`
 
@@ -573,7 +589,7 @@ Save a query by name for re-use.
 { "id": "sq-9a01", "name": "api errors last 24h", "created_at": "2026-05-12T14:35:00Z", "created_by": { "id": "1a2b...", "name": "admin" } }
 ```
 
-**Errors:** `409 saved_query_conflict` on name collision.
+**Errors:** `409 saved_query_conflict` on name collision. With `details.field: "query"`: `400 invalid_filter` for a filter that compares a field with a value of the wrong type, `400 filter_too_deep` and `400 filter_too_large` for one over a limit, and `400 invalid_query_syntax` for a wildcard word too long to run. Saving does not check everything: a `q` with a syntax error, a filter node of the wrong shape, a `timestamp` value that is no time, and `q` together with a filter are saved. Running such a query, or a refused one that an older version saved, returns the error, and an alert on it shows the error as its last check.
 
 The body may also hold an `alert` object, the same as the body of [`PUT /api/saved-queries/:id/alert`](#put-apisaved-queriesidalert), to save the query and its alert together. The alert is checked before anything is stored: a bad alert returns `400 bad_request` with `details.field` such as `alert.target`, and no query is saved. The `201` response then has an `alert` field shaped like the alert responses below.
 

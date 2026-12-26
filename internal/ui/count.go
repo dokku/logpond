@@ -11,8 +11,7 @@ import (
 const uiCountLimitGuard = 10001
 
 func (s *Server) handleCount(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		s.renderError(w, http.StatusBadRequest, "bad_request", err.Error())
+	if !s.parseQueryForm(w, r) {
 		return
 	}
 	in := readQueryForm(r)
@@ -38,6 +37,10 @@ func (s *Server) handleCount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		// The results show the error; the count only stays empty.
+		if !query.Expected(err) {
+			s.logger.Error("ui count failed", "err", err)
+		}
 		s.renderHTML(w, "fragments/count_indicator.html", countView{}, http.StatusOK)
 		return
 	}
