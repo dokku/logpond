@@ -82,6 +82,17 @@ func (s *Server) rehydrateBanner(ctx context.Context, from, to time.Time) *rehyd
 	if len(segs) == 0 {
 		return nil
 	}
+	// Only the part of the range is offered: a segment can hold an event
+	// years away, and a rehydrate up to that event's time would download
+	// every segment in between (#435).
+	for i := range segs {
+		if segs[i].TimeStart.Before(from) {
+			segs[i].TimeStart = from
+		}
+		if segs[i].TimeEnd.After(to) {
+			segs[i].TimeEnd = to
+		}
+	}
 	supported := false
 	if backend := archive.Resolve(s.archiveBackend); backend != nil {
 		caps := backend.Capabilities()
@@ -117,14 +128,23 @@ func buildRehydrateBanner(segs []catalog.Segment, supported bool, running []cata
 		size += seg.SizeBytes
 		ids[seg.ID] = true
 	}
+	// A lone event's segment starts and ends with it, and a rehydrate
+	// takes no empty range.
+	if !end.After(start) {
+		if end.Before(catalog.MaxSegmentTime) {
+			end = start.Add(time.Microsecond)
+		} else {
+			start = end.Add(-time.Microsecond)
+		}
+	}
 	b := &rehydrateBannerView{
 		State:    rehydrateStateOffer,
 		Span:     rehydrateSpanLabel(start, end, now),
 		SpanISO:  start.Format(time.RFC3339) + " to " + end.Format(time.RFC3339),
 		Size:     "~" + rehydrateApproxBytes(size),
 		Segments: len(segs),
-		From:     start.Format(time.RFC3339),
-		To:       end.Format(time.RFC3339),
+		From:     start.Format(time.RFC3339Nano),
+		To:       end.Format(time.RFC3339Nano),
 	}
 	// "Older than 30d" holds when retention's age cutoff explains the
 	// whole span; otherwise (max_size eviction, no max_age) name the span.
@@ -173,6 +193,9 @@ func rehydrateSpanLabel(start, end, now time.Time) string {
 	switch {
 	case start.Year() != last.Year():
 		return start.Format("Jan 2, 2006") + " - " + last.Format("Jan 2, 2006")
+	case start.Truncate(time.Minute).Equal(last.Truncate(time.Minute)):
+		// Within a minute, as from an event's own page.
+		return start.Format("Jan 2 15:04") + year + " UTC"
 	case start.YearDay() == last.YearDay():
 		endClock := end.Format("15:04")
 		if endClock == "00:00" {

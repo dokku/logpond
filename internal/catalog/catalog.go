@@ -205,10 +205,10 @@ func (c *Catalog) InsertSegment(ctx context.Context, s Segment) error {
         created_at, sealed_at, archived_at, rehydrated_at, evict_after, window_start, window_end,
         schema_version, bodies_size, bodies_sha256, bodies_window_bytes
     ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.ID, s.State, s.TimeStart.UTC(), s.TimeEnd.UTC(), s.RowCount, s.SizeBytes, s.SizeCompressed,
+		s.ID, s.State, catalogTime(s.TimeStart), catalogTime(s.TimeEnd), s.RowCount, s.SizeBytes, s.SizeCompressed,
 		s.LocalPath, s.S3URL, s.ArchiveRef, s.ManifestSHA256, s.ParquetSHA256, s.SourceNames,
 		s.CreatedAt.UTC(), s.SealedAt, s.ArchivedAt, s.RehydratedAt, s.EvictAfter,
-		s.WindowStart.UTC(), s.WindowEnd.UTC(),
+		catalogTime(s.WindowStart), catalogTime(s.WindowEnd),
 		s.SchemaVersion, s.BodiesSize, s.BodiesSHA256, s.BodiesWindowBytes,
 	)
 	if err != nil {
@@ -320,7 +320,7 @@ func (c *Catalog) markSegmentSealed(ctx context.Context, id string, u SealedSegm
         sealed_at = ?,
         schema_version = COALESCE(?, schema_version)
     WHERE id = ? AND state = ?`,
-		StateSealed, u.TimeStart.UTC(), u.TimeEnd.UTC(), u.RowCount, u.SizeBytes,
+		StateSealed, catalogTime(u.TimeStart), catalogTime(u.TimeEnd), u.RowCount, u.SizeBytes,
 		sql.NullInt64{Int64: u.SizeCompressed, Valid: u.SizeCompressed > 0},
 		sql.NullString{String: u.LocalPath, Valid: u.LocalPath != ""},
 		sql.NullString{String: u.ParquetSHA256, Valid: u.ParquetSHA256 != ""},
@@ -378,7 +378,7 @@ func (c *Catalog) SegmentsInRange(ctx context.Context, from, to time.Time) ([]Se
           AND time_start <= ?
           AND time_end   >= ?
         ORDER BY time_start DESC`,
-		StateLost, to.UTC(), from.UTC(),
+		StateLost, catalogTime(to), catalogTime(from),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("listing segments in range: %w", err)
@@ -408,7 +408,7 @@ func (c *Catalog) SegmentsForSearch(ctx context.Context, from, to time.Time) ([]
         SELECT `+segmentColumns+` FROM segments
         WHERE state = ?
         ORDER BY time_start DESC`,
-		StateLost, to.UTC(), from.UTC(), StateActive,
+		StateLost, catalogTime(to), catalogTime(from), StateActive,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("listing segments for search: %w", err)
@@ -951,7 +951,7 @@ func (c *Catalog) InsertImportedSegment(ctx context.Context, s ImportedSegment) 
         created_at, sealed_at, archived_at, rehydrated_at, evict_after, window_start, window_end,
         schema_version
     ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.ID, StateRehydrated, s.TimeStart.UTC(), s.TimeEnd.UTC(), s.RowCount, s.SizeBytes,
+		s.ID, StateRehydrated, catalogTime(s.TimeStart), catalogTime(s.TimeEnd), s.RowCount, s.SizeBytes,
 		sql.NullInt64{Int64: s.SizeCompressed, Valid: s.SizeCompressed > 0},
 		sql.NullString{String: s.LocalPath, Valid: s.LocalPath != ""},
 		sql.NullString{}, sql.NullString{},
@@ -960,7 +960,7 @@ func (c *Catalog) InsertImportedSegment(ctx context.Context, s ImportedSegment) 
 		sql.NullString{String: s.SourceNames, Valid: s.SourceNames != ""},
 		now, sql.NullTime{}, sql.NullTime{}, sql.NullTime{Time: now, Valid: true},
 		sql.NullTime{Time: derefTime(s.EvictAfter), Valid: s.EvictAfter != nil},
-		s.WindowStart.UTC(), s.WindowEnd.UTC(),
+		catalogTime(s.WindowStart), catalogTime(s.WindowEnd),
 		sql.NullInt64{Int64: int64(s.SchemaVersion), Valid: s.SchemaVersion > 1},
 	)
 	if err != nil {

@@ -24,7 +24,7 @@ const archivedOnlyInRangeQuery = `
 // (state, time_end) so a range with nothing archived costs an empty
 // index seek (#81).
 func (c *Catalog) ArchivedOnlyInRange(ctx context.Context, from, to time.Time) ([]Segment, error) {
-	rows, err := c.db.QueryContext(ctx, archivedOnlyInRangeQuery, to.UTC(), from.UTC(), StateArchived)
+	rows, err := c.db.QueryContext(ctx, archivedOnlyInRangeQuery, catalogTime(to), catalogTime(from), StateArchived)
 	if err != nil {
 		return nil, fmt.Errorf("listing archived-only segments in range: %w", err)
 	}

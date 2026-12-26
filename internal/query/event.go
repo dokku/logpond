@@ -49,8 +49,8 @@ var (
 )
 
 // ArchivedError is the answer for an event no stored segment holds
-// while a segment that covers its time is archived: rehydrating that
-// range may bring it back. Uncertain is set when the id does not name
+// while a segment that covers its time is archived: rehydrating From to
+// To, the second the event is in, may bring it back. Uncertain is set when the id does not name
 // its segment, so the event may never have been in the archived ones.
 type ArchivedError struct {
 	Segments  []string
@@ -367,7 +367,7 @@ func (e *Executor) eventByPlace(ctx context.Context, id eventID) (EventResult, b
 		if isArchived(seg) {
 			// The id's own file is in the archive: say so, rather
 			// than find a lookalike elsewhere by time (#142 r2 N3).
-			return EventResult{}, false, &ArchivedError{Segments: []string{seg.ID}, From: seg.TimeStart.UTC(), To: seg.TimeEnd.UTC()}
+			return EventResult{}, false, archivedError(id, seg)
 		}
 		if seg.State == catalog.StateActive || !hasLocalFile(seg) {
 			return EventResult{}, false, nil
@@ -527,17 +527,7 @@ func (e *Executor) eventByTimeOnce(ctx context.Context, id eventID) (EventResult
 			return EventResult{}, fmt.Errorf("segment %s: %w", unavailable, diskspace.ErrSegmentUnavailable)
 		}
 		if len(archived) > 0 {
-			ae := &ArchivedError{Uncertain: id.segment == "", From: archived[0].TimeStart.UTC(), To: archived[0].TimeEnd.UTC()}
-			for _, s := range archived {
-				ae.Segments = append(ae.Segments, s.ID)
-				if s.TimeStart.Before(ae.From) {
-					ae.From = s.TimeStart.UTC()
-				}
-				if s.TimeEnd.After(ae.To) {
-					ae.To = s.TimeEnd.UTC()
-				}
-			}
-			return EventResult{}, ae
+			return EventResult{}, archivedError(id, archived...)
 		}
 		return EventResult{}, ErrEventNotFound
 	}
