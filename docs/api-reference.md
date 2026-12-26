@@ -980,7 +980,9 @@ Remove every stored value, so each field goes back to its config value or its de
 
 Compare the catalog against the archive backend.
 
-**Body:** empty or `{ "segment_ids": ["..."] }`.
+**Body:** empty, to verify the whole archive, or `{ "segment_ids": ["..."] }` for at most 200 segments. An empty list also verifies everything, and an ID given twice is verified once.
+
+Each ID must be in the catalog, in any state. If one isn't, or the list is too long, the request is refused and nothing is verified.
 
 **S3 response:**
 
@@ -1001,7 +1003,7 @@ Compare the catalog against the archive backend.
 }
 ```
 
-**Errors:** `501`, `503`.
+**Errors:** `400 bad_request` for a body that is not valid JSON, more than 200 IDs, or an ID that cannot be a file name (empty, or holding a `/` or a NUL); `404 not_found` for IDs that are not in the catalog, all of them listed in `details.segment_ids`; `500 internal_error` when the catalog can't be read; `501`; `503`.
 
 ## `GET /api/admin/archive/capabilities`
 

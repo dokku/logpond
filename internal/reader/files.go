@@ -35,6 +35,8 @@ func IsInputError(err error) bool {
 type segmentFile struct {
 	Path     string
 	Manifest *segments.Manifest
+	// Duck is the path as DuckDB is given it (duckPath).
+	Duck string
 }
 
 // LooksLikePath reports whether arg names something on disk or a glob
@@ -110,6 +112,9 @@ func resolve(args []string) ([]segmentFile, error) {
 				if err != nil {
 					return nil, &InputError{Path: p, Msg: "reading manifest: " + err.Error()}
 				}
+				if err := checkPlainName(m.ParquetFilename); err != nil {
+					return nil, &InputError{Path: p, Msg: err.Error()}
+				}
 				add(filepath.Join(filepath.Dir(p), m.ParquetFilename))
 			default:
 				add(p)
@@ -125,6 +130,27 @@ func resolve(args []string) ([]segmentFile, error) {
 		out = append(out, segmentFile{Path: p, Manifest: findManifest(p)})
 	}
 	return out, nil
+}
+
+// maxFileName is the longest file name file systems allow, in bytes.
+const maxFileName = 255
+
+// checkPlainName reports why a manifest's parquet_filename may not name
+// the file next to it, or nil. The manifest can come from anyone, so the
+// name must not lead to another folder (#414). The separators and drive
+// letters of every OS are refused on every OS: a manifest that is safe
+// to read on one is safe on the others.
+func checkPlainName(name string) error {
+	drive := len(name) >= 2 && name[1] == ':' && (name[0]|0x20 >= 'a' && name[0]|0x20 <= 'z')
+	if name != "" && name != "." && name != ".." && len(name) <= maxFileName &&
+		!drive && !strings.ContainsAny(name, "/\\\x00") && filepath.IsLocal(name) {
+		return nil
+	}
+	shown := name
+	if len(shown) > maxFileName {
+		shown = strings.ToValidUTF8(shown[:maxFileName], "") + "..."
+	}
+	return fmt.Errorf("its parquet_filename \"%s\" is not a plain file name", shown)
 }
 
 // dataDirSegments are the folders of a Logpond data dir that hold

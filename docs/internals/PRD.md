@@ -2399,7 +2399,7 @@ A dry run returns `{"reloaded": false, "dry_run": true, ...}`; its warnings omit
 
 ### 13.22 `POST /api/admin/archive/verify`
 
-**Request.** Empty or `{"segment_ids": ["..."]}`.
+**Request.** Empty or `{"segment_ids": ["..."]}`, at most 200 ids, each in the catalog (#414).
 
 **Response: 200 OK (S3 backend).**
 
@@ -2420,7 +2420,7 @@ A dry run returns `{"reloaded": false, "dry_run": true, ...}`; its warnings omit
 }
 ```
 
-**Other responses.** 501, 503.
+**Other responses.** 400 (invalid JSON, too many ids, or one that cannot be a file name), 404 (ids not in the catalog), 500 (the catalog cannot be read), 501, 503.
 
 ### 13.23 `GET /api/jobs/:id`
 

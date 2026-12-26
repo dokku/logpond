@@ -18,6 +18,7 @@ import (
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/jobs"
+	"github.com/dokku/logpond/internal/segments"
 )
 
 type archiveRequest struct {
@@ -206,6 +207,53 @@ type verifyRequest struct {
 	SegmentIDs []string `json:"segment_ids,omitempty"`
 }
 
+// maxVerifyIDs is the most segment ids one verify may name (#414). The
+// script backend runs its script once for each, one at a time, and holds
+// the lock that archiving and rehydrating need until the last is done.
+// 200 is a week of hourly segments (168) with room for late ones; a
+// verify of everything names no ids and is a single run of the script.
+const maxVerifyIDs = 200
+
+// checkVerifyIDs returns the ids to verify, each once. When one cannot
+// be, it writes the error and returns false: the ids go to the archive
+// script as arguments, so each must be safe in a path and in the
+// catalog, in any state.
+func (s *Server) checkVerifyIDs(w http.ResponseWriter, r *http.Request, ids []string) ([]string, bool) {
+	if len(ids) > maxVerifyIDs {
+		writeError(w, http.StatusBadRequest, "bad_request",
+			fmt.Sprintf("segment_ids holds %d ids and can hold at most %d; leave it out to verify the whole archive", len(ids), maxVerifyIDs),
+			map[string]any{"field": "segment_ids", "limit": maxVerifyIDs})
+		return nil, false
+	}
+	var out, unknown []string
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if err := segments.CheckPathID(id); err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error(), map[string]any{"field": "segment_ids"})
+			return nil, false
+		}
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, id := range out {
+		_, err := s.catalog.GetSegment(r.Context(), id)
+		if errors.Is(err, sql.ErrNoRows) {
+			unknown = append(unknown, id)
+		} else if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+			return nil, false
+		}
+	}
+	if len(unknown) > 0 {
+		writeError(w, http.StatusNotFound, "not_found", "some segment_ids are not in the catalog; nothing was verified",
+			map[string]any{"segment_ids": unknown})
+		return nil, false
+	}
+	return out, true
+}
+
 func (s *Server) handleArchiveVerify(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	audit.Annotate(r.Context(), "archive.verify", audit.Target{Type: "segment"}, nil)
@@ -236,7 +284,11 @@ func (s *Server) handleArchiveVerify(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	result, err := backend.Verify(r.Context(), req.SegmentIDs)
+	ids, ok := s.checkVerifyIDs(w, r, req.SegmentIDs)
+	if !ok {
+		return
+	}
+	result, err := backend.Verify(r.Context(), ids)
 	if err != nil {
 		if errors.Is(err, archive.ErrUnsupported) {
 			writeError(w, http.StatusNotImplemented, "verify_unsupported",

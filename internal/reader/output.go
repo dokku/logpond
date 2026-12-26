@@ -114,13 +114,13 @@ func (r *Reader) Write(ctx context.Context, w io.Writer, opts WriteOptions) (int
 // textLine renders one event like a row of the search view's result
 // list: time, level, service, host and message. An event without a
 // message shows its raw line instead. Control characters in the event's
-// text are written visibly (visibleText).
+// text are written visibly (VisibleText).
 func textLine(ev query.ResultEvent, color bool) string {
 	var b strings.Builder
 	b.WriteString(ev.Timestamp.UTC().Format("2006-01-02T15:04:05.000000Z"))
 	if ev.Level.Valid && ev.Level.String != "" {
 		b.WriteByte(' ')
-		label := fmt.Sprintf("%-5s", visibleText(strings.ToUpper(ev.Level.String)))
+		label := fmt.Sprintf("%-5s", VisibleText(strings.ToUpper(ev.Level.String)))
 		if color {
 			label = levelColor(ev.Level.String) + label + "\x1b[0m"
 		}
@@ -132,7 +132,7 @@ func textLine(ev query.ResultEvent, color bool) string {
 	}{{ev.Service.String, ev.Service.Valid}, {ev.Host.String, ev.Host.Valid}} {
 		if f.valid && f.s != "" {
 			b.WriteByte(' ')
-			b.WriteString(visibleText(f.s))
+			b.WriteString(VisibleText(f.s))
 		}
 	}
 	msg := ev.Message.String
@@ -141,23 +141,31 @@ func textLine(ev query.ResultEvent, color bool) string {
 	}
 	if msg != "" {
 		b.WriteByte(' ')
-		b.WriteString(visibleText(strings.TrimRight(msg, "\r\n")))
+		b.WriteString(VisibleText(strings.TrimRight(msg, "\r\n")))
 	}
 	b.WriteByte('\n')
 	return b.String()
 }
 
-// visibleText writes the control characters of s (C0 but tab, DEL and
+// VisibleText writes the control characters of s (C0 but tab, DEL and
 // C1) as escapes: a newline as `\n`, a carriage return as `\r` and the
 // rest as `\x1b` or `\u009b`. Log text could otherwise send escape
 // sequences to the reader's terminal, and a NUL makes grep treat the
-// output as binary (#406). A backslash in s is written as it is.
-func visibleText(s string) string {
-	if strings.IndexFunc(s, hiddenControl) < 0 {
+// output as binary (#406). A byte that is not UTF-8, which a file name
+// can hold, is written as `\x9b`: some terminals take it for a C1
+// control (#414). A backslash in s is written as it is.
+func VisibleText(s string) string {
+	if strings.IndexFunc(s, hiddenControl) < 0 && utf8.ValidString(s) {
 		return s
 	}
 	var b strings.Builder
-	for _, r := range s {
+	for i, r := range s {
+		if r == utf8.RuneError {
+			if _, size := utf8.DecodeRuneInString(s[i:]); size == 1 {
+				fmt.Fprintf(&b, `\x%02x`, s[i])
+				continue
+			}
+		}
 		switch {
 		case r == '\n':
 			b.WriteString(`\n`)
