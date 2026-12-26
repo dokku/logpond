@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -194,6 +195,10 @@ func Open(ctx context.Context, opts Options) (*Reader, error) {
 		if s.Manifest != nil && !r.overlaps(s.Manifest.TimeStart.UnixMicro(), s.Manifest.TimeEnd.UnixMicro()) {
 			continue // the manifest's bounds are the file's min and max event time
 		}
+		if s.Duck, err = r.duckPath(ctx, s.Path); err != nil {
+			_ = r.Close()
+			return nil, err
+		}
 		fb, err := r.fitFooter(ctx, s.Path, explicitLimit)
 		if err != nil {
 			_ = r.Close()
@@ -246,9 +251,9 @@ func (r *Reader) sizeMemory(ctx context.Context, explicit bool) error {
 	var need int64
 	var path string
 	for _, f := range r.files {
-		n, _, err := query.SealedNeed(ctx, r.conn.DB(), f.Path)
+		n, _, err := query.SealedNeed(ctx, r.conn.DB(), f.Duck)
 		if err != nil {
-			return &InputError{Path: f.Path, Msg: err.Error()}
+			return &InputError{Path: f.Path, Msg: duckReason(err)}
 		}
 		if n > mostNeed {
 			return &InputError{Path: f.Path, Msg: "its footer gives column sizes that cannot be right"}
@@ -367,10 +372,10 @@ func (r *Reader) fitFooter(ctx context.Context, path string, explicit bool) (int
 // inspect reads a file's schema and its row-group time statistics.
 func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
 	db := r.conn.Conn()
-	src := "read_parquet('" + escape(s.Path) + "')"
+	src := readParquet([]string{s.Duck}, "")
 	rows, err := db.QueryContext(ctx, "DESCRIBE SELECT * FROM "+src)
 	if err != nil {
-		return nil, &InputError{Path: s.Path, Msg: "reading Parquet schema: " + firstLine(err.Error())}
+		return nil, &InputError{Path: s.Path, Msg: "reading Parquet schema: " + duckReason(err)}
 	}
 	cols := map[string]string{}
 	var schema []string
@@ -386,7 +391,7 @@ func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, &InputError{Path: s.Path, Msg: "reading Parquet schema: " + firstLine(err.Error())}
+		return nil, &InputError{Path: s.Path, Msg: "reading Parquet schema: " + duckReason(err)}
 	}
 	layout := query.LayoutOf(cols)
 	var missing []string
@@ -405,9 +410,9 @@ func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
 
 	stats, err := db.QueryContext(ctx, `SELECT row_group_num_rows,
 		epoch_us(TRY_CAST(stats_min_value AS TIMESTAMPTZ)), epoch_us(TRY_CAST(stats_max_value AS TIMESTAMPTZ))
-		FROM parquet_metadata('`+escape(s.Path)+`') WHERE path_in_schema = 'timestamp'`)
+		FROM parquet_metadata('`+escape(s.Duck)+`') WHERE path_in_schema = 'timestamp'`)
 	if err != nil {
-		return nil, &InputError{Path: s.Path, Msg: "reading Parquet metadata: " + firstLine(err.Error())}
+		return nil, &InputError{Path: s.Path, Msg: "reading Parquet metadata: " + duckReason(err)}
 	}
 	complete := true
 	for stats.Next() {
@@ -433,7 +438,7 @@ func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
 		var lo, hi sql.NullInt64
 		q := `SELECT count(*), epoch_us(min(CAST("timestamp" AS TIMESTAMPTZ))), epoch_us(max(CAST("timestamp" AS TIMESTAMPTZ))) FROM ` + src
 		if err := db.QueryRowContext(ctx, q).Scan(&n, &lo, &hi); err != nil {
-			return nil, fmt.Errorf("%s: reading time range: %w", s.Path, err)
+			return nil, fmt.Errorf("%s: reading time range: %w", s.Path, duckError{err})
 		}
 		f.intervals = nil
 		if n > 0 && lo.Valid && hi.Valid {
@@ -516,7 +521,7 @@ func (r *Reader) compile(ctx context.Context, pres parser.Result) error {
 		}
 		if g.where.CanRuleOut() {
 			// Without statistics the file is read, as before #305.
-			if fs, err := query.ReadFileStats(ctx, r.conn.Conn(), f.Path, f.types); err == nil {
+			if fs, err := query.ReadFileStats(ctx, r.conn.Conn(), f.Duck, f.types); err == nil {
 				f.stats = fs
 			}
 			f.ruledOut = g.where.RuledOut(f.stats)
@@ -702,7 +707,7 @@ func (r *Reader) window(ctx context.Context, cols Columns, a, b int64, n int) ([
 		var paths []string
 		for _, f := range g.files {
 			if f.min < b && f.max >= a && !f.ruledOut {
-				paths = append(paths, "'"+escape(f.Path)+"'")
+				paths = append(paths, f.Duck)
 			}
 		}
 		if len(paths) == 0 {
@@ -714,9 +719,10 @@ func (r *Reader) window(ctx context.Context, cols Columns, a, b int64, n int) ([
 			where += " AND (" + g.where.SQL + ")"
 			args = append(args, g.where.Args...)
 		}
+		fileCol, row, tie, rowOpt := g.positions()
 		parts = append(parts, "SELECT "+query.StoredRowSelect(g.layout, attrsOnly, ts)+
-			", filename AS lp_file, file_row_number AS lp_row FROM read_parquet(["+strings.Join(paths, ", ")+
-			"], filename=true, file_row_number=true) WHERE "+where)
+			", "+fileCol+" AS lp_file, "+row+" AS lp_row, "+tie+" AS lp_tie FROM "+
+			readParquet(paths, ", filename='"+fileCol+"'"+rowOpt)+" WHERE "+where)
 	}
 	if len(parts) == 0 {
 		return nil, nil
@@ -725,27 +731,160 @@ func (r *Reader) window(ctx context.Context, cols Columns, a, b int64, n int) ([
 	if r.opts.Desc {
 		dir = "DESC"
 	}
-	sqlText := "SELECT * FROM (" + strings.Join(parts, " UNION ALL ") + `) ORDER BY "timestamp" ` + dir + ", lp_file " + dir + ", lp_row " + dir
+	sqlText := "SELECT * FROM (" + strings.Join(parts, " UNION ALL ") + `) ORDER BY "timestamp" ` + dir + ", lp_file " + dir + ", lp_row " + dir + ", lp_tie " + dir
 	if n > 0 {
 		sqlText += fmt.Sprintf(" LIMIT %d", n)
 	}
 	rows, err := r.conn.Conn().QueryContext(ctx, sqlText, args...)
 	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", describeFiles(r.segmentFiles()), err)
+		return nil, fmt.Errorf("reading %s: %w", describeFiles(r.segmentFiles()), duckError{err})
 	}
 	defer rows.Close()
 	var out []query.ResultEvent
 	for rows.Next() {
 		var file string
-		var row int64
-		ev, err := query.ScanStoredRow(rows, attrsOnly, &file, &row)
+		var row, tie int64
+		ev, err := query.ScanStoredRow(rows, attrsOnly, &file, &row, &tie)
 		if err != nil {
 			return nil, fmt.Errorf("scanning row: %w", err)
 		}
 		ev.SegmentID = file
 		out = append(out, ev)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading %s: %w", describeFiles(r.segmentFiles()), duckError{err})
+	}
+	return out, nil
+}
+
+// readParquet is a read_parquet call over paths (from duckPath), with opts (", name=value")
+// added. Hive partitioning is off (#426): DuckDB turns it on by itself for
+// a file under a folder named like host=web-1, and then answers web-1 for
+// the file's own host column.
+func readParquet(paths []string, opts string) string {
+	quoted := make([]string, len(paths))
+	for i, p := range paths {
+		quoted[i] = "'" + escape(p) + "'"
+	}
+	return "read_parquet([" + strings.Join(quoted, ", ") + "], hive_partitioning=false" + opts + ")"
+}
+
+var globEscaper = strings.NewReplacer("*", "[*]", "?", "[?]", "[", "[[]")
+
+// duckPath is what to give DuckDB for it to open the file at the absolute
+// path, and no other. DuckDB takes a path holding *, ? or [ for a pattern:
+// segment[1].parquet would read segment1.parquet (#414). DuckDB's own
+// glob() tells which form names this file alone, as every function that
+// takes a path finds its files the same way:
+//
+//   - the path with its pattern characters in brackets. It finds nothing
+//     under a folder that cannot be listed, and the wrong file or none for
+//     a path with a backslash, where DuckDB splits a pattern on every OS;
+//   - the path as it is. As a pattern that matches nothing, DuckDB takes
+//     it for the file's literal name.
+//
+// A path neither form works for is refused.
+func (r *Reader) duckPath(ctx context.Context, path string) (string, error) {
+	if !hasGlobMeta(path) {
+		return path, nil
+	}
+	for _, form := range []string{globEscaper.Replace(path), path} {
+		only, err := r.findsOnly(ctx, form, path)
+		if err != nil {
+			return "", &InputError{Path: path, Msg: "finding the file: " + duckReason(err)}
+		}
+		if only {
+			return form, nil
+		}
+	}
+	return "", &InputError{Path: path, Msg: "the *, ? or [ in this path makes it match other files; " +
+		"rename the file or folder, or read it through a link with a plain name in a folder with a plain path"}
+}
+
+// findsOnly reports whether pattern finds the file at path and no other.
+func (r *Reader) findsOnly(ctx context.Context, pattern, path string) (bool, error) {
+	rows, err := r.conn.Conn().QueryContext(ctx, "SELECT file FROM glob('"+escape(pattern)+"') LIMIT 2")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	n, same := 0, false
+	for rows.Next() {
+		var file string
+		if err := rows.Scan(&file); err != nil {
+			return false, err
+		}
+		n++
+		same = file == path
+	}
+	return n == 1 && same, rows.Err()
+}
+
+// rowNumberColumn is the column DuckDB's file_row_number option adds.
+const rowNumberColumn = "file_row_number"
+
+// positions is how a statement over the group's files tells where a row
+// is: the name to give DuckDB's filename column, the expressions for the
+// row's place in its file and for ordering rows with one place, and the
+// option the place needs.
+//
+// DuckDB refuses an added column the files already have, in any case
+// (#426). The file name's column can have another name; file_row_number
+// cannot. For files with a column of that name the place is the column's
+// value when it is an integer, as in a file made with that option, and a
+// hash of the row orders the rest. The place only orders the events of one
+// microsecond, always the same way, so both passes of a CSV and a limit
+// agree.
+func (g *group) positions() (fileCol, row, tie, opt string) {
+	types := g.files[0].types
+	typeOf := func(name string) string {
+		for c, t := range types {
+			if strings.EqualFold(c, name) {
+				return t
+			}
+		}
+		return ""
+	}
+	for fileCol = "lp_file"; typeOf(fileCol) != ""; {
+		fileCol += "_"
+	}
+	own := typeOf(rowNumberColumn)
+	if own == "" {
+		return fileCol, rowNumberColumn, "0::BIGINT", ", " + rowNumberColumn + "=true"
+	}
+	row = "0::BIGINT"
+	if integerTypes[own] {
+		row = "coalesce(TRY_CAST(" + rowNumberColumn + " AS BIGINT), -1)"
+	}
+	cols := append([]string{"message", "attributes", "service", "host", "level", "source"}, lineColumns[g.layout.SchemaVersion()]...)
+	return fileCol, row, "(hash(" + strings.Join(cols, ", ") + ") >> 1)::BIGINT", ""
+}
+
+// integerTypes are the integers a Parquet file can hold.
+var integerTypes = map[string]bool{
+	"TINYINT": true, "SMALLINT": true, "INTEGER": true, "BIGINT": true,
+	"UTINYINT": true, "USMALLINT": true, "UINTEGER": true, "UBIGINT": true,
+}
+
+// duckError is a DuckDB error with duckReason's text.
+type duckError struct{ err error }
+
+func (e duckError) Error() string { return duckReason(e.err) }
+func (e duckError) Unwrap() error { return e.err }
+
+// duckExtra starts what DuckDB adds after the reason of an error: the SQL,
+// or advice on settings a user of read cannot change.
+var duckExtra = regexp.MustCompile(`\n\n(LINE \d+:|Possible solutions:)`)
+
+// duckReason is a DuckDB error's text up to duckExtra. The reason can hold
+// newlines, from a file's name, so it is not cut at the first one, and
+// the last match counts.
+func duckReason(err error) string {
+	s := err.Error()
+	if m := duckExtra.FindAllStringIndex(s, -1); m != nil {
+		s = s[:m[len(m)-1][0]]
+	}
+	return strings.TrimRight(s, "\n")
 }
 
 func (r *Reader) segmentFiles() []segmentFile {
@@ -757,10 +896,3 @@ func (r *Reader) segmentFiles() []segmentFile {
 }
 
 func escape(s string) string { return strings.ReplaceAll(s, "'", "''") }
-
-func firstLine(s string) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return s[:i]
-	}
-	return s
-}

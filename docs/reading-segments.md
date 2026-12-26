@@ -32,8 +32,8 @@ Pass any mix of:
 
 - **Parquet files**, such as `segment-202605121400.parquet`.
 - **Folders**, searched recursively for `*.parquet` files. A Logpond data dir (a folder with a `catalog.db`) is read from its `segments/sealed/` and `rehydrated/` folders only, because the `import/` folder keeps a second copy of every imported file.
-- **Manifests**, such as `segment-202605121400.manifest.json`, which name the Parquet file next to them.
-- **Glob patterns** in quotes, such as `'archive/segments/2026/05/12/*/*.parquet'`, when your shell does not expand them.
+- **Manifests**, such as `segment-202605121400.manifest.json`, which name the Parquet file next to them. A manifest whose `parquet_filename` is not a plain file name, such as `../other.parquet`, is refused.
+- **Glob patterns** in quotes, such as `'archive/segments/2026/05/12/*/*.parquet'`, when your shell does not expand them. A file whose own path holds `*`, `?` or `[` reads as itself. When the path holds a backslash too, it can match other files instead; `read` then stops with an error, and you can rename the file or read it through a link with a plain name.
 
 The active segment (the DuckDB file still taking writes) is not read; only sealed segments are. A segment seals about a minute after its window closes. Do not open an active segment's files with the DuckDB CLI while Logpond runs (see [troubleshooting](troubleshooting.md)).
 
@@ -87,7 +87,7 @@ logpond read --from 2h /data
 - `json`: NDJSON, one JSON object per line, the same shape as the search view's NDJSON export: `timestamp`, `service`, `level`, `message`, `host`, `source`, `attributes` (as a JSON object) and `raw`.
 - `csv`: the same columns as the search view's CSV export: `timestamp`, `level`, `service`, `host`, `source`, `message`, then one `attributes.<path>` column per attribute found in the matching events. As there, when one of the matching events holds a key that contains dots and the same path nested, the output has a column for each, `attributes."a.b"` and `attributes.a.b`, and every event's values go in the column of their own path. Text cells that start with `=`, `+`, `-` or `@`, or with NUL bytes and then one of them, get a leading `'`. To find the attribute columns `read` goes over the matching events twice, once for the header and once for the rows.
 
-`--sort desc` (the default) prints the newest events first, as the search view does; `--sort asc` prints them oldest first. The order is by timestamp across all the files read, not file by file.
+`--sort desc` (the default) prints the newest events first, as the search view does; `--sort asc` prints them oldest first. The order is by timestamp across all the files read, not file by file. Events of one file with the same timestamp keep the file's order, except in a file with a column of its own called `file_row_number`: there they follow that column if it holds integers, and otherwise, or where its values are equal, come in an order that is the same each time but not the file's.
 
 `--limit` caps how many events are printed (default 100, the search view's page size). `--limit 0` prints every match.
 
@@ -122,7 +122,7 @@ It reads the files a slice of time at a time, sized from the files' own statisti
 | 2 | A usage error: an unknown flag, a bad `--from`/`--to`, `--format`, `--sort` or `--memory-limit` value, or a query that does not parse. |
 | 3 | An input error: a path that does not exist, a glob or folder with no Parquet files, a file that is not Parquet, or a Parquet file without the segment columns. |
 
-Errors go to stderr and name the file or the column of the query at fault:
+Errors go to stderr and name the file or the column of the query at fault. Control characters in them, such as those in a file's name, are written as escapes, like event text in the `text` format:
 
 ```
 logpond: read: segments/notes.parquet: not a Parquet file

@@ -117,7 +117,7 @@ Archiving, verifying and probing are admin actions when [sign-in](authentication
 curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X POST http://localhost:8080/api/admin/archive/verify
 ```
 
-The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)).
+The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)). To check some segments only, send `{"segment_ids": ["202604120100"]}` with at most 200 IDs from the catalog. A script backend then runs once for each, and archiving and rehydrating wait until it is done.
 
 ```json
 {

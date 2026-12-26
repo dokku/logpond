@@ -45,10 +45,30 @@ an existing path is the query.
 Flags:
 `
 
+// visibleError writes the control characters of an error's text as
+// escapes (#414). The text can hold names and values from the files read
+// and from their manifests, which must not send commands to a terminal.
+type visibleError struct{ err error }
+
+func (e visibleError) Error() string { return reader.VisibleText(e.err.Error()) }
+func (e visibleError) Unwrap() error { return e.err }
+
 // runRead implements `logpond read`.
 func runRead(args []string, stdout, stderr io.Writer) error {
+	err := readCommand(args, stdout, stderr)
+	var ee *exitError
+	if errors.As(err, &ee) {
+		return &exitError{code: ee.code, err: visibleError{ee.err}}
+	}
+	return err
+}
+
+// readCommand is runRead with errors as they are.
+func readCommand(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("read", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	// The flag package prints a bad flag as it is, and a glob can turn a
+	// file name into one. The error is returned, so nothing is lost.
+	fs.SetOutput(io.Discard)
 	var q string
 	fs.StringVar(&q, "query", "", "search query, in the search bar's syntax")
 	fs.StringVar(&q, "q", "", "shorthand for --query")
@@ -61,7 +81,9 @@ func runRead(args []string, stdout, stderr io.Writer) error {
 	color := fs.String("color", "auto", "color levels in text output: auto, always or never")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, readUsage)
+		fs.SetOutput(stderr)
 		fs.PrintDefaults()
+		fs.SetOutput(io.Discard)
 	}
 
 	// Flags may come before or after the paths.

@@ -19,10 +19,12 @@ func TestVisibleText(t *testing.T) {
 		// Ordinary UTF-8 and a literal backslash stay as they are, also
 		// next to an escape.
 		"café 日本 \U0001f600 \u00a0 a\\nb": "café 日本 \U0001f600 \u00a0 a\\nb",
-		"é日\U0001f600\\x\x01":             "é日\U0001f600\\x\\x01",
+		// Bytes that are not UTF-8, as in a file name (#414); U+FFFD is text.
+		"a\x9b31m\xff \ufffd": `a\x9b31m\xff` + " \ufffd",
+		"é日\U0001f600\\x\x01": "é日\U0001f600\\x\\x01",
 	} {
-		if got := visibleText(in); got != want {
-			t.Errorf("visibleText(%q) = %q, want %q", in, got, want)
+		if got := VisibleText(in); got != want {
+			t.Errorf("VisibleText(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
