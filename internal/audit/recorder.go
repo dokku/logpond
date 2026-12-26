@@ -65,14 +65,35 @@ type Recorder struct {
 
 	queue chan queued
 	dropN atomic.Int64
-	aggMu sync.Mutex
-	agg   *aggregator
+
+	// writing is held by the one process call that runs at a time. It is a
+	// channel so that FlushAtStop can stop waiting for it. It guards agg and
+	// unwritten, the rows of an insert that ran out of time.
+	writing   chan struct{}
+	agg       *aggregator
+	unwritten []catalog.AuditEvent
+
+	stopOnce sync.Once
+	stopBy   time.Time // set by the first FlushAtStop
 
 	repeats repeats
 }
 
 // queueSize is the failure queue length.
 const queueSize = 1024
+
+// Limits on FlushAtStop, so a stuck catalog can't hold up the shutdown.
+// All of its calls share stopFlushTimeout, counted from the first one; one
+// that comes later than that gets stopFlushGrace. main gives the HTTP
+// server 5 seconds, which run at the same time, and the ingest tokens 2
+// more, so a stuck catalog costs these steps 9.5 seconds at most. That is
+// not the whole stop: the ingest flusher (10 seconds of its own), a running
+// job and closing the segments come on top, which is why
+// docs/troubleshooting.md asks for 60 seconds.
+const (
+	stopFlushTimeout = 7 * time.Second
+	stopFlushGrace   = 500 * time.Millisecond
+)
 
 // New builds a Recorder. Call Run to start the failure writer and the
 // retention purge.
@@ -90,6 +111,7 @@ func New(opts Options) *Recorder {
 		dropped: opts.Dropped,
 		now:     opts.Now,
 		queue:   make(chan queued, queueSize),
+		writing: make(chan struct{}, 1),
 		agg:     newAggregator(),
 	}
 	if opts.Retention <= 0 {
@@ -282,8 +304,9 @@ type queued struct {
 }
 
 // Run starts the failure writer (one batch a second) and the hourly
-// retention purge. On cancel it drains the queue and writes every open
-// aggregation window before returning.
+// retention purge. On cancel it calls FlushAtStop before returning. The
+// HTTP server still answers requests then, so call FlushAtStop again once
+// it has stopped.
 func (r *Recorder) Run(ctx context.Context) {
 	if r == nil {
 		return
@@ -296,10 +319,10 @@ func (r *Recorder) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			r.Flush()
+			r.FlushAtStop()
 			return
 		case <-tick.C:
-			r.process(false)
+			r.process(ctx, false)
 		case <-purge.C:
 			r.purge(ctx)
 		}
@@ -321,22 +344,46 @@ func (r *Recorder) purge(ctx context.Context) {
 }
 
 // Flush drains the failure queue and writes every open aggregation
-// window and merged repeat now. Tests call it before reading rows.
+// window and merged repeat now, however long that takes. Tests call it
+// before reading rows.
 func (r *Recorder) Flush() {
 	if r == nil {
 		return
 	}
-	r.process(true)
+	r.process(context.Background(), true)
+}
+
+// FlushAtStop is Flush for a process that is stopping: it gives up when
+// the time for all such calls is over, and keeps what it couldn't write
+// for the next one. With nothing to write it returns at once.
+func (r *Recorder) FlushAtStop() {
+	if r == nil {
+		return
+	}
+	r.stopOnce.Do(func() { r.stopBy = time.Now().Add(stopFlushTimeout) })
+	by := r.stopBy
+	if least := time.Now().Add(stopFlushGrace); by.Before(least) {
+		by = least
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), by)
+	defer cancel()
+	r.process(ctx, true)
 }
 
 // process moves queued failures through the aggregator and writes the
 // resulting rows in one transaction. closeAll also closes every open
-// window.
-func (r *Recorder) process(closeAll bool) {
-	r.aggMu.Lock()
-	defer r.aggMu.Unlock()
+// window. When ctx ends first, the rows are kept for the next call.
+func (r *Recorder) process(ctx context.Context, closeAll bool) {
+	select {
+	case r.writing <- struct{}{}:
+	case <-ctx.Done():
+		r.logger.Warn("audit: an earlier write of events is still running", "err", ctx.Err())
+		return
+	}
+	defer func() { <-r.writing }()
 	now := r.now()
-	var rows []catalog.AuditEvent
+	rows := r.unwritten
+	r.unwritten = nil
 	for {
 		select {
 		case q := <-r.queue:
@@ -355,7 +402,14 @@ func (r *Recorder) process(closeAll bool) {
 	if len(rows) == 0 {
 		return
 	}
-	if err := r.cat.InsertAuditEvents(context.Background(), rows); err != nil {
+	if err := r.cat.InsertAuditEvents(ctx, rows); err != nil {
+		if ctx.Err() != nil {
+			// Rolled back, so writing them again counts nothing twice.
+			r.unwritten = rows
+		}
+		if ctx.Err() == context.Canceled {
+			return // the stop signal; Run writes them next
+		}
 		r.logger.Warn("audit: writing event batch failed", "rows", len(rows), "err", err)
 	}
 }

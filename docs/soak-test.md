@@ -109,10 +109,13 @@ On each droplet it installs Docker from Ubuntu's packages, and on every droplet 
 ```bash
 docker run -d --name logpond --memory 2g --cpus 1 -p 8080:8080 \
   -e LOGPOND_CONFIG=/etc/logpond/config.yaml \
+  -e LOGPOND_AUTH_ALLOWED_HOSTS=logpond.example.com \
   -v /root/logpond.yaml:/etc/logpond/config.yaml:ro \
   -v /mnt/logpond-32kb-a-data:/data \
   logpond:soak
 ```
+
+`LOGPOND_AUTH_ALLOWED_HOSTS` lists the host name the commands below open Logpond by, which it otherwise refuses with sign-in off (see [With sign-in off](authentication.md#with-sign-in-off)).
 
 ## The sustained run
 

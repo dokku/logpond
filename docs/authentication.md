@@ -264,6 +264,8 @@ Free text matches the action, the actor, the target and the details. `AND`, `OR`
 
 **Export CSV** downloads the matching entries (up to 100,000 rows, one export at a time). Cells that start with `=`, `+`, `-` or `@`, or with NUL bytes and then one of them, are prefixed with `'` so spreadsheets don't run them as formulas. Each export is itself recorded, as `audit.export`. The first 5 by the same user or client within 10 minutes get an entry each, with the query; the rest are merged when the 10 minutes are over, into an entry for each sign-in method, API token and address, with a repeat count and the queries (up to 20). Past 5 such entries for one user, the others share one marked `other_clients`.
 
+An entry's details hold up to 8KB. When they are larger, long texts and lists in them are cut, each ending in `...` or `... 12 more`, and the entry has `truncated: true`.
+
 Entries are kept for `audit.retention` (90 days by default) and deleted hourly after that. Nobody can edit or delete an entry.
 
 The API is `GET /api/admin/audit`, `GET /api/admin/audit/{id}` and `GET /api/admin/audit/export`; see [API Reference](api-reference.md#audit-log-admin).

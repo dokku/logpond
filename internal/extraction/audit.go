@@ -20,9 +20,9 @@ const (
 )
 
 // auditMaxBytes is the size above which a change records path counts in
-// place of the lists. The audit log replaces details over 8 KiB with a
-// list of their top-level keys, which would lose the field names; this
-// leaves room for what the middleware adds.
+// place of the lists. The audit log cuts the lists in details over 8 KiB;
+// counts say how large they were. This leaves room for what the
+// middleware adds.
 const auditMaxBytes = 6 << 10
 
 // Annotate names a write's audit action before the write, so a refused

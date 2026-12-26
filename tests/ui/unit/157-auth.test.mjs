@@ -128,6 +128,29 @@ describe("refused requests", () => {
     expect(send("get", 200)).toBe(0);
   });
 
+  // #423: or the next GET that works would remove the note while POSTs
+  // are still refused.
+  it("keeps what a refused POST said when a GET is refused too", () => {
+    const { window, document } = loadApp(`<main><form></form></main>`);
+    const el = document.querySelector("form");
+    const send = (verb, status, responseText) => {
+      const detail = { xhr: { status, responseText }, requestConfig: { verb } };
+      if (status >= 400) el.dispatchEvent(new window.CustomEvent("htmx:responseError", { bubbles: true, detail }));
+      el.dispatchEvent(new window.CustomEvent("htmx:afterRequest", { bubbles: true, detail }));
+      return [...document.querySelectorAll(".inline-error")].map((b) => b.textContent);
+    };
+    const post = "cross-origin request refused; a POST";
+    const get = "cross-origin request refused; a GET";
+    expect(send("post", 403, post)).toEqual([post]);
+    expect(send("get", 403, get)).toEqual([post]);
+    expect(send("get", 200, "")).toEqual([post]);
+    expect(send("post", 200, "")).toEqual([]);
+    // A refused POST does replace what a GET said.
+    expect(send("get", 403, get)).toEqual([get]);
+    expect(send("post", 403, post)).toEqual([post]);
+    expect(send("get", 200, "")).toEqual([post]);
+  });
+
   it("leaves other errors alone", () => {
     const { window, document } = loadApp(`<main><form></form></main>`);
     respond(window, 403, "you need the admin role\n");

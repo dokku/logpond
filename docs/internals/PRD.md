@@ -1006,7 +1006,7 @@ Added by #157. Off by default (`auth.enabled: false`); while off, every request 
 
 ### 7.15 Audit log
 
-Added by #157. Every write request is recorded in the `audit_events` table (§10.2), with sign-in on or off: who (name, kind, method, token name), client address, action (`<object>.<verb>`), target, a before/after diff with secrets dropped, HTTP status and error code. Handlers name their entries with `audit.Annotate`; background work (scheduled retention that archives or deletes, eviction, the import watcher, bootstrap, `SIGHUP` reloads, the purge of revoked ingest tokens) is recorded as `system`; the ingest token actions are listed in §13.33 and the extraction rule actions in §13.35. Failed writes and failed sign-ins are aggregated per client, action and error within a minute, with a global cap of 120 failure entries a minute (the rest are counted in `audit.failures_suppressed`). A seal on demand is recorded when accepted and again with its outcome, outside that aggregation and cap (§13.36). Refused cross-site and unlisted-host writes are failures like any other, so a burst of them is merged (#412). `audit.export` entries are merged past the first 5 per user in 10 minutes, into one entry per sign-in method, token and address with a repeat count and the distinct queries, at most 6 per user (#412). Reads and ingest are not recorded. Entries are kept for `audit.retention` (default 90d, hot-reloadable) and deleted hourly after. Admins read them on the Audit log tab with a query language modelled on §7.3, facets for who, action and result, and a CSV export (100,000 rows, one at a time, formula-quoted cells).
+Added by #157. Every write request is recorded in the `audit_events` table (§10.2), with sign-in on or off: who (name, kind, method, token name), client address, action (`<object>.<verb>`), target, a before/after diff with secrets dropped, HTTP status and error code. Handlers name their entries with `audit.Annotate`; background work (scheduled retention that archives or deletes, eviction, the import watcher, bootstrap, `SIGHUP` reloads, the purge of revoked ingest tokens) is recorded as `system`; the ingest token actions are listed in §13.33 and the extraction rule actions in §13.35. Failed writes and failed sign-ins are aggregated per client, action and error within a minute, with a global cap of 120 failure entries a minute (the rest are counted in `audit.failures_suppressed`). A seal on demand is recorded when accepted and again with its outcome, outside that aggregation and cap (§13.36). Refused cross-site and unlisted-host writes are failures like any other, so a burst of them is merged (#412). `audit.export` entries are merged past the first 5 per user in 10 minutes, into one entry per sign-in method, token and address with a repeat count and the distinct queries, at most 6 per user (#412). Details over 8KB keep their keys: long strings and lists are cut and `truncated: true` is added (#423). Reads and ingest are not recorded. Entries are kept for `audit.retention` (default 90d, hot-reloadable) and deleted hourly after. Admins read them on the Audit log tab with a query language modelled on §7.3, facets for who, action and result, and a CSV export (100,000 rows, one at a time, formula-quoted cells).
 
 ## 8. Non-functional requirements
 
@@ -3046,6 +3046,7 @@ Minimum useful configuration with S3 (Cloudflare R2):
 
 ```bash
 dokku config:set logpond \
+  LOGPOND_AUTH_ALLOWED_HOSTS=logpond.example.com \
   LOGPOND_LOG_LEVEL=info \
   LOGPOND_RETENTION_MAX_AGE=30d \
   LOGPOND_RETENTION_MAX_SIZE=10GB \
@@ -3059,6 +3060,8 @@ dokku config:set logpond \
   LOGPOND_SOURCES_JSON='[{"name":"dokku","extract":{"timestamp":["timestamp"],"message":["message"],"service":["label.\"com.dokku.app-name\""],"host":["host"]}}]' \
   LOGPOND_FACETS_JSON='[{"name":"container","field":"attributes.container_name","display_label":"Container","cardinality_cap":50}]'
 ```
+
+`LOGPOND_AUTH_ALLOWED_HOSTS` lists the app's domains: with sign-in off, Logpond answers other host names with `403 host_not_allowed` (#412).
 
 `LOGPOND_SOURCES_JSON` defines a source named `dokku` that extracts `service` from `label."com.dokku.app-name"` (a quoted segment, since the label key contains dots) - this is what makes Dokku app names show up as the `service` facet.
 

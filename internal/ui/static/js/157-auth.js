@@ -88,11 +88,13 @@ document.addEventListener("htmx:responseError", (e) => {
 
 // htmx doesn't swap a 403 in, so a page behind a proxy that changes Host
 // would look empty (#412). One message per page: search alone sends four
-// requests that are refused together.
+// requests that are refused together. A refused GET doesn't replace what a
+// refused change or search said, or the next GET that works would remove it.
 function showRefusal(text, verb) {
   const main = document.querySelector("main");
   if (!main) return;
   let box = document.getElementById("refusal-error");
+  if (box && verb === "get" && box.dataset.verb !== "get") return;
   if (!box) {
     box = document.createElement("div");
     box.id = "refusal-error";
