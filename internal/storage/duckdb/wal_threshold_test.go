@@ -13,11 +13,14 @@ import (
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
-// #381: DuckDB 1.4.1 logs a commit to the WAL only while it holds at
-// most the file's ROW_GROUP_SIZE rows (and the table is not empty); a
-// larger one is written straight into the file. The flusher's batch cap
-// keeps a backlog's writes over the row group, so they skip the WAL;
-// this pins the threshold: a DuckDB upgrade that moves it fails here.
+// #381: DuckDB logs a commit to the WAL only while it holds fewer than
+// the file's ROW_GROUP_SIZE rows (and the table is not empty); a larger
+// one is written straight into the file, and the WAL only names its
+// blocks. The flusher's batch cap keeps a backlog's writes over the row
+// group, so they skip the WAL; this pins the threshold: a DuckDB upgrade
+// that moves it fails here. (DuckDB 1.4.1 still logged a commit of
+// exactly ROW_GROUP_SIZE rows, #449.) Either way a commit is in the files
+// when it returns, which a copy taken then shows.
 func TestInsertBatch_WALThresholdIsRowGroup(t *testing.T) {
 	const rows = 2048
 	ctx := context.Background()
@@ -70,14 +73,17 @@ func TestInsertBatch_WALThresholdIsRowGroup(t *testing.T) {
 	// both files so the next commits are measured on non-empty tables.
 	grows(c, 10)
 	grows(c, 10)
-	for _, n := range []int{rows - 1, rows} {
+	for _, n := range []int{rows - 2, rows - 1} {
 		if grew, written := grows(c, n); grew < written/2 {
 			t.Errorf("a commit of %d rows (ROW_GROUP_SIZE %d) grew the WAL by %d bytes for %d written; want it logged", n, rows, grew, written)
 		}
 	}
-	for _, n := range []int{rows + 1, 2 * rows} {
+	for _, n := range []int{rows, rows + 1, 2 * rows} {
 		if grew, written := grows(c, n); grew > written/100 {
 			t.Errorf("a commit of %d rows (ROW_GROUP_SIZE %d) grew the WAL by %d bytes for %d written; want it written past the WAL", n, rows, grew, written)
+		}
+		if got := rowsInCopy(t, path); got != int64(seq) {
+			t.Errorf("after a commit of %d rows a copy of the files holds %d rows, want %d", n, got, seq)
 		}
 	}
 	if err := c.Close(); err != nil {
@@ -91,4 +97,29 @@ func TestInsertBatch_WALThresholdIsRowGroup(t *testing.T) {
 	if grew, written := grows(c, 3*rows/2); grew < written/2 {
 		t.Errorf("after a reattach at %d rows, a commit of %d rows grew the WAL by %d bytes for %d written; want it logged", 2*rows, 3*rows/2, grew, written)
 	}
+}
+
+// rowsInCopy opens a copy of the segment's files as they are now, which
+// is what a process that ended here would leave, and counts its rows.
+func rowsInCopy(t *testing.T, path string) int64 {
+	t.Helper()
+	to := filepath.Join(t.TempDir(), "copy.duckdb")
+	for i, p := range duckdb.FilePaths(path) {
+		b, err := os.ReadFile(p)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err == nil {
+			err = os.WriteFile(duckdb.FilePaths(to)[i], b, 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := duckdb.Open(context.Background(), to, "128MB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	return countRows(t, c)
 }

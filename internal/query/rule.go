@@ -89,7 +89,7 @@ const minTimeRuleUs = 0
 
 // ruleTimeValue parses v as the rule does: RFC 3339 as Go reads it,
 // except that a comma before the fraction of a second, which Go accepts
-// and DuckDB 1.4.1 rejects, is not decided.
+// and DuckDB rejects, is not decided.
 func ruleTimeValue(v string) (time.Time, bool) {
 	if strings.Contains(v, ",") {
 		return time.Time{}, false
@@ -220,7 +220,7 @@ func (r *rule) ruledOut(fs *FileStats) bool {
 		}
 		return rangeOut(r.op, cmpInt(cs.MinUs, r.us), cmpInt(cs.MaxUs, r.us))
 	case ruleDoubleEq, ruleDoubleRange:
-		if cs.Kind != KindDouble || !cs.StatsOK || fs.CreatedBy != DuckDBCreatedBy || math.IsNaN(r.f) {
+		if cs.Kind != KindDouble || !cs.StatsOK || !trustedNumbers[fs.CreatedBy] || math.IsNaN(r.f) {
 			return false
 		}
 		if !cs.HasMinMax {
@@ -281,10 +281,18 @@ func cmpFloat(a, b float64) int {
 }
 
 // DuckDBCreatedBy is the writer string of every Parquet file Logpond
-// seals, with the DuckDB its bindings pin (v1.4.1). Number statistics
-// are trusted only from it: it never writes min/max for a chunk holding
-// NaN, and promotion stores no NaN (#305).
-const DuckDBCreatedBy = "DuckDB version v1.4.1 (build b390a7c376)"
+// seals, with the DuckDB its bindings pin (v1.5.6).
+const DuckDBCreatedBy = "DuckDB version v1.5.6 (build 069cc9f9b5)"
+
+// trustedNumbers are the writers whose number statistics are trusted:
+// the DuckDB versions Logpond has sealed with. None writes min/max for a
+// chunk holding NaN, and promotion stores no NaN (#305). An upgrade adds
+// its version and keeps the others, or the files sealed before it lose
+// their skipping (#449).
+var trustedNumbers = map[string]bool{
+	"DuckDB version v1.4.1 (build b390a7c376)": true,
+	DuckDBCreatedBy: true,
+}
 
 // ColumnKind is the type a column's statistics are read as.
 type ColumnKind uint8

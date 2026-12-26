@@ -13,7 +13,7 @@ import (
 
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/promote"
-	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
+	duckdbdriver "github.com/duckdb/duckdb-go/v2"
 )
 
 // exportColumns is the column list sealing copies to Parquet. The active

@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	driver "github.com/marcboeker/go-duckdb/v2"
+	driver "github.com/duckdb/duckdb-go/v2"
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/query"
@@ -533,8 +533,10 @@ func TestUnreadable425_UnlistedFooterText(t *testing.T) {
 	damage := func(t *testing.T, src string) []byte {
 		b := copy425(t, src, "*", "zstd")
 		at := footerStart425(b)
-		// The converted type of message, from UTF8 to one there is not.
-		out := bytes.Replace(b[at:], []byte("\x07message\x25\x00"), []byte("\x07message\x25\x7f"), 1)
+		// The converted type of message, from UTF8 to MAP, which a column has
+		// not. (One that Parquet does not know fails as Thrift since DuckDB
+		// 1.5, before the reader looks at it.)
+		out := bytes.Replace(b[at:], []byte("\x07message\x25\x00"), []byte("\x07message\x25\x02"), 1)
 		if bytes.Equal(out, b[at:]) {
 			t.Fatal("no converted type to damage")
 		}

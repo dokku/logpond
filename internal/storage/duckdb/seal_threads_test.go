@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/dokku/logpond/internal/storage/duckdb"
-	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
+	duckdbdriver "github.com/duckdb/duckdb-go/v2"
 )
 
 // These tests check the seal's final copy on several threads (#141).

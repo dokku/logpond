@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -135,8 +136,9 @@ func timestampValues(n Node, out []string) ([]string, error) {
 				continue // IS NULL, or refused by the compiler
 			}
 			s, ok := v.(string)
-			// A time never holds a NUL, and the driver would cut it.
-			if !ok || len(s) > maxTimestampLen || strings.IndexByte(s, 0) >= 0 {
+			// A time never holds a NUL. A list bound with a text that is
+			// not UTF-8 ends the process (textList).
+			if !ok || len(s) > maxTimestampLen || strings.IndexByte(s, 0) >= 0 || !utf8.ValidString(s) {
 				return nil, badTimeValue(v)
 			}
 			if (op == OpEq || op == OpIn) && !x.CaseSensitive {
