@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"sort"
 	"time"
@@ -105,7 +106,7 @@ func writeRetentionPolicyError(w http.ResponseWriter, r *http.Request, err error
 	case errors.Is(err, r.Context().Err()) && r.Context().Err() != nil:
 		writeError(w, 499, "client_closed", "client cancelled request", nil)
 	default:
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		writeInternalError(slog.Default(), w, "retention policy request failed", err)
 	}
 }
 

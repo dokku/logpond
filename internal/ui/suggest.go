@@ -13,8 +13,7 @@ import (
 )
 
 func (s *Server) handleSuggest(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		s.renderError(w, http.StatusBadRequest, "bad_request", err.Error())
+	if !s.parseQueryForm(w, r) {
 		return
 	}
 	q := r.FormValue("q")
@@ -193,6 +192,9 @@ func (s *Server) valueSuggestions(ctx context.Context, field, partial string, ma
 	}
 	resp, err := s.executor.Run(ctx, req)
 	if err != nil {
+		if !query.Expected(err) {
+			s.logger.Error("ui value suggestions failed", "err", err)
+		}
 		return nil
 	}
 	fr, ok := resp.Facets["_suggest"]

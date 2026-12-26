@@ -193,7 +193,7 @@ func (s *Server) buildAuditPane(r *http.Request) auditPane {
 		case errors.Is(err, audit.ErrFilterTooDeep):
 			pane.Error = "The query is nested too deeply."
 		default:
-			pane.Error = err.Error()
+			pane.Error = s.internalError("searching the audit log", err)
 		}
 		return pane
 	}

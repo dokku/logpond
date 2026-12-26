@@ -176,7 +176,7 @@ func (e *Evaluator) check(ctx context.Context, a catalog.SavedQueryAlert) {
 	if err != nil {
 		e.checks.WithLabelValues("error").Inc()
 		e.opts.Logger.Warn("alerts: check failed", "saved_query_id", a.SavedQueryID, "err", err)
-		if rerr := e.opts.Catalog.RecordAlertCheck(ctx, a.SavedQueryID, catalog.AlertCheck{CheckedAt: now, Err: err.Error()}); rerr != nil {
+		if rerr := e.opts.Catalog.RecordAlertCheck(ctx, a.SavedQueryID, catalog.AlertCheck{CheckedAt: now, Err: checkMessage(err)}); rerr != nil {
 			e.opts.Logger.Warn("alerts: recording check", "saved_query_id", a.SavedQueryID, "err", rerr)
 		}
 		return
@@ -224,6 +224,23 @@ func (e *Evaluator) check(ctx context.Context, a catalog.SavedQueryAlert) {
 	}
 }
 
+// countError is an error of the count itself, which can hold SQL and
+// file paths.
+type countError struct{ error }
+
+func (e countError) Unwrap() error { return e.error }
+
+// checkMessage is what the alert shows of a failed check: a count's error
+// as a caller of the query API gets it (#416), and the evaluator's own
+// errors as they are.
+func checkMessage(err error) string {
+	var ce countError
+	if errors.As(err, &ce) {
+		return query.PublicMessage(ce.error)
+	}
+	return err.Error()
+}
+
 func (e *Evaluator) count(ctx context.Context, a catalog.SavedQueryAlert, now time.Time) (int64, bool, error) {
 	window, err := ParseWindow(a.Window)
 	if err != nil || window <= 0 {
@@ -246,7 +263,7 @@ func (e *Evaluator) count(ctx context.Context, a catalog.SavedQueryAlert, now ti
 	ctx, unavailable := query.WithUnavailable(ctx)
 	n, exact, _, _, err := e.opts.Counter.Count(ctx, req, guard)
 	if err != nil {
-		return 0, false, err
+		return 0, false, countError{err}
 	}
 	// So does an imported one whose columns searches cannot read (#411).
 	if msg := query.WrongColumnsMessage(unavailable.WrongColumns()); msg != "" {

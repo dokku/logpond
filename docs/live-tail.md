@@ -54,7 +54,7 @@ Once connected, send a subscription message containing a filter. Three forms are
 ] }
 ```
 
-Free text in `search` and `q` matches as it does in search: each word on its own and a quoted phrase exactly, in the message or the raw line (see [Free text](search-syntax.md#free-text)). A wildcard word too long to run closes the connection with `4002 invalid_filter`.
+Free text in `search` and `q` matches as it does in search: each word on its own and a quoted phrase exactly, in the message or the raw line (see [Free text](search-syntax.md#free-text)). A wildcard word too long to run closes the connection with `4002 invalid_filter`. So does a filter that `POST /api/query` refuses for a value of the wrong type, its nesting or its size (see [API Reference](api-reference.md#post-apiquery)); the close reason says which, and the Live Tail page shows it.
 
 A subscription frame may also carry `"type": "subscribe"`. At least one leaf predicate or a non-empty free-text `search`/`q` is required - an unfiltered stream would mean every event from every source, which is not what you want and would saturate the rate cap immediately. An empty subscription closes the connection with code `4001 filter_required`.
 
@@ -165,6 +165,8 @@ The server sends a heartbeat every 30 seconds. If the UI does not see one for 60
 | `4002` | `invalid_filter` - subscription filter failed to parse, or the frame's `type` is unknown. |
 | `4003` | `slow_client` - send queue stalled past the grace period.   |
 | `4004` | `too_many_clients` - connection cap hit.                    |
+
+The names are for reference. The close reason a client receives is a sentence.
 
 `4001` and `4002` are client errors: fix the filter and reconnect. `4003` and `4004` are operational: read faster, or back off and retry.
 

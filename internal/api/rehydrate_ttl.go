@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -91,7 +92,7 @@ func (s *Server) handlePatchRehydrated(w http.ResponseWriter, r *http.Request) {
 func writeRehydrationError(w http.ResponseWriter, err error) {
 	var e *rehydration.Error
 	if !errors.As(err, &e) {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		writeInternalError(slog.Default(), w, "rehydration request failed", err)
 		return
 	}
 	switch e.Code {

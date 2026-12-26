@@ -202,7 +202,6 @@ func (s *Server) writeFacetError(w http.ResponseWriter, err error) {
 	case errors.Is(err, facets.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), details)
 	default:
-		s.logger.Error("facet operation failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "facet operation failed", err)
 	}
 }

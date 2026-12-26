@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
@@ -157,7 +158,7 @@ func writeExtractError(w http.ResponseWriter, err error) {
 	case errors.As(err, &lim):
 		writeError(w, http.StatusBadRequest, "bad_request", lim.Message, nil)
 	default:
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		writeInternalError(slog.Default(), w, "extraction rule request failed", err)
 	}
 }
 

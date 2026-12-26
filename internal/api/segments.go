@@ -68,7 +68,7 @@ func (s *Server) handleListSegments(w http.ResponseWriter, r *http.Request) {
 
 	all, err := s.catalog.ListSegments(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "listing segments", err)
 		return
 	}
 

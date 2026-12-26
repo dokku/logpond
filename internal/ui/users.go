@@ -89,7 +89,7 @@ func (s *Server) buildUsersPane(r *http.Request, selected string) usersPane {
 	}
 	list, err := s.catalog.ListUsers(ctx)
 	if err != nil {
-		pane.Error = err.Error()
+		pane.Error = s.internalError("listing users", err)
 		return pane
 	}
 	admins, _ := s.catalog.CountEnabledAdmins(ctx)
@@ -145,7 +145,7 @@ func (s *Server) buildUsersPane(r *http.Request, selected string) usersPane {
 	}
 	rows, err := s.buildTokenRows(r, u)
 	if err != nil {
-		pane.Error = err.Error()
+		pane.Error = s.internalError("listing tokens", err)
 	}
 	p := signedIn(r)
 	d.Tokens = tokensCard{Base: "/ui/admin/users/" + u.ID + "/tokens", Target: "#users-pane", Tokens: rows,

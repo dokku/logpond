@@ -34,6 +34,11 @@ var ErrImportExists = errors.New("the segment is already in the catalog")
 // The same import can be tried again later.
 var ErrImportRetry = errors.New("the import was not made and can be tried again")
 
+// ImportRetryMessage is what the caller is told of an ErrImportRetry,
+// whose own text can hold a database error (#416). The files may still be
+// registered, so it doesn't say the import was not made.
+const ImportRetryMessage = "the import did not finish; if the segment is not in the segment list, import it again; the server log has the details"
+
 // importError is an error with its own text that matches kinds.
 type importError struct {
 	msg   string

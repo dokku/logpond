@@ -47,6 +47,8 @@ Numeric-looking values are parsed as numbers. To force a string match, quote it:
 
 `@user.id:42` matches numeric 42; `@user.id:"42"` matches the string `"42"`. Most of the time you do not care which - Logpond does lenient type coercion on attribute filters and will match either. The distinction matters only when your producer is inconsistent and you want to find the cases where it sent the wrong type.
 
+One place needs the quotes: `>`, `>=`, `<`, `<=` and ranges on `service`, `level`, `host`, `source`, `message` and `raw` compare text, so write `service:>"5"`. `service:>5` is refused with `invalid_filter`. On an attribute, `@status:>5` compares numbers as usual.
+
 ### Keys that contain dots
 
 A bare path splits on every dot, so `@label.com.dokku.process-type` walks `label`, `com`, `dokku`, `process-type`. To reach a key that itself contains dots, such as a Docker label Dokku leaves under `label` or a Kubernetes label, wrap that segment of the path in double quotes:
@@ -352,4 +354,4 @@ Every leaf has a `field`, an `op` (`eq`, `neq`, `in`, `not_in`, `contains`, `sta
 
 The top-level free-text terms come back in `search`, one space apart: a word as typed (a wildcard word keeps its escapes) and a phrase in double quotes, so `"connection refused" timeout` gives `"search": "\"connection refused\" timeout"`. The `search` field of `POST /api/query` reads that same syntax.
 
-Nesting is capped at 32 levels deep. Beyond that you get `filter_too_deep`, which only triggers on programmatically generated queries.
+Nesting is capped at 32 levels deep. Beyond that you get `filter_too_deep`, which only triggers on programmatically generated queries. So do the size limits: a query with more than 1,000 conditions, more than 5,000 values in its lists, or about 65,000 letters of free text, gets `filter_too_large` (see [API Reference](api-reference.md#post-apiquery)).

@@ -68,8 +68,7 @@ func (s *Server) handleListSavedQueries(w http.ResponseWriter, r *http.Request) 
 	}
 	rows, err := s.catalog.ListSavedQueries(r.Context())
 	if err != nil {
-		s.logger.Error("listing saved queries", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "listing saved queries", err)
 		return
 	}
 	out := struct {
@@ -155,8 +154,7 @@ func (s *Server) handleCreateSavedQuery(w http.ResponseWriter, r *http.Request) 
 				fmt.Sprintf("a saved query named %q already exists", name), map[string]any{"field": "name"})
 			return
 		}
-		s.logger.Error("saving query", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "saving query", err)
 		return
 	}
 	audit.Annotate(r.Context(), "", audit.Target{Type: "saved_query", ID: row.ID, Name: row.Name}, nil)
@@ -172,8 +170,7 @@ func (s *Server) handleCreateSavedQuery(w http.ResponseWriter, r *http.Request) 
 		alertRule.CreatedBy = row.CreatedBy
 		a, err := s.createAlertForNewQuery(r.Context(), *alertRule, now)
 		if err != nil {
-			s.logger.Error("saving alert", "err", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+			s.writeInternalError(w, "saving alert", err)
 			return
 		}
 		a.CreatedBy = out.CreatedBy
@@ -183,18 +180,29 @@ func (s *Server) handleCreateSavedQuery(w http.ResponseWriter, r *http.Request) 
 }
 
 // checkSavedSearches refuses a new saved query whose q, raw search or a
-// search leaf of its filter holds a wildcard word over the limits, as
-// POST /api/query does (#321). Fields that don't decode are left to the
-// query that runs them, as before.
+// search leaf of its filter holds a wildcard word over the limits, or
+// whose filter is over a limit or compares a field with a value of the
+// wrong type, as POST /api/query does (#321, #416). The query that runs
+// them refuses the rest, as before: a q that doesn't parse, a filter that
+// doesn't decode, a text that is no time and q next to a filter.
 func checkSavedSearches(w http.ResponseWriter, q map[string]json.RawMessage) bool {
 	var search string
 	if raw, ok := q["search"]; ok {
 		_ = json.Unmarshal(raw, &search)
 	}
 	var nodes []query.Node
+	tooDeep := func(err error) bool {
+		if !query.IsFilterTooDeep(err) {
+			return false
+		}
+		writeFilterError(w, err, map[string]any{"field": "query"})
+		return true
+	}
 	if raw, ok := q["filter"]; ok {
 		if n, err := query.UnmarshalNode(raw); err == nil {
 			nodes = append(nodes, n)
+		} else if tooDeep(err) {
+			return false
 		}
 	}
 	if raw, ok := q["filters"]; ok {
@@ -203,6 +211,8 @@ func checkSavedSearches(w http.ResponseWriter, q map[string]json.RawMessage) boo
 			for _, r := range list {
 				if n, err := query.UnmarshalNode(r); err == nil {
 					nodes = append(nodes, n)
+				} else if tooDeep(err) {
+					return false
 				}
 			}
 		}
@@ -221,11 +231,20 @@ func checkSavedSearches(w http.ResponseWriter, q map[string]json.RawMessage) boo
 		}
 	}
 	var root query.Node
-	if len(nodes) > 0 {
+	switch len(nodes) {
+	case 0:
+	case 1:
+		root = nodes[0]
+	default:
 		root = query.Group{Op: query.OpAnd, Children: nodes}
 	}
 	if err := query.ValidateSearches(search, root); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_query_syntax", err.Error(), map[string]any{"field": "query"})
+		return false
+	}
+	// #416.
+	if err := query.CheckNewFilter(root, search); err != nil {
+		writeFilterError(w, err, map[string]any{"field": "query"})
 		return false
 	}
 	return true
@@ -241,8 +260,7 @@ func (s *Server) handleDeleteSavedQuery(w http.ResponseWriter, r *http.Request) 
 	audit.Annotate(r.Context(), "saved_query.delete", audit.Target{Type: "saved_query", ID: id, Name: before.Name}, nil)
 	ok, err := s.catalog.DeleteSavedQuery(r.Context(), id)
 	if err != nil {
-		s.logger.Error("deleting saved query", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "deleting saved query", err)
 		return
 	}
 	if !ok {

@@ -1,14 +1,10 @@
 package api
 
 import (
-	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/dokku/logpond/internal/query"
-	"github.com/dokku/logpond/internal/query/parser"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -38,19 +34,8 @@ type histogramBucketDTO struct {
 
 func (s *Server) handleQueryHistogram(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
-	var req queryRequest
-	dec := json.NewDecoder(r.Body)
-	dec.UseNumber()
-	if err := dec.Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON: "+err.Error(), nil)
-		return
-	}
-	if req.TimeRange == nil || req.TimeRange.From.IsZero() || req.TimeRange.To.IsZero() {
-		writeError(w, http.StatusBadRequest, "invalid_time_range", "time_range.from and time_range.to are required", nil)
-		return
-	}
-	root, search, ok := histogramFilter(w, req)
-	if !ok || !checkSearches(w, search, root) {
+	req, root, search, ok := readQueryRequest(w, r)
+	if !ok {
 		return
 	}
 	if s.executor == nil {
@@ -69,7 +54,7 @@ func (s *Server) handleQueryHistogram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := histogramResponse{
-		TimeRange:  timeRange{From: res.From, To: res.To},
+		TimeRange:  timeRange{From: query.JSONTime(res.From), To: query.JSONTime(res.To)},
 		IntervalMs: res.Interval.Milliseconds(),
 		Buckets:    make([]histogramBucketDTO, len(res.Buckets)),
 		Total:      res.Total,
@@ -77,58 +62,7 @@ func (s *Server) handleQueryHistogram(w http.ResponseWriter, r *http.Request) {
 		Warnings:   s.segmentWarnings(res.Unavailable, res.WrongColumns, res.TooLarge),
 	}
 	for i, b := range res.Buckets {
-		out.Buckets[i] = histogramBucketDTO{Start: b.Start, End: b.End, Count: b.Count}
+		out.Buckets[i] = histogramBucketDTO{Start: query.JSONTime(b.Start), End: query.JSONTime(b.End), Count: b.Count}
 	}
 	writeJSON(w, http.StatusOK, out)
-}
-
-// histogramFilter resolves Form A, B or C of a query request into the
-// filter tree and free-text search, the way /api/query and
-// /api/query/count do. It writes the error envelope and returns false
-// when the request is invalid.
-func histogramFilter(w http.ResponseWriter, req queryRequest) (query.Node, string, bool) {
-	forms := 0
-	for _, set := range []bool{req.Q != "", len(req.Filter) > 0, len(req.Filters) > 0} {
-		if set {
-			forms++
-		}
-	}
-	if forms > 1 {
-		writeError(w, http.StatusBadRequest, "bad_request", "q, filter, and filters are mutually exclusive", nil)
-		return nil, "", false
-	}
-	search := req.Search
-	switch {
-	case req.Q != "":
-		pres, err := parser.Parse(req.Q)
-		if err != nil {
-			var pe parser.ParseError
-			if errors.As(err, &pe) {
-				writeError(w, http.StatusBadRequest, "invalid_query_syntax", pe.Msg, map[string]any{"column": pe.Col})
-			} else {
-				writeError(w, http.StatusBadRequest, "invalid_query_syntax", err.Error(), nil)
-			}
-			return nil, "", false
-		}
-		return pres.Filter, query.JoinSearch(search, pres.Search), true
-	case len(req.Filter) > 0:
-		n, err := query.UnmarshalNode(req.Filter)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_filter", err.Error(), nil)
-			return nil, "", false
-		}
-		return n, search, true
-	case len(req.Filters) > 0:
-		nodes := make([]query.Node, 0, len(req.Filters))
-		for i, raw := range req.Filters {
-			n, err := query.UnmarshalNode(raw)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, "invalid_filter", fmt.Sprintf("filters[%d]: %s", i, err), nil)
-				return nil, "", false
-			}
-			nodes = append(nodes, n)
-		}
-		return query.Group{Op: query.OpAnd, Children: nodes}, search, true
-	}
-	return nil, search, true
 }

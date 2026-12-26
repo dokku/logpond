@@ -148,7 +148,7 @@ func (s *Server) handleSealSegments(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 499, "client_closed", "client cancelled request; the seals it started still run", nil)
 		return
 	case err != nil:
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "sealing segments", err)
 		return
 	}
 

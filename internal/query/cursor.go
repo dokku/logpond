@@ -107,7 +107,7 @@ func encodeCursor(c cursorState) string {
 		var v *string
 		switch x := c.vals[i].(type) {
 		case time.Time:
-			s := x.UTC().Format(time.RFC3339Nano)
+			s := JSONTime(x).Format(time.RFC3339Nano)
 			v = &s
 		case string:
 			v = &x

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -27,8 +26,7 @@ type parseQueryResponse struct {
 func (s *Server) handleParseQuery(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	var req parseQueryRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON: "+err.Error(), nil)
+	if !decodeQueryBody(w, r, &req, false) {
 		return
 	}
 	parseStart := time.Now()

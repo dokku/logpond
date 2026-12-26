@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -43,8 +42,7 @@ func (s *Server) handleSearchSuggest(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	var req suggestRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON: "+err.Error(), nil)
+	if !decodeQueryBody(w, r, &req, false) {
 		return
 	}
 	if req.Max <= 0 || req.Max > 50 {
@@ -304,6 +302,9 @@ func (s *Server) valueSuggestions(ctx context.Context, field, partial string, tr
 	}
 	resp, err := s.executor.Run(ctx, req)
 	if err != nil {
+		if !query.Expected(err) {
+			s.logger.Error("value suggestions failed", "err", err)
+		}
 		return []suggestionItem{}
 	}
 	fr, ok := resp.Facets["_suggest"]

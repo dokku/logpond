@@ -239,7 +239,7 @@ The internal canonical form is a tree of boolean operators with leaf predicates:
 
 - `op` is `"and"` or `"or"`. Required.
 - `not` is an optional boolean (default false). When true, the group's result is negated.
-- `children` is a non-empty array of group nodes and/or leaf nodes. Nesting depth is capped at 32 (`filter_too_deep`).
+- `children` is a non-empty array of group nodes and/or leaf nodes. Nesting depth is capped at 32 (`filter_too_deep`). A filter and its free text can hold at most 1,000 conditions (comparisons, groups and free-text words), its lists at most 5,000 values together, and the regular expressions of its free-text terms at most 256KiB together (`filter_too_large`, #416): DuckDB does not stop while it plans a statement, so a larger one would run past every deadline.
 
 **Leaf node.** A field predicate:
 
@@ -520,6 +520,7 @@ Passing both `q` and `filter` is an error (`bad_request` with `details.conflict:
 - `exists` returns true for any non-null value (including empty strings, empty arrays, zero, false). Missing keys and explicit nulls return false.
 - Negation is the complement: a negated group (`NOT` / `-`) matches exactly the events its children don't, so an event that lacks the field, or holds an explicit null, matches a negated predicate on it (`-@status:200` returns events with no `status`). `neq` and `not_in` are the complement of `eq` and `in` in the same way. A negated free-text term (`-error`) drops events holding it in `message` or `raw` (#321). Search, counts, histogram, facets and live tail (§7.6) apply the same rule.
 - `gt`/`lt`/`gte`/`lte` on `timestamp` as timestamps; on string core columns as strings; on attributes by the value's stored JSON type.
+- A value whose type its field can't be compared with is refused with `invalid_filter`, naming the field (#416): a number or boolean in a range on a string core column, a boolean in a range on an attribute, and an object or a list where one value belongs, on any field. A saved query or alert that holds one still loads, and shows the error when it runs.
 - Lenient type coercion on attribute filters: numeric strings ↔ numbers, `"true"`/`"false"` ↔ booleans. Coercion failures don't match (no query-level error).
 - A promoted attribute (§7.2) compares by its type. On segments that store its column the filter reads the column; on the active segment and on segments sealed before the promotion it computes the same typed value from `attributes`, so both match the same rows. `string` compares text like any attribute. `number` compares numbers: `eq`, `in` and ranges coerce the filter value to a number (`@status:200` matches `200`, `"200"` and `200.0`), and a filter value that is not a number matches nothing. `bool` coerces `"true"`/`"false"` the same way. `exists` is true when the typed value is not NULL, so it is false for an explicit JSON null and, on `number` and `bool` fields, for a value that does not coerce. `contains` and `starts_with` compare the text form on every type. The live tail (§7.6) applies the same rules.
 
@@ -1872,7 +1873,7 @@ The spacing above is the default, **Compact** mode. A **Comfortable** mode adds 
   }
   ```
 
-- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_not_found`, `segment_busy`, `segment_reopening`, `segment_sealing`, `seal_failed`, `seal_busy`, `segment_unavailable`, `sealed_reads_busy`, `timestamp_check_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `rehydrate_unsupported`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `saved_query_conflict`, `bad_request`, `not_found`, `payload_too_large`, `too_many_clients`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `host_not_allowed`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `extract_stale`, `config_conflict`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `invalid_retention_value`, `retention_conflict`, `confirmation_required`, `retention_unavailable`, `internal_error`.
+- Stable error codes: `unknown_source`, `invalid_filter`, `invalid_query_syntax`, `filter_too_deep`, `filter_too_large`, `invalid_time_range`, `time_range_too_large`, `buffer_full`, `ingest_busy`, `disk_full`, `shutting_down`, `segment_busy`, `segment_conflict`, `segment_reopening`, `segment_sealing`, `seal_failed`, `seal_busy`, `segment_unavailable`, `sealed_reads_busy`, `timestamp_check_busy`, `segment_too_large`, `query_out_of_memory`, `s3_unavailable`, `script_unavailable`, `archive_unsupported`, `verify_unsupported`, `rehydrate_unsupported`, `jobs_unavailable`, `manifest_invalid`, `cursor_invalidated`, `invalid_event_id`, `event_not_found`, `event_archived`, `field_not_reloadable`, `facet_conflict`, `facet_set_conflict`, `saved_query_conflict`, `bad_request`, `invalid_from`, `invalid_to`, `invalid_limit`, `invalid_offset`, `not_found`, `payload_too_large`, `client_closed`, `unauthorized`, `forbidden`, `password_change_required`, `session_required`, `cross_origin`, `host_not_allowed`, `rate_limited`, `auth_disabled`, `user_conflict`, `token_conflict`, `token_limit`, `token_active`, `extract_stale`, `config_conflict`, `last_admin`, `promoted_attribute_conflict`, `promoted_attribute_limit`, `invalid_ttl_days`, `segment_persistent`, `concurrent_update`, `invalid_retention_value`, `retention_conflict`, `confirmation_required`, `retention_unavailable`, `internal_error`.
 - Trailing slashes redirect (308). Wrong method returns 405 with `Allow`.
 - No CORS headers are sent. A browser's request from another site that isn't a plain read, or is a WebSocket upgrade, gets `403 cross_origin`; with sign-in off, a host name that isn't allowed gets `403 host_not_allowed` (§7.14).
 
@@ -2054,7 +2055,7 @@ Top-level free-text terms come back in `search` in the §7.3.2 free-text syntax,
 }
 ```
 
-**Other responses.** 400 (`invalid_filter`, `invalid_query_syntax`, `time_range_too_large`, `filter_too_deep`), 410 (`cursor_invalidated`).
+**Other responses.** 400 (`invalid_filter`, `invalid_query_syntax`, `time_range_too_large`, `filter_too_deep`, `filter_too_large`), 410 (`cursor_invalidated`), 413 (`payload_too_large`, for a body over 1MiB on this route, count, histogram, parse-query and search-suggest). A sort has at most 5 keys. An `internal_error` has a general message on every route, and the log has the cause (#416).
 
 **Overlapping segments (#210).** For a sort on `timestamp`, each page holds the newest (or oldest) matching events across all segments, including segments whose time ranges overlap because they hold late events.
 
@@ -2160,7 +2161,7 @@ Values are computed as facets are (§7.4.3), approximate for fields with many va
 
 `sampling.reason` is `events`, `bytes` or `queue`, whichever cap binds; `ratio` is sent over matched, with the estimated matching queue drops counted as matched.
 
-**Close codes.** 4001 `filter_required`, 4002 `invalid_filter`, 4003 `slow_client`, 4004 `too_many_clients`, 1011, 1001.
+**Close codes.** 4001 `filter_required`, 4002 `invalid_filter` (also for a filter over a limit, #416), 4003 `slow_client`, 4004 `too_many_clients`, 1011, 1001. The names describe the numbers; the close reason is a sentence.
 
 ### 13.8 `GET /api/segments`
 
@@ -2483,7 +2484,7 @@ Prometheus format. Notable v1 metrics include `logpond_ingest_events_total`, `lo
 
 `total` is the exact sum of the bucket counts; it has no 10,000 cap.
 
-**Other responses.** 400 (`bad_request`, `invalid_time_range`, `invalid_filter`, `invalid_query_syntax`, `time_range_too_large`, `filter_too_deep`).
+**Other responses.** 400 (`bad_request`, `invalid_time_range`, `invalid_filter`, `invalid_query_syntax`, `time_range_too_large`, `filter_too_deep`, `filter_too_large`), 413 (`payload_too_large`).
 
 **Warnings.** As for `/api/query` (§13.4), with one difference from stored counts (§7.12.5): A sealed segment answered from its stored counts is not read, so it gives the histogram no `segment_too_large` or `segment_unavailable` warning even when the search over the same range warns about it; only a segment the histogram reads, or the partial minute it reads at each end of the range, can warn.
 
@@ -2509,7 +2510,7 @@ X-Logpond-Export-Row-Cap: 10000
 
 Rows are sorted within each segment and segments are read in time order, as in §13.4.
 
-**Other responses.** 400 (`bad_request`, `invalid_time_range`, `time_range_too_large`, `invalid_query_syntax`, `invalid_filter`, `filter_too_deep`) with the §13.1 envelope, before any row. An error after the status line is sent aborts the connection.
+**Other responses.** 400 (`bad_request`, `invalid_time_range`, `time_range_too_large`, `invalid_query_syntax`, `invalid_filter`, `filter_too_deep`, `filter_too_large`) with the §13.1 envelope, before any row. An error after the status line is sent aborts the connection.
 
 ### 13.28 Facet sets
 

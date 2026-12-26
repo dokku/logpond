@@ -7,6 +7,10 @@ document.addEventListener("alpine:init", () => {
     // socket wrapper to send frames. Kept outside Alpine's reactive state
     // so it is not wrapped in a Proxy.
     let socket = null;
+    // Set when the server closed the connection for good: htmx-ws opens a
+    // new one only after an abnormal close (#416).
+    let closed = false;
+    let connects = 0;
 
     return {
       running: false,
@@ -24,14 +28,26 @@ document.addEventListener("alpine:init", () => {
         const el = this.$refs.events;
         el.addEventListener("htmx:wsOpen", (e) => {
           socket = e.detail.socketWrapper;
+          closed = false;
           this.connected = true;
           // htmx-ws reconnects on abnormal closes; a new connection has no
           // subscription and is not paused, so re-send both (#142).
           if (this.running) this.subscribe();
         });
-        el.addEventListener("htmx:wsClose", () => {
+        el.addEventListener("htmx:wsClose", (e) => {
           this.connected = false;
           if (this.running) this.status = "error";
+          const { code, reason } = (e.detail && e.detail.event) || {};
+          // The codes htmx-ws reconnects after.
+          if (!code || [1006, 1012, 1013].includes(code)) return;
+          closed = true;
+          socket = null;
+          // No filter, a refused filter, too many clients.
+          if (![4001, 4002, 4004].includes(code)) return;
+          this.running = false;
+          this.paused = false;
+          this.status = "error";
+          this.showClosed(reason);
         });
         // Stop ends the server's subscription, but frames already on
         // their way are dropped instead of swapped in.
@@ -40,6 +56,29 @@ document.addEventListener("alpine:init", () => {
         });
         // The list keeps the newest rows only (#142).
         el.addEventListener("htmx:wsAfterMessage", () => this.trim());
+      },
+      // Says why the server closed the connection, as text: the reason can
+      // quote the filter.
+      showClosed(reason) {
+        const banner = document.getElementById("tail-banner");
+        const tmpl = document.getElementById("tail-closed");
+        if (!banner || !tmpl) return;
+        const box = tmpl.content.cloneNode(true);
+        box.querySelector(".rh39-msg").textContent = "The live tail was refused: " + (reason || "no reason given");
+        banner.replaceChildren(box);
+      },
+      clearBanner() {
+        const banner = document.getElementById("tail-banner");
+        if (banner) banner.replaceChildren();
+      },
+      // Opens a new connection. htmx processes an element again only when
+      // its attributes changed; wsOpen then subscribes.
+      reconnect() {
+        const el = this.$refs.events;
+        closed = false;
+        connects++;
+        el.setAttribute("ws-connect", el.getAttribute("ws-connect").replace(/\?.*/, "") + "?connect=" + connects);
+        htmx.process(el);
       },
       send(frame) {
         // send() queues the frame until the socket is open.
@@ -64,9 +103,11 @@ document.addEventListener("alpine:init", () => {
         this.running = true;
         this.paused = false;
         this.status = "connecting";
+        this.clearBanner();
         // Stop ended the server's subscription, so a new one streams
         // from now, unpaused.
-        this.subscribe();
+        if (closed) this.reconnect();
+        else this.subscribe();
       },
       stop() {
         this.running = false;
@@ -75,8 +116,7 @@ document.addEventListener("alpine:init", () => {
         // Ends the server's subscription, so it neither matches nor sends
         // anything this tab would throw away (#142).
         this.send({ type: "stop" });
-        const banner = document.getElementById("tail-banner");
-        if (banner) banner.replaceChildren();
+        this.clearBanner();
       },
       togglePause() {
         if (this.paused) this.resume();

@@ -12,7 +12,6 @@ import (
 
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/query"
-	"github.com/dokku/logpond/internal/query/parser"
 	"github.com/dokku/logpond/internal/segments"
 )
 
@@ -213,72 +212,8 @@ type statsDTO struct {
 
 func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
-
-	var req queryRequest
-	dec := json.NewDecoder(r.Body)
-	dec.UseNumber()
-	if err := dec.Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON: "+err.Error(), nil)
-		return
-	}
-
-	if req.TimeRange == nil || req.TimeRange.From.IsZero() || req.TimeRange.To.IsZero() {
-		writeError(w, http.StatusBadRequest, "invalid_time_range", "time_range.from and time_range.to are required", nil)
-		return
-	}
-
-	forms := 0
-	if req.Q != "" {
-		forms++
-	}
-	if len(req.Filter) > 0 {
-		forms++
-	}
-	if len(req.Filters) > 0 {
-		forms++
-	}
-	if forms > 1 {
-		writeError(w, http.StatusBadRequest, "bad_request", "q, filter, and filters are mutually exclusive", nil)
-		return
-	}
-
-	var root query.Node
-	search := req.Search
-	if req.Q != "" {
-		pres, err := parser.Parse(req.Q)
-		if err != nil {
-			var pe parser.ParseError
-			if errors.As(err, &pe) {
-				writeError(w, http.StatusBadRequest, "invalid_query_syntax", pe.Msg, map[string]any{"column": pe.Col})
-				return
-			}
-			writeError(w, http.StatusBadRequest, "invalid_query_syntax", err.Error(), nil)
-			return
-		}
-		if pres.Filter != nil {
-			root = pres.Filter
-		}
-		search = query.JoinSearch(search, pres.Search)
-	} else if len(req.Filter) > 0 {
-		n, err := query.UnmarshalNode(req.Filter)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_filter", err.Error(), nil)
-			return
-		}
-		root = n
-	} else if len(req.Filters) > 0 {
-		nodes := make([]query.Node, 0, len(req.Filters))
-		for i, raw := range req.Filters {
-			n, err := query.UnmarshalNode(raw)
-			if err != nil {
-				writeError(w, http.StatusBadRequest, "invalid_filter", fmt.Sprintf("filters[%d]: %s", i, err), nil)
-				return
-			}
-			nodes = append(nodes, n)
-		}
-		root = query.Group{Op: query.OpAnd, Children: nodes}
-	}
-	if !checkSearches(w, search, root) {
+	req, root, search, ok := readQueryRequest(w, r)
+	if !ok {
 		return
 	}
 
@@ -376,7 +311,13 @@ func (s *Server) resolveFacetSpecs(requested []string) ([]query.FacetSpec, []str
 	}
 	out := make([]query.FacetSpec, 0, len(requested))
 	var unknown []string
+	seen := make(map[string]bool, len(requested))
 	for _, name := range requested {
+		// The answer has each facet once, so it is computed once (#416).
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
 		d, ok := s.facets.Get(name)
 		if !ok {
 			unknown = append(unknown, name)
@@ -433,6 +374,8 @@ func (s *Server) writeQueryError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusGone, "cursor_invalidated", err.Error(), nil)
 	case query.IsFilterTooDeep(err):
 		writeError(w, http.StatusBadRequest, "filter_too_deep", err.Error(), nil)
+	case errors.Is(err, query.ErrFilterTooLarge):
+		writeError(w, http.StatusBadRequest, "filter_too_large", err.Error(), nil)
 	case errors.Is(err, query.ErrInvalidSearch):
 		writeError(w, http.StatusBadRequest, "invalid_query_syntax", err.Error(), nil)
 	case errors.Is(err, query.ErrInvalidFilter):
@@ -443,7 +386,7 @@ func (s *Server) writeQueryError(w http.ResponseWriter, err error) {
 		// The open segment's database was being reopened for the whole
 		// of the read's wait (#233).
 		w.Header().Set("Retry-After", segmentReopeningRetryAfter)
-		writeError(w, http.StatusServiceUnavailable, "segment_reopening", err.Error(), nil)
+		writeError(w, http.StatusServiceUnavailable, "segment_reopening", query.PublicMessage(err), nil)
 	case errors.Is(err, query.ErrSealedReadsBusy):
 		// The sealed-read pool stayed full for a request's first
 		// statement's 30s wait while more than four other requests were queued
@@ -472,7 +415,7 @@ func (s *Server) writeQueryError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusServiceUnavailable, "segment_sealing", err.Error(), nil)
 	default:
 		s.logger.Error("query failed", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		writeError(w, http.StatusInternalServerError, "internal_error", query.PublicMessage(err), nil)
 	}
 }
 

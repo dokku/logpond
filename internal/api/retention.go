@@ -42,7 +42,7 @@ func (s *Server) handleRetentionRun(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 499, "client_closed", "client cancelled request", nil)
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "retention run failed", err)
 		return
 	}
 	audit.Annotate(r.Context(), "", audit.Target{}, retention.ActionCounts(result))

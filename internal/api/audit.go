@@ -159,7 +159,7 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	res, err := audit.Search(r.Context(), s.auditReader, req)
 	if err != nil {
 		if !writeAuditQueryError(w, err) {
-			writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+			s.writeInternalError(w, "searching the audit log", err)
 		}
 		return
 	}
@@ -208,7 +208,7 @@ func (s *Server) handleGetAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "loading audit event", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, AuditDTO(e, s.actorExists(r, []catalog.AuditEvent{e})))
@@ -227,7 +227,7 @@ func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 	f, err := req.Filter(time.Now())
 	if err != nil {
 		if !writeAuditQueryError(w, err) {
-			writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+			s.writeInternalError(w, "reading the audit log", err)
 		}
 		return
 	}
@@ -255,7 +255,17 @@ func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 	before := req.Before
 	for written < audit.ExportMaxRows {
 		batch, err := s.auditReader.ListAuditEvents(r.Context(), f, before, min(audit.ExportBatch, audit.ExportMaxRows-written))
-		if err != nil || len(batch) == 0 {
+		if err != nil {
+			if written > 0 {
+				// The status line is out: a dropped connection tells the
+				// client that the file is not whole (#416).
+				s.abortExport(err)
+			}
+			w.Header().Del("Content-Disposition")
+			s.writeInternalError(w, "reading the audit log", err)
+			return
+		}
+		if len(batch) == 0 {
 			break
 		}
 		for _, e := range batch {

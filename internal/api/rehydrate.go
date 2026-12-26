@@ -96,6 +96,10 @@ func (s *Server) handleRehydrate(w http.ResponseWriter, r *http.Request) {
 	audit.Annotate(r.Context(), "", audit.Target{}, details)
 
 	segs, err := s.selectRehydrateCandidates(r.Context(), req)
+	if errors.As(err, &catalogError{}) {
+		s.writeInternalError(w, "rehydrate: selecting segments", err)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 		return
@@ -131,7 +135,7 @@ func (s *Server) handleRehydrate(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		ticket.Release()
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "starting rehydrate job", err)
 		return
 	}
 
@@ -164,7 +168,7 @@ func (s *Server) selectRehydrateCandidates(ctx context.Context, req rehydrateReq
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, nil
 			}
-			return nil, err
+			return nil, catalogError{err}
 		}
 		return []catalog.Segment{seg}, nil
 	}
@@ -176,7 +180,7 @@ func (s *Server) selectRehydrateCandidates(ctx context.Context, req rehydrateReq
 	}
 	all, err := s.catalog.SegmentsOverlapping(ctx, req.TimeRange.From, req.TimeRange.To)
 	if err != nil {
-		return nil, err
+		return nil, catalogError{err}
 	}
 	out := make([]catalog.Segment, 0, len(all))
 	for _, seg := range all {
@@ -325,7 +329,7 @@ func (s *Server) handleDeleteRehydrated(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusNotFound, "not_found", "segment not found", nil)
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "loading segment", err)
 		return
 	}
 	if seg.State != catalog.StateRehydrated {
@@ -355,7 +359,7 @@ func (s *Server) handleDeleteRehydrated(w http.ResponseWriter, r *http.Request) 
 	// changed the row since the first read.
 	seg, err = s.catalog.GetSegment(r.Context(), id)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "loading segment", err)
 		return
 	}
 	if err != nil || seg.State != catalog.StateRehydrated {
@@ -363,7 +367,7 @@ func (s *Server) handleDeleteRehydrated(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := rehydration.Evict(r.Context(), s.catalog, seg); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "evicting rehydrated segment", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

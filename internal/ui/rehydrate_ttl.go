@@ -94,7 +94,7 @@ func (s *Server) handleAdminRehydratedPatch(w http.ResponseWriter, r *http.Reque
 				http.Error(w, "segment not found", http.StatusNotFound)
 				return
 			}
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			s.writeInternalError(w, "rehydration request failed", err)
 			return
 		}
 		status := http.StatusInternalServerError

@@ -72,37 +72,64 @@ func (Leaf) isNode() {}
 
 // UnmarshalNode parses a single node (group or leaf). The dispatch key
 // is presence of `children` (group) vs `field` (leaf); a `search` leaf
-// has no field (#321).
+// has no field (#321). A tree nested past MaxFilterDepth is
+// ErrFilterTooDeep, before its deeper levels are read: each level decodes
+// all of those under it again (#416).
 func UnmarshalNode(raw json.RawMessage) (Node, error) {
+	return unmarshalNode(raw, 1)
+}
+
+func unmarshalNode(raw json.RawMessage, depth int) (Node, error) {
 	var probe struct {
 		Children json.RawMessage `json:"children"`
 		Field    *string         `json:"field"`
 		Op       string          `json:"op"`
 	}
 	if err := json.Unmarshal(raw, &probe); err != nil {
-		return nil, fmt.Errorf("decoding node: %w", err)
+		return nil, nodeShapeError(err)
 	}
 	if probe.Children != nil {
-		return unmarshalGroup(raw)
+		if depth > MaxFilterDepth {
+			return nil, errFilterTooDeep
+		}
+		return unmarshalGroup(raw, depth)
 	}
 	if probe.Field != nil || Op(probe.Op) == OpSearch {
 		return unmarshalLeaf(raw)
 	}
-	return nil, fmt.Errorf("node has neither 'children' nor 'field'")
+	return nil, errors.New(`a filter node must have "children" or "field"`)
 }
 
-func unmarshalGroup(raw json.RawMessage) (Group, error) {
+// nodeShapes is what each key of a filter node holds.
+var nodeShapes = map[string]string{
+	"op": "text", "field": "text", "not": "true or false", "case_sensitive": "true or false", "children": "a list of filter nodes",
+}
+
+// nodeShapeError puts a JSON type error of a node in plain words, since
+// encoding/json's own names Go types (#416).
+func nodeShapeError(err error) error {
+	var te *json.UnmarshalTypeError
+	if !errors.As(err, &te) {
+		return fmt.Errorf("a filter node is not valid JSON: %w", err)
+	}
+	if want, ok := nodeShapes[te.Field]; ok {
+		return fmt.Errorf("a filter node's %q must be %s", te.Field, want)
+	}
+	return errors.New("a filter node must be an object")
+}
+
+func unmarshalGroup(raw json.RawMessage, depth int) (Group, error) {
 	var aux struct {
 		Op       GroupOp           `json:"op"`
 		Not      bool              `json:"not"`
 		Children []json.RawMessage `json:"children"`
 	}
 	if err := json.Unmarshal(raw, &aux); err != nil {
-		return Group{}, fmt.Errorf("decoding group: %w", err)
+		return Group{}, nodeShapeError(err)
 	}
 	g := Group{Op: aux.Op, Not: aux.Not, Children: make([]Node, 0, len(aux.Children))}
 	for i, c := range aux.Children {
-		n, err := UnmarshalNode(c)
+		n, err := unmarshalNode(c, depth+1)
 		if err != nil {
 			return Group{}, fmt.Errorf("children[%d]: %w", i, err)
 		}
@@ -114,7 +141,7 @@ func unmarshalGroup(raw json.RawMessage) (Group, error) {
 func unmarshalLeaf(raw json.RawMessage) (Leaf, error) {
 	var l Leaf
 	if err := json.Unmarshal(raw, &l); err != nil {
-		return Leaf{}, fmt.Errorf("decoding leaf: %w", err)
+		return Leaf{}, nodeShapeError(err)
 	}
 	// An attribute path is kept in its canonical form (#224); one that
 	// doesn't parse is left as sent for Validate to refuse.
@@ -185,17 +212,17 @@ func validateLeaf(l Leaf) error {
 	switch l.Op {
 	case OpEq, OpNeq, OpContains, OpStartsWith, OpGt, OpLt, OpGte, OpLte:
 		if l.Value == nil {
-			return fmt.Errorf("op %q requires value", l.Op)
+			return fmt.Errorf("%s: op %q requires value", l.Field, l.Op)
 		}
 	case OpIn, OpNotIn:
 		arr, ok := l.Value.([]any)
 		if !ok || len(arr) == 0 {
-			return fmt.Errorf("op %q requires non-empty array value", l.Op)
+			return fmt.Errorf("%s: op %q requires non-empty array value", l.Field, l.Op)
 		}
 	case OpExists:
 		// value not required
 	default:
-		return fmt.Errorf("invalid op %q", l.Op)
+		return fmt.Errorf("%s: invalid op %q", l.Field, l.Op)
 	}
 	return nil
 }

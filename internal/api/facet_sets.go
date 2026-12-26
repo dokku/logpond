@@ -78,8 +78,7 @@ func (s *Server) handleListFacetSets(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.catalog.ListFacetSets(r.Context())
 	if err != nil {
-		s.logger.Error("listing facet sets", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "listing facet sets", err)
 		return
 	}
 	out := struct {
@@ -157,8 +156,7 @@ func (s *Server) handleUpdateFacetSet(w http.ResponseWriter, r *http.Request) {
 	}
 	row, found, err := s.catalog.GetFacetSet(r.Context(), id)
 	if err != nil {
-		s.logger.Error("loading facet set", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "loading facet set", err)
 		return
 	}
 	if !found {
@@ -196,8 +194,7 @@ func (s *Server) handleDeleteFacetSet(w http.ResponseWriter, r *http.Request) {
 	audit.Annotate(r.Context(), "facet_set.delete", audit.Target{Type: "facet_set", ID: id, Name: before.Name}, nil)
 	ok, err := s.catalog.DeleteFacetSet(r.Context(), id)
 	if err != nil {
-		s.logger.Error("deleting facet set", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "deleting facet set", err)
 		return
 	}
 	if !ok {
@@ -296,7 +293,6 @@ func (s *Server) writeFacetSetStoreError(w http.ResponseWriter, err error, name 
 	case errors.Is(err, catalog.ErrFacetSetNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "facet set not found", nil)
 	default:
-		s.logger.Error("saving facet set", "err", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "saving facet set", err)
 	}
 }

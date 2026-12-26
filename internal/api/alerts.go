@@ -190,7 +190,7 @@ func (s *Server) handleGetAlert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "loading alert", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toAlertDTO(a))
@@ -221,12 +221,12 @@ func (s *Server) handlePutAlert(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", fmt.Sprintf("saved query %q not found", id), nil)
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "saving alert", err)
 		return
 	}
 	a, err := s.catalog.GetAlert(r.Context(), id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "loading alert", err)
 		return
 	}
 	if beforeErr == nil {
@@ -247,7 +247,7 @@ func (s *Server) handleDeleteAlert(w http.ResponseWriter, r *http.Request) {
 	audit.Annotate(r.Context(), "alert.delete", audit.Target{Type: "alert", ID: id, Name: before.Name}, nil)
 	ok, err := s.catalog.DeleteAlert(r.Context(), id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "deleting alert", err)
 		return
 	}
 	if !ok {
@@ -287,7 +287,7 @@ func (s *Server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := s.catalog.ListAlerts(r.Context(), false)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+		s.writeInternalError(w, "listing alerts", err)
 		return
 	}
 	out := struct {
@@ -380,14 +380,14 @@ func (s *Server) handleTestAlerts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+			s.writeInternalError(w, "loading alert", err)
 			return
 		}
 		targets = append(targets, a)
 	default:
 		list, err := s.catalog.ListAlerts(r.Context(), true)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", err.Error(), nil)
+			s.writeInternalError(w, "listing alerts", err)
 			return
 		}
 		targets = list
