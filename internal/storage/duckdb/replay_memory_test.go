@@ -46,7 +46,7 @@ func writeWAL(t *testing.T, c *duckdb.Connection) {
 	t.Helper()
 	ctx := context.Background()
 	for i := 0; i < replayRows; i += 2000 {
-		stmt := fmt.Sprintf(`INSERT INTO a.events SELECT TIMESTAMP '2026-05-12 14:00:00' + to_microseconds(range + %d),
+		stmt := fmt.Sprintf(`INSERT INTO a.events ("timestamp", service, level, message, host, source, attributes, rest) SELECT TIMESTAMP '2026-05-12 14:00:00' + to_microseconds(range + %d),
 			'web', 'info', 'GET / ' || range, 'host', 'default', '{}', repeat('x', 900) || (range + %d)
 			FROM range(2000)`, i, i)
 		if _, err := c.Conn().ExecContext(ctx, stmt); err != nil {
@@ -394,7 +394,7 @@ func TestOpen_ReplaySpaceCheckSkipped(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.Conn().ExecContext(ctx, `INSERT INTO a.events SELECT TIMESTAMP '2026-05-12 14:00:00', NULL, NULL, NULL, NULL, 'default', '{}', 'x' FROM range(1000)`); err != nil {
+		if _, err := c.Conn().ExecContext(ctx, `INSERT INTO a.events ("timestamp", service, level, message, host, source, attributes, rest) SELECT TIMESTAMP '2026-05-12 14:00:00', NULL, NULL, NULL, NULL, 'default', '{}', 'x' FROM range(1000)`); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := c.Conn().ExecContext(ctx, "PRAGMA disable_checkpoint_on_shutdown"); err != nil {

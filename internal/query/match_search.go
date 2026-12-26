@@ -86,12 +86,12 @@ func prepareTerm(term string) *searchTerm {
 // event.
 func (q *Search) Empty() bool { return len(q.terms) == 0 }
 
-// Match reports whether every term is in ev's message or raw, ignoring
+// Match reports whether every term is in ev's message or rest, ignoring
 // case, as MatchSearch does. It stops at the first term in neither.
 func (q *Search) Match(ev ingest.Event) bool {
 	for i := range q.terms {
 		t := &q.terms[i]
-		if !t.in(ev.Message) && !t.in(ev.Raw) {
+		if !t.in(ev.Message) && !t.in(ev.Rest) {
 			return false
 		}
 	}

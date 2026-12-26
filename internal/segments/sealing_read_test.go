@@ -57,7 +57,7 @@ func sealingSetupWith(t *testing.T, before func(*segments.Manager)) (*segments.M
 // readAll reads the 14:00 segment by every form and returns the counts.
 func readAll(t *testing.T, ctx context.Context, mgr *segments.Manager) (query, count, unordered int64, open bool) {
 	t.Helper()
-	rows, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT raw FROM events")
+	rows, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT rest FROM events")
 	if err != nil {
 		t.Fatalf("QueryActive: %v", err)
 	}
@@ -80,7 +80,7 @@ func readAll(t *testing.T, ctx context.Context, mgr *segments.Manager) (query, c
 			unordered++
 		}
 		return r.Err()
-	}, "SELECT raw FROM events")
+	}, "SELECT rest FROM events")
 	if err != nil || !open {
 		t.Fatalf("QueryActiveUnordered: %v open=%v", err, open)
 	}
@@ -179,7 +179,7 @@ func TestSealing_OpenRowsHoldTheReader(t *testing.T) {
 	done := startSeal(mgr)
 	waitFor(t, reached, "the export")
 
-	rows, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT raw FROM events")
+	rows, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT rest FROM events")
 	if err != nil || !open {
 		t.Fatalf("QueryActive: %v open=%v", err, open)
 	}
@@ -567,7 +567,7 @@ func TestSealing_FailedSealClosesTheReaderFirst(t *testing.T) {
 	segments.SetSealingHooks(mgr, segments.SealingHooks{Route: func(id string) { routes.Add(1) }})
 	done := startSeal(mgr)
 	waitFor(t, reached, "the export")
-	held, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT raw FROM events")
+	held, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT rest FROM events")
 	if err != nil || !open {
 		t.Fatalf("query: %v", err)
 	}
@@ -864,7 +864,7 @@ func TestSealing_TempCapRetryWithAReaderOpen(t *testing.T) {
 		var err error
 		once.Do(func() {
 			go func() {
-				rows, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT raw FROM events")
+				rows, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT rest FROM events")
 				if err != nil || !open {
 					close(started)
 					heldDone <- held{err: fmt.Errorf("query: %v open=%v", err, open)}

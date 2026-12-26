@@ -337,8 +337,8 @@ func TestExtract_RawPreservesOriginalLine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("extract: %v", err)
 	}
-	if ev.Raw != raw {
-		t.Errorf("raw: got %q want %q", ev.Raw, raw)
+	if ev.RawLine() != raw {
+		t.Errorf("raw: got %q want %q", ev.RawLine(), raw)
 	}
 }
 
@@ -355,8 +355,8 @@ func TestExtract_RawDoesNotAliasInput(t *testing.T) {
 	for i := range line {
 		line[i] = 'x'
 	}
-	if ev.Raw != want || ev.Message != "hi" {
-		t.Errorf("event changed with its input: raw %q message %q", ev.Raw, ev.Message)
+	if ev.RawLine() != want || ev.Message != "hi" {
+		t.Errorf("event changed with its input: raw %q message %q", ev.RawLine(), ev.Message)
 	}
 }
 

@@ -128,7 +128,7 @@ func (fx *hourFixture) write(t *testing.T, hour, n int, prefix string, attrs map
 			Source:     "default",
 			Message:    fmt.Sprintf("%s-%d", prefix, i),
 			Attributes: attrs,
-			Raw:        strings.Repeat("r", 2000),
+			Rest:       strings.Repeat("r", 2000),
 		}
 	}
 	if err := fx.mgr.Flush(context.Background(), evs); err != nil {

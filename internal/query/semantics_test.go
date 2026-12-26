@@ -66,7 +66,7 @@ func semanticsEvents(t *testing.T, hour int) []ingest.Event {
 			Message:    msg,
 			Source:     "default",
 			Attributes: attrs,
-			Raw:        fmt.Sprintf(`{"msg":%q}`, msg),
+			Rest:       fmt.Sprintf(`{"msg":%q}`, msg),
 		})
 	}
 	return out

@@ -61,7 +61,7 @@ func TestRecover_ReopensRegisteredActiveSegments(t *testing.T) {
 			mgr, cat, dir := newTestManager(t, clock)
 			id := mgr.CurrentSegmentID()
 			if err := mgr.Flush(ctx, []ingest.Event{{
-				Timestamp: clock.Now(), Source: "default", Level: "info", Raw: "{}",
+				Timestamp: clock.Now(), Source: "default", Level: "info", Rest: "{}",
 			}}); err != nil {
 				t.Fatalf("seed flush: %v", err)
 			}
@@ -149,7 +149,7 @@ func TestRecover_RegistersSealedOrphan(t *testing.T) {
 	}
 	if err := c.InsertBatch(ctx, []ingest.Event{{
 		Timestamp: time.Date(2026, 5, 12, 13, 30, 0, 0, time.UTC),
-		Source:    "default", Level: "info", Raw: "{}",
+		Source:    "default", Level: "info", Rest: "{}",
 		Attributes: map[string]any{},
 	}}); err != nil {
 		t.Fatalf("seed insert: %v", err)
@@ -197,8 +197,8 @@ func TestRecover_RegistersSealedOrphanEitherFormat(t *testing.T) {
 		t.Fatalf("seed open: %v", err)
 	}
 	if err := c.InsertBatch(ctx, []ingest.Event{
-		{Timestamp: hi, Source: "nginx", Raw: "{}", Attributes: map[string]any{"a": 1}},
-		{Timestamp: lo, Source: "default", Raw: "{}", Attributes: map[string]any{}},
+		{Timestamp: hi, Source: "nginx", Rest: "{}", Attributes: map[string]any{"a": 1}},
+		{Timestamp: lo, Source: "default", Rest: "{}", Attributes: map[string]any{}},
 	}); err != nil {
 		t.Fatalf("seed insert: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestRecover_RegistersSealedOrphanEitherFormat(t *testing.T) {
 		t.Fatalf("seed export: %v", err)
 	}
 	oldPath := filepath.Join(sealedDir, "segment-202605121200.parquet")
-	legacy := `COPY (SELECT CAST("timestamp" AS TIMESTAMP) AS "timestamp", service, level, message, host, source, CAST(attributes AS VARCHAR) AS attributes, raw FROM read_parquet('` +
+	legacy := `COPY (SELECT CAST("timestamp" AS TIMESTAMP) AS "timestamp", service, level, message, host, source, CAST(attributes AS VARCHAR) AS attributes, rest AS raw FROM read_parquet('` +
 		newPath + `')) TO '` + oldPath + `' (FORMAT PARQUET)`
 	if _, err := c.Conn().ExecContext(ctx, legacy); err != nil {
 		t.Fatalf("seed legacy export: %v", err)
@@ -259,7 +259,7 @@ func TestRecover_OrphansDuckDBWhenSealedPresent(t *testing.T) {
 	}
 	if err := src.InsertBatch(ctx, []ingest.Event{{
 		Timestamp: time.Date(2026, 5, 12, 13, 30, 0, 0, time.UTC),
-		Source:    "default", Level: "info", Raw: "{}",
+		Source:    "default", Level: "info", Rest: "{}",
 		Attributes: map[string]any{},
 	}}); err != nil {
 		t.Fatalf("seed insert: %v", err)

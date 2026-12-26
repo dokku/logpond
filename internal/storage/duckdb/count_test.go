@@ -82,9 +82,9 @@ func TestCountUnordered_MatchesLimitedCount(t *testing.T) {
 		all   int64
 	}{
 		{"two files, all", c, "true", 1200},
-		{"two files, one prefix", c, "raw LIKE 'two-%'", 600},
-		{"two files, none", c, "raw LIKE 'three-%'", 0},
-		{"in memory", mem, "raw LIKE 'one-1%'", 111},
+		{"two files, one prefix", c, "rest LIKE 'two-%'", 600},
+		{"two files, none", c, "rest LIKE 'three-%'", 0},
+		{"in memory", mem, "rest LIKE 'one-1%'", 111},
 	} {
 		for _, limit := range []int{1, 100, 111, 600, 601, 10001} {
 			got, err := tc.conn.CountUnordered(ctx, limitedCount(tc.where, limit))

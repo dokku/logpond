@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -996,7 +997,6 @@ func eventToPayload(f EventFrame) eventPayload {
 	out := eventPayload{
 		Timestamp: ev.Timestamp.UTC().Format(time.RFC3339Nano),
 		Source:    ev.Source,
-		Raw:       ev.RawLine(),
 		ID:        f.ID,
 	}
 	// The event's strings and attribute map are shared with every other
@@ -1006,9 +1006,12 @@ func eventToPayload(f EventFrame) eventPayload {
 		if n := int64(len(ev.Message)); n > f.BodyLimit {
 			ev.Message, cut.Message = query.CutText(ev.Message, f.BodyLimit), n
 		}
-		if n := int64(len(out.Raw)); n > f.BodyLimit {
-			out.Raw, cut.Raw = query.CutText(out.Raw, f.BodyLimit), n
-		}
+	}
+	// A line over the limit is built only as far as the limit (#394).
+	if n := int64(f.Event.LineBytes()); f.BodyLimit > 0 && n > f.BodyLimit {
+		out.Raw, cut.Raw = query.CutText(f.Event.RawLinePrefix(int(f.BodyLimit)+utf8.UTFMax), f.BodyLimit), n
+	} else {
+		out.Raw = f.Event.RawLine()
 	}
 	out.Attributes, cut.Attributes = query.CutSharedAttributes(ev.Attributes, f.BodyLimit)
 	if cut.Message > 0 || cut.Raw > 0 || cut.Attributes != nil {

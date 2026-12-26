@@ -54,7 +54,7 @@ Once connected, send a subscription message containing a filter. Three forms are
 ] }
 ```
 
-Free text in `search` and `q` matches as it does in search: each word on its own and a quoted phrase exactly, in the message or the raw line (see [Free text](search-syntax.md#free-text)). A wildcard word too long to run closes the connection with `4002 invalid_filter`.
+Free text in `search` and `q` matches as it does in search: each word on its own and a quoted phrase exactly, in the message or the raw line, with the same rule for an event whose message is stored apart from the rest of its line (see [Free text](search-syntax.md#free-text)). A wildcard word too long to run closes the connection with `4002 invalid_filter`.
 
 A subscription frame may also carry `"type": "subscribe"`. At least one leaf predicate or a non-empty free-text `search`/`q` is required - an unfiltered stream would mean every event from every source, which is not what you want and would saturate the rate cap immediately. An empty subscription closes the connection with code `4001 filter_required`.
 

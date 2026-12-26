@@ -57,7 +57,9 @@ func MatchWith(n Node, ev ingest.Event, promoted promote.Snapshot) bool {
 
 // MatchSearch implements the free-text predicate (PRD §7.3.2 top-level
 // search, #321): every term of search (SearchTerms) is in `message` or
-// `raw`, case-insensitively. A search with no terms matches everything.
+// in the rest of the line (the whole line for an event that is not
+// split, #143), case-insensitively, which is the text SQL reads for a
+// stored row. A search with no terms matches everything.
 // It reads plain terms in place, so it allocates nothing unless a term
 // holds an escape or a wildcard; a live tail prepares the search once
 // instead (PrepareSearch).
@@ -69,10 +71,10 @@ func MatchSearch(search string, ev ingest.Event) bool {
 		}
 		if t.Wildcard {
 			p := prepareSearchTerm(t)
-			if !p.in(ev.Message) && !p.in(ev.Raw) {
+			if !p.in(ev.Message) && !p.in(ev.Rest) {
 				return false
 			}
-		} else if !containsFold(ev.Message, t.Text) && !containsFold(ev.Raw, t.Text) {
+		} else if !containsFold(ev.Message, t.Text) && !containsFold(ev.Rest, t.Text) {
 			return false
 		}
 		i = next
@@ -369,7 +371,9 @@ func coreFieldValue(field string, ev ingest.Event) (string, bool) {
 	case "source":
 		return ev.Source, ev.Source != ""
 	case "raw":
-		return ev.Raw, ev.Raw != ""
+		// The line as it was sent, as SQL compares it (lineLeaf).
+		line := ev.RawLine()
+		return line, line != ""
 	}
 	return "", false
 }

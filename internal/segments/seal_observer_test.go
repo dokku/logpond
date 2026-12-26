@@ -63,7 +63,7 @@ func newObservedManager(t *testing.T, clock *fakeClock, obs segments.SealObserve
 func flushOne(t *testing.T, mgr *segments.Manager, ts time.Time) {
 	t.Helper()
 	if err := mgr.Flush(context.Background(), []ingest.Event{{
-		Timestamp: ts, Source: "default", Level: "info", Raw: "{}",
+		Timestamp: ts, Source: "default", Level: "info", Rest: "{}",
 	}}); err != nil {
 		t.Fatalf("flush: %v", err)
 	}

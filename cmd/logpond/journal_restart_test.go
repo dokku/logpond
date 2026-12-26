@@ -42,7 +42,7 @@ func restartEvents(start, n int, clock time.Time) []ingest.Event {
 		out[i] = ingest.Event{
 			Timestamp: clock.Add(time.Duration(start+i) * time.Millisecond), Service: "api", Level: "info",
 			Message: body, Source: "default", Attributes: map[string]any{"uid": uid},
-			Raw: fmt.Sprintf(`{"uid":%q,"message":%q}`, uid, body),
+			Rest: fmt.Sprintf(`{"uid":%q,"message":%q}`, uid, body),
 		}
 	}
 	return out

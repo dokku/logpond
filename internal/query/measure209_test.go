@@ -191,7 +191,7 @@ func m209Run(t *testing.T, size int64, rows, load int) {
 					Timestamp: base.Add(time.Duration(j) * step), Source: "default",
 					Level:   []string{"info", "warn", "error"}[j%3],
 					Service: fmt.Sprintf("svc-%d", j%7), Message: filler(int(size) / 4),
-					Attributes: map[string]any{"user": j % 100}, Raw: filler(int(size) / 2),
+					Attributes: map[string]any{"user": j % 100}, Rest: filler(int(size) / 2),
 				})
 			}
 			if err := mgr.Flush(ctx, evs); err != nil {
@@ -249,7 +249,7 @@ func m209Run(t *testing.T, size int64, rows, load int) {
 			evs := make([]ingest.Event, 100)
 			for j := range evs {
 				evs[j] = ingest.Event{Timestamp: time.Date(2026, 5, 12, 14, 5, 0, 0, time.UTC).Add(time.Duration(i) * time.Millisecond),
-					Source: "default", Message: "live", Raw: filler(int(size) - 100), Attributes: map[string]any{}}
+					Source: "default", Message: "live", Rest: filler(int(size) - 100), Attributes: map[string]any{}}
 				i++
 			}
 			_ = mgr.Flush(ctx, evs)

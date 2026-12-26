@@ -82,7 +82,7 @@ func mkAPIEvent(t *testing.T, ts, service, level, message string) ingest.Event {
 		Message:    message,
 		Source:     "default",
 		Attributes: map[string]any{},
-		Raw:        `{"service":"` + service + `"}`,
+		Rest:       `{"service":"` + service + `"}`,
 	}
 }
 

@@ -107,7 +107,7 @@ func exportEventAt(i int, attrs map[string]any) ingest.Event {
 		Host:       "app-1",
 		Source:     "default",
 		Attributes: attrs,
-		Raw:        fmt.Sprintf(`{"message":"event %d"}`, i),
+		Rest:       fmt.Sprintf(`{"message":"event %d"}`, i),
 	}
 }
 
@@ -402,7 +402,7 @@ func TestExport_MemoryBounded(t *testing.T) {
 			})
 			ev.Timestamp = hour.Add(time.Duration(i) * (time.Hour / time.Duration(perHour)))
 			ev.Message = fmt.Sprintf("request %d served %s", i, pad[:80])
-			ev.Raw = fmt.Sprintf(`{"message":"request %d","pad":%q}`, i, pad)
+			ev.Rest = fmt.Sprintf(`{"message":"request %d","pad":%q}`, i, pad)
 			batch = append(batch, ev)
 			if len(batch) == cap(batch) || i == perHour-1 {
 				if err := mgr.Flush(ctx, batch); err != nil {

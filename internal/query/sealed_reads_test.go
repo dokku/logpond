@@ -87,8 +87,8 @@ func (e *sealedEnv) hour(h, n, size int, mk func(i int) ingest.Event) {
 			}
 		}
 		ev.Timestamp = time.Date(2026, 5, 12, h, 0, 0, 0, time.UTC).Add(time.Duration(i) * time.Second / 4)
-		if ev.Raw == "" {
-			ev.Raw = ev.Message
+		if ev.RawLine() == "" {
+			ev.Rest = ev.Message
 		}
 		evs = append(evs, ev)
 	}

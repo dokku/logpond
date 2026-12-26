@@ -12,7 +12,7 @@ import (
 // own, in the message or the raw line, joins q's terms to the raw
 // search term by term, and reads nested words from raw too.
 func TestSubscribe_FreeTextTerms(t *testing.T) {
-	ev := func(msg, raw string) ingest.Event { return ingest.Event{Message: msg, Raw: raw} }
+	ev := func(msg, raw string) ingest.Event { return ingest.Event{Message: msg, Rest: raw} }
 	cases := []struct {
 		frame string
 		match []ingest.Event
@@ -85,7 +85,7 @@ func TestSubscribe_PromotedReadPerEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := ingest.Event{Message: "x", Raw: "{}", Attributes: map[string]any{"n": "10.0"}}
+	e := ingest.Event{Message: "x", Rest: "{}", Attributes: map[string]any{"n": "10.0"}}
 	plain := subscriptionMatches(sub, e, promote.Snapshot{})
 	typed := subscriptionMatches(sub, e, promote.NewSet([]promote.Field{{Name: "attributes.n", Type: promote.TypeNumber}}).Snapshot())
 	if plain == typed {

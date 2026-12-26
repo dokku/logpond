@@ -1,0 +1,27 @@
+# Vector reading a container's log file and sending to Logpond, with
+# JSON lines parsed as docs/ show. Run once over app.log.
+data_dir: /var/lib/vector
+sources:
+  app:
+    type: file
+    include: [/in/app.log]
+    read_from: beginning
+transforms:
+  parsed:
+    type: remap
+    inputs: [app]
+    source: |
+      parsed, err = parse_json(.message)
+      if err == null && is_object(parsed) {
+        del(.message)
+        . = merge!(., parsed)
+      }
+sinks:
+  logpond:
+    type: http
+    inputs: [parsed]
+    uri: http://127.0.0.1:8394/ingest/vector
+    encoding:
+      codec: json
+    framing:
+      method: newline_delimited

@@ -53,7 +53,7 @@ func TestPromotedAttribute_APICreateReachesSeal(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		evs = append(evs, ingest.Event{
 			Timestamp: clock.Add(time.Duration(i) * time.Second), Service: "api", Level: "info", Message: "m", Source: "default",
-			Attributes: map[string]any{"latency": i * 10}, Raw: fmt.Sprintf(`{"i":%d}`, i),
+			Attributes: map[string]any{"latency": i * 10}, Rest: fmt.Sprintf(`{"i":%d}`, i),
 		})
 	}
 	if err := mgr.Flush(ctx, evs); err != nil {

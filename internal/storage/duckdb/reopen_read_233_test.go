@@ -32,7 +32,7 @@ func openWithRows(t *testing.T, onAttach func()) *Connection {
 	t.Cleanup(func() { _ = c.Close() })
 	evs := make([]ingest.Event, 10)
 	for i := range evs {
-		evs[i] = ingest.Event{Timestamp: time.Date(2026, 5, 12, 14, 30, i, 0, time.UTC), Source: "default", Attributes: map[string]any{}, Raw: "x"}
+		evs[i] = ingest.Event{Timestamp: time.Date(2026, 5, 12, 14, 30, i, 0, time.UTC), Source: "default", Attributes: map[string]any{}, Rest: "x"}
 	}
 	if err := c.InsertBatch(ctx, evs); err != nil {
 		t.Fatalf("insert: %v", err)

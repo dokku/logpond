@@ -348,6 +348,7 @@ func (m *Manager) sealLate(ctx context.Context, lid, path string, o duckdb.Priva
 	if err := insert(context.WithoutCancel(ctx), catalog.Segment{
 		ID:             lid,
 		State:          catalog.StateSealed,
+		SchemaVersion:  sql.NullInt64{Int64: SchemaVersion2, Valid: true},
 		TimeStart:      res.TimeStart,
 		TimeEnd:        res.TimeEnd,
 		WindowStart:    ws,

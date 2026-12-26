@@ -17,6 +17,7 @@ import (
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/parquettest"
 	"github.com/dokku/logpond/internal/query"
+	"github.com/dokku/logpond/internal/schema2test"
 	"github.com/dokku/logpond/internal/segments"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
@@ -34,8 +35,8 @@ var madeFiles = map[string]func() []byte{
 	},
 }
 
-// wrongParquet is the 13:00 hour of mixedFormatEvents as Logpond seals
-// it, with the columns sel.
+// wrongParquet is the 13:00 hour of mixedFormatEvents as Logpond sealed
+// it in row schema version 1, with the columns sel.
 func wrongParquet(t *testing.T, sel string) (path, sha string) {
 	t.Helper()
 	ctx := context.Background()
@@ -50,6 +51,11 @@ func wrongParquet(t *testing.T, sel string) (path, sha string) {
 	}
 	seg, err := cat.GetSegment(ctx, "202605121300")
 	if err != nil {
+		t.Fatal(err)
+	}
+	// These files are what an older version imported: version 1, with a
+	// raw column (#394 seals version 2).
+	if err := schema2test.Version1(ctx, seg.LocalPath.String); err != nil {
 		t.Fatal(err)
 	}
 	db, err := duckdb.Open(ctx, "", "128MB")
@@ -413,8 +419,10 @@ func TestWrongColumns_Version2(t *testing.T) {
 	ctx := context.Background()
 	const v2 = "* EXCLUDE (raw), raw AS rest, NULL::INTEGER AS message_at"
 	for name, c := range map[string]struct{ sel, says string }{
-		"right":                   {v2 + ", NULL::INTEGER AS line_bytes", ""},
-		"upper case":              {"* EXCLUDE (raw), raw AS REST, NULL::INTEGER AS MESSAGE_AT, NULL::BIGINT AS LINE_BYTES", ""},
+		"right":      {v2 + ", NULL::INTEGER AS line_bytes", ""},
+		"upper case": {"* EXCLUDE (raw), raw AS REST, NULL::INTEGER AS MESSAGE_AT, NULL::BIGINT AS LINE_BYTES", ""},
+		// #394: integers the reader has no room for are read as none.
+		"values out of range":     {"* EXCLUDE (raw), raw AS rest, 18446744073709551615::UBIGINT AS message_at, 18446744073709551615::UBIGINT AS line_bytes", ""},
 		"no line_bytes":           {v2, `column "line_bytes" is missing`},
 		"line_bytes is text":      {v2 + ", 'x' AS line_bytes", `column "line_bytes" is VARCHAR and must be an integer`},
 		"line_bytes is a decimal": {v2 + ", 1.5::DOUBLE AS line_bytes", `column "line_bytes" is DOUBLE and must be an integer`},

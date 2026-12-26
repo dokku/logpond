@@ -54,24 +54,24 @@ func TestExtract_InvalidUTF8(t *testing.T) {
 		check      func(t *testing.T, ev Event)
 	}{
 		{"raw only", "{\"message\":\"ok\"} \xff", func(t *testing.T, ev Event) {
-			if ev.Raw != "{\"message\":\"ok\"} �" {
-				t.Errorf("raw %q", ev.Raw)
+			if ev.RawLine() != "{\"message\":\"ok\"} �" {
+				t.Errorf("raw %q", ev.RawLine())
 			}
 		}},
 		{"message", "{\"message\":\"bad \xff\xfe here\"}", func(t *testing.T, ev Event) {
 			if ev.Message != "bad �� here" {
 				t.Errorf("message %q", ev.Message)
 			}
-			if !strings.Contains(ev.Raw, ev.Message) {
-				t.Errorf("raw %q does not hold the message %q", ev.Raw, ev.Message)
+			if !strings.Contains(ev.RawLine(), ev.Message) {
+				t.Errorf("raw %q does not hold the message %q", ev.RawLine(), ev.Message)
 			}
 		}},
 		{"attribute value", "{\"message\":\"ok\",\"k\":\"v\xc3\"}", func(t *testing.T, ev Event) {
 			if ev.Attributes["k"] != "v�" {
 				t.Errorf("attribute %q", ev.Attributes["k"])
 			}
-			if ev.Raw != "{\"message\":\"ok\",\"k\":\"v�\"}" {
-				t.Errorf("raw %q", ev.Raw)
+			if ev.RawLine() != "{\"message\":\"ok\",\"k\":\"v�\"}" {
+				t.Errorf("raw %q", ev.RawLine())
 			}
 		}},
 		{"attribute key", "{\"message\":\"ok\",\"k\xed\xa0\x80\":\"v\"}", func(t *testing.T, ev Event) {
@@ -92,7 +92,7 @@ func TestExtract_InvalidUTF8(t *testing.T) {
 				t.Fatalf("extract: %v", err)
 			}
 			for name, s := range map[string]string{
-				"raw": ev.Raw, "message": ev.Message, "service": ev.Service,
+				"raw": ev.RawLine(), "message": ev.Message, "service": ev.Service,
 				"host": ev.Host, "level": ev.Level, "attributes": EncodeAttributes(ev.Attributes),
 			} {
 				if !utf8.ValidString(s) {
@@ -118,8 +118,8 @@ func TestExtract_ValidRawUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ev.Raw != line {
-		t.Fatalf("raw %q, want %q", ev.Raw, line)
+	if ev.RawLine() != line {
+		t.Fatalf("raw %q, want %q", ev.RawLine(), line)
 	}
 }
 
@@ -130,7 +130,7 @@ func TestDecodeEvent_RepairsInvalidUTF8(t *testing.T) {
 	old := Event{
 		Timestamp: time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC),
 		Service:   "s\xff", Level: "info", Message: "m\xfe", Host: "h\xc3", Source: "default",
-		Raw:        "{\"msg\":\"m\xfe\"} \xff",
+		Rest:       "{\"msg\":\"m\xfe\"} \xff",
 		Attributes: map[string]any{"k": "v"},
 	}
 	ev, err := decodeEvent(encodeEvent(7, old))
@@ -139,10 +139,10 @@ func TestDecodeEvent_RepairsInvalidUTF8(t *testing.T) {
 	}
 	want := Event{
 		Timestamp: old.Timestamp, Service: "s�", Level: "info", Message: "m�", Host: "h�",
-		Source: "default", Raw: "{\"msg\":\"m�\"} �",
+		Source: "default", Rest: "{\"msg\":\"m�\"} �",
 	}
 	if ev.Service != want.Service || ev.Message != want.Message || ev.Host != want.Host ||
-		ev.Raw != want.Raw || ev.Level != want.Level || ev.Source != want.Source || !ev.Timestamp.Equal(want.Timestamp) {
+		ev.RawLine() != want.RawLine() || ev.Level != want.Level || ev.Source != want.Source || !ev.Timestamp.Equal(want.Timestamp) {
 		t.Fatalf("decoded %+v, want %+v", ev, want)
 	}
 	if ev.Attributes["k"] != "v" {

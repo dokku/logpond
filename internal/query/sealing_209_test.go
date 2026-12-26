@@ -299,8 +299,8 @@ func switchStress209(t *testing.T, leases bool) (failures int64) {
 			case <-time.After(5 * time.Millisecond):
 			}
 			evs := []ingest.Event{
-				{Timestamp: time.Date(2026, 5, 12, 14, 1, 0, i*1000, time.UTC), Source: "default", Message: fmt.Sprintf("live14-%d", i), Raw: "live"},
-				{Timestamp: time.Date(2026, 5, 12, 13, 30, 0, i*1000, time.UTC), Source: "default", Message: fmt.Sprintf("late13-%d", i), Raw: "late"},
+				{Timestamp: time.Date(2026, 5, 12, 14, 1, 0, i*1000, time.UTC), Source: "default", Message: fmt.Sprintf("live14-%d", i), Rest: "live"},
+				{Timestamp: time.Date(2026, 5, 12, 13, 30, 0, i*1000, time.UTC), Source: "default", Message: fmt.Sprintf("late13-%d", i), Rest: "late"},
 			}
 			if err := fx.mgr.Flush(context.Background(), evs); err != nil {
 				t.Errorf("flush: %v", err)

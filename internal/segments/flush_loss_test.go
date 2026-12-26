@@ -76,7 +76,7 @@ func flushLosesNoStoredEvent(t *testing.T, limit string) {
 		batch := make([]ingest.Event, perBatch)
 		for i := range batch {
 			s := fmt.Sprintf("%08d ", b*perBatch+i) + filler
-			batch[i] = ingest.Event{Timestamp: clock.Now(), Source: "default", Message: s, Raw: s}
+			batch[i] = ingest.Event{Timestamp: clock.Now(), Source: "default", Message: s, Rest: s}
 		}
 		err := mgr.Flush(ctx, batch)
 		if err == nil {
@@ -112,8 +112,8 @@ func TestManager_FlushErrorNamesUnstoredEvents(t *testing.T) {
 		t.Fatalf("close: %v", err)
 	}
 	events := []ingest.Event{
-		{Timestamp: clock.Now(), Source: "default", Raw: "a"},
-		{Timestamp: clock.Now().Add(-2 * time.Hour), Source: "default", Raw: "b"},
+		{Timestamp: clock.Now(), Source: "default", Rest: "a"},
+		{Timestamp: clock.Now().Add(-2 * time.Hour), Source: "default", Rest: "b"},
 	}
 	err := mgr.Flush(context.Background(), events)
 	var fe *segments.FlushError

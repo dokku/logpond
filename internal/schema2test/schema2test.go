@@ -1,12 +1,15 @@
-// Package schema2test writes row schema version 2 Parquet files for
-// tests (#143). Logpond itself does not write version 2 yet: the code
-// that reads it lands first, and this package is how its tests get
-// files to read. It is not used outside tests.
+// Package schema2test rewrites sealed Parquet files for tests (#143):
+// as row schema version 2 with every row split or every row whole, or
+// as version 1, the kind Logpond sealed before #394. It is how tests
+// get a file of the version and row kind they want, whatever the
+// build under test seals. It is not used outside tests.
 package schema2test
 
 import (
 	"context"
+	"database/sql/driver"
 	"fmt"
+	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
 	"os"
 	"strings"
 
@@ -44,12 +47,12 @@ func SplitLine(line, message string) (rest string, at int, ok bool) {
 	return line[:i] + line[i+len(enc):], i, true
 }
 
-// Rewrite rewrites the version 1 Parquet file at path as a version 2
-// file holding the same events in the same row order: raw is replaced
-// by rest, message_at and line_bytes, and the three body columns are
-// added as NULLs. Promoted columns, column types and the rows per row
-// group are kept. It
-// returns how many rows were stored split.
+// Rewrite rewrites the Parquet file at path, of either row schema
+// version, as a version 2 file holding the same events in the same row
+// order: the line is stored in rest, message_at and line_bytes as mode
+// says, and the three body columns are NULL. Promoted columns, column
+// types and the rows per row group are kept. It returns how many rows
+// were stored split.
 func Rewrite(ctx context.Context, path string, mode Mode) (split int, err error) {
 	conn, err := duckdb.Open(ctx, "", "")
 	if err != nil {
@@ -58,8 +61,11 @@ func Rewrite(ctx context.Context, path string, mode Mode) (split int, err error)
 	defer conn.Close()
 	db := conn.DB()
 	src := strings.ReplaceAll(path, "'", "''")
+	promoted, err := load(ctx, conn, src)
+	if err != nil {
+		return 0, err
+	}
 	stmts := []string{
-		"CREATE TABLE t AS SELECT *, file_row_number AS lp_n FROM read_parquet('" + src + "', file_row_number=true)",
 		"ALTER TABLE t ADD COLUMN rest VARCHAR",
 		"ALTER TABLE t ADD COLUMN message_at INTEGER",
 		"ALTER TABLE t ADD COLUMN line_bytes INTEGER",
@@ -104,17 +110,27 @@ func Rewrite(ctx context.Context, path string, mode Mode) (split int, err error)
 		if _, err := db.ExecContext(ctx, "CREATE TABLE parts (n BIGINT, rest VARCHAR, off INTEGER, size INTEGER)"); err != nil {
 			return 0, err
 		}
-		const batch = 500
-		for start := 0; start < len(todo); start += batch {
-			part := todo[start:min(start+batch, len(todo))]
-			args := make([]any, 0, 4*len(part))
-			for _, r := range part {
-				args = append(args, r.n, r.rest, r.at, r.size)
+		// Through an appender, which takes a rest that holds a NUL byte
+		// whole as bytes (#406); a bound string ends at its first NUL.
+		err = conn.Conn().Raw(func(dc any) error {
+			a, err := duckdbdriver.NewAppenderFromConn(dc.(driver.Conn), "", "parts")
+			if err != nil {
+				return err
 			}
-			q := "INSERT INTO parts VALUES " + strings.TrimSuffix(strings.Repeat("(?, ?, ?, ?), ", len(part)), ", ")
-			if _, err := db.ExecContext(ctx, q, args...); err != nil {
-				return 0, err
+			for _, r := range todo {
+				var rest driver.Value = r.rest
+				if strings.IndexByte(r.rest, 0) >= 0 {
+					rest = []byte(r.rest)
+				}
+				if err := a.AppendRow(r.n, rest, int32(r.at), int32(r.size)); err != nil {
+					_ = a.Close()
+					return err
+				}
 			}
+			return a.Close()
+		})
+		if err != nil {
+			return 0, err
 		}
 		if _, err := db.ExecContext(ctx, "UPDATE t SET rest = parts.rest, message_at = parts.off, line_bytes = parts.size FROM parts WHERE t.lp_n = parts.n"); err != nil {
 			return 0, err
@@ -129,10 +145,135 @@ func Rewrite(ctx context.Context, path string, mode Mode) (split int, err error)
 	}
 	groupRows = max(groupRows, 1)
 	tmp := path + ".v2"
-	copyStmt := fmt.Sprintf(`COPY (SELECT * EXCLUDE (raw, lp_n, file_row_number) FROM t ORDER BY lp_n) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL %d, ROW_GROUP_SIZE %d, KV_METADATA {%s: '%d', '%s': '2'})`,
-		strings.ReplaceAll(tmp, "'", "''"), duckdb.SealZstdLevel, groupRows, duckdb.ZstdLevelKey, duckdb.SealZstdLevel, SchemaVersionKey)
+	cols := coreColumns + `, rest, message_at, line_bytes, body_offset, body_length, body_cuts` + promoted
+	copyStmt := fmt.Sprintf(`COPY (SELECT %s FROM t ORDER BY lp_n) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL %d, ROW_GROUP_SIZE %d, KV_METADATA {%s: '%d', '%s': '2'})`,
+		cols, strings.ReplaceAll(tmp, "'", "''"), duckdb.SealZstdLevel, groupRows, duckdb.ZstdLevelKey, duckdb.SealZstdLevel, SchemaVersionKey)
 	if _, err := db.ExecContext(ctx, copyStmt); err != nil {
 		return 0, fmt.Errorf("writing version 2 file: %w", err)
 	}
 	return split, os.Rename(tmp, path)
+}
+
+// Version1 rewrites the Parquet file at path, of either row schema
+// version, as a version 1 file, the kind Logpond sealed before #394:
+// the same events in the same row order with each line whole in raw.
+// Promoted columns, column types and the rows per row group are kept.
+func Version1(ctx context.Context, path string) error {
+	conn, err := duckdb.Open(ctx, "", "")
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	db := conn.DB()
+	src := strings.ReplaceAll(path, "'", "''")
+	promoted, err := load(ctx, conn, src)
+	if err != nil {
+		return err
+	}
+	var groupRows int64
+	if err := db.QueryRowContext(ctx, "SELECT coalesce(max(row_group_num_rows), 0) FROM parquet_metadata('"+src+"')").Scan(&groupRows); err != nil {
+		return err
+	}
+	tmp := path + ".v1"
+	copyStmt := fmt.Sprintf(`COPY (SELECT %s, raw%s FROM t ORDER BY lp_n) TO '%s' (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL %d, ROW_GROUP_SIZE %d, KV_METADATA {%s: '%d'})`,
+		coreColumns, promoted, strings.ReplaceAll(tmp, "'", "''"), duckdb.SealZstdLevel, max(groupRows, 1), duckdb.ZstdLevelKey, duckdb.SealZstdLevel)
+	if _, err := db.ExecContext(ctx, copyStmt); err != nil {
+		return fmt.Errorf("writing version 1 file: %w", err)
+	}
+	return os.Rename(tmp, path)
+}
+
+// coreColumns are the columns both row schema versions have.
+const coreColumns = `"timestamp", service, level, message, host, source, attributes`
+
+// load reads the Parquet at src (quoted for SQL) into table t with its
+// row number as lp_n and each row's whole line in raw, whichever
+// version the file is, and returns its promoted columns as a select
+// list that starts with a comma, or "".
+func load(ctx context.Context, conn *duckdb.Connection, src string) (promoted string, err error) {
+	db := conn.DB()
+	if _, err := db.ExecContext(ctx, "CREATE TABLE t AS SELECT *, file_row_number AS lp_n FROM read_parquet('"+src+"', file_row_number=true)"); err != nil {
+		return "", err
+	}
+	rows, err := db.QueryContext(ctx, "SELECT column_name FROM duckdb_columns() WHERE table_name = 't' ORDER BY column_index")
+	if err != nil {
+		return "", err
+	}
+	version2 := false
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return "", err
+		}
+		switch {
+		case name == "rest":
+			version2 = true
+		case strings.HasPrefix(name, "attributes."):
+			promoted += `, "` + strings.ReplaceAll(name, `"`, `""`) + `"`
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || !version2 {
+		return promoted, err
+	}
+	// A version 2 file: each line is rebuilt in Go, as a reader does.
+	type line struct {
+		n   int64
+		raw string
+	}
+	var lines []line
+	rows, err = db.QueryContext(ctx, "SELECT lp_n, coalesce(message, ''), rest, coalesce(message_at, -1) FROM t WHERE rest IS NOT NULL")
+	if err != nil {
+		return "", err
+	}
+	for rows.Next() {
+		var n int64
+		var message, rest string
+		var at int
+		if err := rows.Scan(&n, &message, &rest, &at); err != nil {
+			rows.Close()
+			return "", err
+		}
+		lines = append(lines, line{n, ingest.RebuildLine(message, rest, at)})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if _, err := db.ExecContext(ctx, "CREATE TABLE lines (n BIGINT, raw VARCHAR)"); err != nil {
+		return "", err
+	}
+	err = conn.Conn().Raw(func(dc any) error {
+		a, err := duckdbdriver.NewAppenderFromConn(dc.(driver.Conn), "", "lines")
+		if err != nil {
+			return err
+		}
+		for _, l := range lines {
+			var raw driver.Value = l.raw
+			if strings.IndexByte(l.raw, 0) >= 0 {
+				raw = []byte(l.raw)
+			}
+			if err := a.AppendRow(l.n, raw); err != nil {
+				_ = a.Close()
+				return err
+			}
+		}
+		return a.Close()
+	})
+	if err != nil {
+		return "", err
+	}
+	for _, s := range []string{
+		"ALTER TABLE t ADD COLUMN raw VARCHAR",
+		"UPDATE t SET raw = lines.raw FROM lines WHERE t.lp_n = lines.n",
+		"ALTER TABLE t DROP COLUMN rest", "ALTER TABLE t DROP COLUMN message_at", "ALTER TABLE t DROP COLUMN line_bytes",
+		"ALTER TABLE t DROP COLUMN body_offset", "ALTER TABLE t DROP COLUMN body_length", "ALTER TABLE t DROP COLUMN body_cuts",
+		"DROP TABLE lines",
+	} {
+		if _, err := db.ExecContext(ctx, s); err != nil {
+			return "", fmt.Errorf("%s: %w", s, err)
+		}
+	}
+	return promoted, nil
 }

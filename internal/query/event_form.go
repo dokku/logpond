@@ -88,12 +88,13 @@ func (fc fetchCols) list(open bool, layout Layout) string {
 	v2 := layout.SchemaVersion() >= SchemaV2
 	line, at, lineLen := colRaw, "NULL::INTEGER", "strlen(raw)"
 	if v2 {
-		line, at, lineLen = colRest, colMessageAt, "coalesce(line_bytes, strlen(rest))"
+		// The casts do nothing on the INTEGER columns Logpond writes;
+		// an imported file's can hold a value the reader has no room for.
+		line, at, lineLen = colRest, atSQL, "coalesce(TRY_CAST(line_bytes AS BIGINT), strlen(rest))"
 	}
 	sum := "NULL::VARCHAR"
-	// A split row's sum is not the line's md5, so a version 2 row
-	// always takes it from SQL.
-	if open && (fc.form != FormFull || v2) {
+	// A row read whole has what its sum is made of (rawSumOf).
+	if open && fc.form != FormFull {
 		sum = layout.timeSumSQL()
 	}
 	left := func(col string) string {
@@ -199,8 +200,12 @@ func (r *storedRow) event(segmentID string) ResultEvent {
 			ev.mint.hasSum = true
 		}
 	}
-	// A whole-line row read whole: its sum is its line's md5.
-	ev.mint.rawWhole = r.fc.form == FormFull && !split
+	// A row read whole: its sum can be taken from its line (rawSumOf).
+	ev.mint.rawWhole = r.fc.form == FormFull
+	ev.mint.splitAt = -1
+	if split {
+		ev.mint.splitAt = int(r.at.Int64)
+	}
 	return ev
 }
 
@@ -259,9 +264,11 @@ type mintInfo struct {
 	hasFile bool
 	rawSum  [rawSumBytes]byte
 	hasSum  bool
-	// rawWhole: Raw holds the whole line, so md5(raw) can be taken in
-	// Go when an id needs it.
+	// rawWhole: Raw holds the whole line, so the sum can be taken in Go
+	// when an id needs it. splitAt is then the row's message offset, or
+	// below 0 for a whole-line row; the zero mintInfo has rawWhole false.
 	rawWhole bool
+	splitAt  int
 }
 
 func (m *mintInfo) setRawSum(raw string) {

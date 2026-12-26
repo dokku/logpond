@@ -200,6 +200,8 @@ connection refused
 
 That matches events whose message or raw line contains both `connection` and `refused`: `connection refused`, `refused connection from 10.0.0.1`, and a `connection reset` event whose raw line holds `"reason":"refused"`.
 
+Logpond stores an event's message once: when the line holds the message as a plain JSON string, the message is kept apart from the rest of the line. A term is then looked for in the message's text and in the rest of the line, each on its own. So on such an event a term does not match across the edge between the message and the JSON around it (`message":"Conn` finds nothing), and it does not match the way the line spelled the message's escapes: a line break in a message is one character, not the two characters `\n`, and a quote in a message is `"`, not `\"`. A wildcard follows the same rule: a `*` or `?` no longer stands for the quote at the message's edge, so `message*refused` does not reach from the key into the message. A term inside the message's text, or anywhere in the rest of the line, matches as before. An event whose line is stored whole (see [Attributes versus raw](sources-and-extraction.md#attributes-versus-raw)) and every event stored before this change match against the whole line.
+
 To search for an exact phrase, quote it. A phrase matches only those words, in that order, with the same spaces between them:
 
 ```

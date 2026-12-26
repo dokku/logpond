@@ -466,7 +466,7 @@ func (e *Executor) runFacetQueries(ctx context.Context, s catalog.Segment, base 
 			return nil
 		}
 		for _, q := range qs {
-			sqlText, args, err := q.build("events", nil)
+			sqlText, args, err := q.build("events", openLayout)
 			if err != nil {
 				return err
 			}

@@ -25,7 +25,7 @@ func TestRelease_SkippedEvictionRestoresAhead(t *testing.T) {
 		// The clock reaches 14:00 while the release runs: the flush puts
 		// the full limit back, then the release applies its cap.
 		e.clock.Set(at(14, 5, 0))
-		flushErr = e.mgr.Flush(context.Background(), []ingest.Event{{Timestamp: at(14, 5, 0), Source: "default", Attributes: map[string]any{}, Raw: "d-0"}})
+		flushErr = e.mgr.Flush(context.Background(), []ingest.Event{{Timestamp: at(14, 5, 0), Source: "default", Attributes: map[string]any{}, Rest: "d-0"}})
 		if err := rel(); err != nil {
 			return err
 		}

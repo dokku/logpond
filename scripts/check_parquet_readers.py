@@ -5,10 +5,14 @@ Usage: python3 -I scripts/check_parquet_readers.py [--duckdb PATH] [--legacy-typ
 MANIFEST is a segment-<id>.manifest.json (PRD §10.3) sitting next to its
 Parquet file. Both readers must open the file without Logpond running
 (PRD §19 #5), see the row count the manifest records, and see the
-schema_version 1 columns (PRD §7.2) in order with the expected types:
-timestamp as TIMESTAMP_MICROS with isAdjustedToUTC=true and attributes
-with the JSON logical type. Segments sealed with promoted attributes
-(#77) carry one more column per promoted field after raw, named
+columns of the manifest's schema_version (PRD §7.2) in order with the
+expected types: timestamp as TIMESTAMP_MICROS with isAdjustedToUTC=true
+and attributes with the JSON logical type. Version 1 ends with raw.
+Version 2 (#143) has rest, message_at, line_bytes and the three body
+columns in its place, and a manifest_version of 2; the check rebuilds
+each line from message and rest and confirms it is a JSON object.
+Segments sealed with promoted attributes (#77) carry one more column
+per promoted field after the last of those, named
 attributes.<path>, typed string, double or boolean; the check accepts
 those and confirms each value is also in the attributes JSON. Exits
 non-zero on any mismatch.
@@ -30,21 +34,29 @@ import sys
 
 import pyarrow.parquet as pq
 
-COLUMNS = ["timestamp", "service", "level", "message", "host", "source", "attributes", "raw"]
+COLUMNS_V1 = ["timestamp", "service", "level", "message", "host", "source", "attributes", "raw"]
+COLUMNS_V2 = COLUMNS_V1[:-1] + ["rest", "message_at", "line_bytes", "body_offset", "body_length", "body_cuts"]
+# The columns of the segment being checked; main sets it from the
+# manifest's schema_version.
+COLUMNS = COLUMNS_V1
 
 # Accepted types per column, as each reader reports them (PRD §7.2: a
 # UTC-adjusted timestamp, the JSON logical type for attributes). pyarrow
 # reads a JSON column as a string unless its JSON extension type is on,
 # so both are accepted there; the Parquet logical type check below is
 # what pins JSON.
-ARROW_TYPES = {c: {"string"} for c in COLUMNS}
+ARROW_TYPES = {c: {"string"} for c in COLUMNS_V1 + COLUMNS_V2}
 ARROW_TYPES["timestamp"] = {"timestamp[us, tz=UTC]", "timestamp[us, tz=+00:00]"}
 ARROW_TYPES["attributes"] = {"string", "extension<arrow.json>"}
-DUCKDB_TYPES = {c: {"VARCHAR"} for c in COLUMNS}
+ARROW_TYPES.update({"message_at": {"int32"}, "line_bytes": {"int32"}, "body_offset": {"int64"}, "body_length": {"int32"},
+                    "body_cuts": {"list<element: string>", "list<item: string>"}})
+DUCKDB_TYPES = {c: {"VARCHAR"} for c in COLUMNS_V1 + COLUMNS_V2}
 DUCKDB_TYPES["timestamp"] = {"TIMESTAMP WITH TIME ZONE"}
 DUCKDB_TYPES["attributes"] = {"JSON"}
+DUCKDB_TYPES.update({"message_at": {"INTEGER"}, "line_bytes": {"INTEGER"}, "body_offset": {"BIGINT"}, "body_length": {"INTEGER"},
+                     "body_cuts": {"VARCHAR[]"}})
 
-# Promoted attribute columns (#77) follow raw; each is named after its
+# Promoted attribute columns (#77) follow the last core column; each is named after its
 # field and holds a string, a double or a boolean.
 PROMOTED_PREFIX = "attributes."
 PROMOTED_ARROW_TYPES = {"string", "double", "bool"}
@@ -84,21 +96,40 @@ def split_columns(reader, names):
         fail(reader, f"columns {names}, want {COLUMNS} then any promoted attributes.* columns")
     bad = [n for n in extra if not n.startswith(PROMOTED_PREFIX) or n == PROMOTED_PREFIX]
     if bad:
-        fail(reader, f"unexpected columns {bad} after raw; only promoted {PROMOTED_PREFIX}* columns may follow")
+        fail(reader, f"unexpected columns {bad} after {COLUMNS[-1]}; only promoted {PROMOTED_PREFIX}* columns may follow")
     return [n for n in extra if n not in bad]
 
 
 def check_manifest(manifest, parquet_path):
-    if manifest.get("manifest_version") != 1:
-        fail("manifest", f"manifest_version {manifest.get('manifest_version')!r}, want 1")
-    if manifest.get("schema_version") != 1:
-        fail("manifest", f"schema_version {manifest.get('schema_version')!r}, want 1")
+    schema = manifest.get("schema_version", 1)
+    if schema not in (1, 2):
+        fail("manifest", f"schema_version {schema!r}, want 1 or 2")
+    # A version 2 Parquet's manifest is version 2 (PRD §10.3).
+    if manifest.get("manifest_version") != (2 if schema == 2 else 1):
+        fail("manifest", f"manifest_version {manifest.get('manifest_version')!r} with schema_version {schema!r}")
     with open(parquet_path, "rb") as f:
         digest = hashlib.sha256(f.read()).hexdigest()
     if digest != manifest.get("parquet_sha256"):
         fail("manifest", f"parquet_sha256 {manifest.get('parquet_sha256')} does not match file ({digest})")
     else:
         ok("manifest", f"sha256 matches {os.path.basename(parquet_path)}")
+
+
+SHORT_ESCAPES = {0x22: b'\\"', 0x5C: b"\\\\", 0x08: b"\\b", 0x0C: b"\\f", 0x0A: b"\\n", 0x0D: b"\\r", 0x09: b"\\t"}
+
+
+def canonical(s):
+    """The JSON string Logpond writes a message back as (PRD §7.2)."""
+    out = bytearray(b'"')
+    for b in s.encode():
+        if b in SHORT_ESCAPES:
+            out += SHORT_ESCAPES[b]
+        elif b < 0x20:
+            out += b"\\u00%02x" % b
+        else:
+            out.append(b)
+    out += b'"'
+    return bytes(out)
 
 
 def check_pyarrow(manifest, parquet_path):
@@ -147,6 +178,32 @@ def check_pyarrow(manifest, parquet_path):
             print(f"warn pyarrow: {msg} (pre-#86 segment)")
         elif msg:
             fail("pyarrow", msg)
+    # Version 2: a line is rest with the message put back at its byte
+    # offset as a JSON string, and the body columns are empty.
+    if "rest" in names and "raw" not in names:
+        kv = pf.metadata.metadata or {}
+        if kv.get(b"logpond.schema_version") != b"2":
+            fail("pyarrow", f"key-value metadata logpond.schema_version is {kv.get(b'logpond.schema_version')!r}, want b'2'")
+        for col in ("body_offset", "body_length", "body_cuts"):
+            if col in names and table.column(col).null_count != table.num_rows:
+                fail("pyarrow", f"{col} has values")
+        rows = zip(table.column("message").to_pylist(), table.column("rest").to_pylist(),
+                   table.column("message_at").to_pylist(), table.column("line_bytes").to_pylist())
+        for i, (message, rest, at, size) in enumerate(rows):
+            line = (rest or "").encode()
+            if at is not None:
+                line = line[:at] + canonical(message or "") + line[at:]
+            if (size is None) != (at is None) or (size is not None and size != len(line)):
+                fail("pyarrow", f"row {i}: line_bytes {size} for a line of {len(line)} bytes with message_at {at}")
+                break
+            try:
+                obj = json.loads(line)
+            except ValueError as e:
+                fail("pyarrow", f"row {i}: the rebuilt line is not JSON: {e}")
+                break
+            if not isinstance(obj, dict):
+                fail("pyarrow", f"row {i}: the rebuilt line is not a JSON object")
+                break
     if not any(f.startswith("pyarrow") for f in failures):
         ok("pyarrow", f"{table.num_rows} rows, {len(names)} columns ({len(promoted)} promoted)")
 
@@ -221,13 +278,15 @@ def main():
                     help="accept the pre-#86 timestamp and attributes types, with a warning")
     ap.add_argument("manifest")
     args = ap.parse_args()
-    global legacy_types
+    global legacy_types, COLUMNS
     legacy_types = args.legacy_types
 
     with open(args.manifest) as f:
         manifest = json.load(f)
     parquet_path = os.path.join(os.path.dirname(os.path.abspath(args.manifest)), manifest["parquet_filename"])
     print(f"segment {manifest.get('segment_id')}: {parquet_path}")
+    if manifest.get("schema_version", 1) == 2:
+        COLUMNS = COLUMNS_V2
 
     check_manifest(manifest, parquet_path)
     check_pyarrow(manifest, parquet_path)

@@ -165,6 +165,10 @@ Two storage columns hold what does not fit into the core five:
 - **`attributes`** is a JSON object containing every top-level field of the event that was not picked up by `extract`. If your event had `user_id`, `request_id`, and `duration_ms`, those land here. Fields that were extracted into core columns are removed from `attributes` to avoid duplication.
 - **`raw`** is the original NDJSON line verbatim, exactly as received, apart from invalid UTF-8 (see [Invalid UTF-8](#invalid-utf-8)).
 
+Logpond does not store the message twice. When the line holds the message as a JSON string written the way Logpond writes one, it stores the message and the rest of the line, and puts the message back when you read `raw`, so `raw` is still the line byte for byte. Logpond writes a string with `\"` and `\\`, the short escapes `\b`, `\f`, `\n`, `\r` and `\t`, `\u00` and two lowercase hex digits for the other control characters, and every other character as it is. A line that writes its message another way (a non-ASCII character as `\u00e9`, `/` as `\/`, upper-case hex digits), or whose message is not a string or is empty, is stored whole beside its message, as every event was before. `logpond_ingest_whole_line_events_total{source}` counts those events. Vector writes strings the way Logpond does. Fluent Bit escapes every non-ASCII character, so its events with one in the message are stored whole: 14% of the lines in Logpond's test set, against none of Vector's.
+
+The one visible difference is in [free text](search-syntax.md#free-text), which reads the message and the rest of the line apart. A filter on `raw` itself (`raw:*panic*`) is not affected: it matches the line as it was sent.
+
 That separation has one operator-visible consequence: if you query `attributes.level` you will find nothing, because `level` was extracted into the `level` core column. Query the `level` column directly (the search bar's `level:error` does this for you). The UI's field autocomplete steers you toward the right column.
 
 If you need a field that lives in `attributes` to participate in faceting and one-click filtering, declare it as a custom facet - see [Facets](facets.md).

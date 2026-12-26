@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+	"unsafe"
 
 	"github.com/dokku/logpond/internal/fieldpath"
 )
@@ -128,7 +130,7 @@ func (e *Extractor) ExtractTrace(line []byte) (Event, Trace, error) {
 func (e *Extractor) extract(line []byte, tr *Trace) (Event, error) {
 	var obj map[string]any
 	// Decode straight from the line: converting it to a string first
-	// would copy every line once more than the Raw copy below. The
+	// would copy every line once more than the Rest copy below. The
 	// decoder (not json.Unmarshal) keeps UseNumber and the existing
 	// tolerance for anything after the first value.
 	dec := json.NewDecoder(bytes.NewReader(line))
@@ -153,10 +155,9 @@ func (e *Extractor) extract(line []byte, tr *Trace) (Event, error) {
 	// string, keys included, with U+FFFD; the raw line gets the same
 	// replacement, or its one bad byte would fail the whole batch it is
 	// stored in (#323).
-	ev := Event{
-		Source: e.Source.Name,
-		Raw:    validUTF8(line),
-	}
+	// The stored line is set last: a split event never needs the whole
+	// line as a string of its own.
+	ev := Event{Source: e.Source.Name}
 
 	ts, tsPath, tsAt, tsOK, tsOutOfRange := e.resolveTimestamp(obj)
 	if tsOK {
@@ -195,6 +196,25 @@ func (e *Extractor) extract(line []byte, tr *Trace) (Event, error) {
 
 	if msg, path, at, ok := e.resolveMessage(obj); ok {
 		ev.Message = msg
+		// The message is stored once (#143): cut out of the line when
+		// the line holds it as a string in the canonical encoding. The
+		// rules preview (tr) shows the line and needs no split.
+		if tr == nil {
+			if v, _ := lookup(obj, path); isJSONString(v) {
+				// splitLine only reads the line and builds the rest
+				// in memory of its own, so a valid line is read in
+				// place, without a copy that would be dropped at once.
+				stored := ""
+				if utf8.Valid(line) {
+					stored = unsafe.String(unsafe.SliceData(line), len(line))
+				} else {
+					stored = validUTF8(line)
+				}
+				if rest, at, ok := splitLine(stored, msg, path); ok {
+					ev.Rest, ev.MessageAt = rest, int32(at)
+				}
+			}
+		}
 		removePath(attrs, path)
 		if tr != nil {
 			tr.Message = FieldTrace{Index: at}
@@ -216,6 +236,9 @@ func (e *Extractor) extract(line []byte, tr *Trace) (Event, error) {
 	}
 
 	ev.Attributes = attrs
+	if !ev.IsSplit() {
+		ev.Rest = validUTF8(line)
+	}
 	return ev, nil
 }
 
@@ -562,4 +585,9 @@ func removePath(attrs map[string]any, path fieldpath.Path) {
 // internal layout of an Extractor.
 func SourceFromConfig(name string, extract map[string][]string) SourceSpec {
 	return SourceSpec{Name: name, Extract: extract}
+}
+
+func isJSONString(v any) bool {
+	_, ok := v.(string)
+	return ok
 }

@@ -62,7 +62,7 @@ func TestSealedReads_ExportFilterPrechecked(t *testing.T) {
 		return ingest.Event{
 			Service: "api", Level: "info", Source: "default",
 			Message:    fmt.Sprintf("m%05d %s", i, body),
-			Raw:        fmt.Sprintf("r%05d %s", i, body),
+			Rest:       fmt.Sprintf("r%05d %s", i, body),
 			Attributes: map[string]any{"k": fmt.Sprintf("v%d", i%50), "pad": fmt.Sprintf("p%05d %s", i, pad)},
 		}
 	})
@@ -109,7 +109,7 @@ func TestSealedReads_DictionaryRetry(t *testing.T) {
 	stack := "needle " + strings.Repeat("at com.example.Handler.run(Handler.java:42)\n", 32<<10/45)
 	e.hour(10, 2100, 0, func(i int) ingest.Event {
 		return ingest.Event{
-			Service: "api", Level: "error", Source: "default", Message: stack, Raw: stack,
+			Service: "api", Level: "error", Source: "default", Message: stack, Rest: stack,
 			Attributes: map[string]any{"i": i},
 		}
 	})
@@ -433,7 +433,7 @@ func TestSealedFacets_OutOfMemoryRetry(t *testing.T) {
 
 	// An open segment: one try.
 	e.now = hm(12, 30)
-	if err := e.mgr.Flush(e.ctx, []ingest.Event{{Timestamp: hm(12, 1), Service: "api", Level: "info", Source: "default", Message: "m", Raw: "m", Attributes: map[string]any{"k": "v1"}}}); err != nil {
+	if err := e.mgr.Flush(e.ctx, []ingest.Event{{Timestamp: hm(12, 1), Service: "api", Level: "info", Source: "default", Message: "m", Rest: "m", Attributes: map[string]any{"k": "v1"}}}); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()

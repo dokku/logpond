@@ -53,7 +53,7 @@ func TestIngest_InvalidUTF8Accepted(t *testing.T) {
 				t.Fatalf("buffered %d events, want %d", len(events), tc.want)
 			}
 			for i, ev := range events {
-				for name, s := range map[string]string{"raw": ev.Raw, "message": ev.Message} {
+				for name, s := range map[string]string{"raw": ev.RawLine(), "message": ev.Message} {
 					if !utf8.ValidString(s) {
 						t.Errorf("event %d: %s %q is not valid UTF-8", i, name, s)
 					}
@@ -63,8 +63,8 @@ func TestIngest_InvalidUTF8Accepted(t *testing.T) {
 						t.Errorf("event %d: attribute %q=%q is not valid UTF-8", i, k, v)
 					}
 				}
-				if !bytes.ContainsRune([]byte(ev.Raw), utf8.RuneError) {
-					t.Errorf("event %d: raw %q has no U+FFFD", i, ev.Raw)
+				if !bytes.ContainsRune([]byte(ev.RawLine()), utf8.RuneError) {
+					t.Errorf("event %d: raw %q has no U+FFFD", i, ev.RawLine())
 				}
 			}
 		})

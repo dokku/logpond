@@ -179,6 +179,10 @@ func run() error {
 	if err := checkFreeText(ctx, cat, logger, time.Now()); err != nil {
 		logger.Warn("could not check saved queries' free text; will check again on the next start", "err", err)
 	}
+	// The same for #143's change to free text.
+	if err := checkBodySplit(ctx, cat, logger, time.Now()); err != nil {
+		logger.Warn("could not check saved queries' free text for quotes and backslashes; will check again on the next start", "err", err)
+	}
 
 	// #192: every internal limit derives from the expected event size
 	// and rate, capped to the host's memory.

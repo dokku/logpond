@@ -48,7 +48,7 @@ func flushEvents(t testing.TB, mgr *segments.Manager, now time.Time, n int) {
 		batch = append(batch, ingest.Event{Timestamp: ts, Service: services[i%4], Level: levels[(i/4)%4],
 			Message: fmt.Sprintf("request %d done", i), Source: "default", Host: "app-1",
 			Attributes: map[string]any{"http": map[string]any{"status_code": 200 + (i%5)*100}},
-			Raw:        `{}`})
+			Rest:       `{}`})
 		if len(batch) == cap(batch) {
 			if err := mgr.Flush(context.Background(), batch); err != nil {
 				t.Fatal(err)

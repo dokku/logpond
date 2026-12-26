@@ -17,6 +17,7 @@ type Metrics struct {
 
 	// Counters.
 	IngestEventsTotal             *prometheus.CounterVec
+	IngestWholeLineEventsTotal    *prometheus.CounterVec
 	IngestSkippedLinesTotal       *prometheus.CounterVec
 	IngestEventsDroppedTotal      prometheus.Counter
 	IngestAuthFailuresTotal       *prometheus.CounterVec
@@ -105,6 +106,15 @@ func New(opts Options) *Metrics {
 		Help: "Number of events accepted via POST /ingest/:source.",
 	}, []string{"source"})
 	reg.MustRegister(m.IngestEventsTotal)
+
+	// Accepted events stored with their whole line beside their message
+	// (#143): the message was not a JSON string in the canonical
+	// encoding, or there was none.
+	m.IngestWholeLineEventsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "logpond_ingest_whole_line_events_total",
+		Help: "Number of accepted events whose message could not be stored apart from the rest of the line, so the line is stored whole.",
+	}, []string{"source"})
+	reg.MustRegister(m.IngestWholeLineEventsTotal)
 
 	// Accepted events that were never stored (#165): the flusher retries
 	// a failed batch, journals what is left at a stop (#166), and drops

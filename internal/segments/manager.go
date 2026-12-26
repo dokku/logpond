@@ -455,6 +455,11 @@ func (e *FlushError) Unwrap() error { return e.Err }
 // (#208). On error it returns a *FlushError naming the events that were
 // and were not stored. A segment's checkpoints run in the background
 // (#204), so a flush never waits for one.
+//
+// A file from before #143 stores every event as a whole line. An event
+// written to one is marked so in events and in FlushError.Stored
+// (ingest.Event.WholeLine), since the live tail mints an event's id
+// from how it was stored (PRD §13.32).
 func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 	if len(events) == 0 {
 		return nil
@@ -469,10 +474,11 @@ func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 		seg  *activeSegment
 		rows []ingest.Event // annotated for storage
 		orig []ingest.Event // as passed in
+		at   []int          // each one's index in events
 	}
 	groups := map[string]*group{}
 	var ids []string
-	for _, ev := range events {
+	for i, ev := range events {
 		evID := m.SegmentID(ev.Timestamp)
 		seg, late := m.resolveTarget(evID, cur)
 		g := groups[seg.id]
@@ -482,6 +488,7 @@ func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 			ids = append(ids, seg.id)
 		}
 		g.orig = append(g.orig, ev)
+		g.at = append(g.at, i)
 		if late {
 			ev = annotateLate(ev, evID)
 		}
@@ -503,7 +510,8 @@ func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 			unstored = append(unstored, g.orig...)
 			continue
 		}
-		err := m.insert(ctx, g.seg, g.rows)
+		written := g.rows
+		err := m.insert(ctx, g.seg, written)
 		if errors.Is(err, errSealing) && g.seg == cur {
 			// The current window started sealing after it was resolved
 			// (the clock went back into it): resolve the target once
@@ -512,17 +520,26 @@ func (m *Manager) Flush(ctx context.Context, events []ingest.Event) error {
 				m.logger.Debug("the current segment started sealing; writing to its late segment",
 					"id", id, "late_id", next.id, "count", len(g.orig))
 				cur = next
-				err = m.insert(ctx, cur, m.annotateFor(cur, g.orig))
+				written = m.annotateFor(cur, g.orig)
+				err = m.insert(ctx, cur, written)
 			}
 		} else if errors.Is(err, errSealing) {
 			m.logger.Debug("segment started sealing; writing its late events to the current segment",
 				"id", id, "current", cur.id, "count", len(g.orig))
-			err = m.insert(ctx, cur, annotateAllLate(g.orig, id))
+			written = annotateAllLate(g.orig, id)
+			err = m.insert(ctx, cur, written)
 		}
 		if err != nil {
 			firstErr = err
 			unstored = append(unstored, g.orig...)
 			continue
+		}
+		// The insert marked the rows it stored as whole lines (#143).
+		for k, i := range g.at {
+			if g.orig[k].IsSplit() && !written[k].IsSplit() {
+				g.orig[k] = g.orig[k].WholeLine()
+				events[i] = g.orig[k]
+			}
 		}
 		stored = append(stored, g.orig...)
 	}

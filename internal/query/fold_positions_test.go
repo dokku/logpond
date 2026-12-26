@@ -279,7 +279,7 @@ func TestFoldPositions_OpenTies(t *testing.T) {
 		evs[i] = ingest.Event{
 			Timestamp: hm(12, 0).Add(time.Duration(i/3) * time.Second),
 			Service:   []string{"api", "web"}[i%2], Level: "info", Host: fmt.Sprintf("h%d", i%60),
-			Source: "default", Message: msg, Raw: msg,
+			Source: "default", Message: msg, Rest: msg,
 			Attributes: map[string]any{"t": fmt.Sprintf("v%02d", i%60)},
 		}
 	}

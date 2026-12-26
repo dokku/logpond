@@ -96,9 +96,20 @@ func ExportLateParquet(ctx context.Context, path, outPath, intended string, o Pr
 	fail := func(err error) (LateExport, error) {
 		return LateExport{}, fmt.Errorf("sealing %s late: %w", path, err)
 	}
+	if _, err := conn.ExecContext(ctx, "ATTACH "+quoteString(path)+" AS late (READ_ONLY)"); err != nil {
+		return fail(err)
+	}
+	// A file from before #143 holds whole lines in raw (#143).
+	var raw int
+	if err := conn.QueryRowContext(ctx, legacyTableSQL("late")).Scan(&raw); err != nil {
+		return fail(err)
+	}
+	line := "rest, message_at, line_bytes, body_offset, body_length, body_cuts"
+	if raw > 0 {
+		line = "raw, NULL, NULL, NULL, NULL, NULL"
+	}
 	for _, stmt := range []string{
-		"ATTACH " + quoteString(path) + " AS late (READ_ONLY)",
-		`INSERT INTO events SELECT "timestamp", service, level, message, host, source, ` + LateAttributesSQL(intended) + `, raw FROM late.main.events`,
+		`INSERT INTO events SELECT "timestamp", service, level, message, host, source, ` + LateAttributesSQL(intended) + `, ` + line + ` FROM late.main.events`,
 		"DETACH late",
 	} {
 		if _, err := conn.ExecContext(ctx, stmt); err != nil {

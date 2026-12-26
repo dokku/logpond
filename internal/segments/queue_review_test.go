@@ -65,7 +65,7 @@ func TestFlush_QueuedWindowWritesLate(t *testing.T) {
 		}
 		return nil
 	}})
-	err := e.mgr.Flush(ctx, []ingest.Event{{Timestamp: e.clock.Now(), Source: "default", Attributes: map[string]any{}, Raw: "x"}})
+	err := e.mgr.Flush(ctx, []ingest.Event{{Timestamp: e.clock.Now(), Source: "default", Attributes: map[string]any{}, Rest: "x"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestCopyCheck_OrphansBesideEarlierOrphans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := src.InsertBatch(ctx, []ingest.Event{{Timestamp: time.Date(2026, 5, 12, 13, 30, 0, 0, time.UTC), Source: "default", Level: "info", Raw: "{}", Attributes: map[string]any{}}}); err != nil {
+	if err := src.InsertBatch(ctx, []ingest.Event{{Timestamp: time.Date(2026, 5, 12, 13, 30, 0, 0, time.UTC), Source: "default", Level: "info", Rest: "{}", Attributes: map[string]any{}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := src.ExportParquet(ctx, filepath.Join(dir, "segments", "sealed", "segment-"+id+".parquet")); err != nil {

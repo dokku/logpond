@@ -485,6 +485,13 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	accepted, skipped, outOfRange, events := s.parseAndExtract(sourceName, ex, body)
+	// Counted before the buffer takes the events.
+	whole := 0
+	for i := range events {
+		if !events[i].IsSplit() {
+			whole++
+		}
+	}
 
 	if err := s.buffer.Append(events); err != nil {
 		if errors.Is(err, ingest.ErrBufferFull) {
@@ -505,6 +512,9 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	if s.metrics != nil {
 		if accepted > 0 {
 			s.metrics.IngestEventsTotal.WithLabelValues(sourceName).Add(float64(accepted))
+		}
+		if whole > 0 {
+			s.metrics.IngestWholeLineEventsTotal.WithLabelValues(sourceName).Add(float64(whole))
 		}
 		if skipped > 0 {
 			s.metrics.IngestSkippedLinesTotal.WithLabelValues(sourceName, "parse_error").Add(float64(skipped))

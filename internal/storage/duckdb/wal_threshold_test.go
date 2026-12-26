@@ -50,9 +50,9 @@ func TestInsertBatch_WALThresholdIsRowGroup(t *testing.T) {
 			msg := fmt.Sprintf("m%d %s", seq, filler)
 			out[i] = ingest.Event{
 				Timestamp: time.Date(2026, 12, 23, 10, 0, 0, seq*1000, time.UTC),
-				Source:    "s", Message: msg, Raw: `{"message":"` + msg + `"}`,
+				Source:    "s", Message: msg, Rest: `{"message":"` + msg + `"}`,
 			}
-			bytes += int64(len(msg) + len(out[i].Raw))
+			bytes += int64(len(msg) + len(out[i].RawLine()))
 		}
 		return out, bytes
 	}

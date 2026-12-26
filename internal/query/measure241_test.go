@@ -91,7 +91,7 @@ func m241Fixture(t *testing.T, dir string, cat *catalog.Catalog, sh m241Shape) {
 				msg = msg[:20] + " " + m241Late + " " + msg[29:]
 			}
 			evs[i].Message = msg
-			evs[i].Raw = randomText(r, sh.rawLen)
+			evs[i].Rest = randomText(r, sh.rawLen)
 		}
 		if err := mgr.Flush(ctx, evs); err != nil {
 			t.Fatal(err)

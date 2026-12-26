@@ -18,7 +18,7 @@ func TestCountActive_OpenAndNotOpen(t *testing.T) {
 	id := mgr.CurrentSegmentID()
 	flushN(t, mgr, clock, 30)
 	for _, limit := range []int{1, 29, 30, 10001} {
-		n, open, err := mgr.CountActive(ctx, id, "SELECT count(*) FROM (SELECT 1 FROM events WHERE raw = ? LIMIT "+strconv.Itoa(limit)+")", "x")
+		n, open, err := mgr.CountActive(ctx, id, "SELECT count(*) FROM (SELECT 1 FROM events WHERE rest = ? LIMIT "+strconv.Itoa(limit)+")", "x")
 		if err != nil || !open || n != int64(min(limit, 30)) {
 			t.Errorf("limit %d: CountActive = %d, %v, %v; want %d, open", limit, n, open, err, min(limit, 30))
 		}
@@ -49,7 +49,7 @@ func TestQueryActiveUnordered_OpenAndNotOpen(t *testing.T) {
 		}
 		return nil
 	}
-	open, err := mgr.QueryActiveUnordered(ctx, id, scan, "SELECT count(*), (current_setting('preserve_insertion_order')::VARCHAR = 'false')::BIGINT FROM (SELECT 1 FROM events WHERE raw = ? LIMIT 10)", "x")
+	open, err := mgr.QueryActiveUnordered(ctx, id, scan, "SELECT count(*), (current_setting('preserve_insertion_order')::VARCHAR = 'false')::BIGINT FROM (SELECT 1 FROM events WHERE rest = ? LIMIT 10)", "x")
 	if err != nil || !open || n != 10 || unordered != 1 {
 		t.Errorf("QueryActiveUnordered = %d rows, unordered %d, %v, %v; want 10, 1, open", n, unordered, open, err)
 	}

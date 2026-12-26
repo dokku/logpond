@@ -22,7 +22,12 @@ import (
 	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
 )
 
-// SchemaSQL creates the events table that matches PRD §7.2's row schema.
+// SchemaSQL creates the events table that matches PRD §7.2's row schema,
+// version 2 (#143): an event's line is stored as message and rest, with
+// message_at the byte offset in rest where the message goes back (NULL
+// for a row whose rest is the whole line) and line_bytes the line's
+// length for a split row. body_offset, body_length and body_cuts are
+// for events stored outside the table and are NULL in every row.
 // Exposed so callers can also issue the same CREATE TABLE against an
 // in-memory DuckDB for tests that want to inspect rows without a file.
 const SchemaSQL = `CREATE TABLE IF NOT EXISTS events (
@@ -33,8 +38,44 @@ const SchemaSQL = `CREATE TABLE IF NOT EXISTS events (
     host VARCHAR,
     source VARCHAR NOT NULL,
     attributes VARCHAR,
+    rest VARCHAR,
+    message_at INTEGER,
+    line_bytes INTEGER,
+    body_offset BIGINT,
+    body_length INTEGER,
+    body_cuts VARCHAR[]
+)`
+
+// LegacySchemaSQL is the events table of a database file created before
+// #143, which stores an event's whole line in raw. Such a file is never
+// altered: it is read through a projection (legacyProjection) and
+// written with its own eight columns until its segment seals. Logpond
+// creates no such table; tests and fixtures do.
+const LegacySchemaSQL = `CREATE TABLE IF NOT EXISTS events (
+    timestamp TIMESTAMP NOT NULL,
+    service VARCHAR,
+    level VARCHAR,
+    message VARCHAR,
+    host VARCHAR,
+    source VARCHAR NOT NULL,
+    attributes VARCHAR,
     raw VARCHAR
 )`
+
+// legacyProjection selects a legacy table's rows as version 2 rows:
+// each is a whole-line row, its line in rest.
+const legacyProjection = `"timestamp", service, level, message, host, source, attributes, raw AS rest, ` +
+	`CAST(NULL AS INTEGER) AS message_at, CAST(NULL AS INTEGER) AS line_bytes, CAST(NULL AS BIGINT) AS body_offset, ` +
+	`CAST(NULL AS INTEGER) AS body_length, CAST(NULL AS VARCHAR[]) AS body_cuts`
+
+// projection is the select list that reads a file's events table as
+// version 2 rows.
+func projection(legacy bool) string {
+	if legacy {
+		return legacyProjection
+	}
+	return "*"
+}
 
 // Connection owns an active segment's DuckDB database and a cached
 // sql.Conn that writes go through. A write that leaves the database
@@ -52,6 +93,11 @@ const SchemaSQL = `CREATE TABLE IF NOT EXISTS events (
 // no checkpointer.
 type Connection struct {
 	path string
+
+	// legacy says which of the two files has the events table of before
+	// #143 (LegacySchemaSQL). It is read from the files at open and is
+	// the same at every reopen, since a file's table never changes.
+	legacy [2]bool
 
 	hmu      sync.RWMutex // guards db, conn and ckptConn, which a reopen replaces
 	db       *sql.DB
@@ -322,7 +368,7 @@ func OpenWith(ctx context.Context, path string, opts OpenOptions) (*Connection, 
 	if err != nil {
 		return nil, err
 	}
-	c := &Connection{path: path, db: h.db, conn: h.conn, ckptConn: h.ckptConn, set: set, checkpointBytes: opts.CheckpointBytes, opts: opts}
+	c := &Connection{path: path, legacy: h.legacy, db: h.db, conn: h.conn, ckptConn: h.ckptConn, set: set, checkpointBytes: opts.CheckpointBytes, opts: opts}
 	c.scope.Store(newReadScope())
 	if path != "" {
 		if opts.OnAttach != nil {
@@ -338,6 +384,7 @@ type handles struct {
 	db       *sql.DB
 	conn     *sql.Conn
 	ckptConn *sql.Conn
+	legacy   [2]bool
 }
 
 // schemaFor is SchemaSQL creating the events table in catalog cat.
@@ -345,9 +392,12 @@ func schemaFor(cat string) string {
 	return strings.Replace(SchemaSQL, "CREATE TABLE IF NOT EXISTS events", "CREATE TABLE IF NOT EXISTS "+quoteIdent(cat)+".main.events", 1)
 }
 
-// eventsViewSQL makes events the union of both files' tables.
-var eventsViewSQL = fmt.Sprintf(`CREATE OR REPLACE VIEW memory.main.events AS SELECT * FROM %s.main.events UNION ALL SELECT * FROM %s.main.events`,
-	quoteIdent(CatalogA), quoteIdent(CatalogB))
+// eventsViewSQL makes events the union of both files' tables, each read
+// as version 2 rows.
+func eventsViewSQL(legacy [2]bool) string {
+	return fmt.Sprintf(`CREATE OR REPLACE VIEW memory.main.events AS SELECT %s FROM %s.main.events UNION ALL SELECT %s FROM %s.main.events`,
+		projection(legacy[0]), quoteIdent(CatalogA), projection(legacy[1]), quoteIdent(CatalogB))
+}
 
 // KeyedEventsView is a view of an active segment's events with two more
 // columns, KeyFileColumn and KeyRowColumn, which tell every row apart:
@@ -360,8 +410,39 @@ const (
 	KeyRowColumn    = "lp_row"
 )
 
-var keyedEventsViewSQL = fmt.Sprintf(`CREATE OR REPLACE VIEW memory.main.%s AS SELECT *, 0 AS %s, rowid AS %s FROM %s.main.events UNION ALL SELECT *, 1, rowid FROM %s.main.events`,
-	KeyedEventsView, KeyFileColumn, KeyRowColumn, quoteIdent(CatalogA), quoteIdent(CatalogB))
+func keyedEventsViewSQL(legacy [2]bool) string {
+	return fmt.Sprintf(`CREATE OR REPLACE VIEW memory.main.%s AS SELECT %s, 0 AS %s, rowid AS %s FROM %s.main.events UNION ALL SELECT %s, 1, rowid FROM %s.main.events`,
+		KeyedEventsView, projection(legacy[0]), KeyFileColumn, KeyRowColumn, quoteIdent(CatalogA), projection(legacy[1]), quoteIdent(CatalogB))
+}
+
+// FileEventsView is the view of the rows of one of an active segment's
+// files (0 is A, 1 is B) as version 2 rows, with the row's rowid in
+// KeyRowColumn. A read of rows by their keys names it, so it needs not
+// know whether the file is from before #143.
+func FileEventsView(f int) string {
+	if f == 0 {
+		return "events_a"
+	}
+	return "events_b"
+}
+
+func fileEventsViewSQL(f int, legacy bool) string {
+	return fmt.Sprintf(`CREATE OR REPLACE VIEW memory.main.%s AS SELECT %s, rowid AS %s FROM %s.main.events`,
+		FileEventsView(f), projection(legacy), KeyRowColumn, quoteIdent(catalogs[f]))
+}
+
+// viewsSQL is the statements that create every view over the two
+// files.
+func viewsSQL(legacy [2]bool) []string {
+	return []string{eventsViewSQL(legacy), keyedEventsViewSQL(legacy), fileEventsViewSQL(0, legacy[0]), fileEventsViewSQL(1, legacy[1])}
+}
+
+// legacyTableSQL counts the raw column of catalog cat's events table: 1
+// for a table from before #143, 0 for today's.
+func legacyTableSQL(cat string) string {
+	return fmt.Sprintf(`SELECT count(*) FROM duckdb_columns() WHERE database_name = %s AND schema_name = 'main' AND table_name = 'events' AND column_name = 'raw'`,
+		quoteString(cat))
+}
 
 // maxConns is the most connections a file-backed database's pool opens;
 // an in-memory database's opens one fewer, having no checkpointer.
@@ -491,16 +572,22 @@ func openDB(ctx context.Context, path string, set *settings, rowGroupSize int) (
 		}
 		return h, nil
 	}
-	for _, cat := range catalogs {
+	for f, cat := range catalogs {
+		// A file from before #143 keeps the table it has: the statement
+		// creates one only in a new file.
 		if _, err := conn.ExecContext(ctx, schemaFor(cat)); err != nil {
 			return fail(fmt.Errorf("creating events table in %s: %w", cat, err))
 		}
+		var raw int
+		if err := conn.QueryRowContext(ctx, legacyTableSQL(cat)).Scan(&raw); err != nil {
+			return fail(fmt.Errorf("reading the events table of %s: %w", cat, err))
+		}
+		h.legacy[f] = raw > 0
 	}
-	if _, err := conn.ExecContext(ctx, eventsViewSQL); err != nil {
-		return fail(fmt.Errorf("creating events view: %w", err))
-	}
-	if _, err := conn.ExecContext(ctx, keyedEventsViewSQL); err != nil {
-		return fail(fmt.Errorf("creating keyed events view: %w", err))
+	for _, stmt := range viewsSQL(h.legacy) {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			return fail(fmt.Errorf("creating the events views: %w", err))
+		}
 	}
 	if h.ckptConn, err = db.Conn(ctx); err != nil {
 		return fail(fmt.Errorf("acquiring checkpoint conn: %w", err))
@@ -983,18 +1070,43 @@ func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event, ca
 	if err != nil {
 		return rollback(err)
 	}
+	// A file from before #143 takes its own eight columns, the line
+	// whole (#143).
+	legacy := c.legacyCatalog(cat)
 	for i := range events {
 		ev := &events[i]
-		if err := appendRow(appender,
-			ev.Timestamp.UTC(),
-			nullableString(ev.Service),
-			nullableString(ev.Level),
-			nullableString(ev.Message),
-			nullableString(ev.Host),
-			ev.Source,
-			ingest.EncodeAttributes(ev.Attributes),
-			ev.RawLine(),
-		); err != nil {
+		var err error
+		if legacy {
+			err = appendRow(appender,
+				ev.Timestamp.UTC(),
+				nullableString(ev.Service),
+				nullableString(ev.Level),
+				nullableString(ev.Message),
+				nullableString(ev.Host),
+				ev.Source,
+				ingest.EncodeAttributes(ev.Attributes),
+				ev.RawLine(),
+			)
+		} else {
+			var at, lineBytes any
+			if ev.IsSplit() {
+				at, lineBytes = ev.MessageAt, int32(ev.LineBytes())
+			}
+			err = appendRow(appender,
+				ev.Timestamp.UTC(),
+				nullableString(ev.Service),
+				nullableString(ev.Level),
+				nullableString(ev.Message),
+				nullableString(ev.Host),
+				ev.Source,
+				ingest.EncodeAttributes(ev.Attributes),
+				ev.Rest,
+				at,
+				lineBytes,
+				nil, nil, nil,
+			)
+		}
+		if err != nil {
 			// Close flushes what was appended into the open transaction,
 			// which the rollback then discards.
 			_ = appender.Close()
@@ -1017,8 +1129,32 @@ func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event, ca
 	if _, err := c.conn.ExecContext(context.WithoutCancel(ctx), "COMMIT"); err != nil {
 		return rollback(fmt.Errorf("committing: %w", err))
 	}
+	if legacy {
+		// The events are stored as whole-line rows, and say so from here
+		// on: the live tail mints an event's id from how it was stored
+		// (PRD §13.32).
+		for i := range events {
+			events[i] = events[i].WholeLine()
+		}
+	}
 	return nil
 }
+
+// legacyCatalog reports whether catalog cat's events table is from
+// before #143. The in-memory table ("") never is.
+func (c *Connection) legacyCatalog(cat string) bool {
+	for f, name := range catalogs {
+		if name == cat {
+			return c.legacy[f]
+		}
+	}
+	return false
+}
+
+// LegacyFiles says which of the segment's two files (A, B) has the
+// events table of before #143. A reader on the same files takes it
+// (ReaderOptions.Legacy).
+func (c *Connection) LegacyFiles() [2]bool { return c.legacy }
 
 // CheckpointIfDue checkpoints a database file whose WAL has grown past
 // the checkpoint threshold (DefaultCheckpointBytes, or what
@@ -1161,6 +1297,7 @@ func (c *Connection) attachLocked(ctx context.Context) error {
 	c.reopenErr = nil
 	c.hmu.Lock()
 	c.db, c.conn, c.ckptConn, c.broken = h.db, h.conn, h.ckptConn, false
+	c.legacy = h.legacy
 	c.hmu.Unlock()
 	if c.opts.OnAttach != nil {
 		c.opts.OnAttach()

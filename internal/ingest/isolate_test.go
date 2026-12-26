@@ -115,7 +115,7 @@ func (s *poisonStore) set(fn func(*poisonStore)) {
 func msgs(n int, marks map[int]string) []Event {
 	out := make([]Event, n)
 	for i := range out {
-		out[i] = Event{Source: "web", Message: fmt.Sprintf("%s%d", marks[i], i), Raw: fmt.Sprintf(`{"i":%d}`, i),
+		out[i] = Event{Source: "web", Message: fmt.Sprintf("%s%d", marks[i], i), Rest: fmt.Sprintf(`{"i":%d}`, i),
 			Timestamp: time.Date(2026, 5, 12, 10, 0, 0, i, time.UTC)}
 	}
 	return out
@@ -456,7 +456,7 @@ func TestQuarantine_OversizeSuspect(t *testing.T) {
 	store := &poisonStore{}
 	ring := int64(1 << 20)
 	f, b, _, _, _ := isoFlusher(t, store, ring)
-	big := Event{Message: "Ubig", Source: "web", Raw: strings.Repeat("x", int(ring))}
+	big := Event{Message: "Ubig", Source: "web", Rest: strings.Repeat("x", int(ring))}
 	f.store(context.Background(), []Event{big, {Message: "ok"}})
 	if f.Quarantined() != 1 {
 		t.Fatalf("quarantined %d", f.Quarantined())
@@ -582,7 +582,7 @@ func TestDeadLetter_CapPrefixAndOversize(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "dl")
 	d := OpenDeadLetter(DeadLetterOptions{Dir: dir, MaxBytes: 400})
 	small := func(i int) deadEvent {
-		return deadEvent{ev: Event{Source: "s", Raw: fmt.Sprintf("r%d", i)}, reason: "conversion", err: errors.New("e")}
+		return deadEvent{ev: Event{Source: "s", Rest: fmt.Sprintf("r%d", i)}, reason: "conversion", err: errors.New("e")}
 	}
 	n, err := d.Write([]deadEvent{small(0), small(1), small(2), small(3), small(4)})
 	if n == 0 || n == 5 || err == nil {
@@ -591,7 +591,7 @@ func TestDeadLetter_CapPrefixAndOversize(t *testing.T) {
 	if recs := readDeadLetters(t, dir); len(recs) != n || recs[0].Raw != "r0" {
 		t.Fatalf("records %+v", recs)
 	}
-	huge := deadEvent{ev: Event{Raw: strings.Repeat("y", 1000)}, reason: "conversion"}
+	huge := deadEvent{ev: Event{Rest: strings.Repeat("y", 1000)}, reason: "conversion"}
 	if n, _ := d.Write([]deadEvent{huge}); n != 0 {
 		t.Fatal("an oversize record went into a folder with records")
 	}
@@ -607,7 +607,7 @@ func TestDeadLetter_RotatesAndRereadsSize(t *testing.T) {
 	d := OpenDeadLetter(DeadLetterOptions{Dir: dir, MaxBytes: 2000, FileBytes: 300, OnBytes: func(n int64) { sizes = append(sizes, n) }})
 	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	d.now = func() time.Time { clock = clock.Add(time.Second); return clock }
-	rec := deadEvent{ev: Event{Raw: strings.Repeat("z", 150)}, reason: "conversion"}
+	rec := deadEvent{ev: Event{Rest: strings.Repeat("z", 150)}, reason: "conversion"}
 	for range 4 {
 		if n, err := d.Write([]deadEvent{rec}); n != 1 || err != nil {
 			t.Fatalf("write: %d %v", n, err)
@@ -647,7 +647,7 @@ func (f failingDLFile) Write(p []byte) (int, error) {
 func TestDeadLetter_ShortWriteCutBack(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "dl")
 	d := OpenDeadLetter(DeadLetterOptions{Dir: dir})
-	rec := deadEvent{ev: Event{Raw: "first"}, reason: "conversion"}
+	rec := deadEvent{ev: Event{Rest: "first"}, reason: "conversion"}
 	if n, _ := d.Write([]deadEvent{rec}); n != 1 {
 		t.Fatal("first write")
 	}
@@ -656,7 +656,7 @@ func TestDeadLetter_ShortWriteCutBack(t *testing.T) {
 		f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0o644)
 		return failingDLFile{f}, err
 	}
-	if n, err := d.Write([]deadEvent{{ev: Event{Raw: strings.Repeat("q", 500)}}}); n != 0 || err == nil {
+	if n, err := d.Write([]deadEvent{{ev: Event{Rest: strings.Repeat("q", 500)}}}); n != 0 || err == nil {
 		t.Fatalf("failed write: %d %v", n, err)
 	}
 	d.open = ok
@@ -667,7 +667,7 @@ func TestDeadLetter_ShortWriteCutBack(t *testing.T) {
 
 func TestDeadLetter_RecordForms(t *testing.T) {
 	at := time.Date(2026, 12, 16, 1, 2, 3, 0, time.UTC)
-	b := encodeDeadLetter(at, deadEvent{ev: Event{Source: "web", Timestamp: time.Date(300000, 1, 1, 0, 0, 0, 0, time.UTC), Raw: "a\xffb"}, reason: "conversion", err: errors.New("nope")})
+	b := encodeDeadLetter(at, deadEvent{ev: Event{Source: "web", Timestamp: time.Date(300000, 1, 1, 0, 0, 0, 0, time.UTC), Rest: "a\xffb"}, reason: "conversion", err: errors.New("nope")})
 	var r deadLetterRecord
 	if err := json.Unmarshal(b, &r); err != nil {
 		t.Fatal(err)
@@ -678,7 +678,7 @@ func TestDeadLetter_RecordForms(t *testing.T) {
 	if r.RawBase64 == "" || r.Raw == "a\xffb" {
 		t.Fatalf("invalid UTF-8 not kept in raw_base64: %+v", r)
 	}
-	b = encodeDeadLetter(at, deadEvent{ev: Event{Raw: "fine"}})
+	b = encodeDeadLetter(at, deadEvent{ev: Event{Rest: "fine"}})
 	if strings.Contains(string(b), "raw_base64") {
 		t.Fatal("raw_base64 on a valid line")
 	}

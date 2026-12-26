@@ -23,14 +23,14 @@ func TestInsertBatch_RefusedRowIsPoison(t *testing.T) {
 	}
 	defer c.Close()
 	now := time.Date(2026, 5, 12, 10, 0, 0, 0, time.UTC)
-	good := ingest.Event{Timestamp: now, Source: "s", Raw: "ok", Message: "m"}
+	good := ingest.Event{Timestamp: now, Source: "s", Rest: "ok", Message: "m"}
 	cases := []struct {
 		name   string
 		bad    ingest.Event
 		reason string
 	}{
-		{"timestamp past year 294246", ingest.Event{Timestamp: time.Date(300000, 1, 1, 0, 0, 0, 0, time.UTC), Source: "s", Raw: "x"}, "conversion"},
-		{"invalid UTF-8 in raw", ingest.Event{Timestamp: now, Source: "s", Raw: "a\xffb"}, "invalid_utf8"},
+		{"timestamp past year 294246", ingest.Event{Timestamp: time.Date(300000, 1, 1, 0, 0, 0, 0, time.UTC), Source: "s", Rest: "x"}, "conversion"},
+		{"invalid UTF-8 in raw", ingest.Event{Timestamp: now, Source: "s", Rest: "a\xffb"}, "invalid_utf8"},
 	}
 	want := int64(0)
 	for _, tc := range cases {
@@ -67,7 +67,7 @@ func TestInsertBatch_OutOfMemoryIsRetained(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	big := ingest.Event{Timestamp: time.Now(), Source: "s", Raw: strings.Repeat("x", 300<<20)}
+	big := ingest.Event{Timestamp: time.Now(), Source: "s", Rest: strings.Repeat("x", 300<<20)}
 	err = c.InsertBatch(ctx, []ingest.Event{big})
 	if err == nil {
 		t.Skip("the 300MiB row stored under a 64MB limit")

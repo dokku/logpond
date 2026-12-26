@@ -131,7 +131,7 @@ func m240Fixture(t *testing.T, dir string, n int) {
 				msg = msg[:900] + " " + largeTerm + " " + msg[911:]
 			}
 			evs[i].Message = msg
-			evs[i].Raw = randomText(r, 2100)
+			evs[i].Rest = randomText(r, 2100)
 		}
 		if err := mgr.Flush(ctx, evs); err != nil {
 			t.Fatal(err)
@@ -614,8 +614,8 @@ func m240Calib(t *testing.T, dir string, n int) {
 	}
 	sets := []colSet{
 		{"builtins", []string{"host"}, 64},
-		{"attr43", []string{"host", "md5(raw) || 'abcdefghijk'"}, 64 + 16 + 43},
-		{"attr4k", []string{"host", "repeat(md5(raw), 128)"}, 64 + 16 + 4096},
+		{"attr43", []string{"host", "md5(rest) || 'abcdefghijk'"}, 64 + 16 + 43},
+		{"attr4k", []string{"host", "repeat(md5(rest), 128)"}, 64 + 16 + 4096},
 	}
 	ratios := []float64{0.15, 0.20, 0.25, 0.30, 0.33, 0.40, 0.50}
 	for _, threads := range []int{1, 3, 5, 7} {

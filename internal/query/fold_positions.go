@@ -160,7 +160,7 @@ func (e *Executor) execFoldPositions(ctx context.Context, conn *sql.Conn, seg ca
 // reports that it ran out of memory; open false that the segment is no
 // longer open.
 func (e *Executor) openFoldPositions(ctx context.Context, s catalog.Segment, fr *facetRun, promoted promote.Snapshot, base *segmentWhere, keys *foldKeys) (buf *facetScanBuf, open, plain bool, err error) {
-	sqlText, args, err := buildFoldPositions(duckdb.KeyedEventsView, nil, false, fr.exact, fr.approx, promoted, base, 0, keys)
+	sqlText, args, err := buildFoldPositions(duckdb.KeyedEventsView, openLayout, false, fr.exact, fr.approx, promoted, base, 0, keys)
 	if err != nil {
 		return nil, true, false, err
 	}

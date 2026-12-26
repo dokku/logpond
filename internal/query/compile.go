@@ -38,8 +38,8 @@ type Compiled struct {
 }
 
 // Layout lists the promoted columns one segment stores, column name to
-// DuckDB type. Active segments and segments sealed before any promotion
-// have no promoted columns. It also names the segment's row schema
+// DuckDB type. Open segments (openLayout) and segments sealed before any
+// promotion have no promoted columns. It also names the segment's row schema
 // version when that is not 1 (SchemaVersion, #143), since free text
 // and a filter on raw read a different column on a version 2 segment.
 type Layout map[string]string
@@ -203,10 +203,10 @@ func (c *compiler) leaf(l Leaf) (string, *rule, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if !isAttr && l.Field == colRaw {
-		// A filter on raw reads the stored line column: rest on a
-		// version 2 segment (#143).
-		col = quoteIdent(c.layout.lineColumn())
+	if !isAttr && l.Field == colRaw && c.layout.SchemaVersion() >= SchemaV2 {
+		// A version 2 segment has no raw column: the leaf compares the
+		// line as it was sent, rebuilt where a row is split (#143).
+		return c.lineLeaf(l)
 	}
 	// stored is the column col reads as is, which a rule can decide on;
 	// "" for an expression over attributes.
@@ -251,6 +251,99 @@ func (c *compiler) leaf(l Leaf) (string, *rule, error) {
 	default:
 		return "", nil, fmt.Errorf("invalid op %q", l.Op)
 	}
+}
+
+// lineLeaf compiles a filter on raw for a version 2 segment, so that it
+// matches the line as it was sent, as on a version 1 segment
+// (Layout.lineSQL). A whole-line row's line is its rest. For a split
+// row the line is rebuilt, which costs about what scanning raw did, so
+// the two common operators avoid it where the answer is already known:
+// eq by the line's length, and contains by looking in message and rest
+// first. Both trust a line_bytes that is there, which Logpond wrote; a
+// row without one (an imported file may lack the column, #411) is
+// rebuilt. No file is skipped by the line's values: a version 2 file has
+// no statistics of the whole line. rest is NULL exactly when the line
+// is, so the NULL tests and their rule read it.
+func (c *compiler) lineLeaf(l Leaf) (string, *rule, error) {
+	line := "(" + c.layout.lineSQL() + ")"
+	switch l.Op {
+	case OpExists:
+		return colRest + " IS NOT NULL", nullRule(colRaw, false), nil
+	case OpEq:
+		val, isNil, err := scalarValue(l.Value)
+		if err != nil {
+			return "", nil, err
+		}
+		if isNil {
+			return colRest + " IS NULL", nullRule(colRaw, true), nil
+		}
+		s, _, err := c.eq(l, line, "")
+		if err != nil || shouldLower(l) {
+			// Lower case can change a text's length, so a line compared
+			// without case is always rebuilt.
+			return s, nil, err
+		}
+		param, arg := textParam(scalarString(val))
+		// The same value is bound twice: for the length, then by eq.
+		c.args = append(c.args, arg)
+		// A row without line_bytes (a whole-line row, or one of an
+		// imported file that lacks the column) is compared as it is.
+		return "CASE WHEN line_bytes IS NOT NULL AND line_bytes <> strlen(" + param + ") THEN FALSE ELSE " + s + " END", nil, nil
+	case OpIn:
+		s, _, err := c.in(l, line, "")
+		return s, nil, err
+	case OpContains:
+		return c.lineContains(l, line)
+	case OpStartsWith:
+		s, err := c.like(l, line, "", "%")
+		return s, nil, err
+	case OpGt, OpLt, OpGte, OpLte:
+		s, _, err := c.rangeOp(l, line, false, "")
+		return s, nil, err
+	default:
+		return "", nil, fmt.Errorf("invalid op %q", l.Op)
+	}
+}
+
+// lineContains is contains over the line. A value with no `"` and no
+// `\` cannot lie across the quotes around a split row's message, and
+// when the message has nothing to escape (its encoding is its own
+// bytes, which line_bytes tells without reading it) the line holds the
+// value exactly when the message does, or rest does on one side of the
+// cut. So such a row is answered from message when it holds the value,
+// and from rest when rest does not; only a row whose rest holds the
+// value, where it may lie across the cut, or whose message has an
+// escape, is rebuilt. Any other value is looked for in the rebuilt
+// line.
+func (c *compiler) lineContains(l Leaf, line string) (string, *rule, error) {
+	val, isNil, err := scalarValue(l.Value)
+	if err != nil {
+		return "", nil, err
+	}
+	if isNil {
+		return "", nil, fmt.Errorf("op %q does not accept null", l.Op)
+	}
+	needle := fmt.Sprintf("%v", val)
+	lower := shouldLower(l)
+	if lower {
+		needle = strings.ToLower(needle)
+	}
+	param, arg := textParam(needle)
+	in := func(text string) string {
+		c.args = append(c.args, arg)
+		if lower {
+			return "contains(LOWER(" + text + "), LOWER(" + param + "))"
+		}
+		return "contains(" + text + ", " + param + ")"
+	}
+	if strings.ContainsAny(needle, "\"\\") {
+		return in(line), nil, nil
+	}
+	const plainMessage = "coalesce(line_bytes, 0) - strlen(rest) - 2 = strlen(coalesce(message, ''))"
+	return "CASE WHEN " + wholeLineSQL + " THEN " + in(colRest) +
+		" WHEN " + plainMessage + " AND " + in("coalesce(message, '')") + " THEN TRUE" +
+		" WHEN " + plainMessage + " AND NOT " + in(colRest) + " THEN FALSE" +
+		" ELSE " + in(line) + " END", nil, nil
 }
 
 // timestampDecidable reports whether DuckDB is sure to run timestamp
