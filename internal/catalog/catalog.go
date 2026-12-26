@@ -154,9 +154,9 @@ type rowScanner interface {
 
 func scanSegment(r rowScanner) (Segment, error) {
 	var s Segment
-	var ws, we sql.NullTime
+	var ts, te, ws, we segmentTime
 	err := r.Scan(
-		&s.ID, &s.State, &s.TimeStart, &s.TimeEnd, &s.RowCount, &s.SizeBytes, &s.SizeCompressed,
+		&s.ID, &s.State, &ts, &te, &s.RowCount, &s.SizeBytes, &s.SizeCompressed,
 		&s.LocalPath, &s.S3URL, &s.ArchiveRef, &s.ManifestSHA256, &s.ParquetSHA256, &s.SourceNames,
 		&s.CreatedAt, &s.SealedAt, &s.ArchivedAt, &s.RehydratedAt, &s.EvictAfter, &ws, &we,
 		&s.SchemaVersion, &s.BodiesSize, &s.BodiesSHA256, &s.BodiesWindowBytes,
@@ -164,6 +164,7 @@ func scanSegment(r rowScanner) (Segment, error) {
 	if err != nil {
 		return Segment{}, err
 	}
+	s.TimeStart, s.TimeEnd = ts.Time, te.Time
 	// The window columns are selected as plain columns and the fallback
 	// is done here: modernc.org/sqlite parses a TIMESTAMP only for a
 	// column declared as one, so a COALESCE in the select list would

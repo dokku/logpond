@@ -339,7 +339,7 @@ func TestRetention158_ReviewDegrees(t *testing.T) {
 			}
 		}
 		html := e.html(e.do("GET", "/ui/admin/retention/policy/preview", age("7")))
-		wantAll158(t, html, "Showing the 50 oldest of 63. The API returns all of them.", "<code>x49</code>")
+		wantAll158(t, html, "Showing the first 50 of 63. The API returns all of them.", "<code>x49</code>")
 		wantNone158(t, html, "<code>x50</code>")
 	})
 

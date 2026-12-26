@@ -128,7 +128,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	manifest, err := segments.ReadImportManifest(manifestTmp)
+	manifest, err := segments.ReadImportManifest(manifestTmp, s.segmentWindow)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "manifest_invalid", err.Error(), nil)
 		return
@@ -502,7 +502,7 @@ func (w *ImportWatcher) importOne(ctx context.Context, root *os.Root, stem, stag
 	if err != nil {
 		return err
 	}
-	manifest, err := segments.ReadImportManifest(manifestTmp)
+	manifest, err := segments.ReadImportManifest(manifestTmp, w.window)
 	if err != nil {
 		return err
 	}

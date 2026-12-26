@@ -901,7 +901,7 @@ func (s *Server) handleAdminImport(w http.ResponseWriter, r *http.Request) {
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)
 		return
 	}
-	manifest, err := segments.ReadImportManifest(manifestTmp)
+	manifest, err := segments.ReadImportManifest(manifestTmp, s.segmentWindow)
 	if err != nil {
 		view.Error = "manifest invalid: " + err.Error()
 		s.renderHTML(w, "fragments/admin_import_result.html", view, http.StatusOK)

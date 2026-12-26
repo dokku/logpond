@@ -413,7 +413,7 @@ func (s *Server) buildRetentionReview(view retention.View, st *retentionReviewSt
 	}
 	for i, a := range p.Actions {
 		if i == retentionReviewLimit {
-			rv.More = fmt.Sprintf("Showing the %d oldest of %d. The API returns all of them.", retentionReviewLimit, len(p.Actions))
+			rv.More = fmt.Sprintf("Showing the first %d of %d. The API returns all of them.", retentionReviewLimit, len(p.Actions))
 			break
 		}
 		end := a.WindowEnd.UTC()
