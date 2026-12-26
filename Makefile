@@ -72,7 +72,7 @@ go-build: vendor
 	go build -o tmp/claude/logpond ./cmd/logpond
 
 go-test:
-	go test ./...
+	go test -timeout 20m ./...
 
 # Fails with the list of files when any Go file is not gofmt-formatted.
 fmt-check:

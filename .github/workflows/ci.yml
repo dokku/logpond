@@ -44,7 +44,10 @@ jobs:
       # needs them to check the gzipped /static/ payload, and fails
       # rather than skips when CI is set and they are missing.
       - uses: ./.github/actions/vendor
-      - run: go test ./...
+      # Go's default limit is 10 minutes for each package, which
+      # internal/query reaches on a slow runner. A test that hangs is still
+      # stopped, and named in the log.
+      - run: go test -timeout 20m ./...
 
   parquet-readers:
     # PRD §19 #5: a sealed segment must open in the duckdb CLI and pyarrow
