@@ -33,6 +33,12 @@ type RecoverResult struct {
 	// and OpenPending the reopens; both are retried by the seal loop.
 	Deferred    int
 	OpenPending []string
+	// Unopened are the segments whose files need more memory to open
+	// than there is (#443); the seal loop tries them again.
+	Unopened []string
+	// Waiting are those there is no memory to have open beside the others
+	// of their window; the seal loop opens them once there is.
+	Waiting []string
 }
 
 // Recover scans the data directory and reconciles with the catalog per
@@ -65,7 +71,9 @@ type RecoverResult struct {
 //     has a queued job, a reserved late file or a deferred reopen
 //     counts as present.
 //  7. The remaining active segments are reopened; a missing A or B is
-//     created empty. A reopen that fails on a full disk is deferred.
+//     created empty. A reopen that fails on a full disk is deferred,
+//     and one that needs more memory than there is leaves the segment
+//     closed (#443).
 //  8. Lone WALs move to orphans/, and scratch (spill folders, partial
 //     Parquets) is removed.
 //
@@ -74,6 +82,8 @@ type RecoverResult struct {
 // the seal pass retries them before it seals anything.
 func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 	var result RecoverResult
+	m.setRecovering(true)
+	defer m.setRecovering(false)
 	// Startup's inspections follow the whole sealed-read rule (#255).
 	ctx = withInspectCaller(ctx, InspectAtStartup)
 
@@ -332,8 +342,16 @@ func (m *Manager) Recover(ctx context.Context) (RecoverResult, error) {
 	}
 
 	// 7. Reopen the rest.
-	for id := range activeFiles {
+	for _, id := range m.openOrder(activeFiles) {
+		if m.waitForRoom(id) {
+			result.Waiting = append(result.Waiting, id)
+			continue
+		}
 		if _, err := m.open(ctx, id, !noRowInsert[id]); err != nil {
+			if needsMemory(err) {
+				result.Unopened = append(result.Unopened, id)
+				continue
+			}
 			if !diskspace.IsFull(err) {
 				return result, fmt.Errorf("reopening recovered active %s: %w", id, err)
 			}

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -269,8 +268,8 @@ func (e *Evaluator) count(ctx context.Context, a catalog.SavedQueryAlert, now ti
 	if msg := query.WrongColumnsMessage(unavailable.WrongColumns()); msg != "" {
 		return 0, false, errors.New(msg)
 	}
-	if ids := unavailable.IDs(); len(ids) > 0 {
-		return 0, false, fmt.Errorf("segments unavailable while the disk is full: %s", strings.Join(ids, ", "))
+	if err := unavailable.UnavailableError(); err != nil {
+		return 0, false, err
 	}
 	// A sealed segment too large for memory_limits.sealed_reads is
 	// skipped the same way, and fails the evaluation the same way (#173).

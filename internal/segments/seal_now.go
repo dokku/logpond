@@ -190,6 +190,9 @@ func (m *Manager) addLeftoversLocked(req *sealRequest) {
 	for id := range m.openPending {
 		add(id, "its reopen at startup is waiting for free disk")
 	}
+	for id := range m.unopened {
+		add(id, "it could not be opened with the memory Logpond has; the Admin view and the log say what to do")
+	}
 	for id := range m.queued {
 		add(id, "a leftover job (a copy check or a late seal) for its files is queued on the seal loop; run the seal again once it has run")
 	}

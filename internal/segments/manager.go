@@ -22,6 +22,7 @@ import (
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/promote"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
@@ -59,9 +60,16 @@ type Options struct {
 	// range and sources is given (#255). 0 gives it the floor, 64MB, on
 	// one thread.
 	SealedReadLimit int64
-	Catalog         *catalog.Catalog
-	Logger          *slog.Logger
-	Now             func() time.Time // injectable clock for tests
+	// ReplayCeiling is the highest memory limit a segment's files may be
+	// opened under when their WALs need more than MemoryLimit
+	// (limits.ReplayCeiling, #443). Nil is four times the larger limit.
+	ReplayCeiling func(limits.ReplayUse) int64
+	// SpareOpen is how many segments beside one per window may be open
+	// at once (limits.SpareOpen, #443). Nil is no limit.
+	SpareOpen func() int
+	Catalog   *catalog.Catalog
+	Logger    *slog.Logger
+	Now       func() time.Time // injectable clock for tests
 	// Promoted holds the attribute fields sealing writes as columns
 	// (PRD §7.2). Each seal reads the list current at that moment, so a
 	// config reload applies from the next seal on. Nil promotes nothing.
@@ -229,6 +237,16 @@ type Manager struct {
 	sealUnresolved map[string]*activeSegment
 	unresolved     map[string]unresolvedSeal
 	openPending    map[string]bool
+	// unopened holds the segments whose files need more memory to open
+	// than there is (#443, unopened.go); recovering is set while Recover
+	// runs. replayMu is held by the one raised replay running, and taken
+	// with a connection's lock or openMu held, never the other way round.
+	unopened      map[string]*unopenedSegment
+	recovering    bool
+	replayMu      sync.Mutex
+	replayCeiling func(limits.ReplayUse) int64
+	spareOpen     func() int
+	turns         uint64 // guarded by mu
 	// deferred are recovery actions that failed on a full disk.
 	deferred []deferredAction
 	backoff  map[string]*sealBackoff
@@ -293,6 +311,13 @@ type activeSegment struct {
 	// them by their own time while the segment is open (#210). Guarded
 	// by Manager.mu; they only ever widen.
 	lo, hi time.Time
+	// turn is a count of Manager.turns at its opening. sealFailed is set
+	// once a seal of it has failed since, and delayedAt is when the first
+	// seal since was delayed for disk: it then gives its place to a
+	// closed one of its window (#443). Guarded by Manager.mu.
+	turn       uint64
+	sealFailed bool
+	delayedAt  time.Time
 	// reopenErr is why its reopen after a failed seal failed, while it
 	// waits in reopenPending; guarded by Manager.mu (#233).
 	reopenErr error
@@ -378,6 +403,9 @@ func New(opts Options) (*Manager, error) {
 		sealUnresolved: map[string]*activeSegment{},
 		unresolved:     map[string]unresolvedSeal{},
 		openPending:    map[string]bool{},
+		unopened:       map[string]*unopenedSegment{},
+		replayCeiling:  opts.ReplayCeiling,
+		spareOpen:      opts.SpareOpen,
 		backoff:        map[string]*sealBackoff{},
 		delayed:        map[string]time.Time{},
 		removals:       map[string]pendingRemoval{},
@@ -543,6 +571,12 @@ func (m *Manager) insert(ctx context.Context, seg *activeSegment, rows []ingest.
 	}
 	m.widenFor(seg, rows)
 	if err := seg.conn.InsertBatch(ctx, rows); err != nil {
+		if needsMemory(err) {
+			// Closed until it can be opened: Flush stores these rows
+			// elsewhere, as for a segment that is sealing (#443).
+			m.closeUnopened(seg, m.active, err)
+			return fmt.Errorf("writing %d events to segment %s: %w: %w", len(rows), seg.id, errSealing, err)
+		}
 		if errors.Is(err, duckdb.ErrFrozen) {
 			return fmt.Errorf("writing %d events to segment %s: %w", len(rows), seg.id, errSealing)
 		}
@@ -595,6 +629,9 @@ func (m *Manager) ActiveBounds(id string) (lo, hi time.Time, ok bool) {
 		if s, found := set[id]; found {
 			return s.lo, s.hi, true
 		}
+	}
+	if u := m.unopened[id]; u != nil {
+		return u.lo, u.hi, true
 	}
 	return time.Time{}, time.Time{}, false
 }
@@ -757,6 +794,10 @@ func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSeg
 	m.mu.Lock()
 	pending := m.openPending[id]
 	queued := m.queued[id]
+	var failedAt int64
+	if u := m.unopened[id]; u != nil {
+		failedAt = u.failedAt
+	}
 	m.mu.Unlock()
 	if queued {
 		// A leftover job owns these files; opening them would put a live
@@ -783,6 +824,8 @@ func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSeg
 		CheckpointBytes: m.checkpointBytes,
 		EventSize:       m.eventSize,
 		MaxThreads:      m.maxThreads,
+		RaiseReplay:     m.raiseReplay(id),
+		MemoryFailedAt:  failedAt,
 	}
 	if hook := m.hooks.beforeCheckpoint; hook != nil {
 		openOpts.BeforeCheckpoint = func(string) { hook(id) }
@@ -793,6 +836,12 @@ func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSeg
 	openOpts.Observer = &segmentCheckpointObserver{id: id, logger: m.logger, next: m.ckptObs}
 	conn, err := m.openFile(ctx, path, openOpts)
 	if err != nil {
+		if needsMemory(err) {
+			// Whoever opened it: nothing waits for it from here (#443).
+			err = fmt.Errorf("opening active segment %s: %w", id, err)
+			m.markUnopened(id, err)
+			return nil, err
+		}
 		if pending {
 			return nil, fmt.Errorf("opening active segment %s: %w: %w", id, ErrSegmentUnavailable, err)
 		}
@@ -820,8 +869,11 @@ func (m *Manager) open(ctx context.Context, id string, withRow bool) (*activeSeg
 		_ = conn.Close()
 		return nil, errors.New("manager is closing")
 	}
+	m.turns++
+	seg.turn = m.turns
 	m.active[id] = seg
 	delete(m.openPending, id)
+	delete(m.unopened, id)
 	m.noteLateOpenLocked(id)
 	m.mu.Unlock()
 	m.holdNew(ctx, seg)
@@ -881,6 +933,10 @@ func (m *Manager) lookupOpen(id string) (*activeSegment, bool, error) {
 		return s, true, nil
 	}
 	if _, ok := m.sealing[id]; ok {
+		return nil, true, fmt.Errorf("opening segment %s: %w", id, errSealing)
+	}
+	// Only the seal loop opens one that needs more memory (#443).
+	if u := m.unopened[id]; u != nil && !u.opening {
 		return nil, true, fmt.Errorf("opening segment %s: %w", id, errSealing)
 	}
 	// A retired segment's reader still has its files open (#209).
@@ -992,9 +1048,10 @@ var ErrSegmentUnavailable = diskspace.ErrSegmentUnavailable
 var ErrSegmentReopening = duckdb.ErrReopening
 
 // UnavailableIDs lists the open segments that cannot be read now for
-// lack of disk: their reopen failed on a full disk or was deferred for
-// one. A reopen in progress, or one that failed for another reason, is
-// not listed (#233).
+// lack of disk or memory: their reopen failed on a full disk or was
+// deferred for one, or needs more memory than there is (#443). A reopen
+// in progress, or one that failed for another reason, is not listed
+// (#233).
 func (m *Manager) UnavailableIDs() []string {
 	m.mu.Lock()
 	var out []string
@@ -1006,13 +1063,16 @@ func (m *Manager) UnavailableIDs() []string {
 	for id := range m.openPending {
 		out = append(out, id)
 	}
+	for id := range m.unopened {
+		out = append(out, id)
+	}
 	segs := make([]*activeSegment, 0, len(m.active))
 	for _, s := range m.active {
 		segs = append(segs, s)
 	}
 	m.mu.Unlock()
 	for _, s := range segs {
-		if broken, err := s.conn.ReopenState(); broken && diskspace.IsFull(err) {
+		if broken, err := s.conn.ReopenState(); broken && isUnavailable(err) {
 			out = append(out, s.id)
 		}
 	}
@@ -1136,6 +1196,7 @@ func (m *Manager) SealOnce(ctx context.Context) ([]string, error) {
 		cause = "seals are paused while recovery work waits for free disk"
 		return nil, nil
 	}
+	m.retryUnopened(ctx)
 	m.mu.Lock()
 	ids := m.sealableWantLocked(m.now(), want)
 	m.mu.Unlock()
@@ -1462,8 +1523,13 @@ func (o *segmentCheckpointObserver) ObserveOverCap(file string, walBytes int64, 
 // could not attach the files: searches of the segment fail, or skip it
 // on a full disk, until the next write reopens it (#233).
 func (o *segmentCheckpointObserver) ObserveReopenFailed(err error) {
-	o.logger.Error("reopening a segment after a failed checkpoint failed; searches of it fail until the next write reopens it",
-		"id", o.id, "disk_full", diskspace.IsFull(err), "err", err)
+	if needsMemory(err) {
+		o.logger.Error("reopening a segment after a failed checkpoint needs more memory than Logpond can give it; searches report it unavailable, and the next write or seal pass closes it",
+			"id", o.id, "err", err)
+	} else {
+		o.logger.Error("reopening a segment after a failed checkpoint failed; searches of it fail until the next write reopens it",
+			"id", o.id, "disk_full", diskspace.IsFull(err), "err", err)
+	}
 	if r, ok := o.next.(duckdb.ReopenObserver); ok {
 		r.ObserveReopenFailed(err)
 	}

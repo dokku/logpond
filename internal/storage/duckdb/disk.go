@@ -123,15 +123,32 @@ func (c *Connection) Broken() bool {
 }
 
 // ReopenState is Broken and, when it holds, the failed attach's error,
-// read under one lock. The caller classifies the error (a full disk or
-// not); it names the database file.
+// read as one. The caller classifies the error (a full disk or
+// not); it names the database file. It takes no lock: a write or a
+// replay holds mu for as long as it runs, and /healthz and /metrics ask
+// every open segment (#443).
 func (c *Connection) ReopenState() (broken bool, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed || !c.broken || c.ck.stopping {
+	u := c.unreadable.Load()
+	if u == nil {
 		return false, nil
 	}
-	return true, c.reopenErr
+	return true, u.err
+}
+
+type unreadable struct{ err error }
+
+// noteStateLocked updates ReopenState's answer, after every change of
+// closed, broken, reopenErr or ck.stopping. mu is held.
+func (c *Connection) noteStateLocked() {
+	broken := c.broken && !c.ck.stopping
+	if c.closed {
+		broken = needsReopen(c.reopenErr) // closed because it could not reopen (#443)
+	}
+	if !broken {
+		c.unreadable.Store(nil)
+		return
+	}
+	c.unreadable.Store(&unreadable{c.reopenErr})
 }
 
 // Reopening reports whether a reopen is in progress; a Close in

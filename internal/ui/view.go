@@ -30,6 +30,9 @@ type pageData struct {
 	// Rehydrate156 is the rehydrate dialog's data for admins on the
 	// Search and Admin views (#156); nil otherwise.
 	Rehydrate156 *rehydrateDialogView
+	// Unopened are the open segments that need more memory to open, for
+	// admins on the Admin view (#443).
+	Unopened []unopenedView
 }
 
 // tailPage is the body of the Live tail view.
@@ -303,6 +306,10 @@ type resultsView struct {
 	// Unavailable lists the open segments the search skipped because
 	// they cannot be read while the disk is full (#144).
 	Unavailable []string
+	// NeedsMemory lists those it skipped because they need more memory
+	// to open (#443).
+	NeedsMemory       []string
+	NeedsMemoryAdvice string
 	// Wrong says which segments the search skipped because their columns
 	// cannot be read, and why (#411).
 	Wrong string

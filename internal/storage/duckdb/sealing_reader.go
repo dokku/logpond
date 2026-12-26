@@ -14,8 +14,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
-
 	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/limits"
 )
@@ -49,6 +47,7 @@ func (c *Connection) CheckpointFrozen(ctx context.Context) error {
 		}
 		if checkpointFrozenHook != nil {
 			if err := checkpointFrozenHook(cat); err != nil {
+				c.noteCheckpointMemory(err)
 				return fmt.Errorf("checkpointing %s before its seal: %w", dbFile(c.path, f), err)
 			}
 		}
@@ -57,6 +56,7 @@ func (c *Connection) CheckpointFrozen(ctx context.Context) error {
 			return errClosed
 		}
 		if _, err := conn.ExecContext(ctx, "CHECKPOINT "+quoteIdent(cat)); err != nil {
+			c.noteCheckpointMemory(err)
 			return fmt.Errorf("checkpointing %s before its seal: %w", dbFile(c.path, f), err)
 		}
 	}
@@ -166,7 +166,7 @@ func OpenReader(ctx context.Context, path string, o ReaderOptions) (*Reader, err
 	}
 	var once sync.Once
 	var initErr error
-	connector, err := duckdbdriver.NewConnector(instanceDSN, func(execer driver.ExecerContext) error {
+	connector, err := newConnector(func(execer driver.ExecerContext) error {
 		bg := context.Background()
 		exec := func(stmt string) error {
 			_, err := execer.ExecContext(bg, stmt, nil)
@@ -408,11 +408,11 @@ func (r *Reader) Close() error {
 		start := time.Now()
 		warned := false
 		poll := time.Millisecond
-		for r.db.Stats().OpenConnections > 0 {
+		for openConns(r.db) > 0 {
 			if !warned && time.Since(start) >= heldReadWarnAfter {
 				warned = true
 				if r.opts.OnHeldReads != nil {
-					r.opts.OnHeldReads(r.db.Stats().OpenConnections, time.Since(start))
+					r.opts.OnHeldReads(openConns(r.db), time.Since(start))
 				}
 			}
 			time.Sleep(poll)

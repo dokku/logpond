@@ -12,6 +12,7 @@ import "time"
 //   - segments whose seal failed and whose reopen failed (reopenPending),
 //     seals whose catalog write is unconfirmed (sealUnresolved), and ids
 //     whose reopen at startup failed on a full disk (openPending);
+//   - closed windows whose files need more memory to open (unopened);
 //   - windows with a queued or running late seal (jobLateSeal and
 //     jobSealReserved), once per window.
 //
@@ -43,6 +44,12 @@ func (m *Manager) SealBacklog(now time.Time) (pending int, lag time.Duration) {
 			add(id, t.Add(m.window).Add(m.sealGrace))
 		} else {
 			add(id, now)
+		}
+	}
+	for id := range m.unopened {
+		// Only a closed window's: the current one is not due yet.
+		if t, err := time.Parse(SegmentIDFormat, fileWindow(id)); err == nil && !t.Add(m.window).After(cutoff) {
+			add(id, t.Add(m.window).Add(m.sealGrace))
 		}
 	}
 	jobs := make([]leftoverJob, 0, len(m.queue)+1)

@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"flag"
 	"fmt"
 	"math/rand/v2"
@@ -264,7 +263,7 @@ func appenderOn(conn *sql.Conn, cat string) (*duckdbdriver.Appender, error) {
 	var a *duckdbdriver.Appender
 	err := conn.Raw(func(dc any) error {
 		var err error
-		a, err = duckdbdriver.NewAppender(dc.(driver.Conn), cat, "main", "events")
+		a, err = duckdbdriver.NewAppender(driverConn(dc), cat, "main", "events")
 		return err
 	})
 	return a, err

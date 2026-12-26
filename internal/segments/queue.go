@@ -355,7 +355,7 @@ func (m *Manager) copyCheck(ctx context.Context, j leftoverJob) error {
 	defer release()
 	o := m.privateOptions(j.id+".count", 0)
 	defer func() { _ = os.RemoveAll(o.TempDir) }()
-	counts, err := duckdb.CountFiles(ctx, []string{paths[0], paths[2]}, o)
+	counts, err := duckdb.CountFilesRaised(ctx, []string{paths[0], paths[2]}, o, m.raiseReplay(j.id))
 	if err != nil {
 		return err
 	}

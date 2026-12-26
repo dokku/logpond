@@ -64,7 +64,14 @@ func (m *Manager) activeForRead(id string) (seg *activeSegment, open bool, err e
 		pendingErr = pending.reopenErr
 	}
 	openPending := m.openPending[id]
+	var unopened error
+	if u := m.unopened[id]; u != nil {
+		unopened = u.err
+	}
 	m.mu.Unlock()
+	if unopened != nil {
+		return nil, true, errUnavailable(id, unopened)
+	}
 	if openPending || (reopening && diskspace.IsFull(pendingErr)) {
 		return nil, true, fmt.Errorf("querying active segment %s: %w", id, ErrSegmentUnavailable)
 	}
@@ -74,8 +81,8 @@ func (m *Manager) activeForRead(id string) (seg *activeSegment, open bool, err e
 	if !ok {
 		return nil, false, nil
 	}
-	if broken, rerr := seg.conn.ReopenState(); broken && diskspace.IsFull(rerr) {
-		return nil, true, fmt.Errorf("querying active segment %s: %w", id, ErrSegmentUnavailable)
+	if broken, rerr := seg.conn.ReopenState(); broken && isUnavailable(rerr) {
+		return nil, true, errUnavailable(id, rerr)
 	}
 	return seg, true, nil
 }
@@ -85,8 +92,8 @@ func (m *Manager) activeForRead(id string) (seg *activeSegment, open bool, err e
 // it failed for another reason, else the read's own error.
 func readError(seg *activeSegment, id string, err error) error {
 	if broken, rerr := seg.conn.ReopenState(); broken {
-		if diskspace.IsFull(rerr) {
-			return fmt.Errorf("querying active segment %s: %w", id, ErrSegmentUnavailable)
+		if isUnavailable(rerr) {
+			return errUnavailable(id, rerr)
 		}
 		return fmt.Errorf("querying active segment %s: %w", id, duckdb.ErrBroken)
 	}

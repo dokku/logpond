@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
-	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
@@ -470,7 +469,7 @@ type openState int
 const (
 	openRead        openState = iota // read
 	openSealing                      // sealing, and its reader cannot open (#209): readable again once it is sealed
-	openUnavailable                  // the disk is full
+	openUnavailable                  // the disk is full, or it needs more memory (#443)
 )
 
 func (e *Executor) eventByTimeOnce(ctx context.Context, id eventID) (EventResult, error) {
@@ -524,7 +523,12 @@ func (e *Executor) eventByTimeOnce(ctx context.Context, id eventID) (EventResult
 			return EventResult{}, fmt.Errorf("segment %s is sealing; retry once the seal has finished: %w", sealing, ErrSegmentSealing)
 		}
 		if unavailable != "" {
-			return EventResult{}, fmt.Errorf("segment %s: %w", unavailable, diskspace.ErrSegmentUnavailable)
+			return EventResult{}, fmt.Errorf("segment %s: %w", unavailable, e.unavailableErr(unavailable))
+		}
+		if e.segmentUnavailable(id.segment) {
+			// The id names the segment that has it, whose event times
+			// may not be known (#443).
+			return EventResult{}, fmt.Errorf("segment %s: %w", id.segment, e.unavailableErr(id.segment))
 		}
 		if len(archived) > 0 {
 			return EventResult{}, archivedError(id, archived...)

@@ -328,6 +328,7 @@ func (c *Connection) endOpLocked(id, gen uint64, err error) chan struct{} {
 // closed when it ends.
 func (c *Connection) beginStopLocked() chan struct{} {
 	c.ck.stopping = true
+	c.noteStateLocked()
 	stopDone := make(chan struct{})
 	c.ck.stopDone = stopDone
 	return stopDone
@@ -350,6 +351,7 @@ func (c *Connection) finishReopen(ctx context.Context, stopDone chan struct{}) e
 	defer c.mu.Unlock()
 	err := c.attachLocked(ctx)
 	c.ck.stopping = false
+	c.noteStateLocked()
 	close(stopDone)
 	c.maybeStartLocked()
 	return err
@@ -391,8 +393,10 @@ func (c *Connection) checkpointFile(conn *sql.Conn, f int) (time.Duration, error
 	}
 	d := time.Since(start)
 	if err != nil {
+		c.noteCheckpointMemory(err)
 		return d, fmt.Errorf("checkpointing %s: %w", catalogs[f], err)
 	}
+	c.memoryFailedAt.Store(0)
 	return d, nil
 }
 
@@ -582,6 +586,7 @@ func (c *Connection) closeFile() error {
 		break
 	}
 	c.ck.stopping = true
+	c.noteStateLocked()
 	stopDone := make(chan struct{})
 	c.ck.stopDone = stopDone
 	wait := c.settleOpLocked()
@@ -593,6 +598,7 @@ func (c *Connection) closeFile() error {
 	<-c.ck.loopDone
 	c.mu.Lock()
 	c.closed = true
+	c.noteStateLocked()
 	c.releaseFrozenLocked()
 	db, err := c.closeHandlesLocked()
 	gen := c.ck.gen

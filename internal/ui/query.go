@@ -158,6 +158,8 @@ func (s *Server) buildResultsView(resp query.Response, req query.Request) result
 		Wrong:       query.WrongColumnsMessage(resp.WrongColumns),
 		TooLarge:    tooLargeIDs(resp.TooLarge),
 	}
+	out.NeedsMemory, out.Unavailable = s.executor.SplitNeedsMemory(out.Unavailable)
+	out.NeedsMemoryAdvice = s.executor.NeedsMemoryAdvice(out.NeedsMemory)
 	if resp.NextCursor != "" {
 		saved := savedFromRequest(req)
 		raw, _ := json.Marshal(saved)
