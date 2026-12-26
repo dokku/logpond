@@ -45,7 +45,7 @@ The catalog stores a time as text in UTC, and the driver parses years 0 to 9999.
 
 - `ReadImportManifest` refuses it for each of the four times. The lower bound is year 0 and not 1970: ingest takes events with early dates, such as one in 1900, and the export of a segment that holds one must import.
 - `scanSegment` reads such a time as the nearest one it can hold (`segmentTime`), so a server that has the row starts again without a migration. The row can be listed, evicted, archived and removed. It is done on reading because an event does the same: ingest takes the years DuckDB stores, up to 294246, and a seal copies the event's time to the row. The clamped time also fits a manifest, which JSON limits to the same years, so that segment can be archived.
-- The text in the row stays, and SQL compares it as text. A sealed segment with an event past year 9999 has a `time_end` that sorts before 2026, so searches do not select it. That was so before and is not changed here.
+- The text in the row stays, and SQL compares it as text. A sealed segment with an event past year 9999 has a `time_end` that sorts before 2026, so searches do not select it. That was so before and is not changed here; #435 does (see [435-event-years.md](435-event-years.md)).
 
 ## The window check
 

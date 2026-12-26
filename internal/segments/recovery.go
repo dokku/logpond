@@ -405,11 +405,8 @@ func (m *Manager) registerSealedFromDisk(ctx context.Context, id, path string) e
 	// Parquet's events (#231).
 	windowStart, windowEnd := start, start.Add(m.window)
 	end := windowEnd
-	if !lo.IsZero() {
-		start = lo
-	}
-	if !hi.IsZero() {
-		end = hi
+	if rows > 0 {
+		start, end = lo, hi
 	}
 	sourcesJSON, err := json.Marshal(sources)
 	if err != nil {

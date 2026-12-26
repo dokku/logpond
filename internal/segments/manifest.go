@@ -98,7 +98,8 @@ func (m Manifest) Encode() ([]byte, error) {
 }
 
 // Validate enforces the invariants the rest of the codebase relies on
-// when reading a manifest from disk or S3.
+// when reading a manifest from disk or S3. ReadManifestFile checks that
+// the time bounds are there: the zero time.Time is also an event's date.
 func (m Manifest) Validate() error {
 	if m.ManifestVersion != ManifestVersion && m.ManifestVersion != ManifestVersion2 {
 		return fmt.Errorf("unsupported manifest_version %d", m.ManifestVersion)
@@ -126,9 +127,6 @@ func (m Manifest) Validate() error {
 	}
 	if m.ParquetFilename == "" {
 		return fmt.Errorf("manifest missing parquet_filename")
-	}
-	if m.TimeStart.IsZero() || m.TimeEnd.IsZero() {
-		return fmt.Errorf("manifest missing time bounds")
 	}
 	if !m.WindowStart.IsZero() && !m.WindowEnd.IsZero() && m.WindowEnd.Before(m.WindowStart) {
 		return fmt.Errorf("manifest window_end %s is before window_start %s", m.WindowEnd, m.WindowStart)
@@ -205,6 +203,18 @@ func ReadManifestFile(path string) (Manifest, error) {
 	}
 	if err := m.Validate(); err != nil {
 		return Manifest{}, fmt.Errorf("%s: %w", path, err)
+	}
+	// 0001-01-01T00:00:00Z, which some programs send for an unset time, is
+	// Go's zero time, so the fields say whether a bound is missing (#435).
+	var bounds struct {
+		TimeStart *time.Time `json:"time_start"`
+		TimeEnd   *time.Time `json:"time_end"`
+	}
+	if err := json.Unmarshal(buf, &bounds); err != nil {
+		return Manifest{}, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	if bounds.TimeStart == nil || bounds.TimeEnd == nil {
+		return Manifest{}, fmt.Errorf("%s: manifest missing time bounds", path)
 	}
 	return m, nil
 }

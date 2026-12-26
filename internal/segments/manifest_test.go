@@ -57,8 +57,6 @@ func TestManifest_Validate(t *testing.T) {
 			TimeStart: time.Now(), TimeEnd: time.Now()}, true},
 		{"no-id", Manifest{ManifestVersion: 1, ParquetSHA256: "h", ParquetFilename: "f.parquet",
 			TimeStart: time.Now(), TimeEnd: time.Now()}, true},
-		{"no-times", Manifest{ManifestVersion: 1, SegmentID: "x", ParquetSHA256: "h",
-			ParquetFilename: "f.parquet"}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

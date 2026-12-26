@@ -73,6 +73,8 @@ func (f fillerErr) BackfillSegmentWindows(context.Context, catalog.WindowFunc) (
 	return 0, f.err
 }
 
+func (f fillerErr) RepairSegmentTimes(context.Context) (int, error) { return 0, f.err }
+
 // A full disk during the backfill warns and lets startup go on; any
 // other failure stops it.
 func TestBackfillWindows_FullDiskWarns(t *testing.T) {
@@ -82,7 +84,8 @@ func TestBackfillWindows_FullDiskWarns(t *testing.T) {
 	if err := backfillWindows(context.Background(), fillerErr{full}, time.Hour, logger); err != nil {
 		t.Fatalf("full disk: %v, want startup to go on", err)
 	}
-	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "segment windows are filled at the next start") {
+	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "segment windows are filled at the next start") ||
+		!strings.Contains(logs.String(), "are repaired at the next start") {
 		t.Fatalf("no warning logged: %s", logs.String())
 	}
 	other := errors.New("database is locked")

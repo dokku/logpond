@@ -297,10 +297,20 @@ func normalizeSavedTimeRange(raw json.RawMessage, freeze bool, now time.Time) (s
 		return tr, "query.time_range", errors.New("query.time_range.from must be before to")
 	}
 	if freeze {
-		tr.From = from.UTC().Format(time.RFC3339)
-		tr.To = to.UTC().Format(time.RFC3339)
+		tr.From = frozenTime(from)
+		tr.To = frozenTime(to)
 	}
 	return tr, "", nil
+}
+
+// frozenTime is t in RFC 3339, in UTC unless that leaves the years 0 to
+// 9999, which the format holds: then t keeps the offset it was sent with,
+// so that it can be read again (#435).
+func frozenTime(t time.Time) string {
+	if u := t.UTC(); u.Year() >= 0 && u.Year() <= 9999 {
+		t = u
+	}
+	return t.Format(time.RFC3339)
 }
 
 // parseSavedTime resolves one end of a saved time range: "now",

@@ -105,8 +105,8 @@ func (s *Server) writeEventError(w http.ResponseWriter, err error) {
 		}
 		writeError(w, http.StatusConflict, "event_archived", msg, map[string]any{
 			"segments": archived.Segments,
-			"from":     archived.From.UTC().Format(time.RFC3339),
-			"to":       archived.To.UTC().Format(time.RFC3339),
+			"from":     archived.From.UTC().Format(time.RFC3339Nano),
+			"to":       archived.To.UTC().Format(time.RFC3339Nano),
 		})
 	default:
 		s.writeQueryError(w, err)

@@ -195,11 +195,8 @@ func (m *Manager) markSealedFromDisk(ctx context.Context, id, path string) error
 	if err != nil {
 		return err
 	}
-	if lo.IsZero() {
-		lo = start
-	}
-	if hi.IsZero() {
-		hi = start.Add(m.window)
+	if rows == 0 {
+		lo, hi = start, start.Add(m.window)
 	}
 	return m.catalog.MarkSegmentSealed(ctx, id, catalog.SealedSegmentUpdate{
 		RowCount:       rows,

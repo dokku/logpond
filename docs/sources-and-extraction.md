@@ -115,6 +115,8 @@ A fraction is kept to the microsecond, the precision Logpond stores (`1715524321
 
 A number too large for any unit, such as `1e300` or an integer past a signed 64-bit integer, is out of range: that candidate is skipped like one that is not a timestamp. If no candidate produces a time and at least one was out of range, the event takes the ingest time as below, and also gets `attributes.logpond_timestamp_out_of_range = true`; the value it was sent with stays in `attributes` under its own name, and `logpond_ingest_timestamp_out_of_range_total` counts the event.
 
+A time that can be stored is kept as sent, however far off it is. Such an event is found only by a search over its own time, not over the hour it arrived in. That includes `0001-01-01T00:00:00Z`, which many programs send when a time was never set. The other events of its segment are found as usual.
+
 If every candidate fails, Logpond falls back to **ingest time** - the wall-clock instant the HTTP handler parsed the event - and sets `attributes.logpond_timestamp_fallback = true` so you can tell apart "this was really at 10:00" from "the source omitted the timestamp."
 
 ### `level`
