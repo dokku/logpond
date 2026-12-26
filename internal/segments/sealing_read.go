@@ -656,11 +656,13 @@ func (m *Manager) OpenLimit(ctx context.Context, id string) (int64, bool, error)
 		if rows.Next() {
 			err = rows.Scan(&v)
 		}
-		if cerr := rows.Close(); err == nil {
-			err = cerr
-		}
+		// Err before Close: closing the rows ends the statement's
+		// context, which Err could then report.
 		if err == nil {
 			err = rows.Err()
+		}
+		if cerr := rows.Close(); err == nil {
+			err = cerr
 		}
 		if err != nil {
 			return 0, true, err
