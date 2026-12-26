@@ -434,6 +434,9 @@ type sealedStmt struct {
 	// on before the statement runs (an export's first byte), for a
 	// failure the statement hook gives in its place.
 	started func() bool
+	// buffered is set when run hands nothing on before it has ended, so
+	// that a file in doubt is read again whatever started says (#425).
+	buffered bool
 	// where, when set, is exactly the WHERE the statement's SQL runs on
 	// a file with the given layout. A file its rule rules out is not
 	// read: skipped is called instead (#305).
@@ -441,6 +444,9 @@ type sealedStmt struct {
 	// skipped, when set, leaves the state a run that found no row
 	// leaves, for the file f.
 	skipped func(f *footer)
+	// failed is set once the file's data failed the statement, and recast
+	// once it was to run again with attributes cast (#425).
+	failed, recast bool
 }
 
 // ruleSkips turns skipping ruled-out files on; tests turn it off to
@@ -608,7 +614,11 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 		n := f.need(reads)
 		sr := e.sealed
 		if sr == nil {
-			return e.runUnbounded(ctx, sess, st, seg, f, n)
+			emitted, err := e.runUnbounded(ctx, sess, st, seg, f, n)
+			if st.again(err, emitted && !st.buffered) {
+				continue
+			}
+			return readError(err)
 		}
 		L := sr.opts.Limit
 		if f.tooLarge(n, L) {
@@ -655,8 +665,12 @@ func (e *Executor) runSealed(ctx context.Context, st sealedStmt) error {
 			continue
 		case res.err == nil:
 			return nil
-		case !isOOM(res.err):
-			return res.err
+		case st.again(res.err, res.emitted && !st.buffered):
+			// The file's data is in doubt, or attributes is cast now (#425).
+			seg = res.seg
+			continue
+		case !isOOM(res.err) || errors.As(res.err, new(errReadAgain)):
+			return readError(res.err)
 		}
 		cur := res.seg
 		if attempt == 0 && !res.emitted && (grant != L || t != 1) {
@@ -850,7 +864,9 @@ func (e *Executor) attemptSealed(ctx context.Context, sess *session, st sealedSt
 	if st.tried != nil {
 		st.tried(grant, t)
 	}
+	stat := statKey(cur.LocalPath.String)
 	res.emitted, res.err = e.execBounded(ctx, sess, st, cur, f, grant, t, n, attempt, gi)
+	res.err = e.judgeRead(ctx, sess, st, cur, f, stat, res.err)
 	return res
 }
 
@@ -949,7 +965,7 @@ func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt
 
 // runUnbounded runs st without a pool, as before #173: the session's
 // instance with no limit set.
-func (e *Executor) runUnbounded(ctx context.Context, sess *session, st sealedStmt, seg catalog.Segment, f *footer, n int64) error {
+func (e *Executor) runUnbounded(ctx context.Context, sess *session, st sealedStmt, seg catalog.Segment, f *footer, n int64) (emitted bool, err error) {
 	release := func() {}
 	if st.hold == holdStatement {
 		release = e.acquireSegment(seg.ID)
@@ -957,21 +973,21 @@ func (e *Executor) runUnbounded(ctx context.Context, sess *session, st sealedStm
 		if err != nil || !row.LocalPath.Valid || row.LocalPath.String == "" {
 			release()
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
+				return false, err
 			}
-			return errSegmentGone
+			return false, errSegmentGone
 		}
 		key, kerr := footerKey(row)
 		if kerr != nil {
 			release()
 			if os.IsNotExist(kerr) {
-				return errSegmentGone
+				return false, errSegmentGone
 			}
-			return kerr
+			return false, kerr
 		}
 		if st.sameFile != "" && key != st.sameFile {
 			release()
-			return errSegmentGone
+			return false, errSegmentGone
 		}
 		seg = row
 		if key != f.key {
@@ -980,13 +996,13 @@ func (e *Executor) runUnbounded(ctx context.Context, sess *session, st sealedStm
 			nf, err := e.footerOf(ctx, seg)
 			if err != nil {
 				release()
-				return err
+				return false, err
 			}
 			f, n = nf, nf.need(st.reads(nf.layout))
 			if st.ruledOut(f) {
 				release()
 				st.skip(f)
-				return nil
+				return false, nil
 			}
 		}
 	}
@@ -994,10 +1010,17 @@ func (e *Executor) runUnbounded(ctx context.Context, sess *session, st sealedStm
 	if st.granted != nil {
 		c, err := st.granted(seg)
 		if err != nil {
-			return err
+			return false, err
 		}
 		seg = c
 	}
+	stat := statKey(seg.LocalPath.String)
+	emitted, err = e.execUnbounded(ctx, sess, st, seg, f, n)
+	return emitted, e.judgeRead(ctx, sess, st, seg, f, stat, err)
+}
+
+// execUnbounded runs st on the session's instance without limits.
+func (e *Executor) execUnbounded(ctx context.Context, sess *session, st sealedStmt, seg catalog.Segment, f *footer, n int64) (emitted bool, err error) {
 	sess.mu.Lock()
 	defer sess.unlock()
 	path := seg.LocalPath.String
@@ -1009,16 +1032,16 @@ func (e *Executor) runUnbounded(ctx context.Context, sess *session, st sealedStm
 	}
 	db, err := sess.reader(ctx)
 	if err != nil {
-		return err
+		return emitted, err
 	}
 	gen := sess.gen
 	if sealedStmtHook != nil {
 		if err := sealedStmtHook(StmtRecord{Segment: seg.ID, Form: string(st.form), Need: n, Footer: f.footerBytes}); err != nil {
 			sess.afterRunLocked(ctx, path, f, parsed, false, !st.noKeep, err, gen)
-			return err
+			return emitted, err
 		}
 	}
-	sess.runLocked(func() { _, err = st.run(ctx, db.Conn(), seg, f) })
+	sess.runLocked(func() { emitted, err = st.run(ctx, db.Conn(), seg, f) })
 	sess.afterRunLocked(ctx, path, f, parsed, true, !st.noKeep, err, gen)
-	return err
+	return emitted, err
 }

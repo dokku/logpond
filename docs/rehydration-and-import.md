@@ -257,6 +257,7 @@ The order of the columns, the case of their names, further columns, the compress
 An import also refuses a Parquet that:
 
 - has a damaged footer, or one with more than one schema
+- has fewer values in one of the columns above than its footer says, or pages of data that cannot be found: `its column "message" has fewer values than its footer says`, or `the pages of its column "message" are damaged`. The check reads where each page starts and how many values it has, not what is in it, and takes about 1.5ms per 1,000 pages. It stops after 10 seconds, 1,048,576 pages or 64MiB of page headers and accepts the rest unchecked
 - has a column named `file_row_number`, in any case, which searches use themselves
 - has a footer with a size, a row count or an offset that cannot be right: a negative one, compressed data that is larger than the file or lies outside it, or more than 1TiB or 2^40 rows in one row group
 - has more than 10,000 columns, nested ones included, or columns nested more than 100 deep
@@ -267,7 +268,35 @@ Two causes are common. pandas writes a string column whose every value is `NaN` 
 Versions up to v0.1.4 did not check this, and what they imported stays:
 
 - A segment without one of the text columns or `attributes`, or with one of another type, is still read. A missing column is empty in every event, as if the file held `NULL` there, a number or binary column is read as text, and a list, a struct or a map as JSON. Filters, sorts and facets on the column work, and there is no warning. An import of the same file is refused, so that whoever makes it can put it right.
-- A segment that cannot be read is skipped: `timestamp` is missing or is no timestamp, a column is named `file_row_number`, `message_at` or `line_bytes` of schema version 2 is missing or no integer, or the footer is damaged or over a limit above (256MiB of memory rather than 120MiB, for segments that are already stored). The search page and the API's `segment_unavailable` warning name it with the reason, and an alert whose time range covers it keeps its state. Before, most searches that read such a segment failed; one with a column named `file_row_number` still answered counts and histograms, which it no longer does. [Repair it](#repairing-a-segment-searches-skip) to get its events back.
+- A segment that cannot be read is skipped: `timestamp` is missing or is no timestamp, a column is named `file_row_number`, `message_at` or `line_bytes` of schema version 2 is missing or no integer, or the footer is damaged or over a limit above (256MiB of memory rather than 120MiB, for segments that are already stored). [Damaged data](#damaged-data) has the same effect. The search page and the API's `segment_unavailable` warning name it with the reason, and an alert whose time range covers it keeps its state. Before, most searches that read such a segment failed; one with a column named `file_row_number` still answered counts and histograms, which it no longer does. [Repair it](#repairing-a-segment-searches-skip) to get its events back.
+
+### Damaged data
+
+An import does not read every value, so it can accept a file whose footer is fine and whose data is not, and any file can be damaged on the disk later. Logpond finds out when a search reads that data, which can be long after a search that did not need it worked. This is the same for a segment that Logpond sealed itself.
+
+A search, count, histogram, facet list or export then skips the segment, returns the other segments' events and names it with one of these reasons, in the same warning as above:
+
+| Reason | What it means |
+| --- | --- |
+| `some of its data is damaged or missing` | A page does not decompress or decode, or the file ends before its data does |
+| `a text column holds bytes that are not UTF-8` | Another tool wrote text in another encoding |
+| `its attributes hold text that is not JSON` | A column of the Parquet `JSON` type holds something else |
+| `its footer is damaged` | See [Columns](#columns) |
+
+Logpond reads the file a second time before it decides that, and only does so for errors that say that the data is at fault. A search that runs out of time or memory, a full disk or a file that is being removed is still an error, and nothing is held against the segment. So is an error Logpond does not recognize, except about the footer of a rehydrated or imported segment, which is skipped then too. Once a segment is skipped, nothing reads its file for an hour, or until the file changes or Logpond restarts. After the hour the next search tries it again. The Admin view's **Segments** tab lists the segments found so far with the path of their file, and the log has `a segment's file cannot be read; searches skip it`.
+
+What to do depends on where a good copy can be, and the warning says which applies:
+
+- **An imported segment**: copy its Parquet out of `rehydrated/` and import a corrected file, as under [Repairing a segment searches skip](#repairing-a-segment-searches-skip).
+- **A segment rehydrated from the archive**: the copy in the archive may be good. Evict the segment and rehydrate it.
+- **A segment that Logpond sealed and has archived**: fetch its Parquet from the archive and put it in place of the file.
+- **A segment that Logpond sealed and has not archived**: there is no other copy. Put one from a backup in place of the file.
+
+A file put in place is read by the next search, with no restart, also when the copy kept its old modification time.
+
+Where `attributes` is a plain string, a value that is not JSON does not cost the segment: that event is shown, counted and exported without its attributes, and matches a filter that excludes an attribute's value. The log says `a segment has attributes that are not JSON; searches read them as none`.
+
+Not every damage can be found. A changed byte can still decode to a value, just another one, and some damaged pages end Logpond itself, because DuckDB, which reads the Parquet, crashes on them (#447). If Logpond stops each time you search a certain time range, move that range's Parquet away and compare it with its manifest's `parquet_sha256`.
 
 ### Repairing a segment searches skip
 

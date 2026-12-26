@@ -116,7 +116,6 @@ func buildRehydrateBanner(segs []catalog.Segment, supported bool, running []cata
 		return nil
 	}
 	start, end := segs[0].TimeStart.UTC(), segs[0].TimeEnd.UTC()
-	var size int64
 	ids := make(map[string]bool, len(segs))
 	for _, seg := range segs {
 		if seg.TimeStart.Before(start) {
@@ -125,7 +124,6 @@ func buildRehydrateBanner(segs []catalog.Segment, supported bool, running []cata
 		if seg.TimeEnd.After(end) {
 			end = seg.TimeEnd.UTC()
 		}
-		size += seg.SizeBytes
 		ids[seg.ID] = true
 	}
 	// A lone event's segment starts and ends with it, and a rehydrate
@@ -141,7 +139,7 @@ func buildRehydrateBanner(segs []catalog.Segment, supported bool, running []cata
 		State:    rehydrateStateOffer,
 		Span:     rehydrateSpanLabel(start, end, now),
 		SpanISO:  start.Format(time.RFC3339) + " to " + end.Format(time.RFC3339),
-		Size:     "~" + rehydrateApproxBytes(size),
+		Size:     "~" + rehydrateApproxBytes(catalog.SumSizes(segs)),
 		Segments: len(segs),
 		From:     start.Format(time.RFC3339Nano),
 		To:       end.Format(time.RFC3339Nano),

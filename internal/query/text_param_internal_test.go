@@ -66,6 +66,7 @@ func TestFacetCandidates_NUL(t *testing.T) {
 	if err := q.scan(rows); err != nil {
 		t.Fatal(err)
 	}
+	commitFacets(q)
 	if want := map[string]int64{"a": 1, "a\x00b": 2}; !reflect.DeepEqual(j.counts, want) {
 		t.Errorf("counted %v, want %v", j.counts, want)
 	}

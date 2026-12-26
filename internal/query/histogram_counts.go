@@ -448,6 +448,9 @@ func (p *countsPlan) segment(ctx context.Context, s catalog.Segment, add func(b,
 			return false, nil
 		}
 		path = HistogramPathFilled
+	} else if skipWrongColumns(UnavailableFrom(ctx), p.e.foundUnreadable(s)) {
+		// Every other read leaves it out, so its counts are too (#425).
+		return true, nil
 	} else if s.State == catalog.StateRehydrated {
 		// An older version stored counts for an imported file whose other
 		// columns no search can read; it is skipped here too (#411).
@@ -491,11 +494,11 @@ func (p *countsPlan) segment(ctx context.Context, s catalog.Segment, add func(b,
 			needEnd = true
 		}
 	}
-	for b, n := range got {
-		add(b, n)
-	}
 	p.e.hcounts.observe(path)
 	if !needStart && !needEnd {
+		for b, n := range got {
+			add(b, n)
+		}
 		return true, nil
 	}
 	var parts []string
@@ -523,7 +526,18 @@ func (p *countsPlan) segment(ctx context.Context, s catalog.Segment, add func(b,
 		return true, err
 	}
 	p.e.hcounts.observe(HistogramPathEdge)
-	return true, p.e.histogramSegmentWith(ctx, s, w, p.ivMs, add, false)
+	// The edges first: when the file cannot be read there, the segment is
+	// left out whole, not but for its whole minutes (#425).
+	if err := p.e.histogramSegmentWith(ctx, s, w, p.ivMs, func(b, n int64) { got[b] += n }, false); err != nil {
+		return true, err
+	}
+	if p.e.foundUnreadable(s) != nil {
+		return true, nil
+	}
+	for b, n := range got {
+		add(b, n)
+	}
+	return true, nil
 }
 
 // fillCounts counts sealed segment s's file per minute and level and

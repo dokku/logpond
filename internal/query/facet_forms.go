@@ -113,6 +113,10 @@ type facetQuery struct {
 	reads func(Layout) readSet
 	build func(src string, layout Layout) (string, []any, error)
 	scan  func(*sql.Rows) error
+	// commit, when scan has set it, adds what it read to the jobs' counts.
+	// It is called once the segment's statements have all succeeded, so
+	// that one which cannot be read is in no facet (#425).
+	commit func()
 	// empty, when set, does what scan does with the rows of a file
 	// whose every row base rules out (#305); nil is nothing.
 	empty func()
@@ -332,12 +336,14 @@ func (e *Executor) exactSetQuery(jobs []*facetJob, promoted promote.Snapshot, ba
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		for i, j := range jobs {
-			for v, c := range got[i] {
-				j.counts[v] += c
-			}
-			if len(got[i]) > 0 {
-				j.hit++
+		q.commit = func() {
+			for i, j := range jobs {
+				for v, c := range got[i] {
+					j.counts[v] += c
+				}
+				if len(got[i]) > 0 {
+					j.hit++
+				}
 			}
 		}
 		return nil
@@ -385,7 +391,8 @@ func (e *Executor) phaseAQuery(j *facetJob, i int, promoted promote.Snapshot, ba
 
 // candidateQuery counts job's candidates exactly on a segment.
 func (e *Executor) candidateQuery(j *facetJob, promoted promote.Snapshot, base *segmentWhere) *facetQuery {
-	return &facetQuery{
+	var q *facetQuery
+	q = &facetQuery{
 		form: formCandidate, jobs: []*facetJob{j},
 		reads: func(l Layout) readSet { return base.reads(l).union(facetReads(j.spec.Field, promoted, l)) },
 		build: func(src string, layout Layout) (string, []any, error) {
@@ -407,15 +414,18 @@ func (e *Executor) candidateQuery(j *facetJob, promoted promote.Snapshot, base *
 				return err
 			}
 			list := r.([]facetRow)
-			for _, row := range list {
-				j.counts[row.Value] += row.Count
-			}
-			if len(list) > 0 {
-				j.hit++
+			q.commit = func() {
+				for _, row := range list {
+					j.counts[row.Value] += row.Count
+				}
+				if len(list) > 0 {
+					j.hit++
+				}
 			}
 			return nil
 		},
 	}
+	return q
 }
 
 // facetCandidates is the union of the segments' top lists, each value
@@ -502,6 +512,7 @@ func (e *Executor) runFacetQueries(ctx context.Context, s catalog.Segment, base 
 				}
 				return err
 			}
+			commitFacets(q)
 		}
 		return nil
 	}
@@ -538,6 +549,16 @@ func (e *Executor) runFacetQueries(ctx context.Context, s catalog.Segment, base 
 		return err
 	}
 	return e.retryFailed(ctx, s, base, qs, shared)
+}
+
+// commitFacets adds what each of qs read to its facets.
+func commitFacets(qs ...*facetQuery) {
+	for _, q := range qs {
+		if q.commit != nil {
+			q.commit()
+			q.commit = nil
+		}
+	}
 }
 
 // sharedTry is the grant and threads of a shared facets try.
@@ -588,6 +609,7 @@ func (e *Executor) retryFailed(ctx context.Context, s catalog.Segment, base *seg
 	sr := e.sealed
 	for _, q := range qs {
 		if !q.failed {
+			commitFacets(q)
 			continue
 		}
 		q.failed = false
@@ -634,6 +656,7 @@ func (e *Executor) retryFacetQuery(ctx context.Context, s catalog.Segment, base 
 	})
 	switch {
 	case err == nil:
+		commitFacets(q)
 	case skipSealed(ctx, err):
 	case errors.Is(err, ErrSealedReadOutOfMemory) || isOOM(err):
 		if q.split == nil {

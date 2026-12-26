@@ -41,6 +41,8 @@ Manifests are optional. When a manifest sits next to a Parquet file (`segment-<i
 
 Segments sealed by any Logpond version work, including the older ones with a plain timestamp and a plain string `attributes` column, and segments with [promoted attribute columns](configuration.md#promoting-attributes). Files of different kinds can be read together.
 
+`read` stops with an error when it comes upon a file whose data cannot be read, and names the file; events it printed before that are good. Leave that file out to read the others.
+
 ### Schema versions
 
 A segment file has a row schema version, which `read` tells from the file's columns:

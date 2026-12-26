@@ -214,9 +214,10 @@ func TestWrongColumns_SegmentIsUnavailable(t *testing.T) {
 	}
 }
 
-// #411: a link to an event of such a segment answers that it is not
-// there, not that the search failed.
-func TestWrongColumns_EventIsNotFound(t *testing.T) {
+// #411, #425: a link to an event of such a segment answers that the
+// segment cannot be searched, and why: not that the search failed, and
+// not that the event is not there.
+func TestWrongColumns_EventSaysWhy(t *testing.T) {
 	ctx := context.Background()
 	plain, _, _ := wrongFixture(t, "*", true)
 	resp, err := plain.Run(ctx, wrongRange())
@@ -230,7 +231,7 @@ func TestWrongColumns_EventIsNotFound(t *testing.T) {
 			if err != nil || got.Event.Message != ev.Message {
 				t.Errorf("%s: %+v, %v", ev.ID, got.Event, err)
 			}
-		} else if !errors.Is(err, query.ErrEventNotFound) {
+		} else if want := `segment 202605121300 cannot be searched: column "timestamp" is missing`; err == nil || query.PublicMessage(err) != want {
 			t.Errorf("%s: %v", ev.ID, err)
 		}
 	}

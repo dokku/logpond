@@ -405,7 +405,7 @@ func (e *Executor) placeRow(ctx context.Context, id eventID, seg catalog.Segment
 	}
 	ts := time.UnixMicro(id.ts).UTC()
 	evs, err := e.fetchSealedRows(ctx, seg, f.key, timeSpan(ts, ts), []int64{id.pos})
-	if errors.Is(err, errSegmentGone) || errors.Is(err, errRowMissing) {
+	if errors.Is(err, errSegmentGone) || errors.Is(err, errRowMissing) || skipWrongColumns(nil, err) {
 		return EventResult{}, false, nil
 	}
 	if err != nil {
@@ -490,6 +490,7 @@ func (e *Executor) eventByTimeOnce(ctx context.Context, id eventID) (EventResult
 	var fits []eventFit
 	var archived []catalog.Segment
 	var sealing, unavailable string
+	var unreadable *WrongColumnsError // the first of them (#425)
 	for _, s := range segs {
 		var got []eventFit
 		var err error
@@ -510,6 +511,12 @@ func (e *Executor) eventByTimeOnce(ctx context.Context, id eventID) (EventResult
 			continue
 		default:
 			got, err = e.sealedCandidates(ctx, id, s)
+			if wc := (*WrongColumnsError)(nil); errors.As(err, &wc) {
+				if unreadable == nil || s.ID == id.segment {
+					unreadable = wc
+				}
+				continue
+			}
 		}
 		if err != nil {
 			return EventResult{}, err
@@ -529,6 +536,9 @@ func (e *Executor) eventByTimeOnce(ctx context.Context, id eventID) (EventResult
 			// The id names the segment that has it, whose event times
 			// may not be known (#443).
 			return EventResult{}, fmt.Errorf("segment %s: %w", id.segment, e.unavailableErr(id.segment))
+		}
+		if unreadable != nil {
+			return EventResult{}, unreadable
 		}
 		if len(archived) > 0 {
 			return EventResult{}, archivedError(id, archived...)
@@ -554,7 +564,7 @@ func (e *Executor) eventByTimeOnce(ctx context.Context, id eventID) (EventResult
 		ev = evs[0]
 	} else {
 		evs, err := e.fetchSealedRows(ctx, first.seg, first.key, timeSpan(ts, ts), []int64{first.pos})
-		if errors.Is(err, errSegmentGone) || errors.Is(err, errRowMissing) {
+		if errors.Is(err, errSegmentGone) || errors.Is(err, errRowMissing) || skipWrongColumns(nil, err) {
 			return EventResult{}, errFitMoved
 		}
 		if err != nil {
@@ -642,7 +652,7 @@ func (e *Executor) sealedCandidates(ctx context.Context, id eventID, s catalog.S
 			return false, rows.Err()
 		},
 	})
-	if errors.Is(err, errSegmentGone) || skipWrongColumns(nil, err) {
+	if errors.Is(err, errSegmentGone) {
 		return nil, nil
 	}
 	return out, err

@@ -33,6 +33,9 @@ type pageData struct {
 	// Unopened are the open segments that need more memory to open, for
 	// admins on the Admin view (#443).
 	Unopened []unopenedView
+	// Unreadable are the segments whose file searches cannot read, for
+	// the same view (#425).
+	Unreadable []query.UnreadableFile
 }
 
 // tailPage is the body of the Live tail view.

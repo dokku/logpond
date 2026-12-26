@@ -32,7 +32,8 @@ func Expected(err error) bool {
 			return true
 		}
 	}
-	return false
+	// A segment that cannot be searched says why itself (#425).
+	return errors.As(err, new(*WrongColumnsError))
 }
 
 // PublicMessage is the text of an executor error for its caller: a named
@@ -46,6 +47,10 @@ func PublicMessage(err error) string {
 		return "the query was cancelled"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "the query ran out of time"
+	}
+	var wc *WrongColumnsError
+	if errors.As(err, &wc) {
+		return wc.Error()
 	}
 	// One that needs more memory to open is not the disk's fault, and says
 	// what to do (#443).

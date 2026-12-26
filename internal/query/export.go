@@ -560,6 +560,7 @@ func (x *Export) segmentKeys(ctx context.Context, s *exportSegment, idx int32, n
 				return false, fmt.Errorf("segment %s: reading keys: %w", id, err)
 			}
 			defer rows.Close()
+			out, s.unsorted = nil, false // it may run again
 			for rows.Next() {
 				k := exportKey{seg: idx}
 				if err := rows.Scan(&k.ts, &k.num); err != nil {
@@ -581,6 +582,11 @@ func (x *Export) segmentKeys(ctx context.Context, s *exportSegment, idx int32, n
 		},
 	})
 	if errors.Is(err, errSegmentGone) {
+		return nil, errSkipSegment
+	}
+	if skipWrongColumns(nil, err) {
+		// Its data cannot be read (#425).
+		x.snap.skipped = append(x.snap.skipped, id)
 		return nil, errSkipSegment
 	}
 	if err != nil {
@@ -778,7 +784,7 @@ func (x *Export) readSubRun(ctx context.Context, cols StreamColumns, s *exportSe
 	id := s.ss.seg.ID
 	var buf []ResultEvent
 	err := x.e.runSealed(ctx, sealedStmt{
-		seg: s.ss.seg, form: formExport, hold: holdCaller, started: func() bool { return x.started },
+		seg: s.ss.seg, form: formExport, hold: holdCaller, started: func() bool { return x.started }, buffered: true,
 		reads: func(l Layout) readSet { return exportReads(cols).union(x.where.reads(l)) },
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			buf = buf[:0]
@@ -932,7 +938,7 @@ func (x *Export) fetchGroup(ctx context.Context, cols StreamColumns, s *exportSe
 		part := keys[start:min(start+size, len(keys))]
 		start += len(part)
 		err := x.e.runSealed(ctx, sealedStmt{
-			seg: s.ss.seg, form: formExport, hold: holdCaller, started: func() bool { return x.started },
+			seg: s.ss.seg, form: formExport, hold: holdCaller, started: func() bool { return x.started }, buffered: true,
 			reads: func(l Layout) readSet { return exportReads(cols).union(x.where.reads(l)) },
 			run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 				buf = buf[:0]
@@ -1138,7 +1144,7 @@ func (e *Executor) streamSegment(ctx context.Context, ss snapSegment, w *segment
 		return 0, nil
 	}
 	n := 0
-	err := e.runSealed(ctx, sealedStmt{
+	st := sealedStmt{
 		seg: s, form: formExport, where: w.forLayout,
 		reads: func(l Layout) readSet { return w.reads(l).union(exportReads(cols)) },
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
@@ -1162,7 +1168,18 @@ func (e *Executor) streamSegment(ctx context.Context, ss snapSegment, w *segment
 			n += got
 			return n > 0, err
 		},
-	})
+	}
+	err := e.runSealed(ctx, st)
+	if n > 0 && IsDataError(err) {
+		// Rows were handed on, so the file was not read again to be sure.
+		// Do it without them, for the next export to leave it out (#425).
+		sent := n
+		fn, st.buffered = func(ResultEvent) error { return nil }, true
+		if ferr := e.runSealed(ctx, st); skipWrongColumns(nil, ferr) {
+			err = ferr
+		}
+		n = sent
+	}
 	if errors.Is(err, errSegmentGone) {
 		return n, nil
 	}

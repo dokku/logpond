@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,7 +95,7 @@ func (s *Server) segmentWarnings(ids []string, wrong map[string]string, tooLarge
 		segs := slices.Sorted(maps.Keys(wrong))
 		out = append(out, warningDTO{
 			Code:     "segment_unavailable",
-			Message:  query.WrongColumnsMessage(wrong) + ". The events are missing from these results: copy the segment's Parquet out of rehydrated/, import a corrected file under another segment_id, and only then evict the segment",
+			Message:  s.executor.WrongColumnsNotice(context.Background(), wrong),
 			Segments: segs,
 		})
 	}
@@ -387,6 +388,10 @@ func (s *Server) writeQueryError(w http.ResponseWriter, err error) {
 		// of the read's wait (#233).
 		w.Header().Set("Retry-After", segmentReopeningRetryAfter)
 		writeError(w, http.StatusServiceUnavailable, "segment_reopening", query.PublicMessage(err), nil)
+	case errors.As(err, new(*query.WrongColumnsError)):
+		// An event in a segment that cannot be read, or an export that
+		// kept finding more of them (#411, #425).
+		writeError(w, http.StatusServiceUnavailable, "segment_unavailable", query.PublicMessage(err), nil)
 	case errors.Is(err, query.ErrSealedReadsBusy):
 		// The sealed-read pool stayed full for a request's first
 		// statement's 30s wait while more than four other requests were queued
