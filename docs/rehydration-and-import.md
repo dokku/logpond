@@ -79,7 +79,7 @@ Each rehydrated segment has its own time limit. When you rehydrate, you choose i
 
 Rehydrating a segment that is already rehydrated never shortens its limit: a longer choice lengthens it, a shorter one leaves it as it is, and a segment kept until removed stays that way.
 
-Segments kept until removed still count toward `retention.max_size`, so do not pin so many that retention starts deleting your fresh sealed segments to make room.
+Segments kept until removed still count toward `retention.max_size`, and it deletes them, like all rehydrated and imported segments, before the segments this server collected. Leave room for them under the cap.
 
 ### Extending or pinning a rehydrated segment
 
@@ -108,7 +108,7 @@ curl -H "Authorization: Bearer $LOGPOND_TOKEN" -X PATCH http://localhost:8080/ap
 
 The `Authorization` header is needed only when sign-in is on, with an admin's token (see [Authentication](authentication.md)). See [`PATCH /api/rehydrated/:id`](api-reference.md#patch-apirehydratedid) for the response and errors.
 
-Retention's `max_age` does not apply to rehydrated or imported segments, so data older than `max_age` stays searchable until its time limit ends. Only `max_size` pressure can remove it sooner: retention deletes the local segments with the oldest windows first, rehydrated ones included, and a rehydrated segment it removes goes back to `archived` (or to `lost` for an import with no archive copy). See [Retention](retention.md).
+Retention's `max_age` does not apply to rehydrated or imported segments, so data older than `max_age` stays searchable until its time limit ends. Only `max_size` pressure can remove it sooner: retention deletes rehydrated and imported segments before the ones this server collected, the oldest windows first, and a rehydrated segment it removes goes back to `archived`. An import with no archive copy becomes `lost`, and its data is gone. See [What `max_size` deletes first](retention.md#what-max_size-deletes-first).
 
 To evict a rehydrated segment immediately:
 
@@ -153,6 +153,10 @@ The `Authorization` header is needed only when sign-in is on, with an admin's to
 The multipart request takes a `parquet` part and a `manifest` part. The manifest must be the JSON shape Logpond produces during sealing (see [Archival](archival.md#what-gets-archived)). Manifest versions `1` and `2` are accepted; any other `manifest_version` or `schema_version` is refused with `manifest_invalid`, and so is a manifest that names a bodies file. Logpond validates the manifest's schema version, refuses a `schema_version` that does not match the Parquet's columns, refuses a Parquet whose [required columns](#columns) are missing or have the wrong type, checks that the Parquet's SHA-256 matches the manifest's `parquet_sha256`, and verifies the file actually starts with the Parquet magic header (`PAR1`).
 
 The imported segment takes the manifest's `window_start` and `window_end` as its window, the time range shown on the Segments tab and used to order segments under `max_size`. A manifest without them, such as one written before they were added, takes the window its segment ID names at the configured `segment_window`; one whose ID names no window takes its `time_start` and `time_end`. This applies to the HTTP endpoint, the Admin view's import form and the watched directory alike.
+
+An import whose window ends more than 24 hours after the server's clock is refused, by all three, with a message that gives the window and the server's time. The 24 hours allow for clocks that are slightly off. Correct `window_start` and `window_end` in the manifest, or add them when it has none, or fix the clock that is wrong. Only the window counts: a segment that holds an event dated far ahead is accepted when its window is not in the future.
+
+`time_start`, `time_end`, `window_start` and `window_end` must also be within the years 0 to 9999 once they are converted to UTC. An import with a time outside them is refused with a message that names the field.
 
 Use the `persistent` query parameter to pin the segment indefinitely:
 
@@ -381,6 +385,8 @@ Versions up to v0.1.4 did not check segment IDs, followed symbolic links in `imp
 Segments imported through the watched directory by an older version were registered without a copy, so whoever dropped them could change them afterwards. [Replace](#replacing-a-segment-you-dont-trust) the ones you don't trust.
 
 The Admin view, `GET /api/segments` and the metrics show the sizes the catalog has, so a segment an older version imported with a false size in its manifest still shows that size there, and in their totals. `max_size` uses the size on disk instead. The shown size goes away when you replace the segment.
+
+A segment an older version imported with a window in the future is kept, stays searchable, and leaves at its time limit. `max_size` deletes it before any collected segment, but after the other imported and rehydrated ones, whose windows are older. If its dates are wrong, copy its Parquet out of `rehydrated/`, evict it and import it again with a corrected manifest and a new ID.
 
 ### Replacing a segment you don't trust
 

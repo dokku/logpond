@@ -29,26 +29,39 @@ retention:
 ```
 
 - **`max_age`** deletes sealed and archived segments older than the given duration. Common units: `s`, `m`, `h`, `d`. So `30d` keeps a rolling 30 days of logs. Rehydrated and imported segments are exempt (see [Rehydrated segments](#rehydrated-segments)).
-- **`max_size`** deletes the oldest segments until total local sealed-plus-rehydrated size is under the cap. Supports `KB`, `MB`, `GB`. So `20GB` keeps a rolling 20 GB of logs.
+- **`max_size`** deletes segments until total local sealed-plus-rehydrated size is under the cap: imported and rehydrated ones first, then the ones this server collected, oldest first in each group (see [What `max_size` deletes first](#what-max_size-deletes-first)). Supports `KB`, `MB`, `GB`. So `20GB` keeps a rolling 20 GB of logs.
 - If both are set, whichever is hit first triggers. Most operators set `max_age` for predictability and `max_size` as a safety net on smaller disks.
 - **`archive_before_delete`** is `true` by default. When an archive backend is configured (`archive.backend: s3` or `archive.backend: script`), each segment is archived first and only deleted after the archive succeeds. With `archive.backend: none`, the flag has no effect - there is nowhere to archive to, so retention just deletes.
 - **`evaluation_interval`** controls how often retention runs. Default `5m`. Lower for fast feedback when testing; you do not normally need to touch this.
 
 ## How a segment's age is measured
 
-A segment's age is measured from the end of its **window**, the time range its ID names (for example `202605121400` covers 14:00 to 15:00 with the default one-hour `segment_window`), not from the times of the events it holds. `max_age` deletes a segment once its window ended longer ago than `max_age`, and `max_size` deletes the segment with the oldest window first.
+A segment's age is measured from the end of its **window**, the time range its ID names (for example `202605121400` covers 14:00 to 15:00 with the default one-hour `segment_window`), not from the times of the events it holds. `max_age` deletes a segment once its window ended longer ago than `max_age`, and `max_size` uses the same time to tell which segment is the oldest.
 
 A segment can hold events from outside its window: late events (an event dated before a window that has already sealed, or one dated ahead of the server's clock) are stored in the segment that is open when they arrive. They age with that segment. An event dated a year ahead does not keep its segment on disk for a year, and an old late event can stay on disk past `max_age` until the segment it was stored in ages out. Search still finds every event by its own time.
 
 The Admin view's Segments tab shows each segment's window in its time range column, and the retention run's actions report it as `window_end`.
 
-`max_size` counts **sealed plus rehydrated local segments**. The active segment (the one currently being written) and segments that have been archived-only (with no local Parquet remaining) are not counted - active is volatile and capped by the segment window, archived-only is already off-disk. A rehydrated or imported segment counts with what its file takes on disk, or its length if that is less, and with nothing if the file is missing or a link. That can differ from the size the Admin view, `GET /api/segments` and the metrics show, which for a segment imported by v0.1.4 or earlier is the one its manifest gave. On a filesystem that reports no allocated blocks, as some FUSE ones do, rehydrated segments therefore don't count.
+`max_size` counts **sealed plus rehydrated local segments**. The active segment (the one currently being written) and segments that have been archived-only (with no local Parquet remaining) are not counted - active is volatile and capped by the segment window, archived-only is already off-disk. A rehydrated or imported segment counts with what its Parquet and its manifest take on disk, or their lengths if that is less, and with nothing if the Parquet is missing or a link. That can differ from the size the Admin view, `GET /api/segments` and the metrics show, which for a segment imported by v0.1.4 or earlier is the one its manifest gave. On a filesystem that reports no allocated blocks, as some FUSE ones do, rehydrated segments therefore don't count. `max_size` never deletes a segment that counts with nothing, since that would free nothing. It goes when its time limit ends, and one kept until removed stays until you evict it, so on such a filesystem watch the disk use of `rehydrated/` yourself.
+
+## What `max_size` deletes first
+
+When the total is over the cap, segments go in this order until it is under:
+
+1. imported and rehydrated segments, the oldest window first;
+2. the segments this server collected, the oldest window first.
+
+An import brings its own dates, so with one order for all, an import dated ahead of time would stay while the collected segments were deleted to make room for it. What `max_age` deletes in the same run counts first, so an import isn't deleted for room that is made anyway.
+
+A server whose collected segments fill `max_size` has no room for rehydrated data: what you rehydrate or import is deleted again at the next run, within `evaluation_interval`. Raise `max_size` by the size of what you bring back before you do.
+
+Segments imported by v0.1.4 or earlier can share one file on disk through hard links. That file counts once, and since only deleting every link frees its space, those segments go together, when the turn comes of the newest of them. A run's action for each of the others has only its manifest's size in `size_bytes`.
 
 ## Rehydrated segments
 
 Rehydrated and imported segments are not subject to `max_age`. You usually rehydrate data precisely because it is older than `max_age`, so applying the age rule would delete it again on the next evaluation. Instead, a rehydrated segment stays on local disk until its own time limit ends, or until you remove it if it is kept until removed. You choose the limit when you rehydrate (the default is `rehydration.ttl_days`, 7 days), and you can extend it later. See [Rehydration and import](rehydration-and-import.md#time-limits-and-persistence).
 
-Rehydrated segments still count toward `max_size`, and `max_size` can still delete them. When the total is over the cap, retention deletes the local segments with the oldest windows first, so rehydrated data from far back is usually the first to go. A rehydrated segment deleted this way returns to `archived` (the archive copy is untouched and you can rehydrate it again), or to `lost` if it was imported and has no archive copy.
+Rehydrated segments still count toward `max_size`, and `max_size` can still delete them. They go before the segments this server collected (see [What `max_size` deletes first](#what-max_size-deletes-first)), whatever is left of their time limit and also when they are kept until removed. A rehydrated segment deleted this way returns to `archived` (the archive copy is untouched and you can rehydrate it again). **An import with no archive copy is gone for good**: it becomes `lost`, also with `archive_before_delete` on, because retention archives only the segments this server collected. Keep the original files of what you import, or leave room for it under `max_size`. The `lost` segment keeps its ID, so to import the files again, give the manifest a new `segment_id`; with the old one the import answers `409 segment_conflict`. [Replacing a segment you don't trust](rehydration-and-import.md#replacing-a-segment-you-dont-trust) shows how to write such a manifest.
 
 ## A worked example
 
@@ -72,7 +85,7 @@ What happens, second by second:
 1. Vector ships events into Logpond every second. They land in the active segment.
 2. Once an hour, the active segment closes and a new one opens. The just-closed segment seals - that is, gets written out as a sealed Parquet file with zstd compression.
 3. Every 5 minutes, retention evaluates. If any sealed segment is older than 30 days, it is uploaded to S3 (because `archive.backend: s3`) and then deleted from local disk.
-4. If at any point the local disk usage exceeds 50 GB, retention starts deleting the oldest segments to bring it back down, archiving them first since `archive_before_delete: true`.
+4. If at any point the local disk usage exceeds 50 GB, retention starts deleting segments to bring it back down: imported and rehydrated ones first, then the oldest collected ones, archiving those first since `archive_before_delete: true`.
 
 ## Protected segments
 
@@ -146,7 +159,7 @@ To change a value, click **Edit** on its row. One row is edited and saved at a t
 - how many of them are archived first, and how many already have an archive copy;
 - how many are deleted with no archive copy;
 - where the oldest data on local disk moves to;
-- the segments themselves, oldest first (the 50 oldest in the page; the API returns all of them).
+- the segments themselves, in the order the run takes them: imported and rehydrated ones, then collected ones, oldest first in each group (the first 50 in the page; the API returns all of them).
 
 When the current policy would remove some of them anyway, the review says how many; what a save asks first depends only on what the change adds.
 

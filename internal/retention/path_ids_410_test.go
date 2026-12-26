@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -66,7 +67,11 @@ func (b *countingBackend410) Archive(context.Context, archive.SegmentRef) (archi
 }
 
 // #410: an imported row that claims a false size, or whose file is a
-// link, sparse or gone, does not make max_size delete other segments.
+// link, sparse or gone, does not make max_size delete anything: neither
+// the segments this server collected nor, now that imports go first
+// (#417), itself. When the collected segments alone are over the cap, an
+// import goes in its turn and counts for what its file really holds, so
+// the oldest collected one still goes and the other stays.
 func TestEvaluator410_FalseSizes(t *testing.T) {
 	now := time.Date(2026, 5, 12, 12, 0, 0, 0, time.UTC)
 	sparse := func(p string) error {
@@ -98,16 +103,25 @@ func TestEvaluator410_FalseSizes(t *testing.T) {
 			insertSegment(t, cat, "planted", now.Add(-10*time.Hour), segOpts{state: catalog.StateRehydrated, localPath: p, sizeBytes: c.size})
 			insertSegment(t, cat, "a", now.Add(-72*time.Hour), segOpts{localPath: "/tmp/a", sizeBytes: 600})
 			insertSegment(t, cat, "b", now.Add(-48*time.Hour), segOpts{localPath: "/tmp/b", sizeBytes: 600})
-			e, err := New(Options{Catalog: cat, MaxSize: 1000, Now: fixedNow(now), Logger: silentLogger()})
-			if err != nil {
-				t.Fatal(err)
+			over := []string{"a"} // nothing to free
+			if name == "too large" || name == "negative" {
+				over = []string{"planted", "a"} // 4 bytes
 			}
-			r, err := e.Run(context.Background(), true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(r.Actions) != 1 || r.Actions[0].SegmentID != "a" {
-				t.Errorf("%+v", r.Actions)
+			for max, want := range map[int64][]string{
+				1204: {}, // what the three really hold
+				1000: over,
+			} {
+				e, err := New(Options{Catalog: cat, MaxSize: max, Now: fixedNow(now), Logger: silentLogger()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := e.Run(context.Background(), true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := ids417(r.Actions); !slices.Equal(got, want) {
+					t.Errorf("cap %d: %v, want %v", max, got, want)
+				}
 			}
 		})
 	}

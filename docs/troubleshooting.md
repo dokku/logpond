@@ -289,6 +289,10 @@ An older version imported a file that searches cannot read, for the reason the m
 
 A file with the name the import needs is in `rehydrated/`, belongs to no segment and has other content than the import. Move it out of `rehydrated/` and import again. See [Existing segments and files](rehydration-and-import.md#existing-segments-and-files).
 
+### An import is refused with `the segment's window ... ends in the future`
+
+The segment's window ends more than 24 hours after this server's clock. The message gives the window and what the clock says. If the server's time is wrong, fix its clock. Files from the watched directory that were refused meanwhile stay in `import/failed/`: move the three files of each back to `import/`, the `.ready` file last. If the window is, correct `window_start` and `window_end` in the manifest, or add them when it has none. See [Via the HTTP endpoint](rehydration-and-import.md#via-the-http-endpoint).
+
 ### Watched-import dropped a triplet into `import/failed/<id>/`
 
 Look at `error.txt` in that directory. A later attempt with the same file names is in `import/failed/<id>-<time>/`, with its own `error.txt`. The most common cause is a `parquet_sha256` mismatch between the manifest and the file - the SHA-256 in the manifest does not match the actual Parquet's hash. Recompute manually:

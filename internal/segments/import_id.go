@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/dokku/logpond/internal/catalog"
@@ -91,9 +92,13 @@ func fileStem(id string) string {
 // ReadImportManifest is ReadManifestFile for a manifest being imported:
 // its segment id must also pass CheckImportID, and its counts must not
 // be negative (not in Validate, so an archived segment whose manifest
-// repeats an older import's counts can still be rehydrated). Every import route reads
-// its manifest with it, before it writes outside its staging folder.
-func ReadImportManifest(path string) (Manifest, error) {
+// repeats an older import's counts can still be rehydrated). Its window
+// must not end in the future (checkImportWindow), and its times must be
+// ones the catalog can hold (checkImportTimes); segmentWindow is
+// segment_window, for a manifest that gives none. Every import route
+// reads its manifest with it, before it writes outside its staging
+// folder.
+func ReadImportManifest(path string, segmentWindow time.Duration) (Manifest, error) {
 	m, err := ReadManifestFile(path)
 	if err != nil {
 		return Manifest{}, err
@@ -104,7 +109,55 @@ func ReadImportManifest(path string) (Manifest, error) {
 	if m.RowCount < 0 || m.SizeBytes < 0 || m.SizeCompressed < 0 {
 		return Manifest{}, fmt.Errorf("manifest row_count, size_bytes and size_compressed must not be negative")
 	}
+	if err := checkImportTimes(m); err != nil {
+		return Manifest{}, err
+	}
+	if err := checkImportWindow(m, segmentWindow, importClock()); err != nil {
+		return Manifest{}, err
+	}
 	return m, nil
+}
+
+// checkImportTimes refuses a time the catalog cannot read back (#417). A
+// time with an offset can pass the years JSON takes once it is in UTC.
+// Early years are fine: a segment Logpond sealed can hold an event dated
+// in them.
+func checkImportTimes(m Manifest) error {
+	for _, f := range []struct {
+		name string
+		t    time.Time
+	}{
+		{"time_start", m.TimeStart}, {"time_end", m.TimeEnd},
+		{"window_start", m.WindowStart}, {"window_end", m.WindowEnd},
+	} {
+		if t := f.t.UTC(); t.Before(catalog.MinSegmentTime) || t.After(catalog.MaxSegmentTime) {
+			return fmt.Errorf("manifest %s %s is, in UTC, %s, outside the years 0 to 9999", f.name, f.t.Format(time.RFC3339), t.Format(time.RFC3339))
+		}
+	}
+	return nil
+}
+
+// importAhead is how far ahead of this server's clock an import's window
+// may end: a day, for clocks that are off. The longest segment_window is
+// a day too, so a window that was sealed by hand right after it opened
+// passes.
+const importAhead = 24 * time.Hour
+
+// importClock is the clock every import route checks windows against.
+var importClock = time.Now
+
+// checkImportWindow refuses an import whose window, the one its row
+// would get, ends more than importAhead after now (#417). Only the
+// window counts: a segment with one event dated far ahead is one Logpond
+// can have written itself (#231).
+func checkImportWindow(m Manifest, segmentWindow time.Duration, now time.Time) error {
+	start, end := ImportWindow(m, segmentWindow)
+	if !end.After(now.Add(importAhead)) {
+		return nil
+	}
+	date := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	return fmt.Errorf("the segment's window, %s to %s, ends in the future: this server's clock says %s, and an import's window may end at most %d hours after that; correct window_start and window_end in the manifest, or the clock that is wrong",
+		date(start), date(end), date(now), int(importAhead/time.Hour))
 }
 
 // RemovableLocal returns seg as a removal of its local files may use it.

@@ -2,7 +2,8 @@
 // described in PRD §7.8. The evaluator inspects sealed, archived (with
 // a local file), and rehydrated segments and decides which can be
 // removed under the configured max_age / max_size policy. Rehydrated
-// segments are subject to max_size only; their TTL handles age. Active
+// segments, imports among them, are subject to max_size only, which
+// takes them before any other; their TTL handles age. Active
 // segments are never touched, and segments sealed within the protected
 // window (default one hour) are spared regardless of policy.
 package retention
@@ -11,7 +12,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -470,24 +474,80 @@ func (e *Evaluator) plan(ctx context.Context, snap snapshot) (Result, error) {
 	return e.PlanSegments(segs, now, snap.policy, PlanOptions{}), nil
 }
 
+// LocalSegment is a segment with a local file, as a plan sees it.
+type LocalSegment struct {
+	catalog.Segment
+	// file numbers the files that several rehydrated segments share
+	// through hard links; 0 is a file of its own.
+	file int
+	// manifest is the size of a rehydrated segment's manifest, which
+	// SizeBytes includes.
+	manifest int64
+}
+
 // ListForPlan reads what a plan works from: the local segments, oldest
 // window first, and the clock. A policy preview (#158) reads once and
 // plans several times from it, so its plans agree on which segments
 // exist.
-func (e *Evaluator) ListForPlan(ctx context.Context) ([]catalog.Segment, time.Time, error) {
-	segs, err := e.opts.Catalog.ListLocalSegments(ctx)
+func (e *Evaluator) ListForPlan(ctx context.Context) ([]LocalSegment, time.Time, error) {
+	rows, err := e.opts.Catalog.ListLocalSegments(ctx)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	for i := range segs {
+	segs := make([]LocalSegment, len(rows))
+	for i := range rows {
+		segs[i].Segment = rows[i]
 		// An import before #410 recorded the size its manifest gave, and
 		// could register a link or a sparse file. A false size would make
 		// max_size delete other segments.
 		if segs[i].State == catalog.StateRehydrated {
-			segs[i].SizeBytes = segments.DiskSize(segs[i].LocalPath.String)
+			files := segments.LocalFilesOf(rows[i])
+			segs[i].SizeBytes = segments.DiskSize(files.Parquet)
+			// A manifest may take up to 1MiB, so it counts too (#417).
+			if segs[i].SizeBytes > 0 {
+				segs[i].manifest = segments.DiskSize(files.Manifest)
+				segs[i].SizeBytes += segs[i].manifest
+			}
 		}
 	}
+	numberSharedFiles(segs)
 	return segs, e.opts.Now().UTC(), nil
+}
+
+// numberSharedFiles sets file on the rehydrated segments whose files are
+// hard links to one file (#417). A watched import before #410 registered
+// the dropped file itself, so many rows can have one.
+func numberSharedFiles(segs []LocalSegment) {
+	type key struct{ size, modified int64 } // the same for every link
+	type first struct {
+		st  fs.FileInfo
+		seg int
+	}
+	seen := map[key][]first{}
+	files := 0
+next:
+	for i := range segs {
+		if segs[i].State != catalog.StateRehydrated || segs[i].SizeBytes <= 0 {
+			continue
+		}
+		st, err := os.Lstat(segs[i].LocalPath.String)
+		if err != nil {
+			continue
+		}
+		k := key{st.Size(), st.ModTime().UnixNano()}
+		for _, f := range seen[k] {
+			if !os.SameFile(f.st, st) {
+				continue
+			}
+			if segs[f.seg].file == 0 {
+				files++
+				segs[f.seg].file = files
+			}
+			segs[i].file = segs[f.seg].file
+			continue next
+		}
+		seen[k] = append(seen[k], first{st, i})
+	}
 }
 
 // PlanOptions change how PlanSegments plans. The zero value is what a
@@ -507,15 +567,21 @@ func (e *Evaluator) BackendActive() bool { return e.opts.BackendActive }
 // Now is the evaluator's clock.
 func (e *Evaluator) Now() time.Time { return e.opts.Now().UTC() }
 
-// PlanSegments computes the actions policy p takes on segs at now. It
-// reads nothing and changes nothing.
-func (e *Evaluator) PlanSegments(segs []catalog.Segment, now time.Time, p Policy, o PlanOptions) Result {
+// PlanSegments computes the actions policy p takes on segs at now, in
+// the order a pass takes them: rehydrated segments, then the ones this
+// server collected, the oldest window first in each (#417). An import
+// chooses its window, so with one order for all, an import dated ahead
+// would outlive the collected segments max_size deletes to make room for
+// it. It reads nothing and changes nothing.
+func (e *Evaluator) PlanSegments(segs []LocalSegment, now time.Time, p Policy, o PlanOptions) Result {
 	protectedUntil := now.Add(-e.opts.ProtectedWindow)
 
 	type candidate struct {
-		seg       catalog.Segment
+		seg       LocalSegment
 		protected bool
 		ageReason string
+		// waits is set on a segment that shares its file with a newer one.
+		waits bool
 	}
 	candidates := make([]candidate, 0, len(segs))
 	for _, s := range segs {
@@ -540,6 +606,30 @@ func (e *Evaluator) PlanSegments(segs []catalog.Segment, now time.Time, p Policy
 		}
 		candidates = append(candidates, c)
 	}
+	rehydrated := func(c candidate) bool { return c.seg.State == catalog.StateRehydrated }
+	slices.SortStableFunc(candidates, func(a, b candidate) int {
+		switch {
+		case rehydrated(a) == rehydrated(b):
+			return 0
+		case rehydrated(a):
+			return -1
+		}
+		return 1
+	})
+	// A file that several segments share counts once, with the newest of
+	// them: while that one is left, removing the others frees only their
+	// manifests.
+	sharing := map[int][]*candidate{}
+	for i := len(candidates) - 1; i >= 0; i-- {
+		c := &candidates[i]
+		if c.seg.file == 0 {
+			continue
+		}
+		if len(sharing[c.seg.file]) > 0 {
+			c.waits, c.seg.SizeBytes = true, c.seg.manifest
+		}
+		sharing[c.seg.file] = append(sharing[c.seg.file], c)
+	}
 
 	selected := map[string]string{} // segment_id -> reason
 	for _, c := range candidates {
@@ -556,22 +646,34 @@ func (e *Evaluator) PlanSegments(segs []catalog.Segment, now time.Time, p Policy
 		for _, c := range candidates {
 			total += c.seg.SizeBytes
 		}
-		if total > p.MaxSize {
-			// candidates is already oldest-first (ListLocalSegments
-			// orders by window end, #231). Evict oldest non-protected
-			// segments until total drops under the cap.
-			over := total - p.MaxSize
-			for _, c := range candidates {
-				if over <= 0 {
-					break
-				}
-				if c.protected {
-					continue
-				}
-				if _, already := selected[c.seg.ID]; !already {
-					selected[c.seg.ID] = fmt.Sprintf("size > %d bytes", p.MaxSize)
-				}
+		// Evict non-protected segments in order until the total drops
+		// under the cap, with what max_age removes anyway counted first.
+		over := total - p.MaxSize
+		for _, c := range candidates {
+			if _, aged := selected[c.seg.ID]; aged {
 				over -= c.seg.SizeBytes
+			}
+		}
+		reason := fmt.Sprintf("size > %d bytes", p.MaxSize)
+		for _, c := range candidates {
+			if over <= 0 {
+				break
+			}
+			if _, already := selected[c.seg.ID]; already || c.protected {
+				continue
+			}
+			// Removing it would free nothing: its file is missing, or
+			// goes when the turn comes of the newest that shares it.
+			if c.waits || rehydrated(c) && c.seg.SizeBytes <= 0 {
+				continue
+			}
+			selected[c.seg.ID] = reason
+			over -= c.seg.SizeBytes
+			for _, o := range sharing[c.seg.file] {
+				if o.waits {
+					selected[o.seg.ID] = reason
+					over -= o.seg.SizeBytes
+				}
 			}
 		}
 	}
@@ -591,7 +693,7 @@ func (e *Evaluator) PlanSegments(segs []catalog.Segment, now time.Time, p Policy
 			State:     c.seg.State,
 			localPath: c.seg.LocalPath.String,
 		}
-		a.Action, a.NextState = e.decide(c.seg, p)
+		a.Action, a.NextState = e.decide(c.seg.Segment, p)
 		actions = append(actions, a)
 	}
 

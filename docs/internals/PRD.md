@@ -684,11 +684,13 @@ With sign-in on (§7.14) there are also a sign-in page (`/login`), an Account pa
 
 **Preview and confirmation (#158).** Before a save, the change is planned against the catalog without acting: the next pass under the proposed policy, the part of it the current policy would not do, the segments sealed within the protected hour that follow later, and where the oldest local data moves. The added part sets the confirmation a save needs: `none`; `confirm` when it archives segments or deletes the local copy of archived ones; `acknowledge` when it deletes segments with no archive copy, or turns `archive_before_delete` off with an active backend. The API takes one `confirm` flag for either degree. The UI sends the degree it showed, the policy's `base` and the review's time, and shows a fresh review instead of saving when the base changed, the degree rose or the review is over 10 minutes old.
 
-**Age.** A segment's age is measured from the end of its window (`segments.window_end`), never from its events' times, so an event dated ahead of the clock does not keep a segment and an old late event ages with the segment it was stored in. `max_size` deletes the segment with the oldest window first (#231).
+**Age.** A segment's age is measured from the end of its window (`segments.window_end`), never from its events' times, so an event dated ahead of the clock does not keep a segment and an old late event ages with the segment it was stored in. `max_size` orders segments by the same time (#231).
+
+**Order under `max_size` (#417).** Rehydrated segments, imports among them, go before the segments this server collected, the oldest window first in each group, until the total is under the cap. An import chooses its window, so it must not decide what collected data goes. What `max_age` removes in the same pass is counted first. A pin or a time limit does not spare a segment, and an import with no archive copy becomes `lost` whatever `archive_before_delete` says. A segment left for a later pass (busy, being rehydrated) is not made up from others. A rehydrated segment counts with its Parquet and its manifest. One that counts with 0 bytes is not chosen, since removing it frees nothing. Hard links to one file, which v0.1.4 could register, count once and go together at the turn of the newest. The preview, a dry run and a pass use one plan, whose actions are in this order.
 
 **Size accounting.** Sealed + rehydrated local segments. Active and archived-only are not counted.
 
-> **⚖ Trade-off.** Counting rehydrated segments toward `max_size` can trigger deletion of normal sealed segments after a large rehydration. We honor the cap to protect the disk.
+> **⚖ Trade-off.** Rehydrated segments count toward `max_size`, so on a server that sits at its cap they are deleted again at the next pass. We honor the cap to protect the disk, and prefer to lose what was brought back over what was collected here.
 
 **Protected window.** Active segments and segments sealed within the last hour are never deleted.
 
@@ -799,6 +801,8 @@ These follow `sysexits.h` conventions.
 **Placing an import (#411).** Each route stages, hashes and checks its files without a lock, then all three go through one step that holds two in-process locks: one on the id with its case folded, and the segment's own. It refuses an id that has a row in any state, an id whose files another row owns (on a disk that ignores case, any id that differs only in case), and a file already at the final name, then renames the files into place and inserts the row. So parallel imports of one id leave one segment, and other ids do not wait. A file no row names is a leftover of a stop between the rename and the insert when it has the import's own `parquet_sha256`, and is replaced; with other content it is kept and the import refused. The insert gets 20s of a 30s limit, so what became of it can still be read. When the catalog does not answer in that time, the files stay and are removed in the background once it says there is no row. The watcher does not wait for a busy segment: it leaves the triplet for the next sweep.
 
 **Column types on import (#411).** An import refuses a Parquet with a required column (§7.2) that is missing or that DuckDB reads as a type searches do not use as it is, naming the column. Accepted: any timestamp, or a date, for `timestamp`; an integer for `message_at` and `line_bytes`; a string for the others; also the `JSON` type for `attributes`, and a column that is always null without a type for all but `timestamp`. It also refuses a damaged footer, one with two schemas, more than 10,000 columns or 100 levels of nesting, a footer that DuckDB would take more than 120MiB of memory to read (estimated in Go before DuckDB opens the file), and a column named `file_row_number`. A check is limited to 30 seconds. One that ends with the process is tried once more at the next start, and then the triplet goes to `failed/`. In a segment that is already stored, a text column or `attributes` of another type is cast where it is read and a missing one is `NULL`; one that cannot be read (another `timestamp`, `file_row_number`, a damaged footer, or one over 256MiB) is skipped by searches as unavailable (§13.4).
+
+**Windows on import (#417).** An import whose window (the one its row would get) ends more than 24 hours after the server's clock is refused on every route, naming the window and the clock. Event times are not checked against the clock: a segment Logpond wrote can hold an event dated ahead. All four times must be in the years 0 to 9999 in UTC, the ones the catalog reads back. A row that holds another reads as the nearest of them, so it cannot fail a list of segments.
 
 **Sizes on import (#410).** The catalog records the received file's size, whatever the manifest gives; a difference is logged. Negative counts, a manifest over 1MiB and a file without Parquet's magic bytes are refused.
 
@@ -2259,7 +2263,7 @@ Changes a rehydrated segment's time limit (#156). One of `{ "extend_days": N }` 
 }
 ```
 
-**Other responses.** 400 (including a `segment_id` that breaks §7.10's rule and a Parquet that breaks its column types), 409 `segment_conflict`, 413, 429 (`disk_full`, from `Content-Length` before the body is read, or when the reserve is reached while it is read; §8.3).
+**Other responses.** 400 (including a `segment_id` that breaks §7.10's rule, a window that ends in the future (§7.10) and a Parquet that breaks its column types), 409 `segment_conflict`, 413, 429 (`disk_full`, from `Content-Length` before the body is read, or when the reserve is reached while it is read; §8.3).
 
 ### 13.13 `POST /api/saved-queries`
 
@@ -3216,7 +3220,7 @@ Catalog rebuild from scratch is supported: on startup, Logpond scans `/data/segm
 - **Time-range cap of 7 days** instead of unbounded scans (§7.3.4).
 - **Facets sampled from N most recent overlapping segments** instead of full scans (§7.4.3).
 - **UI-managed facets stored in the catalog** instead of config-only (§7.4.2).
-- **Rehydrated segments count toward `max_size`** instead of being exempt (§7.8).
+- **Rehydrated segments count toward `max_size`**, and go first, instead of being exempt (§7.8).
 - **Sideload overlapping segments** accepted instead of rejected (§7.10).
 - **Script backends sacrifice service-side verification** for operator flexibility (§7.9.3).
 - **5s fsync interval** instead of per-write fsync (§8.3).
