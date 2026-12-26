@@ -149,6 +149,8 @@ func eventNotice(err error) (notice, message string) {
 		return "busy", "This event's hour could not be opened with the memory Logpond has. Its events are kept."
 	case errors.Is(err, diskspace.ErrSegmentUnavailable):
 		return "busy", "This event's hour can't be read while the disk is full."
+	case errors.As(err, new(*query.WrongColumnsError)):
+		return "busy", "This event's hour is in a file that can't be read. The Admin view's Segments tab says why."
 	case errors.Is(err, segments.ErrSegmentReopening):
 		return "busy", "This event's hour is being reopened; try again in a few seconds."
 	default:

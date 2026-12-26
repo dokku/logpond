@@ -102,6 +102,9 @@ func (s *Server) newPageData(r *http.Request, title, view string) pageData {
 	d := pageData{Title: title, View: view, Archive: s.ArchiveInfo(), Auth: s.buildAuthView(r)}
 	d.Rehydrate156 = s.rehydrateDialog(view, d.Auth.IsAdmin)
 	d.Unopened = s.unopenedNotice(view)
+	if view == "admin" {
+		d.Unreadable = s.executor.UnreadableFiles(r.Context())
+	}
 	if d.Auth.SignedIn || !d.Auth.Enabled {
 		d.AlertsFiring = s.countTriggeredAlerts(r)
 	}

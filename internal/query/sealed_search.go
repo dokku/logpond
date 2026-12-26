@@ -110,6 +110,7 @@ func (e *Executor) querySealedKeysFirst(ctx context.Context, s catalog.Segment, 
 				return false, fmt.Errorf("querying sealed keys: %w", err)
 			}
 			defer rows.Close()
+			positions = positions[:0] // it may run again
 			for rows.Next() {
 				var p int64
 				if err := rows.Scan(&p); err != nil {

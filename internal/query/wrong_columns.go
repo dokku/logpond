@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	driver "github.com/marcboeker/go-duckdb/v2"
@@ -69,9 +70,10 @@ func CheckImport(ctx context.Context, m segments.Manifest, path string) error {
 		}
 		return &CheckError{err}
 	}
+	turn := sync.OnceFunc(func() { <-importChecks })
 	select {
 	case importChecks <- struct{}{}:
-		defer func() { <-importChecks }()
+		defer turn()
 	case <-cctx.Done():
 		return retry(cctx.Err())
 	}
@@ -114,7 +116,10 @@ func CheckImport(ctx context.Context, m segments.Manifest, path string) error {
 	if f.refused != "" {
 		return &FileError{f.refused}
 	}
-	return nil
+	// The next import need not wait for this one's pages (#425).
+	_ = db.Close()
+	turn()
+	return checkPages(ctx, path, f.layout.SchemaVersion())
 }
 
 // CheckError is an import whose Parquet could not be checked, for a
@@ -156,8 +161,9 @@ func isErrorType(err error, types ...driver.ErrorType) bool {
 	return false
 }
 
-// footerDamaged reports whether err, from readFooter, is the file's
-// fault. The file was opened and its footer read in Go just before, so
+// footerDamaged reports whether err, from readFooter, is the fault of the
+// file of an import, or of a segment that came from outside; footerFault
+// is stricter, for one that Logpond sealed here. The file was opened and its footer read in Go just before, so
 // an error of DuckDB's is, but for those that name something that can
 // pass: a cancelled statement, memory, and opening or reading the file.
 // DuckDB has no type of its own for the last, and puts the reason after
@@ -268,7 +274,10 @@ func castAttributes(q, typ string) string {
 	case typ == "BLOB":
 		text = blobText(q)
 	}
-	return "CASE WHEN json_valid(" + text + ") THEN " + text + " END"
+	// Not a CASE on json_valid: DuckDB runs a JSON function on every entry
+	// of a column's dictionary, those that a CASE passed over too, and
+	// fails on one that is not JSON (#425).
+	return "TRY_CAST(" + text + " AS JSON)::VARCHAR"
 }
 
 // judgeColumns sets f's refused, wrong and casts for a file whose

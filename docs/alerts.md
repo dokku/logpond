@@ -56,7 +56,7 @@ Turning an alert off resets it to OK without a notification. Changing a rule kee
 
 Counts stop at 10,000 (or just above the threshold, when that is higher), the same cap as the live count on the Search page. Such counts are marked as "at least" in notifications and shown as `≥` on the Alerts page.
 
-When the disk is nearly full and an open hour cannot be read, a check that would need it fails instead of counting without it, so the alert keeps its state and sends nothing until the hour can be read again (see [Troubleshooting](troubleshooting.md)).
+When the disk is nearly full and an open hour cannot be read, a check that would need it fails instead of counting without it, so the alert keeps its state and sends nothing until the hour can be read again (see [Troubleshooting](troubleshooting.md)). The same goes for a segment whose file searches cannot read (see [Damaged data](rehydration-and-import.md#damaged-data)): the alert keeps its state, with the segment and the reason as its error, until the file is repaired or the alert's time range has moved past it.
 
 ## Webhook notifications
 

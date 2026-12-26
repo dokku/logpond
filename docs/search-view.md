@@ -177,6 +177,8 @@ When the disk is full, an open segment can become unreadable for a while, for ex
 
 An open hour can also need more memory to open than Logpond has. It is left out in the same way, and the banner says which setting to raise, and above what. See [troubleshooting](troubleshooting.md#an-open-hour-needs-more-memory-to-open).
 
+A sealed, rehydrated or imported hour whose file cannot be read, for example because it is damaged on the disk, is left out too, and the banner says why and what to do. A page you loaded before it was found keeps its events. A link to one of its events says that the event's hour is in a file that can't be read. See [Damaged data](rehydration-and-import.md#damaged-data).
+
 ## Busy searches and segments too large to read
 
 Every read of a sealed hour shares one memory pool, `memory_limits.sealed_reads`. When it stays full for 30 seconds while more than four other requests are queued ahead of the search, as when two or more people search at once, the results, the count or the histogram show "Searches are busy. Try again in a few seconds." in their place; search again. One search page on its own waits instead, however long its hours take to read. A sealed hour whose events are much larger than `expected_load.event_size` can need more memory than the whole pool; it is left out, and a yellow banner names it, such as "The hour 202605121000 needs more memory to read than memory_limits.sealed_reads allows, so its events are missing from these results." The count notes "some segments skipped" beside it. See [troubleshooting](troubleshooting.md#search-warns-that-a-segment-is-too-large-to-read).

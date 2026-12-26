@@ -100,12 +100,12 @@ func TestResultList_RendersWrongColumns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := tmpl.render("fragments/result_list.html", resultsView{Wrong: `segment one cannot be searched: column "host" is missing`})
+	out, err := tmpl.render("fragments/result_list.html", resultsView{Wrong: `segment one cannot be searched: column "host" is missing. The events are missing from these results: import it again`})
 	if err != nil {
 		t.Fatal(err)
 	}
 	html := string(out)
-	if !strings.Contains(html, "segment one cannot be searched: column &#34;host&#34; is missing. The events are missing from these results") || strings.Contains(html, "disk is full") {
+	if !strings.Contains(html, "segment one cannot be searched: column &#34;host&#34; is missing. The events are missing from these results: import it again.") || strings.Contains(html, "disk is full") {
 		t.Error(html)
 	}
 }

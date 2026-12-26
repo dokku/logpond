@@ -206,11 +206,11 @@ func TestWrongFile_PassingErrors(t *testing.T) {
 	if _, err := e.footerOf(ctx, imported411(path)); err != nil {
 		t.Errorf("once it was put right: %v", err)
 	}
-	// Logpond wrote a sealed file itself, so its damage is not passed over.
+	// The same for a file that Logpond wrote itself (#425).
 	put(parquettest.Wrap("", []byte("still not a footer")))
 	seg := imported411(path)
 	seg.State, seg.ParquetSHA256.String = catalog.StateSealed, "cd"
-	if _, err := e.footerOf(ctx, seg); err == nil || verdict(err) {
+	if _, err := e.footerOf(ctx, seg); !verdict(err) {
 		t.Errorf("a sealed segment: %v", err)
 	}
 }

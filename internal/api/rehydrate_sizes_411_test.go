@@ -21,7 +21,7 @@ func TestSumSizes(t *testing.T) {
 		{nil, 0}, {segs(3, 4), 7}, {segs(-5, 4), 4},
 		{segs(1<<62, 1<<62, 1<<62), math.MaxInt64}, {segs(math.MaxInt64, 1), math.MaxInt64},
 	} {
-		if got := sumSizes(c.segs); got != c.want {
+		if got := catalog.SumSizes(c.segs); got != c.want {
 			t.Errorf("%d segments: %d, want %d", len(c.segs), got, c.want)
 		}
 	}

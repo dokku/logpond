@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	driver "github.com/marcboeker/go-duckdb/v2"
 
@@ -156,6 +157,11 @@ type footer struct {
 	// stat is the state the file was in when any of these is set, so that
 	// one put right in place is read again.
 	stat string
+	// jsonCast is set once attributes was found to hold text that is not
+	// JSON, and until is when a file whose data could not be read is
+	// tried again (#425).
+	jsonCast bool
+	until    time.Time
 }
 
 // readNeed is a statement of need n's one-thread need with its file's
@@ -575,9 +581,9 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 	if imported && err == nil {
 		err = segments.GuardParquetFooter(s.LocalPath.String, segments.StoredFooterBudget)
 	}
-	if wrong := guardProblem(err); imported && wrong != "" {
+	if wrong := guardProblem(err); skipsDamaged(s) && wrong != "" {
 		defer c.dbMu.Unlock()
-		return e.keepDamaged(s.ID, key, stat, wrong, err)
+		return e.confirmDamaged(ctx, s, key, stat, wrong, err)
 	}
 	if err != nil {
 		c.dbMu.Unlock()
@@ -613,9 +619,9 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 		// The instance is of no use to the next file.
 		c.closeReaderLocked()
 	}
-	if imported && footerDamaged(ctx, err) {
+	if skipsDamaged(s) && footerAtFault(ctx, err, imported) {
 		defer c.dbMu.Unlock()
-		return e.keepDamaged(s.ID, key, stat, damagedFooter, err)
+		return e.confirmDamaged(ctx, s, key, stat, damagedFooter, err)
 	}
 	if err != nil {
 		c.dbMu.Unlock()
@@ -640,26 +646,28 @@ func (c *footerCache) lookup(key, path string) (*footer, bool) {
 	c.mu.Lock()
 	ent, ok := c.entries[key]
 	c.mu.Unlock()
-	if !ok || ent.f.stat != "" && ent.f.stat != statKey(path) {
+	if !ok || ent.f.expired() || ent.f.stat != "" && ent.f.stat != statKey(path) {
 		return nil, false
 	}
 	return ent.f, true
 }
 
-// statKey tells one state of the file at path from another.
+// statKey tells one state of the file at path from another, a copy put
+// back with its size and time kept included (#425).
 func statKey(path string) string {
 	st, err := os.Stat(path)
 	if err != nil {
 		return "gone"
 	}
-	return fmt.Sprintf("%d|%d", st.Size(), st.ModTime().UnixNano())
+	inode, changed := fileChange(st)
+	return fmt.Sprintf("%d|%d|%d|%d", st.Size(), st.ModTime().UnixNano(), inode, changed)
 }
 
-// keepDamaged caches that segment id's file, an import with the stat
-// given, cannot be read, and logs why once.
+// keepDamaged caches that segment id's file, with the stat given, cannot
+// be read, and logs why once.
 func (e *Executor) keepDamaged(id, key, stat, wrong string, cause error) (*footer, error) {
-	e.logger.Warn("an imported segment's Parquet cannot be read; searches skip it", "id", id, "err", cause)
-	f := &footer{key: key, wrong: wrong, stat: stat}
+	e.logger.Warn("a segment's Parquet cannot be read; searches skip it", "id", id, "path", strings.SplitN(key, "|", 2)[0], "err", cause)
+	f := &footer{key: key, wrong: wrong, stat: stat, until: time.Now().Add(unreadableFor)}
 	e.footers.keep(key, id, f)
 	return f.searchable(id)
 }

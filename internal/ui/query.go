@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -155,7 +156,7 @@ func (s *Server) buildResultsView(resp query.Response, req query.Request) result
 		Stats:       resp.Stats,
 		Sidebar:     sidebar,
 		Unavailable: query.ReadableLater(resp.Unavailable, resp.WrongColumns),
-		Wrong:       query.WrongColumnsMessage(resp.WrongColumns),
+		Wrong:       s.executor.WrongColumnsNotice(context.Background(), resp.WrongColumns),
 		TooLarge:    tooLargeIDs(resp.TooLarge),
 	}
 	out.NeedsMemory, out.Unavailable = s.executor.SplitNeedsMemory(out.Unavailable)

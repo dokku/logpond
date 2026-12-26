@@ -12,13 +12,14 @@
   </div>
 </section>
 {{- end}}
-{{- /* #411: an imported segment whose columns searches cannot read. */ -}}
+{{- /* #411: a segment whose file searches cannot read (#425), and what
+       to do about it. */ -}}
 {{with .Wrong}}
 <section class="rh39 rh39-warn" aria-label="Unreadable segment" role="status">
   <span class="rh39-icon rh39-icon-warn">{{icon "triangle-alert"}}</span>
   <div class="rh39-body">
   <div class="rh39-row">
-    <span class="rh39-msg">{{.}}. The events are missing from these results: copy the segment's Parquet out of rehydrated/, import a corrected file under another segment_id, and only then evict the segment.</span>
+    <span class="rh39-msg">{{.}}.</span>
   </div>
   </div>
 </section>

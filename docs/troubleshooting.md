@@ -306,6 +306,10 @@ A required column is missing or has a type an import does not accept. Write the 
 
 The file is cut short, or is not a Parquet. Write or copy it again. The other limits on a footer are under [Columns](rehydration-and-import.md#columns).
 
+### An import is refused with `has fewer values than its footer says` or `the pages of its column ... are damaged`
+
+The file's footer is fine, but the data it describes is not all there. Write or copy the file again.
+
 ### A refused import's `error.txt` says `Logpond stopped 2 times while it checked this file`
 
 Logpond ended twice while it read the footer of this Parquet, so it does not read it a third time. The file may be what ended it, for example by taking more memory than the container has. If Logpond ended for another reason, move the three files back from `import/failed/` to `import/`, the `.ready` file last.
@@ -316,7 +320,9 @@ Something that can pass kept Logpond from reading the file, such as too many ope
 
 ### A search says `segment ... cannot be searched: ...`
 
-An older version imported a file that searches cannot read, for the reason the message gives. Searches skip that segment and return the other segments' events. Don't evict it first: the Parquet in `rehydrated/` may be the only copy. Copy it out, import a corrected file under another segment ID, check that one, and then evict the old segment (see [Repairing a segment searches skip](rehydration-and-import.md#repairing-a-segment-searches-skip)). A saved query's alert whose time range covers the segment keeps its state until then, with this message as its error.
+Searches cannot read that segment's file, for the reason the message gives: an older version imported it with the wrong columns, or its data is damaged. Searches skip that segment and return the other segments' events, and the message ends with what to do, which depends on whether the segment was imported, rehydrated or sealed by Logpond (see [Damaged data](rehydration-and-import.md#damaged-data)). The Admin view's **Segments** tab gives the path of a damaged file.
+
+Don't evict an imported segment first: the Parquet in `rehydrated/` may be the only copy. Copy it out, import a corrected file under another segment ID, check that one, and then evict the old segment (see [Repairing a segment searches skip](rehydration-and-import.md#repairing-a-segment-searches-skip)). A saved query's alert whose time range covers the segment keeps its state until then, with this message as its error.
 
 ### An import is refused with `... already exists in rehydrated/ ...`
 

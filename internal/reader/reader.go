@@ -698,6 +698,21 @@ func searchBound(lo, hi int64, ok func(int64) bool) int64 {
 // window reads the events in [a, b) (UTC microseconds) across every
 // file that overlaps it, sorted, at most n of them (n <= 0: all).
 func (r *Reader) window(ctx context.Context, cols Columns, a, b int64, n int) ([]query.ResultEvent, error) {
+	evs, err := r.windowOf(ctx, cols, a, b, n, nil)
+	if err == nil || len(r.files) == 1 || !query.IsDataError(err) {
+		return evs, err
+	}
+	// DuckDB often does not say which file: read them one by one (#425).
+	for _, f := range r.files {
+		if _, ferr := r.windowOf(ctx, cols, a, b, n, f); query.IsDataError(ferr) {
+			return nil, &InputError{Path: f.Path, Msg: "cannot be read: " + duckReason(ferr)}
+		}
+	}
+	return nil, err
+}
+
+// windowOf is window for one file, or for all with nil.
+func (r *Reader) windowOf(ctx context.Context, cols Columns, a, b int64, n int, only *file) ([]query.ResultEvent, error) {
 	// Each group selects a stored row's columns for its own schema
 	// version, in the same order, so the groups union.
 	const ts = `CAST("timestamp" AS TIMESTAMPTZ) AS "timestamp"`
@@ -709,7 +724,7 @@ func (r *Reader) window(ctx context.Context, cols Columns, a, b int64, n int) ([
 	for _, g := range r.groups {
 		var paths []string
 		for _, f := range g.files {
-			if f.min < b && f.max >= a && !f.ruledOut {
+			if (only == nil || f == only) && f.min < b && f.max >= a && !f.ruledOut {
 				paths = append(paths, f.Duck)
 			}
 		}

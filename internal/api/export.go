@@ -134,22 +134,14 @@ func (s *Server) handleQueryExport(w http.ResponseWriter, r *http.Request) {
 	// attribute columns, also runs before the headers. Both passes read
 	// the rows chosen here, so the second writes exactly the rows whose
 	// attributes the first collected (#217).
-	x, err := s.executor.PrepareExport(r.Context(), req)
+	x, attrKeys, err := s.prepareExport(r, req, format)
 	if err != nil {
 		s.writeQueryError(w, err)
 		return
 	}
 	defer x.Close()
-	var attrKeys *flatattrs.Columns
-	if format == "csv" {
-		attrKeys, err = exportCSVKeys(r, x)
-		if err != nil {
-			s.writeQueryError(w, err)
-			return
-		}
-		if afterCSVKeys != nil {
-			afterCSVKeys()
-		}
+	if format == "csv" && afterCSVKeys != nil {
+		afterCSVKeys()
 	}
 
 	h := w.Header()
@@ -242,6 +234,33 @@ func (s *Server) handleQueryExport(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		s.abortExport(err)
+	}
+}
+
+// exportPrepares is how often an export starts over because it found a
+// segment it cannot read.
+const exportPrepares = 20
+
+// prepareExport chooses the export's rows and, for a CSV, collects its
+// attribute columns. When a segment turns out to be unreadable after its
+// rows were chosen it starts over, which leaves that segment out and
+// names it, so that the rows are the first ones of what can be read
+// (#425). Nothing has been sent yet.
+func (s *Server) prepareExport(r *http.Request, req query.Request, format string) (*query.Export, *flatattrs.Columns, error) {
+	for try := 1; ; try++ {
+		var keys *flatattrs.Columns
+		x, err := s.executor.PrepareExport(r.Context(), req)
+		if err == nil && format == "csv" {
+			if keys, err = exportCSVKeys(r, x); err != nil {
+				x.Close()
+			}
+		}
+		if err == nil {
+			return x, keys, nil
+		}
+		if !errors.As(err, new(*query.WrongColumnsError)) || try == exportPrepares {
+			return nil, nil, err
+		}
 	}
 }
 
