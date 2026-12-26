@@ -16,10 +16,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/ingest"
-	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
+	duckdbdriver "github.com/duckdb/duckdb-go/v2"
 )
 
 // SchemaSQL creates the events table that matches PRD §7.2's row schema.
@@ -287,7 +288,10 @@ var catalogs = [2]string{CatalogA, CatalogB}
 
 // FilePaths returns the paths of an active segment's database files and
 // their WALs: A, A's WAL, B and B's WAL, in that order. The spill folder,
-// path + ".tmp", is not included.
+// path + ".tmp", is not included. Neither are DuckDB's .wal.checkpoint and
+// .wal.recovery: they come only from a commit to a file that is being
+// checkpointed, which Logpond never makes (#449,
+// TestCheckpoint_NoSecondWAL).
 func FilePaths(path string) []string {
 	return []string{path, path + ".wal", path + ".b", path + ".b.wal"}
 }
@@ -388,7 +392,7 @@ const maxConns = 5
 // read after parquet_kv_metadata or a grouped parquet_metadata of the
 // same file needs about twice the footer (#355). Logpond reads only
 // local files through DuckDB, so the cache held nothing but footers
-// the page cache already has. go-duckdb rejects an unknown option, so
+// the page cache already has. The driver rejects an unknown option, so
 // a renamed setting fails every open.
 const instanceDSN = "?enable_external_file_cache=false"
 
@@ -576,7 +580,7 @@ func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql
 // so a counted read never waits for a connection; the gate is left as
 // soon as the statement returns. The rows keep the connection: it goes
 // back to the pool once they close, through a Close that waits for
-// them. go-duckdb never reports driver.ErrBadConn and has no session
+// them. The driver never reports driver.ErrBadConn and has no session
 // check, so returning it that way loses nothing; a connection to an
 // invalidated instance fails its next statement, which reads again
 // after the reopen.
@@ -1200,14 +1204,33 @@ func (c *Connection) afterAttachLocked() {
 	c.pokeLocked()
 }
 
-// appendRow appends a row with every string whole. The driver appends a
-// Go string as a C string, which ends at its first NUL byte, and a
-// []byte with its length (#406). A VARCHAR column takes both, so only a
-// string that holds a NUL is converted.
+// errInvalidUTF8 refuses a row for a string that is not UTF-8. Its text
+// is a refusal marker (classifyAppendError).
+var errInvalidUTF8 = errors.New("could not append row: Invalid unicode (not UTF-8)")
+
+// appendRow appends a row with every string whole, or refuses it. The
+// driver appends a Go string as a C string, which ends at its first NUL
+// byte, and a []byte with its length (#406). A VARCHAR column takes both,
+// so only a string that holds a NUL is converted.
+//
+// Since 1.5 DuckDB stores NULL, without an error, for a string that is
+// not UTF-8. Extract repairs those, so none should get here; one that
+// does is refused, as DuckDB 1.4 did, rather than lost (#449). Every
+// value is looked at, whatever its column.
 func appendRow(a *duckdbdriver.Appender, vals ...driver.Value) error {
 	for i, v := range vals {
-		if s, ok := v.(string); ok && strings.IndexByte(s, 0) >= 0 {
-			vals[i] = []byte(s)
+		switch s := v.(type) {
+		case string:
+			if !utf8.ValidString(s) {
+				return fmt.Errorf("column %d: %w", i, errInvalidUTF8)
+			}
+			if strings.IndexByte(s, 0) >= 0 {
+				vals[i] = []byte(s)
+			}
+		case []byte:
+			if !utf8.Valid(s) {
+				return fmt.Errorf("column %d: %w", i, errInvalidUTF8)
+			}
 		}
 	}
 	return a.AppendRow(vals...)

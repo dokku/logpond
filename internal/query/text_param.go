@@ -4,12 +4,13 @@ import (
 	"encoding/hex"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
-// The DuckDB driver binds a Go string as a C string, which ends at its
-// first NUL byte, so a value holding one would be compared cut (#406).
-// Such a value is bound as hex and decoded in the statement. Every other
-// value keeps the plain "?".
+// A Go string was bound as a C string, which ends at its first NUL byte,
+// so a value holding one was compared cut (#406). Such a value is bound
+// as hex and decoded in the statement. Every other value keeps the plain
+// "?". (The driver for DuckDB 1.5 binds it whole, #449.)
 
 const nulParam = "decode(unhex(?))"
 
@@ -32,9 +33,11 @@ func textParam(v any) (string, any) {
 }
 
 // textList is the SQL that unnests a bound list of texts, one a row, and
-// the argument it takes.
+// the argument it takes. A bound list with a text that is not UTF-8 ends
+// the process, inside the driver (#449): no request can hold one today,
+// but as hex it would only fail the statement.
 func textList(vals []string) (string, []string) {
-	if !slices.ContainsFunc(vals, hasNUL) {
+	if !slices.ContainsFunc(vals, func(s string) bool { return hasNUL(s) || !utf8.ValidString(s) }) {
 		return "unnest(?::VARCHAR[])", vals
 	}
 	enc := make([]string, len(vals))

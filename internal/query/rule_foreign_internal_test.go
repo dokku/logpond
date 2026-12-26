@@ -113,7 +113,7 @@ func TestRule_ForeignFiles(t *testing.T) {
 			// INT64 time statistics are trusted without the flags.
 			{leaf("timestamp", OpGte, "2026-05-12T11:00:00Z"), true},
 			{leaf("timestamp", OpLte, "2026-05-12T10:01:39Z"), false},
-			// Numbers only from DuckDB v1.4.1's writer.
+			// Numbers only from the DuckDB versions Logpond sealed with.
 			{leaf("attributes.n", OpGt, 1e6), false},
 			// Strings only with exact flags.
 			{csLeaf("level", OpEq, "zzz"), false},
@@ -151,7 +151,7 @@ func TestRule_ForeignFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if f.stats.CreatedBy == DuckDBCreatedBy {
+			if trustedNumbers[f.stats.CreatedBy] {
 				t.Fatalf("the foreign file claims DuckDB's writer")
 			}
 			types := map[string]string{}

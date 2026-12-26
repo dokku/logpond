@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	driver "github.com/marcboeker/go-duckdb/v2"
+	driver "github.com/duckdb/duckdb-go/v2"
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/parquettest"

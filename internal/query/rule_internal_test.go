@@ -32,7 +32,16 @@ var rulePromoted = promote.NewSnapshot([]promote.Field{
 	{Name: "attributes.z", Type: promote.TypeString},
 })
 
-func newRuleFixture(t *testing.T) *ruleFixture {
+func newRuleFixture(t *testing.T) *ruleFixture { return ruleFixtureOf(t, "") }
+
+// olderRuleFixture is the same file as DuckDB 1.4.1 wrote it, for
+// Logpond releases before #449.
+func olderRuleFixture(t *testing.T) *ruleFixture {
+	return ruleFixtureOf(t, "testdata/rule-duckdb-1.4.1.parquet")
+}
+
+// ruleFixtureOf is the fixture in the file at path, or in a new one.
+func ruleFixtureOf(t *testing.T, path string) *ruleFixture {
 	t.Helper()
 	ctx := context.Background()
 	db, err := duckdb.Open(ctx, "", "1GB")
@@ -40,7 +49,22 @@ func newRuleFixture(t *testing.T) *ruleFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	path := filepath.Join(t.TempDir(), "seg.parquet")
+	if path == "" {
+		path = filepath.Join(t.TempDir(), "seg.parquet")
+		writeRuleFixture(t, db, path)
+	}
+	f, err := readFooter(ctx, db.DB(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.rowGroups != 3 {
+		t.Fatalf("fixture has %d row groups, want 3", f.rowGroups)
+	}
+	return &ruleFixture{t: t, ctx: ctx, db: db, path: path, f: f, promoted: rulePromoted}
+}
+
+func writeRuleFixture(t *testing.T, db *duckdb.Connection, path string) {
+	t.Helper()
 	q := `COPY (SELECT TIMESTAMPTZ '2026-05-12 10:00:00+00' + to_seconds(i) AS "timestamp",
 		['api', 'web', 'worker'][i % 3 + 1] AS service,
 		CASE WHEN i % 2 = 0 THEN 'info' ELSE 'warn' END AS level,
@@ -51,17 +75,9 @@ func newRuleFixture(t *testing.T) *ruleFixture {
 		's' || (i % 4) AS "attributes.s",
 		NULL::VARCHAR AS "attributes.z"
 		FROM range(6144) r(i) ORDER BY i) TO '` + path + `' (FORMAT parquet, ROW_GROUP_SIZE 2048)`
-	if _, err := db.DB().ExecContext(ctx, q); err != nil {
+	if _, err := db.DB().ExecContext(context.Background(), q); err != nil {
 		t.Fatal(err)
 	}
-	f, err := readFooter(ctx, db.DB(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.rowGroups != 3 {
-		t.Fatalf("fixture has %d row groups, want 3", f.rowGroups)
-	}
-	return &ruleFixture{t: t, ctx: ctx, db: db, path: path, f: f, promoted: rulePromoted}
 }
 
 // count is DuckDB's count of the file's rows matching c.
@@ -92,8 +108,13 @@ func csLeaf(field string, op Op, v any) Leaf {
 // Every shape the compiler emits, compiled for the fixture's layout:
 // the rule rules the file out exactly where expected, and DuckDB finds
 // no row wherever it does.
+// A file from DuckDB 1.4.1 is decided as one from the pinned version.
 func TestRule_Emission(t *testing.T) {
-	x := newRuleFixture(t)
+	t.Run("sealed now", func(t *testing.T) { testRuleEmission(t, newRuleFixture(t)) })
+	t.Run("sealed by 1.4.1", func(t *testing.T) { testRuleEmission(t, olderRuleFixture(t)) })
+}
+
+func testRuleEmission(t *testing.T, x *ruleFixture) {
 	for _, c := range []struct {
 		name string
 		node Node
@@ -342,6 +363,32 @@ func TestRule_CreatedBy(t *testing.T) {
 	x := newRuleFixture(t)
 	if x.f.stats.CreatedBy != DuckDBCreatedBy {
 		t.Errorf("created_by %q, want %q", x.f.stats.CreatedBy, DuckDBCreatedBy)
+	}
+	if by := olderRuleFixture(t).f.stats.CreatedBy; by == DuckDBCreatedBy || !trustedNumbers[by] {
+		t.Errorf("created_by %q of the file from 1.4.1, want it trusted", by)
+	}
+}
+
+// #449: the pinned DuckDB writes no min and max for a chunk that holds a
+// NaN, which it sorts above every number, whatever else is in the chunk.
+func TestRule_NaNHasNoStatistics(t *testing.T) {
+	x := newRuleFixture(t)
+	for name, v := range map[string]string{"nan": "'nan'", "-nan": "'-nan'", "all nan": "NULL"} {
+		path := filepath.Join(t.TempDir(), "nan.parquet")
+		q := "COPY (SELECT CASE WHEN i = 1000 THEN " + v + "::DOUBLE ELSE i END AS n FROM range(2048) r(i)) TO '" + path + "' (FORMAT parquet)"
+		if name == "all nan" {
+			q = "COPY (SELECT 'nan'::DOUBLE AS n FROM range(2048)) TO '" + path + "' (FORMAT parquet)"
+		}
+		if _, err := x.db.DB().ExecContext(x.ctx, q); err != nil {
+			t.Fatal(err)
+		}
+		var n int64
+		if err := x.db.DB().QueryRowContext(x.ctx, "SELECT count(*) FROM parquet_metadata('"+path+"') WHERE coalesce(stats_min, stats_min_value, stats_max, stats_max_value) IS NOT NULL").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Errorf("%s: %d chunks have a min or max", name, n)
+		}
 	}
 }
 

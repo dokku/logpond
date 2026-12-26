@@ -3,17 +3,18 @@ package duckdb
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"syscall"
 
-	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
+	duckdbdriver "github.com/duckdb/duckdb-go/v2"
 
 	"github.com/dokku/logpond/internal/ingest"
 )
 
 // Classifying an error from appending rows or flushing the appender
 // (#326). Through the appender's C API DuckDB returns its raw message:
-// the "<Type> Error:" prefix go-duckdb maps error types from is gone,
+// the "<Type> Error:" prefix duckdb-go maps error types from is gone,
 // so a refused row (invalid UTF-8) and an out-of-memory both arrive as
 // ErrorTypeInvalid, and AppendRow formats its cause as text, so even
 // that type is lost. The message and the stage are all there is.
@@ -57,12 +58,12 @@ var retainedMarkers = []struct{ text, reason string }{
 	{"Internal Error", "internal"},
 	{"assertion failure", "internal"},
 	{"internal_errors", "internal"},
-	// go-duckdb's own: "internal error: please file a bug report".
+	// duckdb-go's own: "internal error: please file a bug report".
 	{"internal error", "internal"},
 }
 
 // refusalMarkers are texts of errors caused by a row's values. The
-// lower-case ones are go-duckdb's own checks before a value reaches
+// lower-case ones are duckdb-go's own checks before a value reaches
 // DuckDB (a timestamp past year 294246 is "conversion error").
 var refusalMarkers = []struct{ text, reason string }{
 	{"could not append row: conversion error", "conversion"},
@@ -76,6 +77,10 @@ var refusalMarkers = []struct{ text, reason string }{
 	{"Invalid type Error:", "type_mismatch"},
 	{"Constraint Error:", "constraint"},
 }
+
+// setValuePlace is what the driver puts between "could not append row"
+// and its reason: the place in the chunk of the value it refused.
+var setValuePlace = regexp.MustCompile(`could not append row: failed to set value: at row \d+, col \d+: `)
 
 var refusalTypes = map[duckdbdriver.ErrorType]string{
 	duckdbdriver.ErrorTypeConversion:   "conversion",
@@ -99,7 +104,7 @@ func classifyAppendError(err error) error {
 			return err
 		}
 	}
-	full := err.Error()
+	full := setValuePlace.ReplaceAllString(err.Error(), "could not append row: ")
 	// A value quoted in a message cannot supply a refusal marker, nor
 	// make a known refusal look transient or retained. With unbalanced
 	// quotes the refusal markers are looked for only before the first

@@ -22,7 +22,7 @@ import (
 	"github.com/dokku/logpond/internal/fillerwords"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/limits"
-	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
+	duckdbdriver "github.com/duckdb/duckdb-go/v2"
 )
 
 // TestWriterMeasure200 measures where the ingest writer's core goes

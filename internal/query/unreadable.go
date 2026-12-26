@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	driver "github.com/marcboeker/go-duckdb/v2"
+	driver "github.com/duckdb/duckdb-go/v2"
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/segments"
@@ -115,7 +115,9 @@ var dataFaults = []struct {
 	{invalidData, "The width (", faultPages}, // of bit-packed values
 	{invalidData, "Incorrect stats size for type", faultPages},
 	{invalidData, "Parquet file has invalid block sizes", faultPages},
+	{invalidData, "Parquet file has invalid number of miniblocks", faultPages},
 	{invalidData, "DELTA_BYTE_ARRAY - ", faultPages},
+	{invalidData, "DELTA_BYTE_ARRAY on FIXED_LEN_BYTE_ARRAY: ", faultPages},
 	{invalidData, "DELTA_LENGTH_BYTE_ARRAY - ", faultPages},
 	{invalidData, "DBP decode did not find enough values", faultPages},
 	{invalidData, "RLE encoding is only supported for boolean data", faultPages},
@@ -130,13 +132,17 @@ var dataFaults = []struct {
 	// Data past the end of the file.
 	{invalidData, "Prefetch registered for bytes outside file", faultPages},
 	{invalidData, "Prefetch registered requested for bytes outside file", faultPages},
-	{[]driver.ErrorType{driver.ErrorTypeIO}, "Could not read enough bytes from file", faultPages},
+	{ioError, "Could not read enough bytes from file", faultPages},
+	// What DuckDB 1.5 reports as IO besides.
+	{ioError, "The width (", faultPages},
+	{ioError, "Data corruption detected, read of ", faultPages},
 }
 
 var (
 	invalidInput = []driver.ErrorType{driver.ErrorTypeInvalidInput}
 	// The Parquet reader throws the same text as either type in places.
 	invalidData = []driver.ErrorType{driver.ErrorTypeInvalid, driver.ErrorTypeInvalidInput}
+	ioError     = []driver.ErrorType{driver.ErrorTypeIO}
 )
 
 // faultOf is what err says against the file a statement read.
@@ -158,7 +164,7 @@ func faultOf(err error) dataFault {
 // footer, whatever type it gives them. No statement that reads a footer
 // has a value of the request but the file's path.
 var footerFaults = regexp.MustCompile(`^(Malformed Parquet schema in file` +
-	`|Failed to read Parquet file '` +
+	`|Failed to read Parquet file ['"]` +
 	`|Parquet reader: ` +
 	`|Node '` +
 	`|Root element of Parquet file must be a struct` +

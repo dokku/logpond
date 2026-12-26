@@ -7,13 +7,13 @@ import (
 	"syscall"
 	"testing"
 
-	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
+	duckdbdriver "github.com/duckdb/duckdb-go/v2"
 
 	"github.com/dokku/logpond/internal/ingest"
 )
 
 // #326: classifyAppendError on the real messages the probe saw and on
-// one of each marker, so a go-duckdb wording change fails here.
+// one of each marker, so a driver wording change fails here.
 func TestClassifyAppendError(t *testing.T) {
 	const (
 		transient = "transient"
@@ -31,6 +31,9 @@ func TestClassifyAppendError(t *testing.T) {
 		reason string
 	}{
 		{"year past 294246 (real)", errors.New("appending row 3000: database/sql/driver: could not append row: conversion error: cannot convert 300000, minimum: -290307, maximum: 294246"), known, "conversion"},
+		{"year past 294246 (real, duckdb-go)", errors.New("appending row 2500: database/sql/driver: could not append row: failed to set value: at row 452, col 0: conversion error: cannot convert 300000, minimum: -290307, maximum: 294246"), known, "conversion"},
+		{"cast error (duckdb-go)", errors.New("appending row 1: database/sql/driver: could not append row: failed to set value: at row 1, col 0: cast error: cannot cast int to TIMESTAMP"), known, "conversion"},
+		{"go invalid input (duckdb-go)", errors.New("appending row 1: database/sql/driver: could not append row: failed to set value: at row 1, col 0: invalid input: expected x, got y"), known, "invalid_input"},
 		{"invalid UTF-8 (real)", duck(duckdbdriver.ErrorTypeInvalid, "Failed to append: Invalid unicode (byte sequence mismatch) detected in segment statistics update\ncould not close appender: appended and not yet flushed data has been invalidated due to error"), known, "invalid_utf8"},
 		{"300MiB row out of memory (real)", duck(duckdbdriver.ErrorTypeInvalid, "Failed to append: could not allocate block of size 300.0 MiB (496.0 KiB/61.0 MiB used)\n\nPossible solutions:\n* Reducing the number of threads (SET threads=X)\n* Disabling insertion-order preservation (SET preserve_insertion_order=false)\n* Increasing the memory limit (SET memory_limit='4GB')\ncould not close appender: appended and not yet flushed data has been invalidated due to error"), retained, "memory"},
 		{"cast error", errors.New("appending row 1: database/sql/driver: could not append row: cast error: cannot cast int to TIMESTAMP"), known, "conversion"},
@@ -65,7 +68,7 @@ func TestClassifyAppendError(t *testing.T) {
 		{"errno", fmt.Errorf("flushing appender: %w", syscall.ENOSPC), transient, ""},
 		{"cancelled", fmt.Errorf("appending row 1: %w", context.Canceled), transient, ""},
 
-		{"go-duckdb internal error", errors.New("appending row 1: internal error: please file a bug report at go-duckdb"), retained, "internal"},
+		{"duckdb-go internal error", errors.New("appending row 1: internal error: please file a bug report at duckdb-go"), retained, "internal"},
 		{"a real refusal quoting an apostrophe stays known", duck(duckdbdriver.ErrorTypeInvalid, "Failed to append: Conversion Error: Could not convert string 'it's' to INT32"), known, "conversion"},
 		{"a value with a stray apostrophe cannot supply a marker", duck(duckdbdriver.ErrorTypeInvalid, "Failed to append: could not store 'it's Conversion Error: x' here"), unknown, ""},
 		{"unrecognised", duck(duckdbdriver.ErrorTypeInvalid, "Failed to append: something new"), unknown, ""},
