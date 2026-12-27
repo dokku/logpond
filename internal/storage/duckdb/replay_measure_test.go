@@ -119,7 +119,7 @@ func walReplayBuild(t *testing.T, path string) {
 		// the flusher writes them, so no append goes optimistically to
 		// the database file.
 		fillSegment(t, c, start, *walReplayRows, 1024, 1000)
-		if _, err := c.Conn().ExecContext(ctx, "PRAGMA disable_checkpoint_on_shutdown"); err != nil {
+		if err := c.DisableCheckpointOnShutdown(ctx); err != nil {
 			t.Fatal(err)
 		}
 		if err := c.Close(); err != nil {

@@ -477,7 +477,7 @@ func TestExportParquet_PartRowGroups(t *testing.T) {
 			if len(groups) == 0 {
 				t.Fatal("no part row groups seen")
 			}
-			// DuckDB 1.4.1 also cuts a part's row groups at about 8MB, so
+			// DuckDB also cuts a part's row groups at about 8MB, so
 			// wide events get fewer rows than the setting.
 			var chunk int64
 			for i, g := range groups {

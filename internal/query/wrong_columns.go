@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	driver "github.com/marcboeker/go-duckdb/v2"
+	driver "github.com/duckdb/duckdb-go/v2"
 
 	"github.com/dokku/logpond/internal/segments"
 	"github.com/dokku/logpond/internal/storage/duckdb"
@@ -199,6 +199,7 @@ var passingErrors = []string{
 	"Could not get file position",
 	"Failed to get file size",
 	"Failed to get last modified time",
+	"Failed to get stats for file",
 	"std::bad_alloc",
 }
 

@@ -88,6 +88,9 @@ func WALBytesAt(path string) int64 {
 // runs on the cached connection; only a close whose files go to the
 // tombstone calls it, right before Close.
 func (c *Connection) DisableCheckpointOnShutdown(ctx context.Context) error {
+	c.mu.Lock()
+	c.closeDry = true
+	c.mu.Unlock()
 	conn := c.Conn()
 	if conn == nil {
 		return errClosed

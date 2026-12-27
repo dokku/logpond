@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	driver "github.com/marcboeker/go-duckdb/v2"
+	driver "github.com/duckdb/duckdb-go/v2"
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/parquettest"
@@ -129,6 +129,9 @@ func TestUnreadable425_Footer(t *testing.T) {
 		{driver.ErrorTypeInvalid, "Invalid Error: TProtocolException: Invalid data", true},
 		{driver.ErrorTypeIO, "IO Error: UTF8 converted type can only be set for Type::(FIXED_LEN_)BYTE_ARRAY", true},
 		{driver.ErrorTypeInvalidInput, "Invalid Input Error: Invalid unicode (byte sequence mismatch) detected in value construction", true},
+		{driver.ErrorTypeInvalidInput, `Invalid Input Error: Failed to read Parquet file "/x": row group does not have enough columns`, true},
+		{driver.ErrorTypeIO, `IO Error: Failed to read Parquet file "/x": no schema elements found`, true},
+		{driver.ErrorTypeIO, "IO Error: The width (77) of the bitpacked data exceeds the maximum width (64)", true},
 		{driver.ErrorTypeIO, "IO Error: what DuckDB says for the first time", false},
 		{driver.ErrorTypeInvalid, "Invalid Error: std::bad_alloc", false},
 		{driver.ErrorTypeOutOfMemory, "Out of Memory Error: Node '", false},

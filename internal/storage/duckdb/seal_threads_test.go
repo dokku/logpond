@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/dokku/logpond/internal/storage/duckdb"
-	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
+	duckdbdriver "github.com/duckdb/duckdb-go/v2"
 )
 
 // These tests check the seal's final copy on several threads (#141).
@@ -53,7 +53,7 @@ func threadsSetting(t *testing.T, c *duckdb.Connection) string {
 
 // On two threads the copy keeps the rows in order, a connection opened
 // during it gets two threads, the sealed file of wide events has one
-// row group a part (DuckDB 1.4.1's order-keeping batch copy; narrow
+// row group a part (DuckDB's order-keeping batch copy; narrow
 // rows are merged up to ROW_GROUP_SIZE, and a future DuckDB that merges
 // wide ones fails here), and the seal is back on one thread after the
 // copy.

@@ -261,6 +261,7 @@ An import also refuses a Parquet that:
 - has a column named `file_row_number`, in any case, which searches use themselves
 - has a footer with a size, a row count or an offset that cannot be right: a negative one, compressed data that is larger than the file or lies outside it, or more than 1TiB or 2^40 rows in one row group
 - has more than 10,000 columns, nested ones included, or columns nested more than 100 deep
+- has a column of the `GEOMETRY` or `GEOGRAPHY` type, also one that Logpond would not read. Write it as text or binary instead
 - has a footer that takes more than about 120MiB of memory to read, which is about 9,000 row groups with the columns above, and fewer with more columns or longer texts in them: write it with larger row groups. The message gives the estimate and the limit
 
 Two causes are common. pandas writes a string column whose every value is `NaN` as numbers: use `None`, or convert it with `astype("string")`. A column written as binary needs a cast to a string.

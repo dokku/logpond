@@ -26,7 +26,7 @@ import (
 // A file that only its checkpoint does not fit is opened anyway, WAL and
 // all: a segment is closed for memory only when its replay does not fit.
 //
-// DuckDB 1.4.1 can abort the process, instead of returning an error,
+// DuckDB can abort the process, instead of returning an error,
 // when a replay runs out of memory as it crosses the end of a row group
 // (duckdb/duckdb#22861). So a limit known to be too low is never tried,
 // and a raised try leaves a marker beside the file while it runs, which

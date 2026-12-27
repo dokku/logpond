@@ -38,7 +38,7 @@ const MmapThresholdEnv = "MALLOC_MMAP_THRESHOLD_"
 // in the process that calls malloc goes through glibc: DuckDB's C++
 // operator new (catalog and table metadata, row group and column
 // segment objects, statistics, std:: containers and buffers), the C
-// libraries DuckDB vendors, and go-duckdb's copies of appended strings.
+// libraries DuckDB vendors, and the driver's copies of appended strings.
 // At 1KB and 1,000 events a second about 23 of those allocations a
 // second are 128KB to 10MB (about 15MB/s): the buffers a checkpoint's
 // FSST string compression uses (FSSTStorage's analyze and compress
@@ -72,7 +72,7 @@ const ArenaMaxEnv = "MALLOC_ARENA_MAX"
 // startup (#370). glibc gives each thread that needs one an arena of
 // its own, up to 8 per CPU, and each keeps the memory freed in it, so
 // DuckDB's threads, the Go runtime's threads calling into C and
-// go-duckdb's appends spread what DefaultMmapThreshold leaves to the
+// the driver's appends spread what DefaultMmapThreshold leaves to the
 // arenas over 8-11 of them. Two arenas reuse each other's freed space.
 // On the 2KB soak droplets, at 1,000 events a second in a 1-CPU
 // container, it took 19-20MiB off resident memory (medians outside

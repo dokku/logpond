@@ -107,7 +107,7 @@ func parquetColumns(buf []byte) ([]string, error) {
 	// top-level column.
 	below := 0
 	for i := 0; i < size; i++ {
-		name, children, ok := t.schemaElement()
+		el, ok := t.schemaElement()
 		if !ok {
 			return nil, errParquetSchema
 		}
@@ -115,10 +115,10 @@ func parquetColumns(buf []byte) ([]string, error) {
 		case i == 0:
 			// The root.
 		case below > 0:
-			below += children - 1
+			below += el.children - 1
 		default:
-			cols = append(cols, name)
-			below = children
+			cols = append(cols, el.name)
+			below = el.children
 		}
 	}
 	return cols, nil
@@ -318,33 +318,55 @@ func (t *thriftReader) skipElement(typ byte, depth int) bool {
 	return t.skip(typ, depth)
 }
 
-// schemaElement reads one SchemaElement: its name and how many
-// children it has.
-func (t *thriftReader) schemaElement() (name string, children int, ok bool) {
+// schemaElement is what Logpond needs of a SchemaElement: its name, how
+// many children it has, and whether it is of geometry or geography type.
+type schemaElement struct {
+	name     string
+	children int
+	geo      bool
+}
+
+func (t *thriftReader) schemaElement() (el schemaElement, ok bool) {
 	var last int16
 	for {
 		id, typ, ok := t.field(&last)
 		if !ok {
-			return "", 0, false
+			return el, false
 		}
 		switch {
 		case typ == thriftStop:
-			return name, children, true
+			return el, true
 		case id == 4 && typ == thriftBinary:
 			b, ok := t.binary()
 			if !ok {
-				return "", 0, false
+				return el, false
 			}
-			name = string(b)
+			el.name = string(b)
 		case id == 5 && typ == thriftI32:
 			v, ok := t.zigzag()
 			if !ok || v < 0 || v > int64(len(t.buf)) {
-				return "", 0, false
+				return el, false
 			}
-			children = int(v)
+			el.children = int(v)
+		case id == 10 && typ == thriftStruct:
+			// The LogicalType union: its field's id is the type.
+			var inner int16
+			for {
+				kind, ft, ok := t.field(&inner)
+				if !ok {
+					return el, false
+				}
+				if ft == thriftStop {
+					break
+				}
+				el.geo = el.geo || kind == logicalGeometry || kind == logicalGeography
+				if !t.skip(ft, 1) {
+					return el, false
+				}
+			}
 		default:
 			if !t.skip(typ, 0) {
-				return "", 0, false
+				return el, false
 			}
 		}
 	}

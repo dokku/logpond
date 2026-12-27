@@ -14,10 +14,11 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	driver "github.com/marcboeker/go-duckdb/v2"
+	driver "github.com/duckdb/duckdb-go/v2"
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/query"
@@ -533,8 +534,10 @@ func TestUnreadable425_UnlistedFooterText(t *testing.T) {
 	damage := func(t *testing.T, src string) []byte {
 		b := copy425(t, src, "*", "zstd")
 		at := footerStart425(b)
-		// The converted type of message, from UTF8 to one there is not.
-		out := bytes.Replace(b[at:], []byte("\x07message\x25\x00"), []byte("\x07message\x25\x7f"), 1)
+		// The converted type of message, from UTF8 to MAP, which a column has
+		// not. (One that Parquet does not know fails as Thrift since DuckDB
+		// 1.5, before the reader looks at it.)
+		out := bytes.Replace(b[at:], []byte("\x07message\x25\x00"), []byte("\x07message\x25\x02"), 1)
 		if bytes.Equal(out, b[at:]) {
 			t.Fatal("no converted type to damage")
 		}
@@ -1001,5 +1004,32 @@ func TestUnreadable425_ImportCheck(t *testing.T) {
 	}
 	if !reflect.DeepEqual(query.CheckImport(ctx, segments.Manifest{SchemaVersion: 1}, src), error(nil)) {
 		t.Error("Logpond's own file is refused")
+	}
+}
+
+// #449: DuckDB 1.5 can report bytes that are not UTF-8 as an internal
+// error, after which nothing works on the instance. The file is read
+// again on a new one, and after the second failure the next segment has a
+// new one as well.
+func TestUnreadable425_InternalError(t *testing.T) {
+	broken := &driver.Error{Type: driver.ErrorTypeInternal, Msg: "INTERNAL Error: invalid code point detected in Utf8Proc::UTF8ToCodepoint, likely due to invalid UTF-8"}
+	exec, _, _ := fixture425(t, catalog.StateSealed, true, func(t *testing.T, src string) []byte { return copy425(t, src, "*", "zstd") })
+	var closed atomic.Int32
+	defer query.SetFooterCloseHookForTest(func(reason string) {
+		if reason == "unreadable" {
+			closed.Add(1)
+		}
+	})()
+	undo := query.Statements425(func(seg, _ string) error {
+		if seg == bad425 {
+			return broken
+		}
+		return nil
+	}, nil)
+	got, err := reads425["page"](exec)
+	undo()
+	leftOut425(t, "page", "a text column holds bytes that are not UTF-8", got, err)
+	if n := closed.Load(); n != 2 {
+		t.Errorf("%d instances closed after two internal errors, want 2", n)
 	}
 }

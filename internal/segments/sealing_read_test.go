@@ -16,7 +16,7 @@ import (
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/segments"
 	"github.com/dokku/logpond/internal/storage/duckdb"
-	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
+	duckdbdriver "github.com/duckdb/duckdb-go/v2"
 )
 
 // Reads of a sealing segment (#209): the 14:00 window holds sealRows

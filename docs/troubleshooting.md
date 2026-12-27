@@ -16,7 +16,7 @@ If 429s are sustained, check:
 
 - `logpond_ring_buffer_fill_ratio`. Anything above 0.5 sustained means the writer is the bottleneck.
 - `logpond_ingest_inflight_bytes`. Close to `memory_limits.ingest_requests` means many large requests arrive at once.
-- `logpond_segment_flush_duration_seconds` p95. Rising values point at slow disk.
+- `logpond_segment_flush_duration_seconds` p95. Rising values point at slow disk, or at slow searches of the open hour, which storing events waits for up to 5 seconds.
 - `logpond_segment_flush_duration_seconds_count{result="error"}` and the log line `storing events failed; holding them for a retry`. When a write to the active segment fails, Logpond keeps the events, refuses new ones with `buffer_full` and retries with a growing wait, up to 30 seconds. Very large events (around 100KB or more) can make DuckDB run out of memory at the derived `memory_limits.duckdb`; the log then also shows `checkpointing segment failed; its rows stay in the WAL`.
 
 Tunables that help:
@@ -371,6 +371,8 @@ The global subscriber cap is hit. The default is 20 concurrent live-tail subscri
 ### Checkpoints falling behind
 
 Each open segment is two DuckDB files. Writes go to one while the other is checkpointed in the background, so ingest does not wait for checkpoints. It only waits when the file being written has grown to four times the checkpoint threshold before the other file's checkpoint has finished, and then for at most 30 seconds.
+
+Storing events also waits for the searches that are reading the open segment, for at most 5 seconds, and searches that start meanwhile wait until the events are stored (#449). A search that takes longer is waited for once. Slow searches of the open hour can therefore delay new events and other searches by up to 5 seconds each, and at a high rate fill the ingest buffer for a moment.
 
 - A rising `logpond_segment_checkpoint_waits_total` (and `logpond_segment_checkpoint_wait_seconds_total`) means checkpoints are not keeping up with ingest, usually because the CPU or the disk is busy, for example during a seal. Compare `logpond_segment_checkpoint_duration_seconds` with ingest's rate.
 - A rising `logpond_segment_checkpoint_over_cap_writes_total`, with the warning `writing past the WAL cap; checkpoints are falling behind or failing`, means writes went ahead past that size, because the wait ran out or checkpoints are failing. The warning carries the last checkpoint error. While checkpoints fail, the segment's WAL (`segments/active/<id>.duckdb.wal` or `<id>.duckdb.b.wal`) and its spill folder (`<id>.duckdb.tmp`) keep growing, so check free disk and the error. Nothing is lost: the rows are in the WAL, and the segment seals as usual.

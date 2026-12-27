@@ -216,7 +216,7 @@ func TestExportParquet_RetryAfterReopenIsSorted(t *testing.T) {
 			t.Fatal("export did not fail at the seam")
 		}
 		restore()
-		// DuckDB 1.4.1 happens to keep the order on one thread without
+		// DuckDB happens to keep the order on one thread without
 		// the setting, so the setting itself is checked as the sort
 		// starts, and the file's order after.
 		var atSort string

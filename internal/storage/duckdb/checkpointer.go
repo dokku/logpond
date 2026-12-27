@@ -328,6 +328,7 @@ func (c *Connection) endOpLocked(id, gen uint64, err error) chan struct{} {
 // closed when it ends.
 func (c *Connection) beginStopLocked() chan struct{} {
 	c.ck.stopping = true
+	c.commits.open()
 	c.noteStateLocked()
 	stopDone := make(chan struct{})
 	c.ck.stopDone = stopDone
@@ -440,6 +441,18 @@ func (c *Connection) observeCheckpoint(f int, wal int64, d time.Duration, err er
 // wait ends by checking the connection's state again from the top.
 func (c *Connection) insertFile(ctx context.Context, events []ingest.Event) error {
 	var waited time.Duration
+	// The commit's turn at the gate (commitGate). It is taken without mu,
+	// before the transaction begins, and given up before any other wait:
+	// reads behind the gate hold connections that a reopen waits for.
+	var turn *commitHold
+	left := commitReadWait
+	pass := func() {
+		if turn != nil {
+			c.commits.release(turn)
+			turn = nil
+		}
+	}
+	defer pass()
 	for {
 		c.mu.Lock()
 		if c.closed {
@@ -453,10 +466,14 @@ func (c *Connection) insertFile(ctx context.Context, events []ingest.Event) erro
 		if c.ck.stopping {
 			ch := c.ck.stopDone
 			c.mu.Unlock()
+			pass()
 			if err := c.waitStop(ctx, ch); err != nil {
 				return err
 			}
 			continue
+		}
+		if c.broken {
+			pass()
 		}
 		if err := c.ensureOpenLocked(ctx); err != nil {
 			c.mu.Unlock()
@@ -468,6 +485,7 @@ func (c *Connection) insertFile(ctx context.Context, events []ingest.Event) erro
 		if wal >= capBytes && c.ck.done != nil && c.ck.op != f && waited < maxCapWait {
 			ch := c.ck.done
 			c.mu.Unlock()
+			pass()
 			start := time.Now()
 			t := time.NewTimer(maxCapWait - waited)
 			select {
@@ -481,6 +499,15 @@ func (c *Connection) insertFile(ctx context.Context, events []ingest.Event) erro
 			waited += time.Since(start)
 			continue
 		}
+		if !c.commits.holds(turn) {
+			c.mu.Unlock()
+			pass()
+			var err error
+			if turn, err = c.holdCommits(ctx, &left); err != nil {
+				return err
+			}
+			continue
+		}
 		if waited > 0 && c.opts.Observer != nil {
 			// One write that waited, however many times it woke.
 			d := waited
@@ -488,7 +515,7 @@ func (c *Connection) insertFile(ctx context.Context, events []ingest.Event) erro
 		}
 		over := wal >= capBytes
 		if err := c.insertLocked(ctx, events, catalogs[f]); err != nil {
-			if IsInvalidated(err) {
+			if needsReopenAfterWrite(err) {
 				// Under mu since this write started, so no reopen ran or
 				// is in progress: start one before releasing mu.
 				if rerr := c.reopenFromLocked(ctx); rerr != nil {
@@ -586,6 +613,7 @@ func (c *Connection) closeFile() error {
 		break
 	}
 	c.ck.stopping = true
+	c.commits.open()
 	c.noteStateLocked()
 	stopDone := make(chan struct{})
 	c.ck.stopDone = stopDone
@@ -600,6 +628,10 @@ func (c *Connection) closeFile() error {
 	c.closed = true
 	c.noteStateLocked()
 	c.releaseFrozenLocked()
+	if c.conn != nil && !c.broken && !c.closeDry {
+		// When this fails, the rows stay in the WALs.
+		_, _ = c.conn.ExecContext(context.Background(), "PRAGMA enable_checkpoint_on_shutdown")
+	}
 	db, err := c.closeHandlesLocked()
 	gen := c.ck.gen
 	c.mu.Unlock()

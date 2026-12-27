@@ -2,11 +2,14 @@ package query_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/dokku/logpond/internal/diskspace"
 	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/query"
+	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
 // eventHour is the 13:00 hour the event tests write to.
@@ -231,6 +235,52 @@ func TestEvent_PlaceIDAfterRehydrate(t *testing.T) {
 	}
 	if got := strings.Join(*forms, ","); got != "fetch" {
 		t.Errorf("statements %s, want the one fetch by place", got)
+	}
+}
+
+// The same rows sealed by another DuckDB make another file, so its place
+// ids differ (#449). One from the file before still finds its event, by
+// time and content.
+func TestEvent_PlaceIDOfAnotherFile(t *testing.T) {
+	ctx := context.Background()
+	exec, mgr, cat, advance := newFixture(t)
+	advance(time.Date(2026, 5, 12, 13, 30, 0, 0, time.UTC))
+	if err := mgr.Flush(ctx, []ingest.Event{bigEvent(t, 0, "m", `{"a":1}`), bigEvent(t, 0, "n", `{"a":2}`)}); err != nil {
+		t.Fatal(err)
+	}
+	sealHour(t, mgr, advance)
+	before := runPage(t, exec, query.FormUI, 300)
+	seg, err := cat.GetSegment(ctx, before[0].SegmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "other.parquet")
+	db, err := duckdb.Open(ctx, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	// In the other order, as rows of one time may come out.
+	if _, err := db.DB().ExecContext(ctx, "COPY (SELECT * EXCLUDE file_row_number FROM read_parquet('"+seg.LocalPath.String+"', file_row_number = true) ORDER BY file_row_number DESC) TO '"+other+"' (FORMAT parquet)"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(b)
+	if err := cat.MarkSegmentRehydrated(ctx, seg.ID, catalog.RehydrateUpdate{LocalPath: other, ParquetSHA256: hex.EncodeToString(sum[:])}); err != nil {
+		t.Fatal(err)
+	}
+	after := ids(runPage(t, exec, query.FormUI, 300))
+	for _, ev := range before {
+		if slices.Contains(after, ev.ID) {
+			t.Errorf("id of %q unchanged; the file is meant to be another", ev.Message.String)
+		}
+		res, err := exec.Event(ctx, ev.ID)
+		if err != nil || res.Event.Message != ev.Message || res.Event.Raw == "" || res.Matches != 1 {
+			t.Errorf("%q: %v, message %q, raw %q, %d matches", ev.Message.String, err, res.Event.Message.String, res.Event.Raw, res.Matches)
+		}
 	}
 }
 

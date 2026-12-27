@@ -167,11 +167,12 @@ func (c *Connection) countPinned(ctx context.Context, db *sql.DB, gen uint64, qu
 	}
 	// Inside the read gate from its first statement to its reset (#297),
 	// entered only once the connection is held.
-	if err := c.reads.enter(ctx); err != nil {
+	leave, err := c.enterRead(ctx)
+	if err != nil {
 		_ = conn.Close()
 		return 0, err
 	}
-	defer c.reads.leave()
+	defer leave()
 	done := &atomic.Bool{}
 	defer done.Store(true)
 	if c.path != "" {
