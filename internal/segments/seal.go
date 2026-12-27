@@ -494,10 +494,17 @@ func (m *Manager) capSealSpill(ctx context.Context, seg *activeSegment) error {
 }
 
 // checkpointAtFreeze checkpoints the frozen writer's files (#209), so
-// the reader attaches files with no WAL to replay. A checkpoint that
-// fails leaves the WAL for the reader to replay; one that invalidated
-// the database reopens the writer, still frozen, which replays it
-// without checkpointing. Only a failed reopen fails the seal.
+// the reader attaches files with no WAL to replay, and reopens the
+// writer, still frozen. DuckDB 1.5.6 reads every string of a block for
+// each row a filter picks from rows the same instance wrote, which made
+// a seal of 32KB events take twice as long; a new instance reads only
+// the picked rows (#449). The freeze lets no read run on the writer and
+// the reader is not open yet, so the reopen waits for nothing.
+//
+// A checkpoint that fails leaves the WAL for the reader to replay, and
+// the writer as it is; one that invalidated the database reopens the
+// writer too, which replays the WAL without checkpointing. Only a failed
+// reopen fails the seal.
 func (m *Manager) checkpointAtFreeze(ctx context.Context, seg *activeSegment) error {
 	var err error
 	invalidated := false
@@ -509,6 +516,12 @@ func (m *Manager) checkpointAtFreeze(ctx context.Context, seg *activeSegment) er
 		invalidated = duckdb.IsInvalidated(err)
 	}
 	if err == nil {
+		if seg.conn.Path() == "" {
+			return nil // a reopen would lose an in-memory segment
+		}
+		if rerr := seg.conn.Reopen(context.WithoutCancel(ctx)); rerr != nil {
+			return fmt.Errorf("reopening segment %s after its checkpoint at freeze: %w", seg.id, rerr)
+		}
 		return nil
 	}
 	if ctx.Err() != nil {

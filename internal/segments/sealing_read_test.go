@@ -451,6 +451,61 @@ func TestSealing_FailedReopenAtFreezeFailsTheSeal(t *testing.T) {
 	}
 }
 
+// The seal reads the segment through a new instance: the writer reopens
+// after its checkpoint at freeze, before the seal lets reads go on
+// (#449). A reopen that fails there fails the seal, and the next pass
+// reopens the segment and seals every row.
+func TestSealing_ReopensAfterTheCheckpointAtFreeze(t *testing.T) {
+	ctx := context.Background()
+	var attaches atomic.Int32
+	var failAttach atomic.Bool
+	mgr, cat, _, clock := sealingSetupWith(t, func(mgr *segments.Manager) {
+		segments.SetDiskHooks(mgr, segments.DiskHooks{BeforeAttach: func(id string) error {
+			if id != raceClosedID {
+				return nil
+			}
+			attaches.Add(1)
+			if failAttach.Load() {
+				return errors.New("attach failed (test)")
+			}
+			return nil
+		}})
+	})
+	var atReady atomic.Int32
+	segments.SetSealingHooks(mgr, segments.SealingHooks{SealReady: func(string) { atReady.Store(attaches.Load()) }})
+
+	attaches.Store(0)
+	failAttach.Store(true)
+	if _, err := mgr.SealOnce(ctx); err == nil {
+		t.Fatal("the seal succeeded with its reopen at freeze failing")
+	}
+	if st := segments.StateOf(mgr); len(st.ReopenPending) != 1 || st.ReopenPending[0] != raceClosedID {
+		t.Fatalf("state = %+v, want 14:00 waiting for a reopen", st)
+	}
+	if got := atReady.Load(); got != 0 {
+		t.Fatalf("reads went on after a failed reopen (%d attaches)", got)
+	}
+
+	failAttach.Store(false)
+	for range 5 {
+		clock.Set(clock.Now().Add(time.Hour))
+		attaches.Store(0)
+		if _, err := mgr.SealOnce(ctx); err != nil {
+			t.Fatalf("seal after the failed reopen: %v", err)
+		}
+		if atReady.Load() != 0 {
+			break
+		}
+	}
+	// One attach restores the segment, one is the reopen at freeze.
+	if got := atReady.Load(); got != 2 {
+		t.Fatalf("attaches before reads went on = %d, want 2", got)
+	}
+	if row, err := cat.GetSegment(ctx, raceClosedID); err != nil || row.RowCount != sealRows {
+		t.Fatalf("catalog row = %+v, %v", row, err)
+	}
+}
+
 // A lease held across the catalog write keeps the segment retired and
 // readable, files and all; the next pass after the release closes it; a
 // lease after that fails.

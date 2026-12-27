@@ -110,3 +110,61 @@ Measured on bench-a in a 2GB container, at the seal's first limit, with hours of
 | 4KB | 4.1s, 6.9s | 4.2s, 7.6s | 4.3s, 7.3s | fails for one time at both sizes, half at 256MB |
 
 Hours with many timestamps of about a slice each, with thousands of small ones and with spread ones have the same row groups, parts, order and time as before.
+
+## Memory against 1.4.1
+
+The least `memory_limit` that each statement needs, searched for on both versions, on bench-a, without spilling except for the seal. Open hours were measured at 1KB, 4KB and 32KB with the statements' threads as derived, sealed files at 1KB, 4KB, 32KB in `message` and 32KB in `attributes` on one and two threads.
+
+- **Sealed reads** need the same or up to 2MB more on one thread (`keys_term` at 1KB and 4KB, `keys_all` and the newest rows by 1MB), and up to 4MB more on two (`keys_term` at 32KB, 321MB to 325MB). Counts, facets, the histogram and the page fetch need the same. `facet_scan` did not change, so #240's calibration was not repeated.
+- **The open hour** needs 13MB instead of 10MB for the newest rows at 1KB and 114MB instead of 112MB at 32KB. Everything else needs the same or less. All of it is far below the derived limits (128MB, 537MB at 32KB): the most is the count at 32KB, 205MB.
+- **Replaying one large transaction** needs 10MB at 1KB, 15MB at 4KB and 77MB at 32KB. 1.4.1 has no figure for it: it aborted the process in each of 6 runs while a replay ran out of memory (`Segment tree index not found for row number`), where 1.5.6 returned the error.
+
+The searches above ran on files opened fresh. On rows that the running instance wrote and checkpointed itself (see the next section), a page of 16 rows by time needs 102MB instead of 5MB at 32KB. That is below the 110MB that the newest 50 rows need on both versions. At 1KB and 4KB, and for every other statement, the need is the same or less, or up to 3MB more (the newest rows at 1KB, 11MB to 14MB). These, too, come from the full search for the least limit.
+
+Every read path of #173's harness, run once at the server's derived limits, passed on both versions, 55 of 55. One retried on 1.5.6 (the sampler, 32KB in `attributes`).
+
+## Checkpointed rows are read in whole blocks
+
+A filtered read of rows that the same instance has checkpointed reads every string of each block of 2,048 rows, also when one row matches. 1.4.1 read only the matching rows. Reading DuckDB's source gives the cause: a checkpoint in 1.5.6 builds each column anew and appends its segments to the column's segment tree directly (`column_checkpoint_state.cpp`), so the column never learns its compression function, and without one `StandardColumnData::Select` falls back to a scan of the whole block. 1.4.1 went through `ColumnData::AppendSegment`, which sets it. DuckDB's main branch still has the same line on 2026-12-27. The files are the same: either version reads a file that either wrote at the same speed, once it is opened again.
+
+Read on one thread, 5,000 rows of 32KB, best of 5:
+
+| Read | 1.4.1 | 1.5.6 | 1.5.6, file opened again |
+| --- | --- | --- | --- |
+| 16 rows by row number | 0.003s | 0.11-0.15s | 0.003s |
+| 16 rows by time | 0.004-0.005s | 0.10-0.16s | 0.006s |
+
+**The seal** reads the open segment in slices by time, so it met this in each slice. `checkpointAtFreeze` now opens the writer's database again after its checkpoint. No read runs on that instance then and the reader is not open yet, so it waits for nothing and stops no search. After a checkpoint that failed without invalidating the database it stays as it is, since the WAL would have to be replayed. A reopen that fails fails the seal, which is tried again. Seals of one hour, medians of 3 on bench-a:
+
+| Events | 1.4.1 | 1.5.6 | 1.5.6 with the reopen |
+| --- | --- | --- | --- |
+| 400,000 of 1KB | 28.2s | 28.7s | 28.7s |
+| 100,000 of 4KB | 30.5s | 37.0s | 31.7s |
+| 10,000 of 32KB | 20.1s | 37.3s | 19.6s |
+
+What is left at 4KB is the checkpoint at the seal's start, 5.9s on 1.4.1 and 8.7s now. It runs on one thread because of duckdb/duckdb#28847, which is the likely reason; two threads were not timed.
+
+**Searches of the open hour** meet it as well, and nothing is done about it yet. Medians of 3 rounds in ms, through the executor at the server's limits, on 120,000, 40,000 and 6,000 events that the process wrote itself:
+
+| Search | 1KB, 1.4.1 | 1KB | 4KB, 1.4.1 | 4KB | 32KB, 1.4.1 | 32KB |
+| --- | --- | --- | --- | --- | --- | --- |
+| 20 single events | 73 | 69 | 59 | 533 | 108 | 109 |
+| page of one minute | 170 | 163 | 619 | 587 | 28 | 354 |
+| page, UI | 181 | 186 | 602 | 600 | 544 | 541 |
+| page, API | 183 | 170 | 616 | 630 | 359 | 389 |
+| page, term | 515 | 416 | 1466 | 1406 | 2274 | 2135 |
+| facets, term | 686 | 726 | 2032 | 1974 | 2189 | 2265 |
+| histogram, term | 470 | 489 | 1349 | 1283 | 1429 | 1368 |
+| export, term | 2126 | 2283 | 3366 | 3376 | 2480 | 2419 |
+
+Open:
+
+- Whether to open the open hour's database again after a checkpoint, or to accept the slower searches. Some searches were slower after a reopen on 1.5.6 (20 single events at 1KB 228ms, the API page at 32KB 669ms), and whether 1.4.1 does the same on reopened files is not measured yet.
+- The same searches through the server, which statement shapes or settings avoid the slow read, and what a reopen costs by file size. By the source no setting avoids it, but none was tried.
+
+## Speed against 1.4.1
+
+On bench-a (2 CPUs, 4GB), at the server's derived limits for each event size.
+
+- **Ingest** costs the same CPU, medians of 8 rounds in µs per event for the request and for storing: 1KB 56.9 and 105.6 on 1.4.1, 56.6 and 104.0 on 1.5.6; 4KB 180.9 and 200.2, 181.3 and 197.2; 32KB 902 and 828, 885 and 837. The check for UTF-8 is within 3%.
+- **Sealed reads** that take under about 300ms, median change of 10 paired rounds: at 1KB between 16% faster and 5% slower (the whole page, +4.8%; the API page, +2.5%), at 4KB all faster or equal. 1.4.1 against itself moved the pages by up to 0.3%. Longer reads ran in one full round only, in which two runs of 1.4.1 differed by up to 23%, and showed nothing beyond that.
