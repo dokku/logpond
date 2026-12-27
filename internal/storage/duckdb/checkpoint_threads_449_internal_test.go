@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -201,4 +202,86 @@ func TestCheckpoint_SkippedBesideASlowRead(t *testing.T) {
 		}
 	}
 	wantThreads(t, seen, "4")
+}
+
+// A reopen, or a freeze that ends again, while a release waits for its
+// turn drops no more than what was signalled: the release still counts
+// as running, so reads beside it return once it ends, and a freeze waits
+// for it.
+func TestReleaseMemory_ReopenDuringTurn(t *testing.T) {
+	ctx := context.Background()
+	for name, during := range map[string]func(c *Connection) error{
+		"reopen": func(c *Connection) error { return c.Reopen(ctx) },
+		"freeze": func(c *Connection) error {
+			err := c.Freeze(ctx)
+			c.Thaw()
+			return err
+		},
+		"a write that signals a checkpoint": func(c *Connection) error {
+			for range 6 {
+				if err := c.InsertBatch(ctx, gateEvents(5<<10)); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := threadConn(t, longWait)
+			fill(t, c, 1)
+			in, goOn := make(chan string, 2), make(chan struct{})
+			var once atomic.Bool
+			c.testCheckpoint.Store(&checkpointTestHooks{
+				turn: func() {
+					if once.CompareAndSwap(false, true) {
+						c.commits.open() // a write waits for the turn otherwise
+						if err := during(c); err != nil {
+							t.Error(err)
+						}
+					}
+				},
+				after: func(file string) { in <- file; <-goOn },
+			})
+			released := make(chan error, 1)
+			go func() { released <- c.ReleaseMemory(ctx, "120MB") }()
+			file := <-in
+			c.mu.Lock()
+			if !c.ck.running || c.ck.done == nil || catalogs[c.ck.op] != file || c.ck.cur == c.ck.op {
+				t.Errorf("running %v, signalled %v, operation on %d, writes on %d, checkpoint of %s", c.ck.running, c.ck.done != nil, c.ck.op, c.ck.cur, file)
+			}
+			c.mu.Unlock()
+
+			rctx, cancel := context.WithTimeout(ctx, longWait)
+			defer cancel()
+			var ran atomic.Bool
+			countReadHook = func() { ran.Store(true) }
+			defer func() { countReadHook = nil }()
+			read, frozen := make(chan error, 1), make(chan error, 1)
+			go func() {
+				_, err := c.CountUnordered(rctx, "SELECT count(*) FROM events")
+				read <- err
+			}()
+			eventually(t, "the read is done but for the release", func() bool {
+				n, _, _ := c.commits.counts()
+				return n == 0 && ran.Load()
+			})
+			go func() { frozen <- c.Freeze(ctx) }()
+			select {
+			case err := <-frozen:
+				t.Errorf("Freeze returned beside the release's checkpoint: %v", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			close(goOn)
+			if err := <-read; err != nil && !errors.Is(err, ErrFrozenRead) {
+				t.Errorf("the read beside the release: %v", err)
+			}
+			if err := <-frozen; err != nil {
+				t.Error(err)
+			}
+			if err := <-released; !errors.Is(err, ErrFrozen) {
+				t.Errorf("the release: %v", err)
+			}
+			c.Thaw()
+		})
+	}
 }

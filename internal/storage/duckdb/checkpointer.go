@@ -67,6 +67,7 @@ type checkpointState struct {
 type checkpointTestHooks struct {
 	fail  func(file string) error // an error fails the checkpoint without running it
 	after func(file string)       // runs once the checkpoint has returned
+	turn  func()                  // runs once the wait for the turn has ended
 }
 
 // CheckpointObserver is told about background checkpoints. Kept as an
@@ -280,7 +281,6 @@ func (c *Connection) runOp(must bool) error {
 		c.mu.Unlock()
 		return nil
 	}
-	must = must || c.walBytes(c.ck.op) >= mustCheckpointFactor*c.checkpointBytes
 	c.mu.Unlock()
 	turn := c.checkpointTurn()
 	defer func() {
@@ -299,7 +299,10 @@ func (c *Connection) runOp(must bool) error {
 		c.mu.Unlock()
 		return nil
 	}
+	// Anything may have ended and signalled operations during the turn's
+	// wait, so which file it is, and how far its WAL is, is read here.
 	f := c.ck.op
+	must = must || c.walBytes(f) >= mustCheckpointFactor*c.checkpointBytes
 	if !must && turn == nil && !c.set.single() {
 		c.skipLocked(f)
 		c.mu.Unlock()
@@ -338,7 +341,14 @@ func (c *Connection) runOp(must bool) error {
 // lowered at once (lowerThreads). It returns nil when it gets no such
 // turn: a slow read runs, or a freeze, a reopen or a close opened the
 // gate. An instance on one thread needs none.
+//
+// It waits without mu, so a reopen or a freeze can come and go meanwhile
+// and drop an operation that was signalled: the caller looks at the
+// state again, and signals its operation only then.
 func (c *Connection) checkpointTurn() *commitHold {
+	if th := c.testCheckpoint.Load(); th != nil && th.turn != nil {
+		defer th.turn()
+	}
 	if c.set.single() || c.commits.slow() {
 		return nil
 	}
@@ -478,7 +488,7 @@ func (c *Connection) checkpointFile(conn *sql.Conn, f int) (time.Duration, error
 func (c *Connection) checkpointThreads(conn *sql.Conn, turn *commitHold) (raise func(), err error) {
 	if turn == nil {
 		if !c.set.single() {
-			slog.Default().Info("checkpointing on every thread beside a slow search", "path", c.path)
+			slog.Default().Warn("checkpointing on every thread beside a slow search", "path", c.path)
 		}
 		return func() {}, nil
 	}
@@ -894,27 +904,35 @@ func (c *Connection) runRequest(r *pendingReq) reqResult {
 }
 
 // runRelease is ReleaseMemory on the checkpointer, called with mu held
-// and no operation in progress. It checkpoints the file writes do not
+// and no operation running. It checkpoints the file writes do not
 // go to, switches writes to it and checkpoints the other, then, under
 // mu and only if the connection is still not frozen, evicts the cached
 // blocks and sets the limit. The release is one operation from start to
 // end, so no other checkpoint starts beside it.
 func (c *Connection) runRelease(r *pendingReq) reqResult {
-	f := 1 - c.ck.cur
-	c.signalLocked(f)
 	c.mu.Unlock()
 	// One turn, before the operation counts as running (see runOp), for
 	// both checkpoints. The release is not tried again, so it also runs
 	// without one.
 	turn := c.checkpointTurn()
 	c.mu.Lock()
-	if stop, err := c.requestStateLocked(r); stop {
-		c.finishOpLocked()
+	stop, err := c.requestStateLocked(r)
+	if !stop {
+		// A reopen during the wait may have failed.
+		err = c.ensureOpenLocked(context.Background())
+	}
+	if stop || err != nil {
 		c.mu.Unlock()
 		if turn != nil {
 			c.commits.release(turn)
 		}
 		return reqResult{ran: true, err: err}
+	}
+	// A write may have signalled a checkpoint during the wait. That is
+	// always of the file writes do not go to, so the release takes it over.
+	f := 1 - c.ck.cur
+	if c.ck.done == nil {
+		c.signalLocked(f)
 	}
 	id := c.startOpLocked()
 	gen, conn := c.ck.gen, c.ckptConn
@@ -987,7 +1005,7 @@ func (c *Connection) runRelease(r *pendingReq) reqResult {
 		c.finishOpLocked()
 		return reqResult{ran: true, err: werr}
 	}
-	err := c.evictOrCapLocked(context.Background(), r.limit, werr)
+	err = c.evictOrCapLocked(context.Background(), r.limit, werr)
 	c.finishOpLocked()
 	c.maybeStartLocked()
 	return reqResult{ran: true, err: err}
