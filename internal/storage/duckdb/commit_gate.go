@@ -13,6 +13,12 @@ import (
 // running on its segment. A variable so tests can shorten it.
 var commitReadWait = 5 * time.Second
 
+// reopenReadWait is the longest a reopen waits for the statements running
+// on the old instance before it stops them. It is also how long a try of
+// a read runs before losing it to a reopen counts as a long one, which is
+// read again once. A variable so tests can shorten it.
+var reopenReadWait = 5 * time.Second
+
 // commitGate keeps a segment's commits and reads apart (#449). A COMMIT
 // that runs out of memory while it writes the WAL takes its rows out of
 // the table again, and DuckDB frees them under a read that has already
@@ -43,7 +49,9 @@ type commitGate struct {
 type gateRead struct {
 	admitted  chan struct{} // closed when a waiting read may run
 	in        bool
-	outlasted bool        // a commit has waited for it in vain
+	outlasted bool        // a commit or a reopen has waited for it in vain
+	stop      func()      // ends its statement, for a reopen
+	stopped   bool        // stop was called
 	hold      *commitHold // the commit that waits for it
 }
 
@@ -58,8 +66,7 @@ type commitHold struct {
 // enter counts the caller as a running read, once the gate is open.
 // waited reports whether it had to wait. It returns ctx's error if ctx
 // ends first.
-func (g *commitGate) enter(ctx context.Context) (r *gateRead, waited bool, err error) {
-	r = &gateRead{}
+func (g *commitGate) enter(ctx context.Context, r *gateRead) (_ *gateRead, waited bool, err error) {
 	g.mu.Lock()
 	if g.cur == nil {
 		g.admitLocked(r)
@@ -97,6 +104,20 @@ func (g *commitGate) admitLocked(r *gateRead) {
 	g.running[r] = struct{}{}
 	if r.admitted != nil {
 		close(r.admitted)
+	}
+}
+
+// stopReads ends the statements of the running reads that something has
+// waited for already, or of all of them. A read that has left is not
+// running: rows it returned are never cut short.
+func (g *commitGate) stopReads(all bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for r := range g.running {
+		if (all || r.outlasted) && !r.stopped && r.stop != nil {
+			r.outlasted, r.stopped = true, true
+			r.stop()
+		}
 	}
 }
 
@@ -197,6 +218,27 @@ func (g *commitGate) release(h *commitHold) {
 	}
 }
 
+// quiet reports whether h still holds the gate and no read runs, not
+// even one that was waited for before.
+func (g *commitGate) quiet(h *commitHold) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.cur == h && len(g.running) == 0
+}
+
+// slow reports whether a read runs that was waited for in vain, so
+// waiting for quiet would be in vain too.
+func (g *commitGate) slow() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for r := range g.running {
+		if r.outlasted {
+			return true
+		}
+	}
+	return false
+}
+
 // open opens the gate whatever holds it, for a freeze, a reopen or a
 // close, which must not wait for a commit that waits or for reads behind
 // it. The caller holds the connection's mu, so no commit is running.
@@ -238,17 +280,34 @@ func (c *Connection) holdCommits(ctx context.Context, left *time.Duration) (*com
 	return h, err
 }
 
+// readLife is what the tries of one read share, in their context: a read
+// that a commit or a reopen has waited for once is not waited for again
+// when it is read again.
+type readLife struct {
+	entered   time.Time // when this try's statement could start, zero before
+	outlasted bool
+	stopped   bool // a reopen stopped this try
+}
+
+type readLifeKey struct{}
+
 // enterRead takes a read that holds its connection through both gates.
-// The caller calls leave once its statement is done. Nobody commits to
-// an in-memory connection beside its reads.
-func (c *Connection) enterRead(ctx context.Context) (leave func(), err error) {
+// stop ends the read's statement; a reopen calls it (stopReads). The
+// caller calls leave once its statement is done, which reports whether
+// stop was called. Nobody commits to an in-memory connection beside its
+// reads.
+func (c *Connection) enterRead(ctx context.Context, stop func()) (leave func() (stopped bool), err error) {
 	if err := c.reads.enter(ctx); err != nil {
 		return nil, err
 	}
 	if c.path == "" {
-		return c.reads.leave, nil
+		return func() bool { c.reads.leave(); return false }, nil
 	}
-	r, waited, err := c.commits.enter(ctx)
+	life, _ := ctx.Value(readLifeKey{}).(*readLife)
+	if life == nil {
+		life = &readLife{}
+	}
+	r, waited, err := c.commits.enter(ctx, &gateRead{stop: stop, outlasted: life.outlasted})
 	if err == nil && waited && c.reopening() {
 		// The reopen waits for this read's connection: the read lets go
 		// of it and runs on the new instance (readRetrying).
@@ -259,8 +318,12 @@ func (c *Connection) enterRead(ctx context.Context) (leave func(), err error) {
 		c.reads.leave()
 		return nil, err
 	}
-	return func() {
+	life.entered = time.Now()
+	return func() bool {
 		c.commits.leave(r)
 		c.reads.leave()
+		// Nothing changes r once it has left.
+		life.outlasted, life.stopped = r.outlasted, r.stopped
+		return r.stopped
 	}, nil
 }

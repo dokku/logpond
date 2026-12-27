@@ -15,7 +15,40 @@ A `COMMIT` puts its rows into the table before it writes the WAL. When the WAL w
 - Every write to an open or a late segment goes through `insertFile`. Folds run in instances that nobody reads, and dead letters are not in DuckDB.
 - **What is left:** a search of more than 5 seconds that still runs when a batch runs out of memory can still crash the process. The gate can go once the DuckDB that Logpond uses has the fix for #30370.
 
+Measured on bench-a (2 CPUs, 4GB) at the default settings. The crash runs last 60 seconds each and use large events, many searches and overwritten freed memory:
+
+| | Runs | Crashes in a search | Failed commits | Wrong, doubled or missing events |
+| --- | --- | --- | --- | --- |
+| 1.4.1 | 5 | 4 | 19 | the crashed runs lost events |
+| 1.5.6, reopening after a failed commit only | 39 | 2 | 248 | none in the runs that ended |
+| 1.5.6 with the gate | 40 | 0 | 2 | none |
+
+One of the 40 runs crashed in a checkpoint instead.
+
+Steady and busy loads of small and large events ran at the same speed with and without the gate, within the runs' noise. Beside slow searches (1.5M events of the open hour, a store every second):
+
+| | Longest time between stores, one slow search | Four slow searches | Longest short search, one slow search |
+| --- | --- | --- | --- |
+| 1.4.1 | 1.1s | 30.9s | 20.0s |
+| 1.5.6 without the gate | 1.1s | 1.3s | 2.6s |
+| 1.5.6 with the gate | 6.0s | 6.1s | 5.1s |
+
+No request was answered 429. With four slow searches a short one waited for minutes in all three (288s, 132s and 189s), since a segment has few reader connections. Waiting without a limit was tried too: one search of 65s held a store for 64s, with 334 answers of 429.
+
 Raising the limit for the length of the commit was tried as well. Commits still ran out, since searches take the raised part too, and the raise reached 184MiB, which a small host does not have.
+
+## Checkpoints run on one thread
+
+When a checkpoint on several threads runs out of memory, one thread frees segments that another still writes, and the process crashes (duckdb/duckdb#28847, fixed after 1.5.6). A program that checkpoints one table just below the memory it needs crashed in 43 of 269 failed checkpoints on two and four threads with 1.5.6, in none of 119 on one thread, and in none of 273 with 1.4.1 on two and four. The code has the same fault in 1.4.1 by reading. Open segments run several threads only at the default event size, on hosts with more than one CPU.
+
+DuckDB has no setting for a checkpoint's threads alone, and `SET threads=1` waits until every running task ends, with new statements waiting behind it: 1.2 and 2.9 seconds beside searches. So a checkpoint takes its turn at the commit gate (`checkpointTurn`). It waits for the running searches at most 5 seconds, lowers the threads while none runs, opens the gate, checkpoints beside the new searches, which have one thread as well until it ends, and raises the threads again, whatever came of it. Raising starts threads and waits for nothing. The `oneThread` flag in `settings` keeps a limit that is set meanwhile from raising them early.
+
+- **Skipping.** A checkpoint that finds a search which outlasted a wait is skipped and tried again each second (`skipLocked`). At twice the checkpoint threshold (`mustCheckpointFactor`) it runs on every thread instead. A replay needs memory by the largest transaction, not by the WAL's size, so a longer WAL does not touch #445's limits.
+- A release of a closed segment's memory takes one turn for both files. It is not tried again, so without a turn it runs on every thread.
+- The checkpoint before a seal, the one at a close and the folds of late segments run on one thread, without a turn: no search runs there, or the close waits for it anyway.
+- **What is left:** a checkpoint beside a search of more than 5 seconds that runs on every thread, because the WAL reached twice the threshold or the segment's memory is released, can still crash when it runs out of memory. This section's code can go once the DuckDB that Logpond uses has the fix for #28847.
+
+Two other ways were measured against the gate alone, on direct searches of 800,000 events of 1KB on two threads. Lowering the threads beside running searches, with `scheduler_process_partial` so that tasks yield, made eight newest-first pages at once 27% slower, one alone 10% and eight histograms 8%. One thread at all times made single searches 69% to 91% slower.
 
 ## What changed in DuckDB, and what Logpond does about it
 
@@ -43,6 +76,10 @@ Raising the limit for the length of the commit was tried as well. Commits still 
 
 **A commit that fails part way is not undone.** When a commit runs out of memory while it appends, 1.5.6 keeps the columns it had finished (duckdb/duckdb#27764, fixed after 1.5.6). Later rows are then mixed up, without an error. With 1.4.1 the WAL no longer replayed instead. `insertFile` now reopens the segment after any failed `COMMIT`. What the failed commit left is only in memory, and the WAL ends at the last commit that worked, so replaying it brings back exactly the stored events. The error is not a refusal of the events: the flusher holds the batch and tries again as before, nothing goes to the dead letters, and the count of stores does not change.
 
+**A reopen stops long reads.** A reopen waits for every connection to the old instance, and used to wait however long a search took: one long search beside one failed commit held stores and other searches for 41s. A reopen, after a failed commit or a failed checkpoint, now stops the statements that run for more than 5 seconds (`reopenReadWait`), and at once those that a commit has waited for already, so the two waits don't add up for one search. `readRetrying` runs a stopped read again on the new instance, once: the second time it loses a try of 5 seconds or more, it fails with `ErrReopening`, which is `503 segment_reopening`. The read keeps its mark when it runs again, so later commits and reopens don't wait for it.
+
+Only statements are stopped. Rows that a statement has returned are whole and stay whole, and `drain` still waits for their readers, which copy them without waiting for a client. An export reads its rows in pages and sends a page only once its statement is closed, so a stopped page has sent nothing. A close and a shutdown wait as before.
+
 **An instance no longer checkpoints as it closes, unless `Close` closes it.** That checkpoint would write what the failed commit left to the file, and it runs without an error to act on. So every segment is opened with `disable_checkpoint_on_shutdown`, and `Close` turns the checkpoint on again just before. The pragma cannot be left until the commit fails, since it can run out of memory then as well. `TestInsertBatch_CommitOutOfMemory` fails commits at 90 limits and compares every column of every event afterwards.
 
 The replay needs memory by the largest transaction in the WAL, not by the WAL's size. A flush is capped at about 45MB, which needs 61MiB, below the 128MB limit of an open segment, so #445's limits don't close the hour for it. The other writes that can fail half way were read as well: a checkpoint puts its state in place with its last write and invalidates the database when it fails, which already led to a reopen; folds and late segments run in instances of their own on files that nobody else has open; a seal writes a new file.
@@ -55,7 +92,7 @@ The replay needs memory by the largest transaction in the WAL, not by the WAL's 
 
 A seal sorts the hour in slices cut between timestamps, so events of one timestamp are always one slice, however many they are. 1.5 merges a sort that spilled in steps of 122,880 rows, which takes more memory than 1.4.1's: such an hour could fail at both the seal's limit and the retry's. 1.4.1 failed at the first limit as well for many of them.
 
-`planSeal` now notes the timestamps that fill a slice or more, which are the quantiles that come up twice. The rows of such a timestamp need no sort, so they are read as they are stored, and only the rest of the slice is sorted. Both go to the same part, so there are as many parts as before. The order of events with equal times was never fixed by the sort, and nothing relies on it.
+`planSeal` now notes the timestamps that fill a slice or more, which are the quantiles that come up twice. The rows of such a timestamp need no sort, so they are read as they are stored, and only the rest of the slice is sorted. Both go to the same part, so there are as many parts as before. The order of events with equal times was never fixed by the sort, and nothing relies on it. It differs from 1.4.1's in ordinary hours too, and the sizes of row groups shift a little.
 
 Measured on bench-a in a 2GB container, at the seal's first limit, with hours of 128MB and 256MB:
 

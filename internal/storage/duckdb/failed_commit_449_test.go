@@ -163,11 +163,18 @@ func restoreAfterClose(t *testing.T, db *sql.DB) (stop func()) {
 			case <-time.After(time.Millisecond):
 			}
 			if c, err := db.Conn(context.Background()); err != nil {
-				_, err := conn.ExecContext(context.Background(), "SET GLOBAL memory_limit='128MB'")
-				if err != nil {
-					t.Errorf("restoring the limit: %v", err)
+				// The statement needs memory too, and what the failed
+				// commit held may not all be back yet.
+				for end := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
+					_, err := conn.ExecContext(context.Background(), "SET GLOBAL memory_limit='128MB'")
+					if err == nil {
+						return
+					}
+					if time.Now().After(end) {
+						t.Errorf("restoring the limit: %v", err)
+						return
+					}
 				}
-				return
 			} else {
 				_ = c.Close()
 			}

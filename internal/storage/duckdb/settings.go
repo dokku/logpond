@@ -43,6 +43,9 @@ type settings struct {
 	// set, so a new pool connection or a limit set during the copy keeps
 	// it.
 	sealCopyThreads int
+	// oneThread is set while a CHECKPOINT runs (lowerThreads). It holds
+	// for a limit or a new connection meanwhile as well.
+	oneThread bool
 
 	// eventSize and maxThreads are what threads is derived from
 	// (limits.ReaderThreads); either at 0 leaves DuckDB's default.
@@ -74,11 +77,14 @@ func (s *settings) threadsFor(limit string) int {
 	return limits.ReaderThreads(n, s.eventSize, s.maxThreads)
 }
 
-// effectiveThreadsLocked is the thread count to apply: one while a seal
-// owns the instance, or the copy's count while its final copy runs.
+// effectiveThreadsLocked is the thread count to apply: one while a
+// CHECKPOINT runs or a seal owns the instance, or the copy's count while its final copy runs.
 func (s *settings) effectiveThreadsLocked() int {
 	if s.sealThreads {
 		return max(s.sealCopyThreads, 1)
+	}
+	if s.oneThread {
+		return 1
 	}
 	return s.threads
 }
@@ -121,6 +127,48 @@ func (s *settings) applyNew(ctx context.Context, exec execer) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.applyNewLocked(ctx, exec)
+}
+
+// lowerThreads puts the instance on one thread for a CHECKPOINT, until
+// raiseThreads. DuckDB 1.5 can crash the process when a checkpoint on
+// several threads runs out of memory: one thread frees segments that
+// another still writes (duckdb/duckdb#28847, fixed after 1.5.6; this can
+// go with that fix).
+//
+// DuckDB stops its threads for it, each once its task is done, and a task
+// can be a whole scan. New statements wait with it, so the caller first
+// sees to it that no read runs.
+func (s *settings) lowerThreads(ctx context.Context, exec execer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.effectiveThreadsLocked() == 1 {
+		return nil
+	}
+	s.oneThread = true
+	err := s.applyThreadsLocked(ctx, exec)
+	if err != nil {
+		s.oneThread = false
+	}
+	return err
+}
+
+// raiseThreads ends lowerThreads. Starting threads waits for nothing.
+// When its SET fails, the next connection or limit applies the count.
+func (s *settings) raiseThreads(ctx context.Context, exec execer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.oneThread {
+		return nil
+	}
+	s.oneThread = false
+	return s.applyThreadsLocked(ctx, exec)
+}
+
+// single reports whether the instance is on one thread.
+func (s *settings) single() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.effectiveThreadsLocked() == 1
 }
 
 // applyThreadsLocked runs the SET for the thread count. With s.mu held.

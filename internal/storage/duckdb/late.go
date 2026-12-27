@@ -43,6 +43,9 @@ func foldWAL(ctx context.Context, path string, o PrivateOptions) error {
 	defer func() { _ = c.Close() }()
 	conn := c.Conn()
 	for _, stmt := range []string{
+		// A checkpoint on several threads that runs out of memory can
+		// crash the process: duckdb/duckdb#28847 (#449).
+		"SET threads=1",
 		"ATTACH " + quoteString(path) + " AS fold",
 		"CHECKPOINT fold",
 		"DETACH fold",

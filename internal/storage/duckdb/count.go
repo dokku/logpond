@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"time"
 )
@@ -16,18 +17,23 @@ import (
 // try pinned (a connection) it must release before it returns: a retry
 // can wait for a reopen, and the reopen waits for every connection of
 // the old instance.
-type readAttempt func(db *sql.DB, gen uint64) (discard func(), err error)
+type readAttempt func(ctx context.Context, db *sql.DB, gen uint64) (discard func(), err error)
+
+// errLongRead ends a read that lost two long tries to reopens.
+var errLongRead = fmt.Errorf("%w: a long read was stopped twice", ErrReopening)
 
 // readRetrying runs attempt under Query's rules (see Query): beside a
 // background checkpoint that failed, or on an instance invalidated,
 // closed or reopened under it, the result is discarded and the read
 // tried again, at most maxReadAttempts times for its own failures and
-// maxReopenRetries times across reopens, waiting at most maxReopenWait
-// for reopens in progress. It returns the last attempt's error; on a
+// maxReopenRetries times across reopens, once after a long try, waiting
+// at most maxReopenWait for reopens in progress. It returns the last attempt's error; on a
 // nil error the attempt's result stands.
 func (c *Connection) readRetrying(ctx context.Context, attempt readAttempt) error {
-	var reads, reopens int
+	var reads, reopens, long int
 	budget := maxReopenWait
+	life := &readLife{}
+	ctx = context.WithValue(ctx, readLifeKey{}, life)
 	for {
 		// A frozen connection runs no read (#209), and its caller goes
 		// to the segment's reader at once, not after a reopen.
@@ -35,7 +41,12 @@ func (c *Connection) readRetrying(ctx context.Context, attempt readAttempt) erro
 			return ErrFrozenRead
 		}
 		first, gen := c.rt.start()
-		discard, err := attempt(c.DB(), gen)
+		life.entered, life.stopped = time.Time{}, false
+		discard, err := attempt(ctx, c.DB(), gen)
+		ran := time.Duration(0)
+		if !life.entered.IsZero() {
+			ran = time.Since(life.entered)
+		}
 		throw := func() {
 			if discard != nil {
 				discard()
@@ -69,6 +80,11 @@ func (c *Connection) readRetrying(ctx context.Context, attempt readAttempt) erro
 		if reopen {
 			if reopens >= maxReopenRetries {
 				return errTornRead
+			}
+			if ran >= reopenReadWait || life.stopped {
+				if long++; long > 1 {
+					return errLongRead
+				}
 			}
 		} else {
 			reads++
@@ -137,7 +153,7 @@ func (c *Connection) CountUnordered(ctx context.Context, query string, args ...a
 		n, err = c.countPinned(ctx, c.DB(), 0, query, args...)
 		return n, err
 	}
-	err := c.readRetrying(ctx, func(db *sql.DB, gen uint64) (func(), error) {
+	err := c.readRetrying(ctx, func(ctx context.Context, db *sql.DB, gen uint64) (func(), error) {
 		got, err := c.countPinned(ctx, db, gen, query, args...)
 		n = got
 		return func() { n = 0 }, err
@@ -167,7 +183,7 @@ func (c *Connection) countPinned(ctx context.Context, db *sql.DB, gen uint64, qu
 	}
 	// Inside the read gate from its first statement to its reset (#297),
 	// entered only once the connection is held.
-	leave, err := c.enterRead(ctx)
+	leave, err := c.enterRead(ctx, cancel)
 	if err != nil {
 		_ = conn.Close()
 		return 0, err

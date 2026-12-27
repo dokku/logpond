@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"time"
 
@@ -48,7 +49,8 @@ type checkpointState struct {
 	stopping bool          // a reopen or Close waits for the checkpointer
 	stopDone chan struct{} // closed when that reopen or Close ends
 
-	retryAt  [2]time.Time     // a failed file's next checkpoint, at the earliest
+	retryAt  [2]time.Time     // a failed or skipped file's next checkpoint, at the earliest
+	skipped  [2]bool          // the file's last checkpoint was skipped (skipLocked)
 	backoff  [2]time.Duration // a failed file's current backoff
 	lastErr  [2]error         // a file's last checkpoint error, nil after a success
 	overCap  [2]bool          // the file's WAL was past the cap at its last write
@@ -105,6 +107,14 @@ const walCapFactor = 4
 // WAL cap. A variable so tests can shorten it.
 var maxCapWait = 30 * time.Second
 
+// mustCheckpointFactor times the checkpoint threshold is the WAL size at
+// which a checkpoint no longer waits its turn: below it, one that finds a
+// slow read running is skipped and tried again after skippedRetry.
+const mustCheckpointFactor = 2
+
+// skippedRetry is a variable so tests can shorten it.
+var skippedRetry = time.Second
+
 // The backoff before a failed file's checkpoint is retried.
 const (
 	minCheckpointBackoff = time.Second
@@ -134,7 +144,7 @@ func (c *Connection) runCheckpointer() {
 		case <-c.ck.quit:
 			return
 		case <-c.ck.wake:
-			_ = c.runOp()
+			_ = c.runOp(false)
 		case <-retry.C:
 			c.mu.Lock()
 			c.maybeStartLocked()
@@ -165,7 +175,7 @@ func (c *Connection) nextRetry() (time.Duration, bool) {
 	var best time.Duration
 	found := false
 	for f := 0; f < 2; f++ {
-		if c.ck.lastErr[f] == nil || c.walBytes(f) < c.checkpointBytes {
+		if (c.ck.lastErr[f] == nil && !c.ck.skipped[f]) || c.walBytes(f) < c.checkpointBytes {
 			continue
 		}
 		d := c.ck.retryAt[f].Sub(now)
@@ -259,7 +269,26 @@ func (c *Connection) maybeStartLocked() {
 // runOp runs the signalled checkpoint, if there is one, on the
 // checkpointer's goroutine. A checkpoint that invalidates the database
 // reopens it, once per generation.
-func (c *Connection) runOp() error {
+//
+// It first takes its turn at the commit gate (checkpointTurn), before the
+// operation counts as running: a read that ends beside a running one
+// waits for its result. Without must, a checkpoint that gets no turn is
+// skipped.
+func (c *Connection) runOp(must bool) error {
+	c.mu.Lock()
+	if c.ck.done == nil || c.ck.running {
+		c.mu.Unlock()
+		return nil
+	}
+	must = must || c.walBytes(c.ck.op) >= mustCheckpointFactor*c.checkpointBytes
+	c.mu.Unlock()
+	turn := c.checkpointTurn()
+	defer func() {
+		if turn != nil {
+			c.commits.release(turn)
+		}
+	}()
+
 	c.mu.Lock()
 	if c.ck.done == nil || c.ck.running {
 		c.mu.Unlock()
@@ -271,12 +300,22 @@ func (c *Connection) runOp() error {
 		return nil
 	}
 	f := c.ck.op
+	if !must && turn == nil && !c.set.single() {
+		c.skipLocked(f)
+		c.mu.Unlock()
+		return nil
+	}
 	id := c.startOpLocked()
 	gen, conn := c.ck.gen, c.ckptConn
 	wal := c.walBytes(f)
 	c.mu.Unlock()
 
-	d, err := c.checkpointFile(conn, f)
+	raise, err := c.checkpointThreads(conn, turn)
+	var d time.Duration
+	if err == nil {
+		d, err = c.checkpointFile(conn, f)
+	}
+	raise()
 
 	c.mu.Lock()
 	c.recordLocked(f, gen, err)
@@ -292,6 +331,36 @@ func (c *Connection) runOp() error {
 		}
 	}
 	return err
+}
+
+// checkpointTurn waits until no read runs on the segment, as a commit
+// does, and returns with the gate closed, so that the threads can be
+// lowered at once (lowerThreads). It returns nil when it gets no such
+// turn: a slow read runs, or a freeze, a reopen or a close opened the
+// gate. An instance on one thread needs none.
+func (c *Connection) checkpointTurn() *commitHold {
+	if c.set.single() || c.commits.slow() {
+		return nil
+	}
+	left := commitReadWait
+	h, err := c.holdCommits(context.Background(), &left)
+	if err != nil {
+		return nil
+	}
+	if !c.commits.quiet(h) {
+		c.commits.release(h)
+		return nil
+	}
+	return h
+}
+
+// skipLocked ends the operation signalled for file f without running it
+// and has it tried again soon.
+func (c *Connection) skipLocked(f int) {
+	c.ck.skipped[f] = true
+	c.ck.retryAt[f] = time.Now().Add(skippedRetry)
+	c.finishOpLocked()
+	c.maybeStartLocked()
 }
 
 // startOpLocked marks the signalled operation as running and returns
@@ -337,14 +406,14 @@ func (c *Connection) beginStopLocked() chan struct{} {
 
 // finishReopen reopens the database once no operation runs, ending the
 // stop begun by beginStopLocked. It closes the handles under mu, waits
-// outside mu, with no bound, for every connection to the old instance
-// to close (drain), and only then opens the files again, so two
-// instances never have them open at once (#204).
+// outside mu for every connection to the old instance to close (drain),
+// stopping the statements that run on, and only then opens the files
+// again, so two instances never have them open at once (#204).
 func (c *Connection) finishReopen(ctx context.Context, stopDone chan struct{}) error {
 	c.mu.Lock()
 	old, gen := c.detachLocked()
 	c.mu.Unlock()
-	c.drain(old, gen)
+	c.drain(old, gen, true)
 	// No instance has the spill folder open now: whatever the old one
 	// spilled is garbage, and on a nearly full disk it is space (#144).
 	_ = os.RemoveAll(SpillDir(c.path))
@@ -401,12 +470,54 @@ func (c *Connection) checkpointFile(conn *sql.Conn, f int) (time.Duration, error
 	return d, nil
 }
 
+// checkpointThreads readies the instance for a checkpoint with what
+// checkpointTurn returned. With a turn that is one thread, for the reads
+// beside the checkpoint too, and the gate opens again. Without one the
+// checkpoint runs on every thread. The caller calls raise once its
+// checkpoints have returned, before any reopen.
+func (c *Connection) checkpointThreads(conn *sql.Conn, turn *commitHold) (raise func(), err error) {
+	if turn == nil {
+		if !c.set.single() {
+			slog.Default().Info("checkpointing on every thread beside a slow search", "path", c.path)
+		}
+		return func() {}, nil
+	}
+	exec := connExec(conn)
+	err = c.set.lowerThreads(context.Background(), exec)
+	c.commits.release(turn)
+	if err != nil {
+		return func() {}, fmt.Errorf("setting one thread for a checkpoint: %w", err)
+	}
+	return func() { c.raiseThreads(exec) }, nil
+}
+
+// raiseThreads gives the instance its threads back after a checkpoint,
+// also a failed one. An instance the checkpoint invalidated is reopened
+// with them.
+func (c *Connection) raiseThreads(exec execer) {
+	err := c.set.raiseThreads(context.Background(), exec)
+	for range 20 {
+		if err == nil || IsInvalidated(err) || isClosedDB(err) {
+			return
+		}
+		// The statement can run out of memory like any other.
+		time.Sleep(10 * time.Millisecond)
+		c.set.mu.Lock()
+		err = c.set.applyThreadsLocked(context.Background(), exec)
+		c.set.mu.Unlock()
+	}
+	if err != nil {
+		slog.Default().Warn("restoring the threads after a checkpoint", "path", c.path, "error", err)
+	}
+}
+
 // recordLocked keeps a checkpoint's result for the backoff and the
 // over-cap warnings, unless the database was reopened meanwhile.
 func (c *Connection) recordLocked(f int, gen uint64, err error) {
 	if c.ck.gen != gen {
 		return
 	}
+	c.ck.skipped[f] = false
 	if err == nil {
 		c.ck.lastErr[f] = nil
 		c.ck.backoff[f] = 0
@@ -624,18 +735,27 @@ func (c *Connection) closeFile() error {
 		<-wait
 	}
 	<-c.ck.loopDone
+	// Nothing replaces the connection while stopping is set. The SET
+	// waits for reads as the drain below does, so it runs without mu.
+	c.mu.Lock()
+	conn, fold := c.conn, c.conn != nil && !c.broken && !c.closeDry
+	c.mu.Unlock()
+	if fold {
+		// The close's checkpoint runs on one thread too, or not at all.
+		fold = c.set.lowerThreads(context.Background(), connExec(conn)) == nil
+	}
 	c.mu.Lock()
 	c.closed = true
 	c.noteStateLocked()
 	c.releaseFrozenLocked()
-	if c.conn != nil && !c.broken && !c.closeDry {
+	if fold {
 		// When this fails, the rows stay in the WALs.
 		_, _ = c.conn.ExecContext(context.Background(), "PRAGMA enable_checkpoint_on_shutdown")
 	}
 	db, err := c.closeHandlesLocked()
 	gen := c.ck.gen
 	c.mu.Unlock()
-	c.drain(db, gen)
+	c.drain(db, gen, false)
 	close(stopDone)
 	return err
 }
@@ -709,7 +829,7 @@ func (c *Connection) claimLocked() {
 			return
 		}
 		c.mu.Unlock()
-		_ = c.runOp()
+		_ = c.runOp(false)
 	}
 }
 
@@ -749,7 +869,7 @@ func (c *Connection) runRequest(r *pendingReq) reqResult {
 			}
 			c.signalLocked(f)
 			c.mu.Unlock()
-			if err := c.runOp(); err != nil {
+			if err := c.runOp(true); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -768,7 +888,7 @@ func (c *Connection) runRequest(r *pendingReq) reqResult {
 			return reqResult{}
 		}
 		c.mu.Unlock()
-		return reqResult{ran: true, err: c.runOp()}
+		return reqResult{ran: true, err: c.runOp(true)}
 	}
 	return c.runRelease(r)
 }
@@ -782,13 +902,35 @@ func (c *Connection) runRequest(r *pendingReq) reqResult {
 func (c *Connection) runRelease(r *pendingReq) reqResult {
 	f := 1 - c.ck.cur
 	c.signalLocked(f)
+	c.mu.Unlock()
+	// One turn, before the operation counts as running (see runOp), for
+	// both checkpoints. The release is not tried again, so it also runs
+	// without one.
+	turn := c.checkpointTurn()
+	c.mu.Lock()
+	if stop, err := c.requestStateLocked(r); stop {
+		c.finishOpLocked()
+		c.mu.Unlock()
+		if turn != nil {
+			c.commits.release(turn)
+		}
+		return reqResult{ran: true, err: err}
+	}
 	id := c.startOpLocked()
 	gen, conn := c.ck.gen, c.ckptConn
 	c.mu.Unlock()
+	raise, terr := c.checkpointThreads(conn, turn)
 	for step := 0; step < 2; step++ {
 		file := f
 		wal := c.walBytes(file)
-		d, err := c.checkpointFile(conn, file)
+		var d time.Duration
+		err := terr
+		if err == nil {
+			d, err = c.checkpointFile(conn, file)
+		}
+		if err != nil || step == 1 {
+			raise()
+		}
 		c.mu.Lock()
 		c.recordLocked(file, gen, err)
 		if err != nil {
@@ -806,6 +948,7 @@ func (c *Connection) runRelease(r *pendingReq) reqResult {
 			// A Freeze, reopen or Close that came in during the first
 			// checkpoint would otherwise wait for a second one too.
 			if stop, err := c.requestStateLocked(r); stop {
+				raise()
 				c.finishOpLocked()
 				c.maybeStartLocked()
 				c.mu.Unlock()

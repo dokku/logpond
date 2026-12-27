@@ -20,7 +20,7 @@ func neverStopped() bool { return false }
 
 func enterGate(t *testing.T, g *commitGate) *gateRead {
 	t.Helper()
-	r, _, err := g.enter(context.Background())
+	r, _, err := g.enter(context.Background(), &gateRead{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestCommitGate_ManyShortReadsDontHoldACommit(t *testing.T) {
 					return
 				default:
 				}
-				r, _, _ := g.enter(context.Background())
+				r, _, _ := g.enter(context.Background(), &gateRead{})
 				time.Sleep(time.Millisecond)
 				g.leave(r)
 			}
@@ -125,7 +125,7 @@ func TestCommitGate_SteadyCommitsDontHoldReads(t *testing.T) {
 		h, _ := holdGate(t, &g, longWait)
 		got := make(chan *gateRead, 1)
 		go func() {
-			r, _, _ := g.enter(context.Background())
+			r, _, _ := g.enter(context.Background(), &gateRead{})
 			got <- r
 		}()
 		eventually(t, "the read waits", func() bool { _, w, _ := g.counts(); return w == 1 })
@@ -162,7 +162,7 @@ func TestCommitGate_CancelledLeaveAtOnce(t *testing.T) {
 	rctx, rcancel := context.WithCancel(context.Background())
 	read := make(chan error, 1)
 	go func() {
-		_, _, err := g.enter(rctx)
+		_, _, err := g.enter(rctx, &gateRead{})
 		read <- err
 	}()
 	eventually(t, "the read waits", func() bool { _, w, _ := g.counts(); return w == 1 })
@@ -204,7 +204,7 @@ func TestCommitGate_Exclusive(t *testing.T) {
 				default:
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), time.Duration(rnd.Intn(3000))*time.Microsecond)
-				if r, _, err := g.enter(ctx); err == nil {
+				if r, _, err := g.enter(ctx, &gateRead{}); err == nil {
 					inside.Add(1)
 					time.Sleep(time.Duration(rnd.Intn(2000)) * time.Microsecond)
 					inside.Add(-1)
@@ -426,7 +426,7 @@ func TestInsertBatch_WaitEndsForOthers(t *testing.T) {
 	}
 	t.Run("freeze", func(t *testing.T) {
 		c := gateConn(t, time.Hour)
-		r, _, _ := c.commits.enter(ctx)
+		r, _, _ := c.commits.enter(ctx, &gateRead{})
 		done := waiting(t, c)
 		if err := c.Freeze(ctx); err != nil {
 			t.Fatal(err)
@@ -438,7 +438,7 @@ func TestInsertBatch_WaitEndsForOthers(t *testing.T) {
 	})
 	t.Run("reopen", func(t *testing.T) {
 		c := gateConn(t, time.Hour)
-		r, _, _ := c.commits.enter(ctx)
+		r, _, _ := c.commits.enter(ctx, &gateRead{})
 		done := waiting(t, c)
 		// This search waits behind the write with a connection of the
 		// instance that the reopen waits for.
@@ -469,7 +469,7 @@ func TestInsertBatch_WaitEndsForOthers(t *testing.T) {
 	})
 	t.Run("close", func(t *testing.T) {
 		c := gateConn(t, time.Hour)
-		r, _, _ := c.commits.enter(ctx)
+		r, _, _ := c.commits.enter(ctx, &gateRead{})
 		done := waiting(t, c)
 		if err := c.Close(); err != nil {
 			t.Fatal(err)
@@ -481,7 +481,7 @@ func TestInsertBatch_WaitEndsForOthers(t *testing.T) {
 	})
 	t.Run("cancelled", func(t *testing.T) {
 		c := gateConn(t, time.Hour)
-		r, _, _ := c.commits.enter(ctx)
+		r, _, _ := c.commits.enter(ctx, &gateRead{})
 		defer c.commits.leave(r)
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 		defer cancel()

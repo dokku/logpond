@@ -204,7 +204,7 @@ func readInsideReopens(t *testing.T, cycles int) (readResult, int) {
 	stopDone := c.beginStopLocked()
 	old, gen := c.detachLocked()
 	c.mu.Unlock()
-	c.drain(old, gen)
+	c.drain(old, gen, true)
 	// Runs before Close, which would wait for an unfinished reopen.
 	t.Cleanup(func() {
 		c.mu.Lock()
@@ -241,7 +241,7 @@ func readInsideReopens(t *testing.T, cycles int) (readResult, int) {
 		old, gen = c.detachLocked()
 		close(prev)
 		c.mu.Unlock()
-		c.drain(old, gen)
+		c.drain(old, gen, true)
 	}
 	select {
 	case r := <-res:
@@ -290,7 +290,7 @@ func TestQuery_ReopenWaitIsBounded(t *testing.T) {
 	stopDone := c.beginStopLocked()
 	db, gen := c.detachLocked()
 	c.mu.Unlock()
-	c.drain(db, gen)
+	c.drain(db, gen, true)
 	t.Cleanup(func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()

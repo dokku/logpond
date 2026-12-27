@@ -555,7 +555,10 @@ func (c *Connection) Path() string { return c.path }
 // A retry that waited out a reopen, or ran across one, is not one of
 // the read's maxReadAttempts: it counts against maxReopenRetries, and
 // the time spent waiting for reopens in progress against maxReopenWait,
-// past which the read fails with ErrReopening (#233).
+// past which the read fails with ErrReopening (#233). A reopen stops a
+// statement that runs for more than reopenReadWait. A read that lost a
+// try of that length to a reopen is read again once, and fails with
+// ErrReopening the second time (#449).
 //
 // The rows hold a connection to the instance until they are closed, and
 // a reopen waits for that before it opens the files again, so close
@@ -570,7 +573,7 @@ func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql
 	var rows *sql.Rows
 	var gen uint64
 	var started time.Time
-	err := c.readRetrying(ctx, func(db *sql.DB, g uint64) (func(), error) {
+	err := c.readRetrying(ctx, func(ctx context.Context, db *sql.DB, g uint64) (func(), error) {
 		gen, started = g, time.Now()
 		r, err := c.queryGated(ctx, db, query, args...)
 		rows = r
@@ -610,7 +613,7 @@ func (c *Connection) queryGated(ctx context.Context, db *sql.DB, query string, a
 	// is reading. The statement's context is cancelled only once the
 	// rows close, since database/sql closes rows whose context ends.
 	sctx, cancel, stop, watched := c.stmtContext(ctx)
-	leave, err := c.enterRead(sctx)
+	leave, err := c.enterRead(sctx, cancel)
 	if err != nil {
 		stop()
 		cancel()
@@ -624,13 +627,13 @@ func (c *Connection) queryGated(ctx context.Context, db *sql.DB, query string, a
 	if queryReturnedHook != nil {
 		queryReturnedHook()
 	}
-	if !stop() && err == nil {
-		// The freeze cancelled the statement as it returned: its rows
-		// would end part way through, so they are not handed on.
+	live := stop()
+	if stopped := leave(); (stopped || !live) && err == nil {
+		// A freeze or a reopen cancelled the statement as it returned: its
+		// rows would end part way through, so they are not handed on.
 		_ = rows.Close()
 		err = context.Canceled
 	}
-	leave()
 	if err != nil {
 		cancel()
 		_ = conn.Close()
@@ -786,11 +789,13 @@ func (r *readTrack) end(ctx context.Context, first, gen uint64) (torn, regen boo
 // closes, so a reopen that attached the files in a new instance before
 // then would have two instances on the same files, which crashes the
 // process (SIGBUS) when the old one goes (#204). So the wait has no
-// bound. It runs outside mu, with stopping set: writers wait for it
+// bound, but a reopen stops the statements still running after
+// reopenReadWait (stopReads); their reads run again on the new instance
+// (readRetrying). It runs outside mu, with stopping set: writers wait for it
 // outside the lock, and ingest backs off with 429s rather than losing
 // anything. A wait past heldReadWarnAfter is reported once to the
 // observer, with the reads still open.
-func (c *Connection) drain(db *sql.DB, gen uint64) {
+func (c *Connection) drain(db *sql.DB, gen uint64, stopReads bool) {
 	if c.path == "" || db == nil {
 		return
 	}
@@ -801,6 +806,11 @@ func (c *Connection) drain(db *sql.DB, gen uint64) {
 		open := openConns(db)
 		if open == 0 {
 			return
+		}
+		if stopReads {
+			// Each time round: a read that had its connection before the
+			// reopen can still enter.
+			c.commits.stopReads(time.Since(start) >= reopenReadWait)
 		}
 		if !warned && time.Since(start) >= heldReadWarnAfter {
 			warned = true
@@ -1162,7 +1172,7 @@ func (c *Connection) lockSettled(ctx context.Context) error {
 // reopened by finishReopen, which waits for the old instance outside mu.
 func (c *Connection) reopenLocked(ctx context.Context) error {
 	old, gen := c.detachLocked()
-	c.drain(old, gen)
+	c.drain(old, gen, false)
 	return c.attachLocked(ctx)
 }
 
