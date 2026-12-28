@@ -144,7 +144,7 @@ Read on one thread, 5,000 rows of 32KB, best of 5:
 
 What is left at 4KB is the checkpoint at the seal's start, 5.9s on 1.4.1 and 8.7s now. It runs on one thread because of duckdb/duckdb#28847, which is the likely reason; two threads were not timed.
 
-**Searches of the open hour** meet it as well, and nothing is done about it yet. Medians of 3 rounds in ms, through the executor at the server's limits, on 120,000, 40,000 and 6,000 events that the process wrote itself:
+**Searches of the open hour** meet it as well. That is accepted: the open hour's database is not opened again after a checkpoint. Medians of 3 rounds in ms, through the executor at the server's limits, on 120,000, 40,000 and 6,000 events that the process wrote itself:
 
 | Search | 1KB, 1.4.1 | 1KB | 4KB, 1.4.1 | 4KB | 32KB, 1.4.1 | 32KB |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -157,10 +157,18 @@ What is left at 4KB is the checkpoint at the seal's start, 5.9s on 1.4.1 and 8.7
 | histogram, term | 470 | 489 | 1349 | 1283 | 1429 | 1368 |
 | export, term | 2126 | 2283 | 3366 | 3376 | 2480 | 2419 |
 
-Open:
+Through the server, medians of 3 rounds in ms for 32KB events, 260MB of them checkpointed by the running server:
 
-- Whether to open the open hour's database again after a checkpoint, or to accept the slower searches. Some searches were slower after a reopen on 1.5.6 (20 single events at 1KB 228ms, the API page at 32KB 669ms), and whether 1.4.1 does the same on reopened files is not measured yet.
-- The same searches through the server, which statement shapes or settings avoid the slow read, and what a reopen costs by file size. By the source no setting avoids it, but none was tried.
+| Search | 1.4.1 | 1.5.6 | 1.5.6 after a restart |
+| --- | --- | --- | --- |
+| 10 single events | 56 | 1,677 | 55 |
+| page of a 5-second range | 55 | 224 | 53 |
+
+Pages, a term, a level, an attribute, facets, the histogram, the count, an export and the peak memory are about the same or lower than on 1.4.1. A restart cures it until later rows are checkpointed: with 100MB more events after the restart, one round of three was slow again (1,735ms and 205ms). At 1KB and 4KB the two versions are level within the spread between rounds, which is wide: 10 single events at 4KB took 61 to 455ms on 1.4.1 and 50 to 447ms on 1.5.6, so a slowdown like the 59 to 533ms of the table above would not show there. The level and attribute pages at 1KB had higher medians on 1.5.6, with rounds of 308 to 809ms on 1.4.1 and 353 to 707ms on 1.5.6.
+
+**Opening the file again** took 54ms for 100MB of events, 60ms for 400MB and 80ms for 1.5GB (4KB events, one run). The first searches after it read from the disk, on both versions: in 2 rounds, 20 single events at 1KB took 207 and 268ms on 1.4.1 after it instead of 63 and 77ms, and a page at 32KB 444 and 511ms instead of 348 and 356ms.
+
+**Other ways around it.** By the source no setting avoids it. A run of statement shapes, optimizer settings and forced compressions on 4KB events found none that helped, but it says little, since it did not show the difference between the versions either.
 
 ## Speed against 1.4.1
 
