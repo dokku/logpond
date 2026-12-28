@@ -123,6 +123,14 @@ const (
 	schemaNameCost    = 17
 )
 
+// logicalGeometry and logicalGeography are the ids of those types in
+// parquet.thrift's LogicalType. DuckDB 1.5 parses the coordinate system
+// such a column names, which can be a JSON document of any length.
+const (
+	logicalGeometry  = 17
+	logicalGeography = 18
+)
+
 // ParquetFooterError is a footer that must not be given to DuckDB, or
 // that no reader could make sense of.
 type ParquetFooterError struct{ Why string }
@@ -313,10 +321,14 @@ func (g *footerGuard) schemaList() error {
 	var open []int
 	for i := range size {
 		at := g.pos
-		name, children, ok := g.schemaElement()
+		el, ok := g.schemaElement()
 		if !ok {
 			return errFooterDamaged
 		}
+		if el.geo {
+			return &ParquetFooterError{Why: "it has a column of geometry or geography type"}
+		}
+		name, children := el.name, el.children
 		g.used += int64(len(name))*schemaNameCost + int64(g.pos-at)
 		if i > 0 {
 			for len(open) > 0 && open[len(open)-1] == 0 {

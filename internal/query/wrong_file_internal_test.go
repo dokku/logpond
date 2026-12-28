@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	driver "github.com/marcboeker/go-duckdb/v2"
+	driver "github.com/duckdb/duckdb-go/v2"
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/parquettest"
@@ -234,6 +234,7 @@ func TestFooterDamaged(t *testing.T) {
 		"open files":        {&driver.Error{Type: driver.ErrorTypeIO, Msg: `IO Error: Cannot open file "x": Too many open files`}, false},
 		"permission":        {&driver.Error{Type: driver.ErrorTypeIO, Msg: `IO Error: Cannot open file "x": Permission denied`}, false},
 		"disk":              {&driver.Error{Type: driver.ErrorTypeIO, Msg: `IO Error: Could not read from file "x": Input/output error`}, false},
+		"stat, 1.5":         {&driver.Error{Type: driver.ErrorTypeIO, Msg: `IO Error: Failed to get stats for file "x": Input/output error`}, false},
 		"memory":            {&driver.Error{Type: driver.ErrorTypeOutOfMemory, Msg: "Out of Memory Error: failed to pin block"}, false},
 		"permission, typed": {&driver.Error{Type: driver.ErrorTypePermission, Msg: "Permission Error: x"}, false},
 		"malloc":            {&driver.Error{Type: driver.ErrorTypeInvalid, Msg: "Invalid Error: std::bad_alloc"}, false},

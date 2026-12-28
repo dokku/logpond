@@ -13,7 +13,7 @@ import (
 
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/promote"
-	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
+	duckdbdriver "github.com/duckdb/duckdb-go/v2"
 )
 
 // exportColumns is the column list sealing copies to Parquet. The active
@@ -316,8 +316,8 @@ func (c *Connection) ExportParquetWith(ctx context.Context, outPath string, o Se
 		return checkPartsCap(ctx, conn, dir, limit)
 	}
 	for i := 0; i < plan.slices; i++ {
-		where, args := sliceFilter(plan.bounds, i)
-		if err := writePart(`SELECT * FROM events`+where+` ORDER BY "timestamp"`, args...); err != nil {
+		query, args := plan.sliceQuery(i)
+		if err := writePart(query, args...); err != nil {
 			return fail(err)
 		}
 	}
@@ -478,7 +478,7 @@ func checkPartsCap(ctx context.Context, conn *sql.Conn, dir string, limit int64)
 // sealRowGroupRows is the parts' row group size, in rows: the whole
 // 2,048-row chunks in about SealRowGroupBytes, between 2,048 and 16,384.
 // With insertion order kept the writer cuts only between chunks, and
-// DuckDB 1.4.1 also cuts a part's row group at about 8MB on its own, so
+// DuckDB also cuts a part's row group at about 8MB on its own, so
 // wide events get fewer rows than the setting (250 at 32KB, #162).
 func sealRowGroupRows(rowBytes int64) int64 {
 	n := sealRowGroupBytes / max(rowBytes, 1) / 2048 * 2048
@@ -550,6 +550,9 @@ type sealPlan struct {
 	rows   int64
 	bounds []time.Time
 	slices int
+	// full are the bounds whose own timestamp fills a slice or more
+	// (fullTimes).
+	full []time.Time
 	// rowBytes is the estimated event text of a row (sealRowBytes).
 	rowBytes int64
 }
@@ -578,10 +581,11 @@ func (c *Connection) planSeal(ctx context.Context, conn *sql.Conn, tr *sealTrace
 	tr.statement()
 	tr.step("slices")
 	if sealBoundsHook != nil {
-		p.bounds = distinctBounds(sealBoundsHook())
+		p.bounds = sealBoundsHook()
 	} else if p.bounds, err = sealBounds(ctx, conn, `"timestamp" FROM events`, p.rows*p.rowBytes, slice); err != nil {
 		return nil, err
 	}
+	p.bounds, p.full = distinctBounds(p.bounds)
 	p.slices = len(p.bounds) + 1
 	return p, nil
 }
@@ -627,7 +631,7 @@ func (c *Connection) sealRowBytes(ctx context.Context, conn *sql.Conn) (int64, e
 
 // sealBounds splits the rows into slices of about slice bytes of
 // event text, given size, the estimated text of all rows, and returns
-// the boundaries between them, ascending and distinct. The boundaries
+// the boundaries between them, for distinctBounds. The boundaries
 // are approximate quantiles of the timestamps, so a burst gets narrower
 // slices; slice sizes only need to be roughly right. No boundaries means
 // one slice.
@@ -647,19 +651,38 @@ func sealBounds(ctx context.Context, conn *sql.Conn, src string, size, slice int
 	if err != nil {
 		return nil, fmt.Errorf("finding slice boundaries: %w", err)
 	}
-	return distinctBounds(list.Get()), nil
+	return list.Get(), nil
 }
 
 // distinctBounds sorts bounds and drops repeats, as sliceFilter needs.
-func distinctBounds(list []time.Time) []time.Time {
+// full are the repeated ones: a slice's worth of rows lies between two
+// quantiles, so the rows of that one timestamp fill a slice or more,
+// which no boundary can cut (#449).
+func distinctBounds(list []time.Time) (bounds, full []time.Time) {
 	list = slices.SortedFunc(slices.Values(list), func(a, b time.Time) int { return a.Compare(b) })
-	var bounds []time.Time
 	for _, t := range list {
-		if len(bounds) == 0 || t.After(bounds[len(bounds)-1]) {
+		switch {
+		case len(bounds) == 0 || t.After(bounds[len(bounds)-1]):
 			bounds = append(bounds, t)
+		case len(full) == 0 || t.After(full[len(full)-1]):
+			full = append(full, t)
 		}
 	}
-	return bounds
+	return bounds, full
+}
+
+// sliceQuery selects slice i's rows by time. The rows of a timestamp
+// that fills a slice are at its start and are read as they are stored,
+// so that only the rest of the slice is held in memory to be sorted:
+// DuckDB 1.5 merges a sort that spilled 122,880 rows at a time (#449).
+// Both halves go to one part, so the parts stay as many as the slices.
+func (p *sealPlan) sliceQuery(i int) (string, []any) {
+	where, args := sliceFilter(p.bounds, i)
+	if i == 0 || !slices.ContainsFunc(p.full, p.bounds[i-1].Equal) {
+		return `SELECT * FROM events` + where + ` ORDER BY "timestamp"`, args
+	}
+	return `SELECT * FROM events WHERE "timestamp" = ? UNION ALL SELECT * FROM (SELECT * FROM events` +
+		strings.Replace(where, ">=", ">", 1) + ` ORDER BY "timestamp")`, append([]any{p.bounds[i-1]}, args...)
 }
 
 // sliceFilter is the WHERE clause for slice i of the slices bounds

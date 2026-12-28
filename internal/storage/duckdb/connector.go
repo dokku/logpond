@@ -9,10 +9,10 @@ import (
 	"sync"
 	"sync/atomic"
 
-	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
+	duckdbdriver "github.com/duckdb/duckdb-go/v2"
 )
 
-// connector is go-duckdb's, with two of its faults kept off the
+// connector is the driver's, with a fault of its own kept off the
 // instances Logpond opens and closes while reads run (#443).
 //
 // Its Connect uses the database handle that its Close frees, and
@@ -22,12 +22,7 @@ import (
 // the process. Here Close waits for the connects in progress, and later
 // ones find the database closed.
 //
-// And it drops a connection whose init fails without closing it. The
-// instance then lives for good, with the files it had attached open, the
-// memory they took and a pool that counts no connection for drain to
-// wait for, while the files are opened again in another instance.
-//
-// It also counts the open connections itself. A database/sql pool counts
+// It counts the open connections itself. A database/sql pool counts
 // one it means to open for a read that waits, as when another read's
 // connection broke, and never takes that back when the pool is closed
 // before its opener starts: whoever waits for the pool's count to reach
@@ -82,16 +77,19 @@ func openConns(db *sql.DB) int {
 var errConnectorClosed = errors.New("sql: database is closed")
 
 // newConnector is a connector to a new instance (instanceDSN) that runs
-// init on every connection.
+// init on every connection. The driver closes one whose init fails, which
+// it once did not (#443).
+//
+// Before init it turns off the reading of GeoParquet metadata, which
+// DuckDB 1.5 parses out of every Parquet footer into memory that no
+// memory_limit counts (#449). The Parquet extension brings the setting,
+// so it is not known yet when the driver applies the DSN.
 func newConnector(init func(driver.ExecerContext) error) (*connector, error) {
-	c, err := duckdbdriver.NewConnector(instanceDSN, func(execer driver.ExecerContext) error {
-		err := init(execer)
-		if err != nil {
-			if conn, ok := execer.(driver.Conn); ok {
-				_ = conn.Close()
-			}
+	c, err := duckdbdriver.NewConnector(instanceDSN, func(ex driver.ExecerContext) error {
+		if _, err := ex.ExecContext(context.Background(), "SET GLOBAL enable_geoparquet_conversion=false", nil); err != nil {
+			return err
 		}
-		return err
+		return init(ex)
 	})
 	if err != nil {
 		return nil, err

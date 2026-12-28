@@ -17,8 +17,8 @@ type FlushBatch struct {
 // group of expected events when an explicit open limit is smaller than
 // that. The bytes are also held to a transaction whose WAL can be
 // replayed under the lower of the open and seal limits, since a segment
-// can be reopened under either (#443). DuckDB 1.4.1 writes a transaction
-// of more than ROW_GROUP_SIZE rows straight into the file, without the
+// can be reopened under either (#443). DuckDB writes a transaction
+// of ROW_GROUP_SIZE rows or more straight into the file, without the
 // WAL or a checkpoint, and the droplet measured that path faster under
 // overload than writes kept under a row group, which checkpoint every
 // couple of seconds (#381).

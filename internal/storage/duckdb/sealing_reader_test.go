@@ -411,7 +411,11 @@ func TestReader_SpilledReaderAnswersOnMoreConnections(t *testing.T) {
 	if err := os.MkdirAll(tmp, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	r, err := duckdb.OpenReader(ctx, c.Path(), duckdb.ReaderOptions{TempDir: tmp, MemoryLimit: 16 << 20, Threads: 1, MaxTempBytes: -1})
+	// DuckDB 1.5 merges a spilled sort 122,880 rows at a time on one
+	// thread too, so this one needs over 20MiB where 1.4 did with 16
+	// (#449). Logpond's own reads sort no more than a page and need at
+	// most 14MiB of the 16MiB that a reader thread gets at least.
+	r, err := duckdb.OpenReader(ctx, c.Path(), duckdb.ReaderOptions{TempDir: tmp, MemoryLimit: 48 << 20, Threads: 1, MaxTempBytes: -1})
 	if err != nil {
 		t.Fatal(err)
 	}

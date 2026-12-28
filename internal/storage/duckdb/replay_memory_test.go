@@ -66,7 +66,7 @@ func replayFixture(t *testing.T) string {
 		t.Fatal(err)
 	}
 	writeWAL(t, c)
-	if _, err := c.Conn().ExecContext(ctx, "PRAGMA disable_checkpoint_on_shutdown"); err != nil {
+	if err := c.DisableCheckpointOnShutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Close(); err != nil {
@@ -182,7 +182,7 @@ func TestReopen_ReplaysWALWithinLoweredLimit(t *testing.T) {
 	}
 	// A reopen after an invalidating error closes an instance that
 	// cannot checkpoint; this one could, and would empty the WAL.
-	if _, err := c.Conn().ExecContext(ctx, "PRAGMA disable_checkpoint_on_shutdown"); err != nil {
+	if err := c.DisableCheckpointOnShutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var u replayUsage
@@ -199,14 +199,14 @@ func TestReopen_ReplaysWALWithinLoweredLimit(t *testing.T) {
 // aborts the process on it:
 //
 //	go test ./internal/storage/duckdb -run ReplayCannotSpillRepro -v -wal-replay-abort-repro 20
-var replayAbortRepro = flag.Int("wal-replay-abort-repro", 0, "runs of the WAL replay that cannot spill, which DuckDB 1.4.1 sometimes aborts on (0 skips it)")
+var replayAbortRepro = flag.Int("wal-replay-abort-repro", 0, "runs of the WAL replay that cannot spill, which DuckDB sometimes aborts on (0 skips it)")
 
 var abortMessage = regexp.MustCompile(`exception_message":"[^"]*`)
 
 const replayAbortChildEnv = "LOGPOND_REPLAY_ABORT_CHILD"
 
 // TestOpen_ReplayCannotSpillRepro opens a file whose replay does not fit
-// the limit with no room to spill (#236). Usually DuckDB 1.4.1 fails the
+// the limit with no room to spill (#236). Usually DuckDB fails the
 // ATTACH with a TransactionContext error naming
 // max_temp_directory_size, the WAL stays whole and a later open with
 // room gets every row back; about one run in three it aborts the
@@ -344,7 +344,7 @@ func TestReopen_ReplayShortOfSpaceIsDeferred(t *testing.T) {
 	defer c.Close()
 	writeWAL(t, c)
 	walSize := requireWAL(t, path)
-	if _, err := c.Conn().ExecContext(ctx, "PRAGMA disable_checkpoint_on_shutdown"); err != nil {
+	if err := c.DisableCheckpointOnShutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
 	restore := duckdb.SetFreeSpaceForTest(func(string) (diskspace.Usage, error) {
@@ -397,7 +397,7 @@ func TestOpen_ReplaySpaceCheckSkipped(t *testing.T) {
 		if _, err := c.Conn().ExecContext(ctx, `INSERT INTO a.events SELECT TIMESTAMP '2026-05-12 14:00:00', NULL, NULL, NULL, NULL, 'default', '{}', 'x' FROM range(1000)`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.Conn().ExecContext(ctx, "PRAGMA disable_checkpoint_on_shutdown"); err != nil {
+		if err := c.DisableCheckpointOnShutdown(ctx); err != nil {
 			t.Fatal(err)
 		}
 		_ = c.Close()

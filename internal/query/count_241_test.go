@@ -94,15 +94,18 @@ func countFixture(t *testing.T, maxThreads int) (*catalog.Catalog, *segments.Man
 		}
 	}
 	id := mgr.CurrentSegmentID()
-	rows, ok, err := mgr.QueryActive(ctx, id, "SELECT (SELECT count(*) FROM a.events), (SELECT count(*) FROM b.events), current_setting('threads')")
-	if err != nil || !ok {
-		t.Fatalf("file counts: %v %v", ok, err)
-	}
 	var a, b, threads int64
-	if rows.Next() {
-		_ = rows.Scan(&a, &b, &threads)
+	// A background checkpoint holds the segment at one thread (#449).
+	for end := time.Now().Add(30 * time.Second); threads != int64(maxThreads) && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		rows, ok, err := mgr.QueryActive(ctx, id, "SELECT (SELECT count(*) FROM a.events), (SELECT count(*) FROM b.events), current_setting('threads')")
+		if err != nil || !ok {
+			t.Fatalf("file counts: %v %v", ok, err)
+		}
+		if rows.Next() {
+			_ = rows.Scan(&a, &b, &threads)
+		}
+		_ = rows.Close()
 	}
-	_ = rows.Close()
 	if a == 0 || b == 0 {
 		t.Fatalf("files hold %d and %d rows, want rows in both", a, b)
 	}

@@ -204,7 +204,7 @@ A query can hold at most 1,000 conditions, counted over its filter and its free 
 
 **Event ids.** Every event has an `id` that `GET /api/events/:id` reads the whole event with. Treat it as opaque: its form can change between versions. It stays valid while the event is stored, whatever `body_limit` the page used.
 
-An open segment that cannot be read while the disk is full is skipped, and the response gets a `warnings` list naming it (the key is left out when there is nothing to warn about). The other segments' events are returned as usual. An open segment whose database is being reopened, for example after a background checkpoint ran out of memory, is not skipped: the request waits for the reopen, up to 30 seconds, and past that fails with `503 segment_reopening` and `Retry-After`:
+An open segment that cannot be read while the disk is full is skipped, and the response gets a `warnings` list naming it (the key is left out when there is nothing to warn about). The other segments' events are returned as usual. An open segment whose database is being reopened, for example after a background checkpoint or storing events ran out of memory, is not skipped: the request waits for the reopen, up to 30 seconds, and past that fails with `503 segment_reopening` and `Retry-After`:
 
 ```json
 {

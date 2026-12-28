@@ -745,6 +745,12 @@ func (f *Flusher) release() {
 	f.heldNeedsEvidence, f.heldLoneRetained = false, false
 }
 
+type stoppingKey struct{}
+
+// Stopping reports whether ctx is that of the flushes at a shutdown,
+// which have a budget: a write under it waits for no search (#449).
+func Stopping(ctx context.Context) bool { return ctx.Value(stoppingKey{}) != nil }
+
 // shutdown runs when Run's context ends (#166). It closes the buffer, so
 // nothing is accepted that this last pass would miss, then stores what
 // it can within shutdownBudget: the held events once, and, while that
@@ -753,7 +759,7 @@ func (f *Flusher) release() {
 // or dropped and counted when there is none or it cannot take them.
 func (f *Flusher) shutdown() {
 	f.buf.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), f.shutdownBudget)
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), stoppingKey{}, true), f.shutdownBudget)
 	defer cancel()
 	for ctx.Err() == nil {
 		if f.journalWait {

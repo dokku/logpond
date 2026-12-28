@@ -18,7 +18,7 @@ const replaySpaceMargin = 256 << 20
 // checkReplaySpace refuses to open a segment's files when replaying
 // their WALs might not fit in the free space (#236). The replay runs
 // under limit and spills what does not fit to path + ".tmp", next to
-// the files. DuckDB 1.4.1 sometimes aborts the whole process when that
+// the files. DuckDB sometimes aborts the whole process when that
 // spill runs out of room, instead of failing the ATTACH, so the open is
 // refused before any instance exists. The error wraps
 // diskspace.ErrDiskFull: the caller defers the open as on a full disk.

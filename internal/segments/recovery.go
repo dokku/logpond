@@ -715,10 +715,14 @@ func inspectWith(ctx context.Context, c *sql.Conn, path string, memory int64, th
 		}
 	}
 
-	q := fmt.Sprintf("SELECT count(*), min(timestamp), max(timestamp) FROM read_parquet('%s')", escapeSingleQuotes(path))
+	// The check has to read the pages: a copy of the rows may be deleted
+	// on its word. DuckDB 1.5 answers count, min and max from the footer
+	// alone; bit_xor needs every value and has no statistics (#449).
+	q := fmt.Sprintf("SELECT count(*), min(timestamp), max(timestamp), bit_xor(epoch_us(timestamp)) FROM read_parquet('%s')", escapeSingleQuotes(path))
 	row := c.QueryRowContext(ctx, q)
 	var loNT, hiNT sql.NullTime
-	if err := row.Scan(&rows, &loNT, &hiNT); err != nil {
+	var read sql.NullInt64
+	if err := row.Scan(&rows, &loNT, &hiNT, &read); err != nil {
 		return 0, time.Time{}, time.Time{}, nil, unreadable(ctx, fmt.Errorf("inspecting parquet %s: %w", path, err))
 	}
 	if loNT.Valid {

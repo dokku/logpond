@@ -592,3 +592,22 @@ These rows come from `querybench` runs in older notes files. The cases are named
 | count of `@http.status_code:[500 TO 599]`, 24h | count, attribute filter, 24h | not recorded (note committed 2026-12-08) | 70d9799 | #77, sealed with `http.status_code`, `http.endpoint` and `duration_ms` promoted | 24h of `demodata seed -per-minute 1000` (about 956,000 events), default 128MB DuckDB limit, 20 iterations, host not stated | 0.182 |
 | two attribute facets (`status_code`, `endpoint`), 24h | attribute facets, 24h | not recorded (note committed 2026-12-08) | not recorded | main baseline, sealed without promoted columns (before #77) | 24h of `demodata seed -per-minute 1000` (about 956,000 events), default 128MB DuckDB limit, 20 iterations, host not stated | 0.714 |
 | two attribute facets (`status_code`, `endpoint`), 24h | attribute facets, 24h | not recorded (note committed 2026-12-08) | 70d9799 | #77, sealed with `http.status_code`, `http.endpoint` and `duration_ms` promoted | 24h of `demodata seed -per-minute 1000` (about 956,000 events), default 128MB DuckDB limit, 20 iterations, host not stated | 0.332 |
+
+## Narrow reads of the open hour, 32KB events
+
+Slower since DuckDB 1.5.6, for rows that the running server has checkpointed; the cause is in `notes/449-duckdb-1.5.6.md`. Through the server, 260MB of checkpointed 32KB events, `s-2vcpu-4gb` droplet, 3GB container, derived limits, medians of 3 rounds in seconds.
+
+| Date (UTC) | Commit | Change | 10 single events | Page of a 5-second range |
+| --- | --- | --- | --- | --- |
+| 2026-12-27 | fe03044 | main, DuckDB 1.4.1 | 0.056 | 0.055 |
+| 2026-12-27 | f804742 | #449, DuckDB 1.5.6 | 1.677 | 0.224 |
+
+## Checkpoints of the open hour
+
+Not a read action, but recorded here because DuckDB 1.5.6 made it slower (#449). 1KB events sent as fast as the server takes them, no searches, 12 rounds of 40 seconds for each version in turn, `s-2vcpu-4gb` droplet, 3GB container, default limits. Medians, and the longest in brackets.
+
+| Date (UTC) | Commit | Change | Events stored a second | Checkpoint | Longest store beside a checkpoint | Events refused with 429 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-27, 07:12-07:36 | fe03044 | main, DuckDB 1.4.1 | 14,847 | 4.0s (13.9s) | 1.4s | 0 |
+| 2026-12-27, 07:12-07:36 | 9d47d32 | #449, DuckDB 1.5.6 | 14,279 | 7.1s (14.0s) | 2.7s | 0 |
+| 2026-12-27, 07:12-07:36 | 2b147af | #449, checkpoints on one thread | 15,285 | 7.2s (15.6s) | 3.2s | 493 in 2 rounds |

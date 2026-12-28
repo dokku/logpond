@@ -8,7 +8,7 @@ const replayMargin = 8 * mi
 
 // ReplayNeed is the least memory limit that may replay a WAL whose
 // largest transaction is tx bytes (#443): under a lower one no replay is
-// tried. DuckDB 1.4.1 keeps a transaction's rows in memory until it
+// tried. DuckDB keeps a transaction's rows in memory until it
 // commits, measured at up to 1.25 times their bytes in the WAL for one
 // transaction. The size of the WAL as a whole does not matter.
 func ReplayNeed(tx int64) int64 { return tx + tx/4 + replayMargin }

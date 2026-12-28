@@ -12,14 +12,16 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dokku/logpond/internal/config"
 	"github.com/dokku/logpond/internal/ingest"
-	duckdbdriver "github.com/marcboeker/go-duckdb/v2"
+	duckdbdriver "github.com/duckdb/duckdb-go/v2"
 )
 
 // SchemaSQL creates the events table that matches PRD §7.2's row schema.
@@ -113,6 +115,8 @@ type Connection struct {
 	// reads keeps statements off the instance while a memory release
 	// evicts its cache under a 1MB limit (#297).
 	reads readGate
+	// commits keeps commits and reads apart (#449).
+	commits commitGate
 
 	ck checkpointState // guarded by mu; see checkpointer.go
 
@@ -122,6 +126,9 @@ type Connection struct {
 	// reopen starts the new instance without the cap, so detachLocked
 	// clears it.
 	spillCap int64
+	// closeDry makes Close write nothing to the files; guarded by mu
+	// (DisableCheckpointOnShutdown).
+	closeDry bool
 	// memoryFailedAt is the highest memory limit a checkpoint ran out at
 	// since the last one that succeeded, 0 for none: a reopen folds the
 	// files with more, or not at all (#443).
@@ -287,7 +294,10 @@ var catalogs = [2]string{CatalogA, CatalogB}
 
 // FilePaths returns the paths of an active segment's database files and
 // their WALs: A, A's WAL, B and B's WAL, in that order. The spill folder,
-// path + ".tmp", is not included.
+// path + ".tmp", is not included. Neither are DuckDB's .wal.checkpoint and
+// .wal.recovery: they come only from a commit to a file that is being
+// checkpointed, which Logpond never makes (#449,
+// TestCheckpoint_NoSecondWAL).
 func FilePaths(path string) []string {
 	return []string{path, path + ".wal", path + ".b", path + ".b.wal"}
 }
@@ -388,7 +398,7 @@ const maxConns = 5
 // read after parquet_kv_metadata or a grouped parquet_metadata of the
 // same file needs about twice the footer (#355). Logpond reads only
 // local files through DuckDB, so the cache held nothing but footers
-// the page cache already has. go-duckdb rejects an unknown option, so
+// the page cache already has. The driver rejects an unknown option, so
 // a renamed setting fails every open.
 const instanceDSN = "?enable_external_file_cache=false"
 
@@ -429,6 +439,12 @@ func openDB(ctx context.Context, path string, set *settings, rowGroupSize int) (
 					return
 				}
 				if _, attachErr = execer.ExecContext(ctx, "SET checkpoint_threshold="+quoteString(disabledCheckpointThreshold), nil); attachErr != nil {
+					return
+				}
+				// Only Close folds the WALs as it closes the instance. A
+				// reopen after a failed commit must not: the fold would
+				// write what the commit left in memory to the file (#449).
+				if _, attachErr = execer.ExecContext(ctx, "PRAGMA disable_checkpoint_on_shutdown", nil); attachErr != nil {
 					return
 				}
 				if attachErr = beforeReplayTest(exec); attachErr != nil {
@@ -539,7 +555,10 @@ func (c *Connection) Path() string { return c.path }
 // A retry that waited out a reopen, or ran across one, is not one of
 // the read's maxReadAttempts: it counts against maxReopenRetries, and
 // the time spent waiting for reopens in progress against maxReopenWait,
-// past which the read fails with ErrReopening (#233).
+// past which the read fails with ErrReopening (#233). A reopen stops a
+// statement that runs for more than reopenReadWait. A read that lost a
+// try of that length to a reopen is read again once, and fails with
+// ErrReopening the second time (#449).
 //
 // The rows hold a connection to the instance until they are closed, and
 // a reopen waits for that before it opens the files again, so close
@@ -554,7 +573,7 @@ func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql
 	var rows *sql.Rows
 	var gen uint64
 	var started time.Time
-	err := c.readRetrying(ctx, func(db *sql.DB, g uint64) (func(), error) {
+	err := c.readRetrying(ctx, func(ctx context.Context, db *sql.DB, g uint64) (func(), error) {
 		gen, started = g, time.Now()
 		r, err := c.queryGated(ctx, db, query, args...)
 		rows = r
@@ -576,7 +595,7 @@ func (c *Connection) Query(ctx context.Context, query string, args ...any) (*sql
 // so a counted read never waits for a connection; the gate is left as
 // soon as the statement returns. The rows keep the connection: it goes
 // back to the pool once they close, through a Close that waits for
-// them. go-duckdb never reports driver.ErrBadConn and has no session
+// them. The driver never reports driver.ErrBadConn and has no session
 // check, so returning it that way loses nothing; a connection to an
 // invalidated instance fails its next statement, which reads again
 // after the reopen.
@@ -588,30 +607,33 @@ func (c *Connection) queryGated(ctx context.Context, db *sql.DB, query string, a
 	if err != nil {
 		return nil, err
 	}
-	if err := c.reads.enter(ctx); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	if queryAttemptHook != nil {
-		queryAttemptHook()
-	}
 	// The statement also ends when a freeze cancels the read scope
 	// (#209). The watch stops once the statement returns: the rows are
 	// computed by then, and a later freeze must not close rows a caller
 	// is reading. The statement's context is cancelled only once the
 	// rows close, since database/sql closes rows whose context ends.
 	sctx, cancel, stop, watched := c.stmtContext(ctx)
+	leave, err := c.enterRead(sctx, cancel)
+	if err != nil {
+		stop()
+		cancel()
+		_ = conn.Close()
+		return nil, frozenReadErr(ctx, watched, err)
+	}
+	if queryAttemptHook != nil {
+		queryAttemptHook()
+	}
 	rows, err := conn.QueryContext(sctx, query, args...)
 	if queryReturnedHook != nil {
 		queryReturnedHook()
 	}
-	if !stop() && err == nil {
-		// The freeze cancelled the statement as it returned: its rows
-		// would end part way through, so they are not handed on.
+	live := stop()
+	if stopped := leave(); (stopped || !live) && err == nil {
+		// A freeze or a reopen cancelled the statement as it returned: its
+		// rows would end part way through, so they are not handed on.
 		_ = rows.Close()
 		err = context.Canceled
 	}
-	c.reads.leave()
 	if err != nil {
 		cancel()
 		_ = conn.Close()
@@ -767,11 +789,13 @@ func (r *readTrack) end(ctx context.Context, first, gen uint64) (torn, regen boo
 // closes, so a reopen that attached the files in a new instance before
 // then would have two instances on the same files, which crashes the
 // process (SIGBUS) when the old one goes (#204). So the wait has no
-// bound. It runs outside mu, with stopping set: writers wait for it
+// bound, but a reopen stops the statements still running after
+// reopenReadWait (stopReads); their reads run again on the new instance
+// (readRetrying). It runs outside mu, with stopping set: writers wait for it
 // outside the lock, and ingest backs off with 429s rather than losing
 // anything. A wait past heldReadWarnAfter is reported once to the
 // observer, with the reads still open.
-func (c *Connection) drain(db *sql.DB, gen uint64) {
+func (c *Connection) drain(db *sql.DB, gen uint64, stopReads bool) {
 	if c.path == "" || db == nil {
 		return
 	}
@@ -782,6 +806,11 @@ func (c *Connection) drain(db *sql.DB, gen uint64) {
 		open := openConns(db)
 		if open == 0 {
 			return
+		}
+		if stopReads {
+			// Each time round: a read that had its connection before the
+			// reopen can still enter.
+			c.commits.stopReads(time.Since(start) >= reopenReadWait)
 		}
 		if !warned && time.Since(start) >= heldReadWarnAfter {
 			warned = true
@@ -1030,9 +1059,23 @@ func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event, ca
 	// always known: everything before it stores nothing when cancelled
 	// (#166).
 	if _, err := c.conn.ExecContext(context.WithoutCancel(ctx), "COMMIT"); err != nil {
-		return rollback(fmt.Errorf("committing: %w", err))
+		return rollback(&commitError{err})
 	}
 	return nil
+}
+
+// commitError is a failed COMMIT. DuckDB 1.5 can leave part of the batch
+// behind, some columns longer than others, when it runs out of memory
+// while it appends (#449), so the database is reopened after one, as if
+// it had been invalidated.
+type commitError struct{ err error }
+
+func (e *commitError) Error() string { return "committing: " + e.err.Error() }
+func (e *commitError) Unwrap() error { return e.err }
+
+func needsReopenAfterWrite(err error) bool {
+	var ce *commitError
+	return IsInvalidated(err) || errors.As(err, &ce)
 }
 
 // CheckpointIfDue checkpoints a database file whose WAL has grown past
@@ -1065,8 +1108,9 @@ func (c *Connection) walBytes(f int) int64 {
 }
 
 // IsInvalidated reports whether err left the database unusable until it
-// is reopened: DuckDB's fatal errors, after which every statement fails
-// with "database has been invalidated".
+// is reopened: DuckDB's fatal errors, and the errors for a database whose
+// checkpoint failed. DuckDB 1.5 invalidates only that attached database,
+// and what it says of it afterwards names it (#449).
 func IsInvalidated(err error) bool {
 	if err == nil {
 		return false
@@ -1075,8 +1119,10 @@ func IsInvalidated(err error) bool {
 	if errors.As(err, &de) && de.Type == duckdbdriver.ErrorTypeFatal {
 		return true
 	}
-	return strings.Contains(err.Error(), "database has been invalidated")
+	return invalidatedText.MatchString(err.Error())
 }
+
+var invalidatedText = regexp.MustCompile(`database has been invalidated|Database "[^"]*" has been invalidated because checkpointing failed`)
 
 // errClosed is what a closed connection returns.
 var errClosed = errors.New("connection is closed")
@@ -1126,7 +1172,7 @@ func (c *Connection) lockSettled(ctx context.Context) error {
 // reopened by finishReopen, which waits for the old instance outside mu.
 func (c *Connection) reopenLocked(ctx context.Context) error {
 	old, gen := c.detachLocked()
-	c.drain(old, gen)
+	c.drain(old, gen, false)
 	return c.attachLocked(ctx)
 }
 
@@ -1200,14 +1246,33 @@ func (c *Connection) afterAttachLocked() {
 	c.pokeLocked()
 }
 
-// appendRow appends a row with every string whole. The driver appends a
-// Go string as a C string, which ends at its first NUL byte, and a
-// []byte with its length (#406). A VARCHAR column takes both, so only a
-// string that holds a NUL is converted.
+// errInvalidUTF8 refuses a row for a string that is not UTF-8. Its text
+// is a refusal marker (classifyAppendError).
+var errInvalidUTF8 = errors.New("could not append row: Invalid unicode (not UTF-8)")
+
+// appendRow appends a row with every string whole, or refuses it. The
+// driver appends a Go string as a C string, which ends at its first NUL
+// byte, and a []byte with its length (#406). A VARCHAR column takes both,
+// so only a string that holds a NUL is converted.
+//
+// Since 1.5 DuckDB stores NULL, without an error, for a string that is
+// not UTF-8. Extract repairs those, so none should get here; one that
+// does is refused, as DuckDB 1.4 did, rather than lost (#449). Every
+// value is looked at, whatever its column.
 func appendRow(a *duckdbdriver.Appender, vals ...driver.Value) error {
 	for i, v := range vals {
-		if s, ok := v.(string); ok && strings.IndexByte(s, 0) >= 0 {
-			vals[i] = []byte(s)
+		switch s := v.(type) {
+		case string:
+			if !utf8.ValidString(s) {
+				return fmt.Errorf("column %d: %w", i, errInvalidUTF8)
+			}
+			if strings.IndexByte(s, 0) >= 0 {
+				vals[i] = []byte(s)
+			}
+		case []byte:
+			if !utf8.Valid(s) {
+				return fmt.Errorf("column %d: %w", i, errInvalidUTF8)
+			}
 		}
 	}
 	return a.AppendRow(vals...)
@@ -1457,6 +1522,7 @@ func (c *Connection) Freeze(ctx context.Context) error {
 			return errClosed
 		}
 		c.frozen.Store(true)
+		c.commits.open()
 		if c.ck.stopping {
 			// A reopen waits for the checkpointer outside mu; the seal
 			// must not start on the instance it is about to close.
