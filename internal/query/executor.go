@@ -210,6 +210,13 @@ type ActiveSegmentSource interface {
 	QueryActive(ctx context.Context, id, sqlText string, args ...any) (*sql.Rows, bool, error)
 }
 
+// activeTables is implemented by an ActiveSegmentSource that knows which
+// of an open segment's two files has the events table of before #143
+// (segments.Manager). known is false for a segment it does not hold.
+type activeTables interface {
+	LegacyFiles(id string) (legacy [2]bool, known bool)
+}
+
 // activeCounter is implemented by an ActiveSegmentSource that can run a
 // count with insertion order off (segments.Manager), so the LIMIT of
 // Count's statement runs on every thread the segment has and stops at
@@ -423,6 +430,7 @@ func (e *Executor) Run(ctx context.Context, req Request) (Response, error) {
 	ctx, done := e.withSession(ctx)
 	defer done()
 	resp, err := e.run(ctx, req)
+	err = e.openOOM(ctx, err)
 	resp.Unavailable, resp.WrongColumns = un.IDs(), un.WrongColumns()
 	resp.TooLarge = un.TooLarge()
 	return resp, err
@@ -608,9 +616,14 @@ func (e *Executor) run(ctx context.Context, req Request) (Response, error) {
 // or exceeds limitGuard, the call short-circuits and reports exact=false
 // (PRD §13.5).
 func (e *Executor) Count(ctx context.Context, req Request, limitGuard int) (int64, bool, int, int64, error) {
-	start := time.Now()
 	ctx, done := e.withSession(ctx)
 	defer done()
+	n, exact, segs, ms, err := e.count(ctx, req, limitGuard)
+	return n, exact, segs, ms, e.openOOM(ctx, err)
+}
+
+func (e *Executor) count(ctx context.Context, req Request, limitGuard int) (int64, bool, int, int64, error) {
+	start := time.Now()
 	if !req.To.After(req.From) {
 		return 0, false, 0, 0, ErrInvalidTimeRange
 	}
@@ -677,12 +690,16 @@ func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, w *segme
 		if e.active == nil {
 			return 0, nil
 		}
-		where, err := w.forLayout(nil)
+		where, err := w.forLayout(openLayout)
 		if err != nil {
 			return 0, err
 		}
-		sqlText := fmt.Sprintf(`SELECT 1 FROM events%s LIMIT %d`, whereSQL(where), limit)
+		openSrc := openLayout.Masked("events", where)
+		sqlText := fmt.Sprintf(`SELECT 1 FROM %s%s LIMIT %d`, openSrc, whereSQL(where), limit)
 		if counter, ok := e.active.(activeCounter); ok {
+			if err := noteOpenRead(ctx, s.ID); err != nil {
+				return 0, err
+			}
 			n, open, err := counter.CountActive(ctx, s.ID, `SELECT count(*) FROM (`+sqlText+`)`, where.Args...)
 			if err != nil {
 				if skipUnavailable(ctx, s.ID, err) {
@@ -695,7 +712,7 @@ func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, w *segme
 			}
 			return n, nil
 		}
-		rows, open, err := e.active.QueryActive(ctx, s.ID, sqlText, where.Args...)
+		rows, open, err := e.openQuery(ctx, s.ID, sqlText, where.Args...)
 		if err != nil {
 			if skipUnavailable(ctx, s.ID, err) {
 				return 0, nil
@@ -723,8 +740,8 @@ func (e *Executor) countSegment(ctx context.Context, s catalog.Segment, w *segme
 			if err != nil {
 				return false, err
 			}
-			src := f.source(seg.LocalPath.String)
-			rows, err := conn.QueryContext(ctx, fmt.Sprintf(`SELECT 1 FROM %s%s LIMIT %d`, src, whereSQL(where), limit), where.Args...)
+			from, args := f.layout.filtered(f.source(seg.LocalPath.String), where)
+			rows, err := conn.QueryContext(ctx, fmt.Sprintf(`SELECT 1 FROM %s LIMIT %d`, from, limit), args...)
 			if err != nil {
 				return false, err
 			}
@@ -830,7 +847,7 @@ func buildFacetResult(spec FacetSpec, counts map[string]int64, sampleHit int) Fa
 func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segmentWhere, cursor, bound *cursorState, sortKeys []SortKey, orderBy string, limit int) ([]ResultEvent, int64, error) {
 	desc := strings.EqualFold(sortKeys[0].Order, "desc")
 	places := func(kind byte) Compiled {
-		return andCompiled(cursor.clause(s.ID, kind), bound.beforeClause(s.ID, kind))
+		return CombineAnd(cursor.clause(s.ID, kind), bound.beforeClause(s.ID, kind))
 	}
 	if s.State == catalog.StateActive {
 		release := e.acquireSegment(s.ID)
@@ -838,11 +855,11 @@ func (e *Executor) querySegment(ctx context.Context, s catalog.Segment, w *segme
 		if e.active == nil {
 			return nil, 0, nil
 		}
-		where, err := w.forLayout(nil)
+		where, err := w.forLayout(openLayout)
 		if err != nil {
 			return nil, 0, err
 		}
-		where = andCompiled(where, places(rowOpen))
+		where = CombineAnd(where, places(rowOpen))
 		return e.queryActive(ctx, s.ID, where, sortKeys, limit)
 	}
 	if !s.LocalPath.Valid {
@@ -899,22 +916,6 @@ func (f *footer) casted(src string) string {
 		cols += " REPLACE (" + strings.Join(f.casts, ", ") + ")"
 	}
 	return "(SELECT " + strings.Join(append([]string{cols}, f.adds...), ", ") + " FROM " + src + ")"
-}
-
-// andCompiled joins two clauses with AND; either may be empty.
-func andCompiled(a, b Compiled) Compiled {
-	switch {
-	case b.SQL == "":
-		return a
-	case a.SQL == "":
-		return b
-	}
-	return Compiled{
-		SQL:    "(" + a.SQL + ") AND (" + b.SQL + ")",
-		Args:   append(append([]any(nil), a.Args...), b.Args...),
-		rule:   ruleAndOf(a.rule, b.rule),
-		noSkip: a.noSkip || b.noSkip,
-	}
 }
 
 // attributesColumn reads attributes as text. Segments sealed since #86

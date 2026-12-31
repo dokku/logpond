@@ -15,7 +15,7 @@ import (
 // bytes, the shape of a large log line whose message dominates.
 func sizedEvent(n int) Event {
 	body := strings.Repeat("x", n)
-	return Event{Message: body, Raw: body}
+	return Event{Message: body, Rest: body}
 }
 
 func TestEventSize(t *testing.T) {
@@ -23,7 +23,7 @@ func TestEventSize(t *testing.T) {
 	if base != eventOverheadBytes {
 		t.Fatalf("empty event: got %d, want %d", base, eventOverheadBytes)
 	}
-	ev := Event{Raw: "abcd", Message: "ab", Service: "s", Level: "info", Host: "h", Source: "src"}
+	ev := Event{Rest: "abcd", Message: "ab", Service: "s", Level: "info", Host: "h", Source: "src"}
 	if got, want := EventSize(ev), base+4+2+1+4+1+3; got != want {
 		t.Errorf("core fields: got %d, want %d", got, want)
 	}
@@ -174,7 +174,7 @@ func TestBuffer_DrainClearsVacatedSlots(t *testing.T) {
 	defer b.mu.Unlock()
 	tail := b.events[len(b.events):cap(b.events)]
 	for i, ev := range tail[:2] {
-		if ev.Raw != "" || ev.Message != "" {
+		if ev.RawLine() != "" || ev.Message != "" {
 			t.Errorf("vacated slot %d still references event data", i)
 		}
 	}

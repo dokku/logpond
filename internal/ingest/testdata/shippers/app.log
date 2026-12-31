@@ -1,0 +1,1000 @@
+C:\Program Files\App\logs\run-0.txt not found
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:1\n\tat run.go:12", "code": 1}
+café order 2 ✓ prêt à livrer 🚀
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:3\n\tat run.go:12", "code": 3}
+payload={"k":4,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "served request 5", "status": 200, "path": "/items/5"}
+café order 6 ✓ prêt à livrer 🚀
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 7\"", "ms": 1207}
+C:\Program Files\App\logs\run-8.txt not found
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:9\n\tat run.go:12", "code": 9}
+request <id=10> took 3ms & returned https://example.com/a/b?x=10
+{"level": "info", "msg": "file C:\\data\\11.bin synced", "bytes": 11264}
+C:\Program Files\App\logs\run-12.txt not found
+{"level": "debug", "msg": "日本語のログ 13", "user": {"id": 13, "name": "josé"}}
+request <id=14> took 3ms & returned https://example.com/a/b?x=14
+{"level": "info", "msg": "file C:\\data\\15.bin synced", "bytes": 15360}
+connection to db-2.internal:5432 refused, retrying in 16s
+{"level": "debug", "msg": "日本語のログ 17", "user": {"id": 17, "name": "josé"}}
+worker 18 heartbeat ok
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 19\"", "ms": 1219}
+C:\Program Files\App\logs\run-20.txt not found
+{"level": "info", "msg": "served request 21", "status": 200, "path": "/items/21"}
+C:\Program Files\App\logs\run-22.txt not found
+{"level": "info", "msg": "file C:\\data\\23.bin synced", "bytes": 23552}
+GET /api/v1/users/24 200 12ms
+{"level": "info", "msg": "file C:\\data\\25.bin synced", "bytes": 25600}
+C:\Program Files\App\logs\run-26.txt not found
+{"level": "debug", "msg": "日本語のログ 27", "user": {"id": 27, "name": "josé"}}
+col1	col2	28	done
+{"level": "info", "msg": "file C:\\data\\29.bin synced", "bytes": 29696}
+E0030 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "served request 31", "status": 200, "path": "/items/31"}
+connection to db-4.internal:5432 refused, retrying in 2s
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 33\"", "ms": 1233}
+request <id=34> took 3ms & returned https://example.com/a/b?x=34
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 35\"", "ms": 1235}
+GET /api/v1/users/36 200 12ms
+{"level": "debug", "msg": "日本語のログ 37", "user": {"id": 37, "name": "josé"}}
+request <id=38> took 3ms & returned https://example.com/a/b?x=38
+{"level": "info", "msg": "served request 39", "status": 200, "path": "/items/39"}
+café order 40 ✓ prêt à livrer 🚀
+{"level": "debug", "msg": "日本語のログ 41", "user": {"id": 41, "name": "josé"}}
+payload={"k":42,"path":"/tmp/x"} accepted
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 43\"", "ms": 1243}
+C:\Program Files\App\logs\run-44.txt not found
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 45\"", "ms": 1245}
+request <id=46> took 3ms & returned https://example.com/a/b?x=46
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 47\"", "ms": 1247}
+connection to db-6.internal:5432 refused, retrying in 18s
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 49\"", "ms": 1249}
+GET /api/v1/users/50 200 12ms
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 51\"", "ms": 1251}
+col1	col2	52	done
+{"level": "debug", "msg": "日本語のログ 53", "user": {"id": 53, "name": "josé"}}
+worker 54 heartbeat ok
+{"level": "info", "msg": "served request 55", "status": 200, "path": "/items/55"}
+E0056 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "file C:\\data\\57.bin synced", "bytes": 58368}
+GET /api/v1/users/58 200 12ms
+{"level": "debug", "msg": "日本語のログ 59", "user": {"id": 59, "name": "josé"}}
+E0060 regexp \d+\.\d+ did not match 'value'
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 61\"", "ms": 1261}
+col1	col2	62	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:63\n\tat run.go:12", "code": 63}
+C:\Program Files\App\logs\run-64.txt not found
+{"level": "debug", "msg": "日本語のログ 65", "user": {"id": 65, "name": "josé"}}
+request <id=66> took 3ms & returned https://example.com/a/b?x=66
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 67\"", "ms": 1267}
+connection to db-5.internal:5432 refused, retrying in 8s
+{"level": "info", "msg": "served request 69", "status": 200, "path": "/items/69"}
+café order 70 ✓ prêt à livrer 🚀
+{"level": "info", "msg": "file C:\\data\\71.bin synced", "bytes": 72704}
+request <id=72> took 3ms & returned https://example.com/a/b?x=72
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:73\n\tat run.go:12", "code": 73}
+payload={"k":74,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "served request 75", "status": 200, "path": "/items/75"}
+C:\Program Files\App\logs\run-76.txt not found
+{"level": "debug", "msg": "日本語のログ 77", "user": {"id": 77, "name": "josé"}}
+C:\Program Files\App\logs\run-78.txt not found
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:79\n\tat run.go:12", "code": 79}
+col1	col2	80	done
+{"level": "info", "msg": "file C:\\data\\81.bin synced", "bytes": 82944}
+col1	col2	82	done
+{"level": "debug", "msg": "日本語のログ 83", "user": {"id": 83, "name": "josé"}}
+worker 84 heartbeat ok
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:85\n\tat run.go:12", "code": 85}
+worker 86 heartbeat ok
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:87\n\tat run.go:12", "code": 87}
+user "alice88" logged in from 10.0.88.106
+{"level": "info", "msg": "file C:\\data\\89.bin synced", "bytes": 91136}
+col1	col2	90	done
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 91\"", "ms": 1291}
+GET /api/v1/users/92 200 12ms
+{"level": "debug", "msg": "日本語のログ 93", "user": {"id": 93, "name": "josé"}}
+worker 94 heartbeat ok
+{"level": "debug", "msg": "日本語のログ 95", "user": {"id": 95, "name": "josé"}}
+worker 96 heartbeat ok
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 97\"", "ms": 1297}
+connection to db-0.internal:5432 refused, retrying in 8s
+{"level": "info", "msg": "file C:\\data\\99.bin synced", "bytes": 101376}
+payload={"k":100,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "served request 101", "status": 200, "path": "/items/101"}
+worker 102 heartbeat ok
+{"level": "debug", "msg": "日本語のログ 103", "user": {"id": 103, "name": "josé"}}
+col1	col2	104	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:105\n\tat run.go:12", "code": 105}
+col1	col2	106	done
+{"level": "info", "msg": "file C:\\data\\107.bin synced", "bytes": 109568}
+café order 108 ✓ prêt à livrer 🚀
+{"level": "info", "msg": "file C:\\data\\109.bin synced", "bytes": 111616}
+payload={"k":110,"path":"/tmp/x"} accepted
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 111\"", "ms": 1311}
+col1	col2	112	done
+{"level": "info", "msg": "file C:\\data\\113.bin synced", "bytes": 115712}
+request <id=114> took 3ms & returned https://example.com/a/b?x=114
+{"level": "info", "msg": "file C:\\data\\115.bin synced", "bytes": 117760}
+user "alice116" logged in from 10.0.116.47
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:117\n\tat run.go:12", "code": 117}
+GET /api/v1/users/118 200 12ms
+{"level": "info", "msg": "served request 119", "status": 200, "path": "/items/119"}
+C:\Program Files\App\logs\run-120.txt not found
+{"level": "info", "msg": "file C:\\data\\121.bin synced", "bytes": 123904}
+payload={"k":122,"path":"/tmp/x"} accepted
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 123\"", "ms": 1323}
+col1	col2	124	done
+{"level": "info", "msg": "served request 125", "status": 200, "path": "/items/125"}
+connection to db-0.internal:5432 refused, retrying in 6s
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 127\"", "ms": 1327}
+connection to db-2.internal:5432 refused, retrying in 8s
+{"level": "info", "msg": "file C:\\data\\129.bin synced", "bytes": 132096}
+worker 130 heartbeat ok
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 131\"", "ms": 1331}
+E0132 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "file C:\\data\\133.bin synced", "bytes": 136192}
+payload={"k":134,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "served request 135", "status": 200, "path": "/items/135"}
+request <id=136> took 3ms & returned https://example.com/a/b?x=136
+{"level": "debug", "msg": "日本語のログ 137", "user": {"id": 137, "name": "josé"}}
+café order 138 ✓ prêt à livrer 🚀
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:139\n\tat run.go:12", "code": 139}
+user "alice140" logged in from 10.0.140.215
+{"level": "info", "msg": "served request 141", "status": 200, "path": "/items/141"}
+connection to db-2.internal:5432 refused, retrying in 22s
+{"level": "info", "msg": "file C:\\data\\143.bin synced", "bytes": 146432}
+request <id=144> took 3ms & returned https://example.com/a/b?x=144
+{"level": "info", "msg": "file C:\\data\\145.bin synced", "bytes": 148480}
+GET /api/v1/users/146 200 12ms
+{"level": "info", "msg": "served request 147", "status": 200, "path": "/items/147"}
+user "alice148" logged in from 10.0.148.16
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 149\"", "ms": 1349}
+payload={"k":150,"path":"/tmp/x"} accepted
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 151\"", "ms": 1351}
+col1	col2	152	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:153\n\tat run.go:12", "code": 153}
+café order 154 ✓ prêt à livrer 🚀
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 155\"", "ms": 1355}
+café order 156 ✓ prêt à livrer 🚀
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 157\"", "ms": 1357}
+C:\Program Files\App\logs\run-158.txt not found
+{"level": "info", "msg": "served request 159", "status": 200, "path": "/items/159"}
+worker 160 heartbeat ok
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 161\"", "ms": 1361}
+payload={"k":162,"path":"/tmp/x"} accepted
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 163\"", "ms": 1363}
+payload={"k":164,"path":"/tmp/x"} accepted
+{"level": "debug", "msg": "日本語のログ 165", "user": {"id": 165, "name": "josé"}}
+request <id=166> took 3ms & returned https://example.com/a/b?x=166
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:167\n\tat run.go:12", "code": 167}
+connection to db-0.internal:5432 refused, retrying in 18s
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:169\n\tat run.go:12", "code": 169}
+E0170 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "served request 171", "status": 200, "path": "/items/171"}
+café order 172 ✓ prêt à livrer 🚀
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:173\n\tat run.go:12", "code": 173}
+col1	col2	174	done
+{"level": "info", "msg": "served request 175", "status": 200, "path": "/items/175"}
+request <id=176> took 3ms & returned https://example.com/a/b?x=176
+{"level": "info", "msg": "served request 177", "status": 200, "path": "/items/177"}
+E0178 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "served request 179", "status": 200, "path": "/items/179"}
+payload={"k":180,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "file C:\\data\\181.bin synced", "bytes": 185344}
+E0182 regexp \d+\.\d+ did not match 'value'
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:183\n\tat run.go:12", "code": 183}
+C:\Program Files\App\logs\run-184.txt not found
+{"level": "debug", "msg": "日本語のログ 185", "user": {"id": 185, "name": "josé"}}
+payload={"k":186,"path":"/tmp/x"} accepted
+{"level": "debug", "msg": "日本語のログ 187", "user": {"id": 187, "name": "josé"}}
+worker 188 heartbeat ok
+{"level": "debug", "msg": "日本語のログ 189", "user": {"id": 189, "name": "josé"}}
+request <id=190> took 3ms & returned https://example.com/a/b?x=190
+{"level": "info", "msg": "served request 191", "status": 200, "path": "/items/191"}
+payload={"k":192,"path":"/tmp/x"} accepted
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 193\"", "ms": 1393}
+col1	col2	194	done
+{"level": "info", "msg": "served request 195", "status": 200, "path": "/items/195"}
+GET /api/v1/users/196 200 12ms
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:197\n\tat run.go:12", "code": 197}
+worker 198 heartbeat ok
+{"level": "info", "msg": "served request 199", "status": 200, "path": "/items/199"}
+café order 200 ✓ prêt à livrer 🚀
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 201\"", "ms": 1401}
+C:\Program Files\App\logs\run-202.txt not found
+{"level": "info", "msg": "file C:\\data\\203.bin synced", "bytes": 207872}
+C:\Program Files\App\logs\run-204.txt not found
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 205\"", "ms": 1405}
+request <id=206> took 3ms & returned https://example.com/a/b?x=206
+{"level": "info", "msg": "file C:\\data\\207.bin synced", "bytes": 211968}
+user "alice208" logged in from 10.0.208.181
+{"level": "debug", "msg": "日本語のログ 209", "user": {"id": 209, "name": "josé"}}
+payload={"k":210,"path":"/tmp/x"} accepted
+{"level": "debug", "msg": "日本語のログ 211", "user": {"id": 211, "name": "josé"}}
+café order 212 ✓ prêt à livrer 🚀
+{"level": "debug", "msg": "日本語のログ 213", "user": {"id": 213, "name": "josé"}}
+worker 214 heartbeat ok
+{"level": "info", "msg": "file C:\\data\\215.bin synced", "bytes": 220160}
+C:\Program Files\App\logs\run-216.txt not found
+{"level": "info", "msg": "served request 217", "status": 200, "path": "/items/217"}
+payload={"k":218,"path":"/tmp/x"} accepted
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:219\n\tat run.go:12", "code": 219}
+connection to db-3.internal:5432 refused, retrying in 10s
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:221\n\tat run.go:12", "code": 221}
+request <id=222> took 3ms & returned https://example.com/a/b?x=222
+{"level": "debug", "msg": "日本語のログ 223", "user": {"id": 223, "name": "josé"}}
+C:\Program Files\App\logs\run-224.txt not found
+{"level": "debug", "msg": "日本語のログ 225", "user": {"id": 225, "name": "josé"}}
+user "alice226" logged in from 10.0.226.52
+{"level": "info", "msg": "served request 227", "status": 200, "path": "/items/227"}
+col1	col2	228	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:229\n\tat run.go:12", "code": 229}
+connection to db-6.internal:5432 refused, retrying in 20s
+{"level": "info", "msg": "served request 231", "status": 200, "path": "/items/231"}
+café order 232 ✓ prêt à livrer 🚀
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:233\n\tat run.go:12", "code": 233}
+E0234 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "served request 235", "status": 200, "path": "/items/235"}
+C:\Program Files\App\logs\run-236.txt not found
+{"level": "info", "msg": "served request 237", "status": 200, "path": "/items/237"}
+payload={"k":238,"path":"/tmp/x"} accepted
+{"level": "debug", "msg": "日本語のログ 239", "user": {"id": 239, "name": "josé"}}
+connection to db-2.internal:5432 refused, retrying in 0s
+{"level": "info", "msg": "file C:\\data\\241.bin synced", "bytes": 246784}
+C:\Program Files\App\logs\run-242.txt not found
+{"level": "info", "msg": "served request 243", "status": 200, "path": "/items/243"}
+GET /api/v1/users/244 200 12ms
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:245\n\tat run.go:12", "code": 245}
+C:\Program Files\App\logs\run-246.txt not found
+{"level": "info", "msg": "file C:\\data\\247.bin synced", "bytes": 252928}
+col1	col2	248	done
+{"level": "debug", "msg": "日本語のログ 249", "user": {"id": 249, "name": "josé"}}
+C:\Program Files\App\logs\run-250.txt not found
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 251\"", "ms": 1451}
+request <id=252> took 3ms & returned https://example.com/a/b?x=252
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 253\"", "ms": 1453}
+worker 254 heartbeat ok
+{"level": "info", "msg": "served request 255", "status": 200, "path": "/items/255"}
+GET /api/v1/users/256 200 12ms
+{"level": "info", "msg": "file C:\\data\\257.bin synced", "bytes": 263168}
+request <id=258> took 3ms & returned https://example.com/a/b?x=258
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 259\"", "ms": 1459}
+payload={"k":260,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "served request 261", "status": 200, "path": "/items/261"}
+request <id=262> took 3ms & returned https://example.com/a/b?x=262
+{"level": "info", "msg": "served request 263", "status": 200, "path": "/items/263"}
+GET /api/v1/users/264 200 12ms
+{"level": "info", "msg": "served request 265", "status": 200, "path": "/items/265"}
+worker 266 heartbeat ok
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 267\"", "ms": 1467}
+C:\Program Files\App\logs\run-268.txt not found
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 269\"", "ms": 1469}
+GET /api/v1/users/270 200 12ms
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:271\n\tat run.go:12", "code": 271}
+connection to db-6.internal:5432 refused, retrying in 2s
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 273\"", "ms": 1473}
+GET /api/v1/users/274 200 12ms
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:275\n\tat run.go:12", "code": 275}
+C:\Program Files\App\logs\run-276.txt not found
+{"level": "debug", "msg": "日本語のログ 277", "user": {"id": 277, "name": "josé"}}
+user "alice278" logged in from 10.0.23.161
+{"level": "info", "msg": "file C:\\data\\279.bin synced", "bytes": 285696}
+request <id=280> took 3ms & returned https://example.com/a/b?x=280
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 281\"", "ms": 1481}
+café order 282 ✓ prêt à livrer 🚀
+{"level": "debug", "msg": "日本語のログ 283", "user": {"id": 283, "name": "josé"}}
+connection to db-4.internal:5432 refused, retrying in 14s
+{"level": "debug", "msg": "日本語のログ 285", "user": {"id": 285, "name": "josé"}}
+user "alice286" logged in from 10.0.31.217
+{"level": "info", "msg": "file C:\\data\\287.bin synced", "bytes": 293888}
+payload={"k":288,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "file C:\\data\\289.bin synced", "bytes": 295936}
+café order 290 ✓ prêt à livrer 🚀
+{"level": "debug", "msg": "日本語のログ 291", "user": {"id": 291, "name": "josé"}}
+GET /api/v1/users/292 200 12ms
+{"level": "info", "msg": "served request 293", "status": 200, "path": "/items/293"}
+connection to db-0.internal:5432 refused, retrying in 24s
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 295\"", "ms": 1495}
+worker 296 heartbeat ok
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:297\n\tat run.go:12", "code": 297}
+col1	col2	298	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:299\n\tat run.go:12", "code": 299}
+GET /api/v1/users/300 200 12ms
+{"level": "debug", "msg": "日本語のログ 301", "user": {"id": 301, "name": "josé"}}
+user "alice302" logged in from 10.0.47.74
+{"level": "info", "msg": "file C:\\data\\303.bin synced", "bytes": 310272}
+E0304 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "file C:\\data\\305.bin synced", "bytes": 312320}
+connection to db-5.internal:5432 refused, retrying in 6s
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 307\"", "ms": 1507}
+connection to db-0.internal:5432 refused, retrying in 8s
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:309\n\tat run.go:12", "code": 309}
+user "alice310" logged in from 10.0.55.130
+{"level": "debug", "msg": "日本語のログ 311", "user": {"id": 311, "name": "josé"}}
+café order 312 ✓ prêt à livrer 🚀
+{"level": "info", "msg": "served request 313", "status": 200, "path": "/items/313"}
+C:\Program Files\App\logs\run-314.txt not found
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:315\n\tat run.go:12", "code": 315}
+request <id=316> took 3ms & returned https://example.com/a/b?x=316
+{"level": "debug", "msg": "日本語のログ 317", "user": {"id": 317, "name": "josé"}}
+worker 318 heartbeat ok
+{"level": "info", "msg": "file C:\\data\\319.bin synced", "bytes": 326656}
+worker 320 heartbeat ok
+{"level": "info", "msg": "file C:\\data\\321.bin synced", "bytes": 328704}
+request <id=322> took 3ms & returned https://example.com/a/b?x=322
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 323\"", "ms": 1523}
+worker 324 heartbeat ok
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 325\"", "ms": 1525}
+user "alice326" logged in from 10.0.71.242
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:327\n\tat run.go:12", "code": 327}
+user "alice328" logged in from 10.0.73.1
+{"level": "info", "msg": "served request 329", "status": 200, "path": "/items/329"}
+café order 330 ✓ prêt à livrer 🚀
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 331\"", "ms": 1531}
+connection to db-3.internal:5432 refused, retrying in 2s
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 333\"", "ms": 1533}
+E0334 regexp \d+\.\d+ did not match 'value'
+{"level": "debug", "msg": "日本語のログ 335", "user": {"id": 335, "name": "josé"}}
+GET /api/v1/users/336 200 12ms
+{"level": "info", "msg": "file C:\\data\\337.bin synced", "bytes": 345088}
+payload={"k":338,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "file C:\\data\\339.bin synced", "bytes": 347136}
+request <id=340> took 3ms & returned https://example.com/a/b?x=340
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 341\"", "ms": 1541}
+C:\Program Files\App\logs\run-342.txt not found
+{"level": "debug", "msg": "日本語のログ 343", "user": {"id": 343, "name": "josé"}}
+col1	col2	344	done
+{"level": "info", "msg": "file C:\\data\\345.bin synced", "bytes": 353280}
+GET /api/v1/users/346 200 12ms
+{"level": "info", "msg": "served request 347", "status": 200, "path": "/items/347"}
+user "alice348" logged in from 10.0.93.141
+{"level": "info", "msg": "file C:\\data\\349.bin synced", "bytes": 357376}
+E0350 regexp \d+\.\d+ did not match 'value'
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:351\n\tat run.go:12", "code": 351}
+col1	col2	352	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:353\n\tat run.go:12", "code": 353}
+worker 354 heartbeat ok
+{"level": "debug", "msg": "日本語のログ 355", "user": {"id": 355, "name": "josé"}}
+user "alice356" logged in from 10.0.101.197
+{"level": "info", "msg": "served request 357", "status": 200, "path": "/items/357"}
+request <id=358> took 3ms & returned https://example.com/a/b?x=358
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:359\n\tat run.go:12", "code": 359}
+café order 360 ✓ prêt à livrer 🚀
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:361\n\tat run.go:12", "code": 361}
+connection to db-5.internal:5432 refused, retrying in 2s
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 363\"", "ms": 1563}
+GET /api/v1/users/364 200 12ms
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 365\"", "ms": 1565}
+connection to db-2.internal:5432 refused, retrying in 6s
+{"level": "info", "msg": "served request 367", "status": 200, "path": "/items/367"}
+connection to db-4.internal:5432 refused, retrying in 8s
+{"level": "info", "msg": "file C:\\data\\369.bin synced", "bytes": 377856}
+connection to db-6.internal:5432 refused, retrying in 10s
+{"level": "info", "msg": "served request 371", "status": 200, "path": "/items/371"}
+E0372 regexp \d+\.\d+ did not match 'value'
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 373\"", "ms": 1573}
+E0374 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "served request 375", "status": 200, "path": "/items/375"}
+worker 376 heartbeat ok
+{"level": "info", "msg": "served request 377", "status": 200, "path": "/items/377"}
+request <id=378> took 3ms & returned https://example.com/a/b?x=378
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 379\"", "ms": 1579}
+request <id=380> took 3ms & returned https://example.com/a/b?x=380
+{"level": "info", "msg": "served request 381", "status": 200, "path": "/items/381"}
+connection to db-4.internal:5432 refused, retrying in 22s
+{"level": "debug", "msg": "日本語のログ 383", "user": {"id": 383, "name": "josé"}}
+E0384 regexp \d+\.\d+ did not match 'value'
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:385\n\tat run.go:12", "code": 385}
+GET /api/v1/users/386 200 12ms
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 387\"", "ms": 1587}
+connection to db-3.internal:5432 refused, retrying in 28s
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:389\n\tat run.go:12", "code": 389}
+E0390 regexp \d+\.\d+ did not match 'value'
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:391\n\tat run.go:12", "code": 391}
+connection to db-0.internal:5432 refused, retrying in 2s
+{"level": "info", "msg": "served request 393", "status": 200, "path": "/items/393"}
+request <id=394> took 3ms & returned https://example.com/a/b?x=394
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 395\"", "ms": 1595}
+C:\Program Files\App\logs\run-396.txt not found
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:397\n\tat run.go:12", "code": 397}
+col1	col2	398	done
+{"level": "info", "msg": "file C:\\data\\399.bin synced", "bytes": 408576}
+request <id=400> took 3ms & returned https://example.com/a/b?x=400
+{"level": "debug", "msg": "日本語のログ 401", "user": {"id": 401, "name": "josé"}}
+connection to db-3.internal:5432 refused, retrying in 12s
+{"level": "info", "msg": "served request 403", "status": 200, "path": "/items/403"}
+request <id=404> took 3ms & returned https://example.com/a/b?x=404
+{"level": "info", "msg": "file C:\\data\\405.bin synced", "bytes": 414720}
+worker 406 heartbeat ok
+{"level": "info", "msg": "served request 407", "status": 200, "path": "/items/407"}
+worker 408 heartbeat ok
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 409\"", "ms": 1609}
+user "alice410" logged in from 10.0.155.65
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 411\"", "ms": 1611}
+user "alice412" logged in from 10.0.157.79
+{"level": "info", "msg": "served request 413", "status": 200, "path": "/items/413"}
+connection to db-1.internal:5432 refused, retrying in 24s
+{"level": "info", "msg": "served request 415", "status": 200, "path": "/items/415"}
+C:\Program Files\App\logs\run-416.txt not found
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 417\"", "ms": 1617}
+payload={"k":418,"path":"/tmp/x"} accepted
+{"level": "debug", "msg": "日本語のログ 419", "user": {"id": 419, "name": "josé"}}
+request <id=420> took 3ms & returned https://example.com/a/b?x=420
+{"level": "debug", "msg": "日本語のログ 421", "user": {"id": 421, "name": "josé"}}
+GET /api/v1/users/422 200 12ms
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 423\"", "ms": 1623}
+user "alice424" logged in from 10.0.169.163
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:425\n\tat run.go:12", "code": 425}
+C:\Program Files\App\logs\run-426.txt not found
+{"level": "info", "msg": "file C:\\data\\427.bin synced", "bytes": 437248}
+café order 428 ✓ prêt à livrer 🚀
+{"level": "info", "msg": "served request 429", "status": 200, "path": "/items/429"}
+worker 430 heartbeat ok
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 431\"", "ms": 1631}
+col1	col2	432	done
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 433\"", "ms": 1633}
+café order 434 ✓ prêt à livrer 🚀
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 435\"", "ms": 1635}
+col1	col2	436	done
+{"level": "info", "msg": "file C:\\data\\437.bin synced", "bytes": 447488}
+worker 438 heartbeat ok
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 439\"", "ms": 1639}
+col1	col2	440	done
+{"level": "debug", "msg": "日本語のログ 441", "user": {"id": 441, "name": "josé"}}
+GET /api/v1/users/442 200 12ms
+{"level": "info", "msg": "served request 443", "status": 200, "path": "/items/443"}
+GET /api/v1/users/444 200 12ms
+{"level": "info", "msg": "file C:\\data\\445.bin synced", "bytes": 455680}
+user "alice446" logged in from 10.0.191.62
+{"level": "debug", "msg": "日本語のログ 447", "user": {"id": 447, "name": "josé"}}
+E0448 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "served request 449", "status": 200, "path": "/items/449"}
+connection to db-2.internal:5432 refused, retrying in 0s
+{"level": "debug", "msg": "日本語のログ 451", "user": {"id": 451, "name": "josé"}}
+C:\Program Files\App\logs\run-452.txt not found
+{"level": "info", "msg": "served request 453", "status": 200, "path": "/items/453"}
+GET /api/v1/users/454 200 12ms
+{"level": "info", "msg": "served request 455", "status": 200, "path": "/items/455"}
+E0456 regexp \d+\.\d+ did not match 'value'
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:457\n\tat run.go:12", "code": 457}
+payload={"k":458,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "served request 459", "status": 200, "path": "/items/459"}
+request <id=460> took 3ms & returned https://example.com/a/b?x=460
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:461\n\tat run.go:12", "code": 461}
+user "alice462" logged in from 10.0.207.174
+{"level": "info", "msg": "served request 463", "status": 200, "path": "/items/463"}
+worker 464 heartbeat ok
+{"level": "info", "msg": "file C:\\data\\465.bin synced", "bytes": 476160}
+café order 466 ✓ prêt à livrer 🚀
+{"level": "info", "msg": "served request 467", "status": 200, "path": "/items/467"}
+E0468 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "file C:\\data\\469.bin synced", "bytes": 480256}
+request <id=470> took 3ms & returned https://example.com/a/b?x=470
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 471\"", "ms": 1671}
+user "alice472" logged in from 10.0.217.244
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:473\n\tat run.go:12", "code": 473}
+payload={"k":474,"path":"/tmp/x"} accepted
+{"level": "debug", "msg": "日本語のログ 475", "user": {"id": 475, "name": "josé"}}
+payload={"k":476,"path":"/tmp/x"} accepted
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 477\"", "ms": 1677}
+payload={"k":478,"path":"/tmp/x"} accepted
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:479\n\tat run.go:12", "code": 479}
+E0480 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "served request 481", "status": 200, "path": "/items/481"}
+GET /api/v1/users/482 200 12ms
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 483\"", "ms": 1683}
+user "alice484" logged in from 10.0.229.73
+{"level": "info", "msg": "file C:\\data\\485.bin synced", "bytes": 496640}
+col1	col2	486	done
+{"level": "debug", "msg": "日本語のログ 487", "user": {"id": 487, "name": "josé"}}
+user "alice488" logged in from 10.0.233.101
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:489\n\tat run.go:12", "code": 489}
+payload={"k":490,"path":"/tmp/x"} accepted
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 491\"", "ms": 1691}
+café order 492 ✓ prêt à livrer 🚀
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:493\n\tat run.go:12", "code": 493}
+café order 494 ✓ prêt à livrer 🚀
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 495\"", "ms": 1695}
+connection to db-6.internal:5432 refused, retrying in 16s
+{"level": "debug", "msg": "日本語のログ 497", "user": {"id": 497, "name": "josé"}}
+C:\Program Files\App\logs\run-498.txt not found
+{"level": "info", "msg": "file C:\\data\\499.bin synced", "bytes": 510976}
+col1	col2	500	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:501\n\tat run.go:12", "code": 501}
+request <id=502> took 3ms & returned https://example.com/a/b?x=502
+{"level": "info", "msg": "served request 503", "status": 200, "path": "/items/503"}
+col1	col2	504	done
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 505\"", "ms": 1705}
+GET /api/v1/users/506 200 12ms
+{"level": "info", "msg": "file C:\\data\\507.bin synced", "bytes": 519168}
+café order 508 ✓ prêt à livrer 🚀
+{"level": "debug", "msg": "日本語のログ 509", "user": {"id": 509, "name": "josé"}}
+col1	col2	510	done
+{"level": "info", "msg": "served request 511", "status": 200, "path": "/items/511"}
+worker 512 heartbeat ok
+{"level": "info", "msg": "file C:\\data\\513.bin synced", "bytes": 525312}
+request <id=514> took 3ms & returned https://example.com/a/b?x=514
+{"level": "info", "msg": "served request 515", "status": 200, "path": "/items/515"}
+GET /api/v1/users/516 200 12ms
+{"level": "info", "msg": "served request 517", "status": 200, "path": "/items/517"}
+C:\Program Files\App\logs\run-518.txt not found
+{"level": "debug", "msg": "日本語のログ 519", "user": {"id": 519, "name": "josé"}}
+user "alice520" logged in from 10.0.10.70
+{"level": "info", "msg": "file C:\\data\\521.bin synced", "bytes": 533504}
+C:\Program Files\App\logs\run-522.txt not found
+{"level": "info", "msg": "file C:\\data\\523.bin synced", "bytes": 535552}
+E0524 regexp \d+\.\d+ did not match 'value'
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 525\"", "ms": 1725}
+request <id=526> took 3ms & returned https://example.com/a/b?x=526
+{"level": "info", "msg": "served request 527", "status": 200, "path": "/items/527"}
+request <id=528> took 3ms & returned https://example.com/a/b?x=528
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:529\n\tat run.go:12", "code": 529}
+GET /api/v1/users/530 200 12ms
+{"level": "debug", "msg": "日本語のログ 531", "user": {"id": 531, "name": "josé"}}
+user "alice532" logged in from 10.0.22.154
+{"level": "debug", "msg": "日本語のログ 533", "user": {"id": 533, "name": "josé"}}
+C:\Program Files\App\logs\run-534.txt not found
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:535\n\tat run.go:12", "code": 535}
+C:\Program Files\App\logs\run-536.txt not found
+{"level": "info", "msg": "file C:\\data\\537.bin synced", "bytes": 549888}
+GET /api/v1/users/538 200 12ms
+{"level": "info", "msg": "served request 539", "status": 200, "path": "/items/539"}
+request <id=540> took 3ms & returned https://example.com/a/b?x=540
+{"level": "info", "msg": "file C:\\data\\541.bin synced", "bytes": 553984}
+payload={"k":542,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "file C:\\data\\543.bin synced", "bytes": 556032}
+payload={"k":544,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "file C:\\data\\545.bin synced", "bytes": 558080}
+payload={"k":546,"path":"/tmp/x"} accepted
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 547\"", "ms": 1747}
+request <id=548> took 3ms & returned https://example.com/a/b?x=548
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 549\"", "ms": 1749}
+payload={"k":550,"path":"/tmp/x"} accepted
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:551\n\tat run.go:12", "code": 551}
+payload={"k":552,"path":"/tmp/x"} accepted
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:553\n\tat run.go:12", "code": 553}
+C:\Program Files\App\logs\run-554.txt not found
+{"level": "info", "msg": "file C:\\data\\555.bin synced", "bytes": 568320}
+col1	col2	556	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:557\n\tat run.go:12", "code": 557}
+E0558 regexp \d+\.\d+ did not match 'value'
+{"level": "debug", "msg": "日本語のログ 559", "user": {"id": 559, "name": "josé"}}
+worker 560 heartbeat ok
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 561\"", "ms": 1761}
+payload={"k":562,"path":"/tmp/x"} accepted
+{"level": "debug", "msg": "日本語のログ 563", "user": {"id": 563, "name": "josé"}}
+payload={"k":564,"path":"/tmp/x"} accepted
+{"level": "debug", "msg": "日本語のログ 565", "user": {"id": 565, "name": "josé"}}
+user "alice566" logged in from 10.0.56.137
+{"level": "info", "msg": "served request 567", "status": 200, "path": "/items/567"}
+connection to db-1.internal:5432 refused, retrying in 28s
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 569\"", "ms": 1769}
+payload={"k":570,"path":"/tmp/x"} accepted
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 571\"", "ms": 1771}
+connection to db-5.internal:5432 refused, retrying in 2s
+{"level": "info", "msg": "file C:\\data\\573.bin synced", "bytes": 586752}
+GET /api/v1/users/574 200 12ms
+{"level": "info", "msg": "file C:\\data\\575.bin synced", "bytes": 588800}
+connection to db-2.internal:5432 refused, retrying in 6s
+{"level": "info", "msg": "file C:\\data\\577.bin synced", "bytes": 590848}
+café order 578 ✓ prêt à livrer 🚀
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 579\"", "ms": 1779}
+GET /api/v1/users/580 200 12ms
+{"level": "debug", "msg": "日本語のログ 581", "user": {"id": 581, "name": "josé"}}
+GET /api/v1/users/582 200 12ms
+{"level": "info", "msg": "file C:\\data\\583.bin synced", "bytes": 596992}
+col1	col2	584	done
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 585\"", "ms": 1785}
+GET /api/v1/users/586 200 12ms
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 587\"", "ms": 1787}
+worker 588 heartbeat ok
+{"level": "info", "msg": "file C:\\data\\589.bin synced", "bytes": 603136}
+user "alice590" logged in from 10.0.80.50
+{"level": "info", "msg": "served request 591", "status": 200, "path": "/items/591"}
+col1	col2	592	done
+{"level": "info", "msg": "file C:\\data\\593.bin synced", "bytes": 607232}
+connection to db-6.internal:5432 refused, retrying in 24s
+{"level": "debug", "msg": "日本語のログ 595", "user": {"id": 595, "name": "josé"}}
+E0596 regexp \d+\.\d+ did not match 'value'
+{"level": "debug", "msg": "日本語のログ 597", "user": {"id": 597, "name": "josé"}}
+request <id=598> took 3ms & returned https://example.com/a/b?x=598
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:599\n\tat run.go:12", "code": 599}
+worker 600 heartbeat ok
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:601\n\tat run.go:12", "code": 601}
+C:\Program Files\App\logs\run-602.txt not found
+{"level": "info", "msg": "served request 603", "status": 200, "path": "/items/603"}
+worker 604 heartbeat ok
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:605\n\tat run.go:12", "code": 605}
+E0606 regexp \d+\.\d+ did not match 'value'
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 607\"", "ms": 1807}
+worker 608 heartbeat ok
+{"level": "debug", "msg": "日本語のログ 609", "user": {"id": 609, "name": "josé"}}
+café order 610 ✓ prêt à livrer 🚀
+{"level": "debug", "msg": "日本語のログ 611", "user": {"id": 611, "name": "josé"}}
+col1	col2	612	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:613\n\tat run.go:12", "code": 613}
+request <id=614> took 3ms & returned https://example.com/a/b?x=614
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 615\"", "ms": 1815}
+café order 616 ✓ prêt à livrer 🚀
+{"level": "debug", "msg": "日本語のログ 617", "user": {"id": 617, "name": "josé"}}
+C:\Program Files\App\logs\run-618.txt not found
+{"level": "info", "msg": "served request 619", "status": 200, "path": "/items/619"}
+C:\Program Files\App\logs\run-620.txt not found
+{"level": "info", "msg": "served request 621", "status": 200, "path": "/items/621"}
+user "alice622" logged in from 10.0.112.19
+{"level": "info", "msg": "served request 623", "status": 200, "path": "/items/623"}
+E0624 regexp \d+\.\d+ did not match 'value'
+{"level": "debug", "msg": "日本語のログ 625", "user": {"id": 625, "name": "josé"}}
+request <id=626> took 3ms & returned https://example.com/a/b?x=626
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:627\n\tat run.go:12", "code": 627}
+GET /api/v1/users/628 200 12ms
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:629\n\tat run.go:12", "code": 629}
+col1	col2	630	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:631\n\tat run.go:12", "code": 631}
+user "alice632" logged in from 10.0.122.89
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 633\"", "ms": 1833}
+user "alice634" logged in from 10.0.124.103
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 635\"", "ms": 1835}
+connection to db-6.internal:5432 refused, retrying in 6s
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:637\n\tat run.go:12", "code": 637}
+connection to db-1.internal:5432 refused, retrying in 8s
+{"level": "info", "msg": "file C:\\data\\639.bin synced", "bytes": 654336}
+E0640 regexp \d+\.\d+ did not match 'value'
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:641\n\tat run.go:12", "code": 641}
+GET /api/v1/users/642 200 12ms
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:643\n\tat run.go:12", "code": 643}
+connection to db-0.internal:5432 refused, retrying in 14s
+{"level": "info", "msg": "served request 645", "status": 200, "path": "/items/645"}
+request <id=646> took 3ms & returned https://example.com/a/b?x=646
+{"level": "info", "msg": "file C:\\data\\647.bin synced", "bytes": 662528}
+payload={"k":648,"path":"/tmp/x"} accepted
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 649\"", "ms": 1849}
+connection to db-6.internal:5432 refused, retrying in 20s
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:651\n\tat run.go:12", "code": 651}
+café order 652 ✓ prêt à livrer 🚀
+{"level": "debug", "msg": "日本語のログ 653", "user": {"id": 653, "name": "josé"}}
+payload={"k":654,"path":"/tmp/x"} accepted
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 655\"", "ms": 1855}
+worker 656 heartbeat ok
+{"level": "info", "msg": "served request 657", "status": 200, "path": "/items/657"}
+connection to db-0.internal:5432 refused, retrying in 28s
+{"level": "debug", "msg": "日本語のログ 659", "user": {"id": 659, "name": "josé"}}
+payload={"k":660,"path":"/tmp/x"} accepted
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 661\"", "ms": 1861}
+worker 662 heartbeat ok
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:663\n\tat run.go:12", "code": 663}
+C:\Program Files\App\logs\run-664.txt not found
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 665\"", "ms": 1865}
+col1	col2	666	done
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 667\"", "ms": 1867}
+user "alice668" logged in from 10.0.158.86
+{"level": "info", "msg": "served request 669", "status": 200, "path": "/items/669"}
+request <id=670> took 3ms & returned https://example.com/a/b?x=670
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 671\"", "ms": 1871}
+café order 672 ✓ prêt à livrer 🚀
+{"level": "debug", "msg": "日本語のログ 673", "user": {"id": 673, "name": "josé"}}
+C:\Program Files\App\logs\run-674.txt not found
+{"level": "info", "msg": "file C:\\data\\675.bin synced", "bytes": 691200}
+connection to db-4.internal:5432 refused, retrying in 16s
+{"level": "debug", "msg": "日本語のログ 677", "user": {"id": 677, "name": "josé"}}
+E0678 regexp \d+\.\d+ did not match 'value'
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 679\"", "ms": 1879}
+E0680 regexp \d+\.\d+ did not match 'value'
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 681\"", "ms": 1881}
+col1	col2	682	done
+{"level": "debug", "msg": "日本語のログ 683", "user": {"id": 683, "name": "josé"}}
+worker 684 heartbeat ok
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 685\"", "ms": 1885}
+connection to db-0.internal:5432 refused, retrying in 26s
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 687\"", "ms": 1887}
+request <id=688> took 3ms & returned https://example.com/a/b?x=688
+{"level": "debug", "msg": "日本語のログ 689", "user": {"id": 689, "name": "josé"}}
+payload={"k":690,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "file C:\\data\\691.bin synced", "bytes": 707584}
+C:\Program Files\App\logs\run-692.txt not found
+{"level": "info", "msg": "served request 693", "status": 200, "path": "/items/693"}
+E0694 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "file C:\\data\\695.bin synced", "bytes": 711680}
+user "alice696" logged in from 10.0.186.27
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:697\n\tat run.go:12", "code": 697}
+connection to db-5.internal:5432 refused, retrying in 8s
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 699\"", "ms": 1899}
+col1	col2	700	done
+{"level": "info", "msg": "file C:\\data\\701.bin synced", "bytes": 717824}
+col1	col2	702	done
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 703\"", "ms": 1903}
+col1	col2	704	done
+{"level": "debug", "msg": "日本語のログ 705", "user": {"id": 705, "name": "josé"}}
+connection to db-6.internal:5432 refused, retrying in 16s
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:707\n\tat run.go:12", "code": 707}
+request <id=708> took 3ms & returned https://example.com/a/b?x=708
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:709\n\tat run.go:12", "code": 709}
+café order 710 ✓ prêt à livrer 🚀
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:711\n\tat run.go:12", "code": 711}
+café order 712 ✓ prêt à livrer 🚀
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:713\n\tat run.go:12", "code": 713}
+request <id=714> took 3ms & returned https://example.com/a/b?x=714
+{"level": "info", "msg": "file C:\\data\\715.bin synced", "bytes": 732160}
+C:\Program Files\App\logs\run-716.txt not found
+{"level": "debug", "msg": "日本語のログ 717", "user": {"id": 717, "name": "josé"}}
+GET /api/v1/users/718 200 12ms
+{"level": "debug", "msg": "日本語のログ 719", "user": {"id": 719, "name": "josé"}}
+user "alice720" logged in from 10.0.210.195
+{"level": "debug", "msg": "日本語のログ 721", "user": {"id": 721, "name": "josé"}}
+connection to db-1.internal:5432 refused, retrying in 2s
+{"level": "debug", "msg": "日本語のログ 723", "user": {"id": 723, "name": "josé"}}
+col1	col2	724	done
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 725\"", "ms": 1925}
+E0726 regexp \d+\.\d+ did not match 'value'
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 727\"", "ms": 1927}
+col1	col2	728	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:729\n\tat run.go:12", "code": 729}
+connection to db-2.internal:5432 refused, retrying in 10s
+{"level": "info", "msg": "file C:\\data\\731.bin synced", "bytes": 748544}
+C:\Program Files\App\logs\run-732.txt not found
+{"level": "info", "msg": "file C:\\data\\733.bin synced", "bytes": 750592}
+user "alice734" logged in from 10.0.224.38
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 735\"", "ms": 1935}
+col1	col2	736	done
+{"level": "info", "msg": "served request 737", "status": 200, "path": "/items/737"}
+C:\Program Files\App\logs\run-738.txt not found
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 739\"", "ms": 1939}
+GET /api/v1/users/740 200 12ms
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:741\n\tat run.go:12", "code": 741}
+C:\Program Files\App\logs\run-742.txt not found
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 743\"", "ms": 1943}
+GET /api/v1/users/744 200 12ms
+{"level": "debug", "msg": "日本語のログ 745", "user": {"id": 745, "name": "josé"}}
+request <id=746> took 3ms & returned https://example.com/a/b?x=746
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:747\n\tat run.go:12", "code": 747}
+café order 748 ✓ prêt à livrer 🚀
+{"level": "info", "msg": "file C:\\data\\749.bin synced", "bytes": 766976}
+connection to db-1.internal:5432 refused, retrying in 0s
+{"level": "info", "msg": "file C:\\data\\751.bin synced", "bytes": 769024}
+payload={"k":752,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "file C:\\data\\753.bin synced", "bytes": 771072}
+C:\Program Files\App\logs\run-754.txt not found
+{"level": "info", "msg": "file C:\\data\\755.bin synced", "bytes": 773120}
+connection to db-0.internal:5432 refused, retrying in 6s
+{"level": "debug", "msg": "日本語のログ 757", "user": {"id": 757, "name": "josé"}}
+col1	col2	758	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:759\n\tat run.go:12", "code": 759}
+connection to db-4.internal:5432 refused, retrying in 10s
+{"level": "info", "msg": "file C:\\data\\761.bin synced", "bytes": 779264}
+café order 762 ✓ prêt à livrer 🚀
+{"level": "info", "msg": "served request 763", "status": 200, "path": "/items/763"}
+connection to db-1.internal:5432 refused, retrying in 14s
+{"level": "info", "msg": "served request 765", "status": 200, "path": "/items/765"}
+worker 766 heartbeat ok
+{"level": "info", "msg": "served request 767", "status": 200, "path": "/items/767"}
+user "alice768" logged in from 10.0.3.21
+{"level": "debug", "msg": "日本語のログ 769", "user": {"id": 769, "name": "josé"}}
+user "alice770" logged in from 10.0.5.35
+{"level": "debug", "msg": "日本語のログ 771", "user": {"id": 771, "name": "josé"}}
+request <id=772> took 3ms & returned https://example.com/a/b?x=772
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:773\n\tat run.go:12", "code": 773}
+connection to db-4.internal:5432 refused, retrying in 24s
+{"level": "info", "msg": "served request 775", "status": 200, "path": "/items/775"}
+E0776 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "served request 777", "status": 200, "path": "/items/777"}
+worker 778 heartbeat ok
+{"level": "info", "msg": "file C:\\data\\779.bin synced", "bytes": 797696}
+payload={"k":780,"path":"/tmp/x"} accepted
+{"level": "debug", "msg": "日本語のログ 781", "user": {"id": 781, "name": "josé"}}
+café order 782 ✓ prêt à livrer 🚀
+{"level": "debug", "msg": "日本語のログ 783", "user": {"id": 783, "name": "josé"}}
+café order 784 ✓ prêt à livrer 🚀
+{"level": "info", "msg": "served request 785", "status": 200, "path": "/items/785"}
+request <id=786> took 3ms & returned https://example.com/a/b?x=786
+{"level": "debug", "msg": "日本語のログ 787", "user": {"id": 787, "name": "josé"}}
+E0788 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "file C:\\data\\789.bin synced", "bytes": 807936}
+worker 790 heartbeat ok
+{"level": "debug", "msg": "日本語のログ 791", "user": {"id": 791, "name": "josé"}}
+payload={"k":792,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "served request 793", "status": 200, "path": "/items/793"}
+payload={"k":794,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "served request 795", "status": 200, "path": "/items/795"}
+GET /api/v1/users/796 200 12ms
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:797\n\tat run.go:12", "code": 797}
+GET /api/v1/users/798 200 12ms
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 799\"", "ms": 1999}
+C:\Program Files\App\logs\run-800.txt not found
+{"level": "info", "msg": "served request 801", "status": 200, "path": "/items/801"}
+GET /api/v1/users/802 200 12ms
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 803\"", "ms": 2003}
+col1	col2	804	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:805\n\tat run.go:12", "code": 805}
+café order 806 ✓ prêt à livrer 🚀
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 807\"", "ms": 2007}
+GET /api/v1/users/808 200 12ms
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:809\n\tat run.go:12", "code": 809}
+user "alice810" logged in from 10.0.45.60
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:811\n\tat run.go:12", "code": 811}
+user "alice812" logged in from 10.0.47.74
+{"level": "info", "msg": "served request 813", "status": 200, "path": "/items/813"}
+request <id=814> took 3ms & returned https://example.com/a/b?x=814
+{"level": "info", "msg": "served request 815", "status": 200, "path": "/items/815"}
+connection to db-4.internal:5432 refused, retrying in 6s
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:817\n\tat run.go:12", "code": 817}
+col1	col2	818	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:819\n\tat run.go:12", "code": 819}
+col1	col2	820	done
+{"level": "debug", "msg": "日本語のログ 821", "user": {"id": 821, "name": "josé"}}
+GET /api/v1/users/822 200 12ms
+{"level": "debug", "msg": "日本語のログ 823", "user": {"id": 823, "name": "josé"}}
+café order 824 ✓ prêt à livrer 🚀
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 825\"", "ms": 2025}
+C:\Program Files\App\logs\run-826.txt not found
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 827\"", "ms": 2027}
+GET /api/v1/users/828 200 12ms
+{"level": "info", "msg": "served request 829", "status": 200, "path": "/items/829"}
+GET /api/v1/users/830 200 12ms
+{"level": "info", "msg": "served request 831", "status": 200, "path": "/items/831"}
+E0832 regexp \d+\.\d+ did not match 'value'
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:833\n\tat run.go:12", "code": 833}
+GET /api/v1/users/834 200 12ms
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 835\"", "ms": 2035}
+col1	col2	836	done
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 837\"", "ms": 2037}
+user "alice838" logged in from 10.0.73.1
+{"level": "info", "msg": "file C:\\data\\839.bin synced", "bytes": 859136}
+E0840 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "file C:\\data\\841.bin synced", "bytes": 861184}
+E0842 regexp \d+\.\d+ did not match 'value'
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:843\n\tat run.go:12", "code": 843}
+C:\Program Files\App\logs\run-844.txt not found
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 845\"", "ms": 2045}
+worker 846 heartbeat ok
+{"level": "info", "msg": "served request 847", "status": 200, "path": "/items/847"}
+col1	col2	848	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:849\n\tat run.go:12", "code": 849}
+request <id=850> took 3ms & returned https://example.com/a/b?x=850
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:851\n\tat run.go:12", "code": 851}
+worker 852 heartbeat ok
+{"level": "debug", "msg": "日本語のログ 853", "user": {"id": 853, "name": "josé"}}
+payload={"k":854,"path":"/tmp/x"} accepted
+{"level": "debug", "msg": "日本語のログ 855", "user": {"id": 855, "name": "josé"}}
+user "alice856" logged in from 10.0.91.127
+{"level": "info", "msg": "file C:\\data\\857.bin synced", "bytes": 877568}
+GET /api/v1/users/858 200 12ms
+{"level": "info", "msg": "file C:\\data\\859.bin synced", "bytes": 879616}
+payload={"k":860,"path":"/tmp/x"} accepted
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:861\n\tat run.go:12", "code": 861}
+GET /api/v1/users/862 200 12ms
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 863\"", "ms": 2063}
+connection to db-3.internal:5432 refused, retrying in 24s
+{"level": "info", "msg": "file C:\\data\\865.bin synced", "bytes": 885760}
+worker 866 heartbeat ok
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:867\n\tat run.go:12", "code": 867}
+C:\Program Files\App\logs\run-868.txt not found
+{"level": "debug", "msg": "日本語のログ 869", "user": {"id": 869, "name": "josé"}}
+GET /api/v1/users/870 200 12ms
+{"level": "info", "msg": "served request 871", "status": 200, "path": "/items/871"}
+user "alice872" logged in from 10.0.107.239
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:873\n\tat run.go:12", "code": 873}
+café order 874 ✓ prêt à livrer 🚀
+{"level": "debug", "msg": "日本語のログ 875", "user": {"id": 875, "name": "josé"}}
+connection to db-1.internal:5432 refused, retrying in 6s
+{"level": "debug", "msg": "日本語のログ 877", "user": {"id": 877, "name": "josé"}}
+worker 878 heartbeat ok
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:879\n\tat run.go:12", "code": 879}
+C:\Program Files\App\logs\run-880.txt not found
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 881\"", "ms": 2081}
+C:\Program Files\App\logs\run-882.txt not found
+{"level": "info", "msg": "file C:\\data\\883.bin synced", "bytes": 904192}
+café order 884 ✓ prêt à livrer 🚀
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:885\n\tat run.go:12", "code": 885}
+connection to db-4.internal:5432 refused, retrying in 16s
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:887\n\tat run.go:12", "code": 887}
+café order 888 ✓ prêt à livrer 🚀
+{"level": "debug", "msg": "日本語のログ 889", "user": {"id": 889, "name": "josé"}}
+payload={"k":890,"path":"/tmp/x"} accepted
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:891\n\tat run.go:12", "code": 891}
+user "alice892" logged in from 10.0.127.124
+{"level": "info", "msg": "file C:\\data\\893.bin synced", "bytes": 914432}
+payload={"k":894,"path":"/tmp/x"} accepted
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 895\"", "ms": 2095}
+C:\Program Files\App\logs\run-896.txt not found
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 897\"", "ms": 2097}
+user "alice898" logged in from 10.0.133.166
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:899\n\tat run.go:12", "code": 899}
+connection to db-4.internal:5432 refused, retrying in 0s
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 901\"", "ms": 2101}
+E0902 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "served request 903", "status": 200, "path": "/items/903"}
+C:\Program Files\App\logs\run-904.txt not found
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:905\n\tat run.go:12", "code": 905}
+worker 906 heartbeat ok
+{"level": "debug", "msg": "日本語のログ 907", "user": {"id": 907, "name": "josé"}}
+user "alice908" logged in from 10.0.143.236
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 909\"", "ms": 2109}
+col1	col2	910	done
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:911\n\tat run.go:12", "code": 911}
+request <id=912> took 3ms & returned https://example.com/a/b?x=912
+{"level": "info", "msg": "file C:\\data\\913.bin synced", "bytes": 934912}
+user "alice914" logged in from 10.0.149.23
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:915\n\tat run.go:12", "code": 915}
+connection to db-6.internal:5432 refused, retrying in 16s
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 917\"", "ms": 2117}
+E0918 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "served request 919", "status": 200, "path": "/items/919"}
+request <id=920> took 3ms & returned https://example.com/a/b?x=920
+{"level": "info", "msg": "file C:\\data\\921.bin synced", "bytes": 943104}
+connection to db-5.internal:5432 refused, retrying in 22s
+{"level": "info", "msg": "served request 923", "status": 200, "path": "/items/923"}
+E0924 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "file C:\\data\\925.bin synced", "bytes": 947200}
+connection to db-2.internal:5432 refused, retrying in 26s
+{"level": "debug", "msg": "日本語のログ 927", "user": {"id": 927, "name": "josé"}}
+C:\Program Files\App\logs\run-928.txt not found
+{"level": "info", "msg": "file C:\\data\\929.bin synced", "bytes": 951296}
+user "alice930" logged in from 10.0.165.135
+{"level": "info", "msg": "file C:\\data\\931.bin synced", "bytes": 953344}
+connection to db-1.internal:5432 refused, retrying in 2s
+{"level": "debug", "msg": "日本語のログ 933", "user": {"id": 933, "name": "josé"}}
+E0934 regexp \d+\.\d+ did not match 'value'
+{"level": "info", "msg": "served request 935", "status": 200, "path": "/items/935"}
+request <id=936> took 3ms & returned https://example.com/a/b?x=936
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:937\n\tat run.go:12", "code": 937}
+E0938 regexp \d+\.\d+ did not match 'value'
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:939\n\tat run.go:12", "code": 939}
+col1	col2	940	done
+{"level": "debug", "msg": "日本語のログ 941", "user": {"id": 941, "name": "josé"}}
+café order 942 ✓ prêt à livrer 🚀
+{"level": "info", "msg": "file C:\\data\\943.bin synced", "bytes": 965632}
+col1	col2	944	done
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 945\"", "ms": 2145}
+user "alice946" logged in from 10.0.181.247
+{"level": "debug", "msg": "日本語のログ 947", "user": {"id": 947, "name": "josé"}}
+user "alice948" logged in from 10.0.183.6
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 949\"", "ms": 2149}
+col1	col2	950	done
+{"level": "info", "msg": "file C:\\data\\951.bin synced", "bytes": 973824}
+GET /api/v1/users/952 200 12ms
+{"level": "debug", "msg": "日本語のログ 953", "user": {"id": 953, "name": "josé"}}
+connection to db-2.internal:5432 refused, retrying in 24s
+{"level": "info", "msg": "file C:\\data\\955.bin synced", "bytes": 977920}
+E0956 regexp \d+\.\d+ did not match 'value'
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:957\n\tat run.go:12", "code": 957}
+café order 958 ✓ prêt à livrer 🚀
+{"level": "info", "msg": "file C:\\data\\959.bin synced", "bytes": 982016}
+café order 960 ✓ prêt à livrer 🚀
+{"level": "info", "msg": "file C:\\data\\961.bin synced", "bytes": 984064}
+GET /api/v1/users/962 200 12ms
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:963\n\tat run.go:12", "code": 963}
+café order 964 ✓ prêt à livrer 🚀
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 965\"", "ms": 2165}
+C:\Program Files\App\logs\run-966.txt not found
+{"level": "info", "msg": "served request 967", "status": 200, "path": "/items/967"}
+col1	col2	968	done
+{"level": "debug", "msg": "日本語のログ 969", "user": {"id": 969, "name": "josé"}}
+col1	col2	970	done
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 971\"", "ms": 2171}
+request <id=972> took 3ms & returned https://example.com/a/b?x=972
+{"level": "info", "msg": "file C:\\data\\973.bin synced", "bytes": 996352}
+request <id=974> took 3ms & returned https://example.com/a/b?x=974
+{"level": "info", "msg": "file C:\\data\\975.bin synced", "bytes": 998400}
+C:\Program Files\App\logs\run-976.txt not found
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 977\"", "ms": 2177}
+user "alice978" logged in from 10.0.213.216
+{"level": "debug", "msg": "日本語のログ 979", "user": {"id": 979, "name": "josé"}}
+payload={"k":980,"path":"/tmp/x"} accepted
+{"level": "info", "msg": "served request 981", "status": 200, "path": "/items/981"}
+C:\Program Files\App\logs\run-982.txt not found
+{"level": "info", "msg": "file C:\\data\\983.bin synced", "bytes": 1006592}
+café order 984 ✓ prêt à livrer 🚀
+{"level": "debug", "msg": "日本語のログ 985", "user": {"id": 985, "name": "josé"}}
+request <id=986> took 3ms & returned https://example.com/a/b?x=986
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 987\"", "ms": 2187}
+user "alice988" logged in from 10.0.223.31
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 989\"", "ms": 2189}
+connection to db-3.internal:5432 refused, retrying in 0s
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:991\n\tat run.go:12", "code": 991}
+user "alice992" logged in from 10.0.227.59
+{"level": "warn", "msg": "slow query \"SELECT * FROM t WHERE id = 993\"", "ms": 2193}
+C:\Program Files\App\logs\run-994.txt not found
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:995\n\tat run.go:12", "code": 995}
+request <id=996> took 3ms & returned https://example.com/a/b?x=996
+{"level": "error", "msg": "panic: nil pointer\n\tat main.go:997\n\tat run.go:12", "code": 997}
+payload={"k":998,"path":"/tmp/x"} accepted
+{"level": "debug", "msg": "日本語のログ 999", "user": {"id": 999, "name": "josé"}}

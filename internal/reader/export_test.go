@@ -18,3 +18,6 @@ func (r *Reader) SettingForTest(ctx context.Context, name string) (string, error
 	err := r.conn.Conn().QueryRowContext(ctx, "SELECT current_setting('"+name+"')").Scan(&v)
 	return v, err
 }
+
+// MemoryLimitForTest is the reader's memory limit.
+func (r *Reader) MemoryLimitForTest() string { return r.opts.MemoryLimit }

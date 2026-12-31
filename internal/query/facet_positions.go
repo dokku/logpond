@@ -9,6 +9,7 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/promote"
+	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
 // facet_positions (#329). Where facet_scan's m would hold more than B
@@ -74,7 +75,36 @@ var facetPositionsOff bool
 // bitmap, about 0.9 bytes a row of the file at 36M rows, so a file of an
 // estimated 55M rows or more runs out of a 63MB grant and falls back to
 // the separate statements.
-const positionsMaxRows = 1_000_000_000
+var positionsMaxRows int64 = 1_000_000_000
+
+// openPositions is an open segment's keyed view with a position for
+// every row under the name a Parquet's has, so that the bitmap form
+// runs on it: the file in the bits above the 40 a rowid takes.
+var openPositions = fmt.Sprintf("(SELECT *, (CAST(%s AS BIGINT) << 40) + %s AS file_row_number FROM %s)",
+	duckdb.KeyFileColumn, duckdb.KeyRowColumn, duckdb.KeyedEventsView)
+
+// openForm is the source and form of facet_positions or fold_positions
+// on an open segment: the clause form over src, where every pass
+// evaluates the clause, unless the clause has conditions on raw
+// (#394). Each pass would then call the function for every row, so the
+// bitmap form runs over the rows' positions and one pass finds the
+// matching rows. Its bitmaps are 16KB a block of 131,072 rows.
+func openForm(src string, base *segmentWhere) (string, bool) {
+	if base.reads(openLayout)[colLines] > 0 {
+		return openPositions, true
+	}
+	return src, false
+}
+
+// linesHeldOften reports whether facet_positions or fold_positions on
+// f would be the clause form with conditions on raw in the clause
+// (#394): each of its passes would hold the function and its line
+// buffer, where the grant counts one a thread (footer.rebuilt). The
+// separate statements run then, each with the function once.
+func linesHeldOften(f *footer, base *segmentWhere, jobs []*facetJob, promoted promote.Snapshot) bool {
+	r := base.reads(f.layout)
+	return r[colLines] > 0 && !positionsBitmap(r, jobsReads(jobs, promoted, f.layout), f.rows)
+}
 
 // positionsBlockShift is log2 of the rows a block bitmap covers: 2^17
 // rows, a 16KB bitmap (#360). A var so tests can use small blocks.
@@ -142,6 +172,15 @@ func positionsJoin(src, k string) string {
 // without one t 6 is a pass of its own, whose join reads no block when
 // more than match rows match. The clause form has no t 6.
 func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, exact, approx []scanCol, match int64) (string, []any) {
+	return facetPositionsFrom(src, src+where, whereArgs, bitmap, exact, approx, match)
+}
+
+// facetPositionsFrom is facetPositionsSQL with the clause already
+// applied to src in matching (Layout.filtered), whose arguments are
+// whereArgs. The passes over the rows lp_k marks read src as it is:
+// the clause, and so its conditions on raw, is in the one pass that
+// finds them.
+func facetPositionsFrom(src, matching string, whereArgs []any, bitmap bool, exact, approx []scanCol, match int64) (string, []any) {
 	var args []any
 	// from is a pass's FROM clause over the matching rows.
 	from := func() string {
@@ -149,7 +188,7 @@ func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, exact, a
 			return " FROM " + positionsRows(src)
 		}
 		args = append(args, whereArgs...)
-		return " FROM " + src + where
+		return " FROM " + matching
 	}
 	maxDistinct := strconv.FormatInt(facetExactMaxDistinct, 10)
 	n := strconv.FormatInt(match, 10)
@@ -165,7 +204,7 @@ func facetPositionsSQL(src, where string, whereArgs []any, bitmap bool, exact, a
 		}
 		mask := strconv.FormatInt(int64(1)<<positionsBlockShift-1, 10)
 		ctes = append(ctes, "lp_k AS MATERIALIZED (SELECT file_row_number >> "+strconv.Itoa(positionsBlockShift)+" AS lp_k, bitstring_agg(file_row_number & "+mask+", 0, "+mask+
-			") AS lp_b, COUNT(*) AS lp_kn"+kt0+" FROM "+src+where+" GROUP BY 1)",
+			") AS lp_b, COUNT(*) AS lp_kn"+kt0+" FROM "+matching+" GROUP BY 1)",
 			"lp_bm AS MATERIALIZED (SELECT COALESCE(SUM(lp_kn), 0)::BIGINT AS lp_n"+t0+" FROM lp_k)")
 		args = append(args, whereArgs...)
 	}
@@ -269,11 +308,11 @@ func buildFacetPositions(src string, layout Layout, bitmap bool, exact, approx [
 	if err != nil {
 		return "", nil, err
 	}
-	where, args, err := facetWhere(base, layout)
+	matching, args, err := facetFrom(src, base, layout)
 	if err != nil {
 		return "", nil, err
 	}
-	sqlText, all := facetPositionsSQL(src, where, args, bitmap, ex, ap, match)
+	sqlText, all := facetPositionsFrom(src, matching, args, bitmap, ex, ap, match)
 	return sqlText, all, nil
 }
 
@@ -339,7 +378,8 @@ func (e *Executor) openFacetPositions(ctx context.Context, i int, s catalog.Segm
 	if facetPositionsOff {
 		return true, nil
 	}
-	sqlText, args, err := buildFacetPositions("events", nil, false, exact, approx, promoted, base, 0)
+	src, bitmap := openForm("events", base)
+	sqlText, args, err := buildFacetPositions(src, openLayout, bitmap, exact, approx, promoted, base, 0)
 	if err != nil {
 		return false, err
 	}

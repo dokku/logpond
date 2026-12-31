@@ -35,11 +35,19 @@ type Compiled struct {
 	// noSkip: the SQL holds a predicate DuckDB may fail on, so no file
 	// is skipped by any clause it is part of (timestampDecidable).
 	noSkip bool
+	// mask is the conditions on raw of a version 2 segment that SQL
+	// reads as columns, which the statement's source has to compute
+	// (maskSource): a statement that reads its rows from anything else
+	// fails, since no stored column has such a name.
+	mask []maskCond
+	// maskRefs is how often SQL reads one of mask's columns: two leaves
+	// that hold the same condition read one column twice.
+	maskRefs int
 }
 
 // Layout lists the promoted columns one segment stores, column name to
-// DuckDB type. Active segments and segments sealed before any promotion
-// have no promoted columns. It also names the segment's row schema
+// DuckDB type. Open segments (openLayout) and segments sealed before any
+// promotion have no promoted columns. It also names the segment's row schema
 // version when that is not 1 (SchemaVersion, #143), since free text
 // and a filter on raw read a different column on a version 2 segment.
 type Layout map[string]string
@@ -66,10 +74,13 @@ func CompileWith(root Node, promoted promote.Snapshot, layout Layout) (Compiled,
 	if sql == "" {
 		r = nil
 	}
-	return Compiled{SQL: sql, Args: c.args, rule: r, noSkip: c.noSkip}, nil
+	return Compiled{SQL: sql, Args: c.args, rule: r, noSkip: c.noSkip, mask: c.mask, maskRefs: c.maskRefs}, nil
 }
 
 type compiler struct {
+	// mask is the raw conditions the function answers (line_mask.go).
+	mask     []maskCond
+	maskRefs int
 	args     []any
 	promoted promote.Snapshot
 	layout   Layout
@@ -203,10 +214,10 @@ func (c *compiler) leaf(l Leaf) (string, *rule, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if !isAttr && l.Field == colRaw {
-		// A filter on raw reads the stored line column: rest on a
-		// version 2 segment (#143).
-		col = quoteIdent(c.layout.lineColumn())
+	if !isAttr && l.Field == colRaw && c.layout.SchemaVersion() >= SchemaV2 {
+		// A version 2 segment has no raw column: the leaf compares the
+		// line as it was sent, rebuilt where a row is split (#143).
+		return c.lineLeaf(l)
 	}
 	// stored is the column col reads as is, which a rule can decide on;
 	// "" for an expression over attributes.
@@ -252,6 +263,116 @@ func (c *compiler) leaf(l Leaf) (string, *rule, error) {
 		return "", nil, fmt.Errorf("invalid op %q", l.Op)
 	}
 }
+
+// lineLeaf compiles a filter on raw for a version 2 segment, so that it
+// matches the line as it was sent, as on a version 1 segment. The line
+// is not in SQL: each comparison is a condition the statement's source
+// answers (line_mask.go), with the functions the live tail matches
+// with. rest is NULL exactly when the line is, so the NULL tests and
+// their rule read it. No file is skipped by the line's values: a
+// version 2 file has no statistics of the whole line.
+func (c *compiler) lineLeaf(l Leaf) (string, *rule, error) {
+	fold := shouldLower(l)
+	text := func() (string, error) {
+		val, isNil, err := scalarValue(l.Value)
+		if err != nil {
+			return "", err
+		}
+		if isNil {
+			return "", fmt.Errorf("op %q does not accept null", l.Op)
+		}
+		return fmt.Sprintf("%v", val), nil
+	}
+	switch l.Op {
+	case OpExists:
+		return colRest + " IS NOT NULL", nullRule(colRaw, false), nil
+	case OpEq:
+		val, isNil, err := scalarValue(l.Value)
+		if err != nil {
+			return "", nil, err
+		}
+		if isNil {
+			return colRest + " IS NULL", nullRule(colRaw, true), nil
+		}
+		return c.maskRef(newMaskCond(OpEq, fold, []string{scalarString(val)})), nil, nil
+	case OpIn:
+		arr, ok := l.Value.([]any)
+		if !ok {
+			return "", nil, fmt.Errorf("op %q requires an array value", l.Op)
+		}
+		if len(arr) == 0 {
+			return "", nil, fmt.Errorf("op %q requires non-empty array", l.Op)
+		}
+		var values []string
+		hasNull := false
+		for _, v := range arr {
+			val, isNil, err := scalarValue(v)
+			if err != nil {
+				return "", nil, err
+			}
+			if isNil {
+				hasNull = true
+				continue
+			}
+			values = append(values, scalarString(val))
+		}
+		switch {
+		case len(values) == 0 && hasNull:
+			return colRest + " IS NULL", nullRule(colRaw, true), nil
+		case len(values) == 0:
+			return "FALSE", falseRule, nil
+		}
+		s := c.maskRef(newMaskCond(OpIn, fold, values))
+		if hasNull {
+			s = "(" + s + " OR " + colRest + " IS NULL)"
+		}
+		return s, nil, nil
+	case OpContains, OpStartsWith:
+		v, err := text()
+		if err != nil {
+			return "", nil, err
+		}
+		return c.maskRef(newMaskCond(l.Op, fold, []string{v})), nil, nil
+	case OpGt, OpLt, OpGte, OpLte:
+		val, isNil, err := scalarValue(l.Value)
+		if err != nil {
+			return "", nil, err
+		}
+		if isNil {
+			return "", nil, fmt.Errorf("op %q requires a value", l.Op)
+		}
+		v, isString := val.(string)
+		if !isString {
+			// A number or bool against text fails in DuckDB unless
+			// every line is a number, as on a version 1 segment. A
+			// split row's line is a JSON object and its rest is not a
+			// number either, so rest fails or compares as raw does.
+			s, _, err := c.rangeOp(l, colRest, false, "")
+			return s, nil, err
+		}
+		// Text compares byte by byte. When every split row of the file
+		// has more bytes of rest before its message than the value has
+		// (footer.splitFrom), the line and rest differ from the value
+		// at the same byte, or both start with it and are longer: the
+		// filter is the same range on rest, which DuckDB decides for a
+		// row group from the column's statistics, as it does for raw
+		// in a version 1 file. The offset must be past the value's
+		// end, not at it: only then is rest longer than the value
+		// whatever the row holds.
+		if from, ok := c.layout.splitFrom(); ok && lineRangeOnRest && from > int64(len(v)) {
+			s, _, err := c.rangeOp(l, colRest, false, "")
+			return s, nil, err
+		}
+		return c.maskRef(newMaskCond(l.Op, false, []string{v})), nil, nil
+	default:
+		return "", nil, fmt.Errorf("invalid op %q", l.Op)
+	}
+}
+
+// lineRangeOnRest turns on the range on raw that a file's footer lets
+// compare rest alone; tests turn it off to compare with the row by row
+// form.
+var lineRangeOnRest = true
 
 // timestampDecidable reports whether DuckDB is sure to run timestamp
 // leaf l on any file: its values are RFC 3339 times Go parses, and it
@@ -765,10 +886,66 @@ func CompileSearchFor(text string, layout Layout) Compiled {
 		if line != colRaw {
 			s = strings.ReplaceAll(s, "(raw", "("+line)
 		}
+		if layout.SchemaVersion() >= SchemaV2 && (!layout.ownLengths() || termStraddles(t)) {
+			s = searchSplitSQL(s, !layout.ownLengths())
+		}
 		sqls[i] = s
-		args = append(args, arg, arg)
+		for range strings.Count(s, "?") {
+			args = append(args, arg)
+		}
 	}
 	return Compiled{SQL: strings.Join(sqls, " AND "), Args: args}
+}
+
+// searchSplitSQL is a version 2 term predicate s, "(f(message) OR
+// f(rest))", that looks for the term in the two parts of a split row's
+// rest apart (#394): the message was taken out between them, so a term
+// found across the two is in no part of the line. The parts are only
+// cut for a row whose rest holds the term. foreign is set for a file
+// Logpond did not write, whose offset may sit inside a character: such
+// a row's parts are no text, and it is matched on its rest as a whole.
+func searchSplitSQL(s string, foreign bool) string {
+	message, rest, ok := strings.Cut(strings.TrimSuffix(strings.TrimPrefix(s, "("), ")"), " OR ")
+	if !ok {
+		return s
+	}
+	text := func(part string) string {
+		if foreign {
+			return "try(decode(" + part + "))"
+		}
+		return "decode(" + part + ")"
+	}
+	at := atSQL
+	before := strings.Replace(rest, "(rest", "("+text("encode(rest)[1:"+at+"]"), 1)
+	after := strings.Replace(rest, "(rest", "("+text("encode(rest)["+at+" + 1:]"), 1)
+	return "(" + message + " OR (" + rest + " AND (" + at + " IS NULL OR " + at + " < 0 OR coalesce(" + before + " OR " + after + ", true))))"
+}
+
+// termStraddles reports whether a match of t can lie across the place
+// a split row's message was taken from in a line Logpond split itself
+// (ingest's splitLine): the message was a JSON value, so the byte
+// before it is a colon, a bracket, a comma or white space, and the
+// byte after it a comma, a closing bracket or brace, or white space. A
+// term with no such pair of bytes next to each other is in one part of
+// rest whenever it is in rest. A wildcard can stand for either byte.
+func termStraddles(t SearchTerm) bool {
+	if t.Wildcard && CheckWildcard(t.Text) == nil {
+		return true
+	}
+	text := t.Text
+	if t.Wildcard {
+		text = unescapeWord(t.Text)
+	}
+	return textStraddles(text)
+}
+
+func textStraddles(text string) bool {
+	for i := 1; i < len(text); i++ {
+		if strings.IndexByte(":[, \t\n\r", text[i-1]) >= 0 && strings.IndexByte(",}] \t\n\r", text[i]) >= 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // The term predicates on a version 1 segment. On another the line
@@ -797,8 +974,10 @@ func searchTermSQL(t SearchTerm) (string, string) {
 	return strings.ReplaceAll(searchContainsSQL, "?", param), arg
 }
 
-// CombineAnd joins two compiled WHERE fragments with AND. Empty
-// fragments are skipped so callers can pass optional filters.
+// CombineAnd joins compiled WHERE fragments with AND. Empty fragments
+// are skipped so callers can pass optional filters. It is the only way
+// two clauses become one: it keeps the conditions on raw of each
+// (Compiled.mask).
 func CombineAnd(parts ...Compiled) Compiled {
 	keep := parts[:0]
 	for _, p := range parts {
@@ -816,11 +995,15 @@ func CombineAnd(parts ...Compiled) Compiled {
 	args := []any{}
 	rules := make([]*rule, 0, len(keep))
 	noSkip := false
+	var mask []maskCond
+	refs := 0
 	for _, p := range keep {
+		mask = joinMasks(mask, p.mask)
+		refs += p.maskRefs
 		sqls = append(sqls, "("+p.SQL+")")
 		args = append(args, p.Args...)
 		rules = append(rules, p.rule)
 		noSkip = noSkip || p.noSkip
 	}
-	return Compiled{SQL: strings.Join(sqls, " AND "), Args: args, rule: ruleAndOf(rules...), noSkip: noSkip}
+	return Compiled{SQL: strings.Join(sqls, " AND "), Args: args, rule: ruleAndOf(rules...), noSkip: noSkip, mask: mask, maskRefs: refs}
 }

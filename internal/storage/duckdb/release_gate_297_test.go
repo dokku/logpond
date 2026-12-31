@@ -116,7 +116,7 @@ func TestRelease_HeavyReadBesideTheEviction(t *testing.T) {
 	<-entered
 	got := make(chan error, 1)
 	go func() {
-		rows, err := c.Query(ctx, "SELECT raw FROM events ORDER BY raw DESC")
+		rows, err := c.Query(ctx, "SELECT rest FROM events ORDER BY rest DESC")
 		if err == nil {
 			for rows.Next() {
 			}

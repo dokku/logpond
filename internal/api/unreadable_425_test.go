@@ -110,7 +110,7 @@ func TestUnreadable425_Routes(t *testing.T) {
 
 	// An NDJSON that comes upon it after its headers ends the connection,
 	// and the next one names the segment.
-	fx, _ = setup(t, "raw")
+	fx, _ = setup(t, "rest")
 	const url = "/api/query/export?format=ndjson&from=2026-05-12T14:00:00Z&to=2026-05-12T16:30:00Z"
 	func() {
 		defer func() {

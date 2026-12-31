@@ -297,6 +297,8 @@ A file put in place is read by the next search, with no restart, also when the c
 
 Where `attributes` is a plain string, a value that is not JSON does not cost the segment: that event is shown, counted and exported without its attributes, and matches a filter that excludes an attribute's value. The log says `a segment has attributes that are not JSON; searches read them as none`.
 
+A file whose footer says that every line is stored whole is read that way by a filter on `raw`, which then needs no memory for the messages. If a row of it has its message stored apart all the same, the search that meets it reads the file again with the messages, and later searches do so from the start. The log says `a segment's footer says it holds whole lines only, and a row of it is split; filters on raw read its messages from now on`.
+
 Not every damage can be found. A changed byte can still decode to a value, just another one, and some damaged pages end Logpond itself, because DuckDB, which reads the Parquet, crashes on them (#447). If Logpond stops each time you search a certain time range, move that range's Parquet away and compare it with its manifest's `parquet_sha256`.
 
 ### Repairing a segment searches skip

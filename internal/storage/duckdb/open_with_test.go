@@ -18,7 +18,7 @@ func insertRows(t *testing.T, c *Connection, from, n int) {
 	start := time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC)
 	batch := make([]ingest.Event, 0, 1000)
 	for i := from; i < from+n; i++ {
-		batch = append(batch, ingest.Event{Timestamp: start.Add(time.Duration(i) * time.Millisecond), Source: "default", Message: "m", Raw: "{}"})
+		batch = append(batch, ingest.Event{Timestamp: start.Add(time.Duration(i) * time.Millisecond), Source: "default", Message: "m", Rest: "{}"})
 		if len(batch) == cap(batch) || i == from+n-1 {
 			if err := c.InsertBatch(ctx, batch); err != nil {
 				t.Fatalf("insert: %v", err)

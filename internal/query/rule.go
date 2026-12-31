@@ -349,7 +349,7 @@ func statsColumn(name string) bool {
 const allNullGroup = `(stats_min_value IS NULL AND stats_max_value IS NULL AND coalesce(stats_null_count = row_group_num_rows, false))`
 
 // fileStatsAggs is the per-column aggregate over parquet_metadata's
-// rows, grouped by path_in_schema. A group whose min and max are NULL
+// rows, grouped by column_id. A group whose min and max are NULL
 // with every row NULL is all-null: it adds to the null count and
 // nothing to min/max. Any other group without both is missing them.
 // The typed aggregates read only the groups of their physical type, the
@@ -427,6 +427,17 @@ type statsBuilder struct {
 
 func newStatsBuilder(types map[string]string) *statsBuilder {
 	return &statsBuilder{fs: &FileStats{Columns: map[string]ColumnStats{}}, types: types, strs: map[string]fileStatsRow{}}
+}
+
+// addLeaves takes the statistics of the file's leaves, whose columns are
+// columns (leafColumns). A leaf that is a part of its column says nothing
+// of it, and neither does a list's.
+func (b *statsBuilder) addLeaves(columns []string, leaves []fileStatsRow) {
+	for i, name := range columns {
+		if !holdsOthers(b.types[name]) {
+			b.add(name, leaves[i])
+		}
+	}
 }
 
 func (b *statsBuilder) add(name string, r fileStatsRow) {
@@ -560,27 +571,35 @@ func readCreatedBy(ctx context.Context, db Queryer, src string) (string, error) 
 }
 
 // ReadFileStats reads the statistics of the Parquet file at path, whose
-// columns have the DuckDB types in types (DESCRIBE's), on db. logpond
+// columns are columns (all of DESCRIBE's, in order), on db. logpond
 // read uses it; the executor reads the same aggregate with its footer.
-func ReadFileStats(ctx context.Context, db Queryer, path string, types map[string]string) (*FileStats, error) {
+func ReadFileStats(ctx context.Context, db Queryer, path string, columns []FileColumn) (*FileStats, error) {
 	src := escapeSingleQuotes(path)
-	rows, err := db.QueryContext(ctx, "SELECT path_in_schema, "+fileStatsAggs+" FROM parquet_metadata('"+src+"') GROUP BY path_in_schema")
+	rows, err := db.QueryContext(ctx, "SELECT path_in_schema, "+fileStatsAggs+" FROM parquet_metadata('"+src+"') GROUP BY path_in_schema, column_id ORDER BY column_id")
 	if err != nil {
 		return nil, fmt.Errorf("reading segment statistics: %w", err)
 	}
 	defer rows.Close()
-	b := newStatsBuilder(types)
+	var paths []string
+	var leaves []fileStatsRow
 	for rows.Next() {
 		var name string
 		var r fileStatsRow
 		if err := rows.Scan(append([]any{&name}, r.dest()...)...); err != nil {
 			return nil, fmt.Errorf("scanning segment statistics: %w", err)
 		}
-		b.add(name, r)
+		paths, leaves = append(paths, name), append(leaves, r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	of, err := leafColumns(ctx, db, src, columns, paths)
+	if err != nil {
+		return nil, err
+	}
+	types := columnTypes(columns)
+	b := newStatsBuilder(types)
+	b.addLeaves(of, leaves)
 	createdBy := ""
 	if hasDouble(types) {
 		if createdBy, err = readCreatedBy(ctx, db, src); err != nil {

@@ -59,7 +59,7 @@ func pagingEvents(from, n int, pad string) []ingest.Event {
 			Host:       hosts[k%len(hosts)],
 			Message:    fmt.Sprintf("m%04d", k),
 			Attributes: map[string]any{"pad": pad},
-			Raw:        fmt.Sprintf("m%04d", k),
+			Rest:       fmt.Sprintf("m%04d", k),
 		}
 	}
 	return out
@@ -213,7 +213,7 @@ func TestStream_ActiveSegmentMemoryIsAPage(t *testing.T) {
 				evs := pagingEvents(b, min(batch, tc.total-b), "")
 				for i := range evs {
 					evs[i].Message = randomText(r, tc.size/2) + evs[i].Message
-					evs[i].Raw = randomText(r, tc.size/2)
+					evs[i].Rest = randomText(r, tc.size/2)
 				}
 				if err := mgr.Flush(ctx, evs); err != nil {
 					t.Fatal(err)

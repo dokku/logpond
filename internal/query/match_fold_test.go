@@ -42,7 +42,7 @@ func TestFoldMatchesLower(t *testing.T) {
 func TestMatchAllocatesNothing(t *testing.T) {
 	ev := ingest.Event{
 		Service: "api", Message: "GET /users/42 returned 500 after 30ms",
-		Raw:        `{"msg":"GET /users/42 returned 500 after 30ms","http":{"status":"500"}}`,
+		Rest:       `{"msg":"GET /users/42 returned 500 after 30ms","http":{"status":"500"}}`,
 		Attributes: map[string]any{"http": map[string]any{"status": "500", "method": "GET"}},
 	}
 	n := Group{Op: OpAnd, Children: []Node{
@@ -61,7 +61,7 @@ func TestMatchAllocatesNothing(t *testing.T) {
 }
 
 func BenchmarkMatchSearch(b *testing.B) {
-	ev := ingest.Event{Message: strings.Repeat("lorem ipsum dolor sit amet ", 40) + "Needle", Raw: strings.Repeat("x", 4096) + "NEEDLE"}
+	ev := ingest.Event{Message: strings.Repeat("lorem ipsum dolor sit amet ", 40) + "Needle", Rest: strings.Repeat("x", 4096) + "NEEDLE"}
 	b.Run("fold", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
@@ -72,7 +72,7 @@ func BenchmarkMatchSearch(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; i < b.N; i++ {
 			needle := strings.ToLower("needle")
-			_ = strings.Contains(strings.ToLower(ev.Message), needle) || strings.Contains(strings.ToLower(ev.Raw), needle)
+			_ = strings.Contains(strings.ToLower(ev.Message), needle) || strings.Contains(strings.ToLower(ev.RawLine()), needle)
 		}
 	})
 }

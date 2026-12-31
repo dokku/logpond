@@ -583,7 +583,7 @@ func buildFacetScan(src string, layout Layout, exact, approx []*facetJob, promot
 	if err != nil {
 		return "", nil, err
 	}
-	where, args, err := facetWhere(base, layout)
+	from, args, err := facetFrom(src, base, layout)
 	if err != nil {
 		return "", nil, err
 	}
@@ -593,7 +593,7 @@ func buildFacetScan(src string, layout Layout, exact, approx []*facetJob, promot
 	if keys != nil {
 		args = append(args, keys.places.Args...)
 	}
-	return facetScanSQL(src, where, ex, ap, limit, keys, match), args, nil
+	return facetScanSQL(from, "", ex, ap, limit, keys, match), args, nil
 }
 
 // firstQueries is today's first pass on the sample's i-th segment.
@@ -663,7 +663,7 @@ func (e *Executor) openFacetScan(ctx context.Context, i int, s catalog.Segment, 
 	if b < 1 {
 		return e.openFacetPositions(ctx, i, s, base, promoted, exact, approx)
 	}
-	sqlText, args, err := buildFacetScan("events", nil, exact, approx, promoted, base, b+1, nil, 0)
+	sqlText, args, err := buildFacetScan("events", openLayout, exact, approx, promoted, base, b+1, nil, 0)
 	if err != nil {
 		return false, err
 	}
@@ -713,6 +713,12 @@ func (e *Executor) openFacetScan(ctx context.Context, i int, s catalog.Segment, 
 // does not show.
 type activeLimiter interface {
 	OpenLimit(ctx context.Context, id string) (int64, bool, error)
+}
+
+// activeSealer is the optional way to ask whether an active segment's
+// statements run on its seal's reader (segments.Manager, #209).
+type activeSealer interface {
+	SealingRead(id string) bool
 }
 
 // openLimit is the memory_limit a statement on the open segment runs
@@ -806,7 +812,7 @@ func (e *Executor) sealedFacetScan(ctx context.Context, i int, s catalog.Segment
 			// In the bitmap form it also returns the matching rows for
 			// the cache (#332), which replace facet_scan's over().
 			runPositions := func() (bool, error) {
-				if facetPositionsOff {
+				if facetPositionsOff || linesHeldOften(f, base, append(append([]*facetJob{}, exact...), approx...), promoted) {
 					return runPlain()
 				}
 				got, err := e.execFacetPositions(ctx, conn, seg, f, exact, approx, promoted, base, mb)

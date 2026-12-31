@@ -23,7 +23,7 @@ func flushLevels(t *testing.T, e *diskEnv, n int) {
 	for i := range evs {
 		evs[i] = ingest.Event{
 			Timestamp: time.Date(2026, 5, 12, 13, 0, 0, 0, time.UTC).Add(time.Duration(i) * 7 * time.Second),
-			Source:    "default", Level: levels[i%len(levels)], Attributes: map[string]any{}, Raw: fmt.Sprintf("r-%d", i),
+			Source:    "default", Level: levels[i%len(levels)], Attributes: map[string]any{}, Rest: fmt.Sprintf("r-%d", i),
 		}
 	}
 	if err := e.mgr.Flush(context.Background(), evs); err != nil {

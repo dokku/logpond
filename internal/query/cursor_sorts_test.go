@@ -192,7 +192,7 @@ func TestRun_OtherSortCursorAcrossASeal(t *testing.T) {
 		ev := rawEvent(hm(14, 20+i), fmt.Sprintf("r%d", i), "svc")
 		ev.Level = l
 		e.flush(ev)
-		all = append(all, ev.Raw)
+		all = append(all, ev.RawLine())
 	}
 	keys := []query.SortKey{{Field: "level", Order: "asc"}}
 	page := func(cursor string) query.Response {

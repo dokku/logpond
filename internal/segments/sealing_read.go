@@ -527,6 +527,8 @@ func (m *Manager) newSealingReader(ctx context.Context, s *activeSegment, gate S
 	}
 	o := duckdb.ReaderOptions{
 		TempDir: tmp, MemoryLimit: sealingReaderFloor, Threads: 1, MaxTempBytes: 0,
+		Legacy:    s.conn.LegacyFiles(),
+		LineLimit: m.readerThreadBytes(),
 		OnHeldReads: func(open int, d time.Duration) {
 			m.logger.Warn("closing a sealing segment's reader: reads still hold it open", "id", s.id, "open", open, "waited", d)
 		},
@@ -575,6 +577,21 @@ func (m *Manager) newSealingReader(ctx context.Context, s *activeSegment, gate S
 	return r, replay, release, nil
 }
 
+// LegacyFiles reports which of the two files of open or sealing segment
+// id has the events table of before #143. known is false when the
+// manager holds no such segment. A file's table never changes, so the
+// answer holds for as long as the segment's files are read.
+func (m *Manager) LegacyFiles(id string) (legacy [2]bool, known bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, held := range []map[string]*activeSegment{m.active, m.sealing, m.sealUnresolved, m.retired} {
+		if s := held[id]; s != nil && s.conn != nil {
+			return s.conn.LegacyFiles(), true
+		}
+	}
+	return legacy, false
+}
+
 // QueryActive runs a SQL statement against the active segment with id.
 // Returns (rows, true, nil) on success and (nil, false, nil) if the
 // manager no longer holds the segment: callers fall back to a
@@ -615,6 +632,17 @@ func (m *Manager) QueryActive(ctx context.Context, id, sqlText string, args ...a
 		return nil, open, err
 	}
 	return rows, true, nil
+}
+
+// SealingRead reports whether a statement on the active segment id
+// runs on its seal's reader: the segment is sealing or retired.
+func (m *Manager) SealingRead(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, sealing := m.sealing[id]
+	_, unresolved := m.sealUnresolved[id]
+	_, retired := m.retired[id]
+	return sealing || unresolved || retired
 }
 
 // OpenLimit is the memory_limit a statement on the active segment id

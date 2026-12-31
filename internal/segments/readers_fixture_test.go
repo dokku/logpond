@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -73,6 +74,7 @@ func TestParquetReadersFixture(t *testing.T) {
 	// (stored as NULL) on at least one row, and attributes carry nested
 	// objects, arrays, numbers and booleans.
 	levels := []string{"debug", "info", "warn", "error"}
+	splitter := ingest.NewExtractor(ingest.SourceSpec{Name: "default", Extract: map[string][]string{"message": {"msg"}}})
 	var events []ingest.Event
 	for i := 0; i < 250; i++ {
 		ts := windowStart.Add(time.Duration(i)*7*time.Second + time.Duration(i)*time.Microsecond)
@@ -95,11 +97,20 @@ func TestParquetReadersFixture(t *testing.T) {
 			ev.Service, ev.Message, ev.Host = "", "", ""
 			ev.Source = "nginx"
 		}
-		raw, err := json.Marshal(map[string]any{"ts": ts.Format(time.RFC3339Nano), "msg": ev.Message})
+		if i%3 == 1 {
+			ev.Message = "request \"handled\"\n\tin caf\u00e9"
+		}
+		// The line as ingest stores it (#143): the message once, apart
+		// from the rest of the line, when the line has one.
+		line := `{"ts":"` + ts.Format(time.RFC3339Nano) + `","msg":` + string(ingest.AppendCanonicalString(nil, ev.Message)) + `,"n":` + strconv.Itoa(i) + `}`
+		split, err := splitter.Extract([]byte(line))
 		if err != nil {
 			t.Fatal(err)
 		}
-		ev.Raw = string(raw)
+		if split.IsSplit() != (ev.Message != "") || split.RawLine() != line {
+			t.Fatalf("row %d: split %v, line %q", i, split.IsSplit(), split.RawLine())
+		}
+		ev.Rest, ev.MessageAt = split.Rest, split.MessageAt
 		events = append(events, ev)
 	}
 	if err := mgr.Flush(ctx, events); err != nil {
@@ -131,6 +142,11 @@ func TestParquetReadersFixture(t *testing.T) {
 		seg.SizeCompressed.Int64, sources, seg.LocalPath.String, seg.ParquetSHA256.String, false, 3)
 	if err != nil {
 		t.Fatalf("build manifest: %v", err)
+	}
+	// As an archive writes it: the versions follow the file's columns.
+	m.SchemaVersion, m.ManifestVersion = seg.Schema(), segments.ManifestVersionFor(seg.Schema())
+	if m.SchemaVersion != segments.SchemaVersion2 {
+		t.Fatalf("sealed schema version %d, want 2", m.SchemaVersion)
 	}
 	manifestPath := filepath.Join(filepath.Dir(seg.LocalPath.String), segments.ManifestFilename(id))
 	if err := segments.WriteManifestFile(m, manifestPath); err != nil {

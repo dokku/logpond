@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,6 +47,27 @@ const (
 	readJSON   = 4
 )
 
+// colLines is not a column: a readSet holds under it the number of
+// conditions on raw that are answered from a version 2 file's message
+// and rest (#394), which the set then reads as filters.
+const colLines = "(lines)"
+
+// colMaskOnly is not a column either: a readSet holds it when the
+// statement's filter is conditions on raw alone, all answered by the
+// function, and it has no free text, so that message and rest are read
+// by nothing but the function (footer.maskNeed).
+const colMaskOnly = "(mask only)"
+
+// pseudo reports whether c is an entry of a readSet that is no column.
+func pseudo(c string) bool { return c == colLines || c == colMaskOnly }
+
+// lines marks r as answering n more conditions on raw.
+func (r readSet) lines(n int) readSet {
+	r = r.add(colRaw, readFilter).add(colMessage, readFilter)
+	r[colLines] += n
+	return r
+}
+
 const needBase = int64(16) << 20
 
 // readSet is the body columns a statement reads, with each one's k. When
@@ -61,8 +85,17 @@ func (r readSet) add(col string, k int) readSet {
 }
 
 func (r readSet) union(o readSet) readSet {
+	// colMaskOnly holds for the union only when neither side tests
+	// message or rest as a filter of its own.
+	tests := func(s readSet) bool {
+		return s[colMaskOnly] == 0 && (s[colMessage] == readFilter || s[colRaw] == readFilter)
+	}
+	drop := tests(r) || tests(o)
 	for c, k := range o {
 		r = r.add(c, k)
+	}
+	if drop {
+		delete(r, colMaskOnly)
 	}
 	return r
 }
@@ -88,7 +121,63 @@ func (w *segmentWhere) reads(layout Layout) readSet {
 	if w.search {
 		r = r.add(colMessage, readFilter).add(colRaw, readFilter)
 	}
-	return r.union(nodeReads(w.filter, w.promoted, layout))
+	r = r.union(nodeReads(w.filter, w.promoted, layout))
+	if layout.SchemaVersion() < SchemaV2 || !readsRaw(w.filter) {
+		return r
+	}
+	// The conditions on raw that the function answers (#394), from the
+	// clause the statement runs: what it reads is what is counted.
+	c, err := w.forLayout(layout)
+	if err != nil {
+		return r.lines(1)
+	}
+	if n := len(c.mask); n > 0 {
+		r = r.add(colRaw, readFilter)
+		r[colLines] = n
+		if maskReadsMessage(c.mask, layout) {
+			r = r.add(colMessage, readFilter)
+		}
+		// The filter is conditions on raw alone, every one of them the
+		// function's: that is what maskNeed was measured on. A
+		// condition on another column reads that column too, and one
+		// on raw that the clause compares with rest is no reference to
+		// the function's columns. Leaves that hold one condition are
+		// as many references and one column, which is what is charged.
+		if raw, all := rawLeaves(w.filter); !w.search && raw == all && c.maskRefs == raw {
+			r[colMaskOnly] = 1
+		}
+	}
+	return r
+}
+
+// rawLeaves is the number of n's leaves on raw that readsRaw counts,
+// and of all its leaves. Each compiles to at most one reference to a
+// column of the function (Compiled.maskRefs).
+func rawLeaves(n Node) (raw, all int) {
+	switch x := n.(type) {
+	case Group:
+		for _, ch := range x.Children {
+			r, a := rawLeaves(ch)
+			raw, all = raw+r, all+a
+		}
+	case Leaf:
+		all = 1
+		if readsRaw(x) {
+			raw = 1
+		}
+	}
+	return raw, all
+}
+
+// readsRaw reports whether n holds a filter that compares raw.
+func readsRaw(n Node) bool {
+	switch x := n.(type) {
+	case Group:
+		return slices.ContainsFunc(x.Children, readsRaw)
+	case Leaf:
+		return x.Field == colRaw && x.Op != OpExists
+	}
+	return false
 }
 
 func nodeReads(n Node, promoted promote.Snapshot, layout Layout) readSet {
@@ -104,6 +193,8 @@ func nodeReads(n Node, promoted promote.Snapshot, layout Layout) readSet {
 			// A search leaf reads both, as the top-level search does.
 			r = r.add(colMessage, readFilter).add(colRaw, readFilter)
 		case x.Field == colMessage || x.Field == colRaw:
+			// A filter on raw of a version 2 segment reads rest, and
+			// the message when its conditions do (segmentWhere.reads).
 			r = r.add(x.Field, readFilter)
 		case strings.HasPrefix(x.Field, AttributePrefix):
 			if f, ok := promoted.Lookup(x.Field); ok && layout[f.Name] == f.Type.SQLType() {
@@ -143,12 +234,37 @@ type footer struct {
 	perRow    map[string]int64
 	rowGroups int
 	rows      int64
+	// lineMax is the largest line_bytes of a version 2 file's statistics,
+	// 0 unless they give one for every row group that may hold any, and
+	// splitNone that every row group's message_at is all NULL or below 0
+	// by its statistics, so that the file holds whole lines only
+	// (lineLimit, #394).
+	lineMax   int64
+	splitNone bool
 	// footerBytes is the footer's length on disk (#304), from a checked
 	// tail: DuckDB reads it into one buffer under memory_limit.
 	footerBytes int64
 	// stats is the file's column statistics, which rule a statement's
 	// file out (#305).
 	stats *FileStats
+	// splitFrom is the smallest message_at of a version 2 file's split
+	// rows by its statistics, the largest offset there is when it holds
+	// none, and splitFromOK whether the footer proves it: the file was
+	// written by a DuckDB Logpond seals with, message_at is an INTEGER
+	// stored as INT32, and every row group with a split row has its
+	// smallest offset. A range on raw then compares rest alone
+	// (Layout.splitFrom, #394).
+	splitFrom   int64
+	splitFromOK bool
+	// wholeClaim is splitNone of a file that searches can read, whoever
+	// wrote it, whatever integer message_at is and whichever other
+	// columns are cast, and wholeRefuted is set once a statement found a
+	// split row in it all the same (judgeRead).
+	wholeClaim, wholeRefuted bool
+	// restLast is set when the file stores rest after message, as
+	// Logpond writes them, so that a scan of both reads rest's pages
+	// last (maskNeed).
+	restLast bool
 	// wrong is why searches cannot read the file, or "" (#411). refused is
 	// what an import refuses it for: wrong, or the columns that casts give
 	// a type searches can read, and those missing that adds fill in.
@@ -193,24 +309,175 @@ func (f *footer) tooLarge(n, limit int64) bool { return f.readNeed(n) > limit }
 // short at 32KB when only raw is, on events whose bulk is attributes:
 // the probe's filter ran out at 320MiB on one thread, 640MiB on two and
 // 960MiB on three, where the need was 272MiB.
+//
+// A statement that reads its columns only as filters and whose message
+// and rest are read by the function alone (colMaskOnly, #394) is
+// counted by maskNeed, from what such statements were measured to need.
 func (f *footer) need(r readSet) int64 {
 	n := needBase
 	var vectors, widest int64
 	filterOnly := true
 	for c, k := range r {
+		if pseudo(c) {
+			continue
+		}
 		ch := f.chunks[c]
 		n = addNeed(n, mulNeed(addNeed(pow2(ch[0]), pow2(ch[1])), int64(k)))
-		if k == readFilter {
+		switch k {
+		case readFilter:
 			vectors = addNeed(vectors, f.vectorBytes(ch[0]))
 			widest = max(widest, ch[0])
-		} else {
+		default:
 			filterOnly = false
 		}
+	}
+	if filterOnly && r[colMaskOnly] != 0 && !f.converts(r) {
+		return f.maskNeed(r)
 	}
 	if filterOnly {
 		vectors = mulNeed(f.vectorBytes(widest), 2)
 	}
-	return addNeed(n, vectors)
+	return addNeed(addNeed(n, vectors), f.rebuilt(r))
+}
+
+// converts reports whether message or rest is of another type in the
+// file and is read by r: the cast makes a text of its own of every value,
+// which maskNeed was not measured with.
+func (f *footer) converts(r readSet) bool {
+	return slices.ContainsFunc(f.casts, func(c string) bool {
+		return r[colMessage] > 0 && strings.HasSuffix(c, ` AS "`+colMessage+`"`) ||
+			r[colRaw] > 0 && strings.HasSuffix(c, ` AS "`+colRest+`"`)
+	})
+}
+
+// maskMargin is what maskNeed adds to what DuckDB was measured to need.
+const maskMargin = int64(2) << 20
+
+// maskResults is about what a condition on raw takes for a row of a
+// vector outside DuckDB's memory_limit: its character of the function's
+// result as a text of its own, and the column made of it.
+const maskResults = 40
+
+// maskNeed is need for a statement that reads its columns only as
+// filters, message and rest by the function alone (colMaskOnly). No
+// filter of such a statement lowers a vector, and the function reads
+// the texts where DuckDB holds them, so it is counted what it was
+// measured to take, the larger of two:
+//
+// What DuckDB needs under memory_limit: two pages of each column, as
+// the scan holds them when it goes from one row group to the next
+// (peak), the compressed page of the column read last, maskMargin, and
+// what the function takes (rebuilt). The smallest memory_limit that
+// answered a count on one thread, found to 1MiB on bench-a for hours of
+// 20,000 to 100,000 events, was at most 1.4MB over the first two terms
+// on every set: 53.3MB on mixed 4KB events, 105.6MB on mixed 8KB,
+// 206.9MB on mixed 16KB, 109.7MB and 219.4MB on 8KB and 16KB events
+// that do not compress, 411.6MB on an hour with messages of 4MB in it,
+// and 76.3MB on 8KB whole lines, with one condition and with 200.
+// need's own terms gave 113MB for the 8KB hour, which the default pool
+// of 109MB then left out, and 205MB and 400MB for the 16KB hour and the
+// one with 4MB messages, which ran out of memory in a pool between that
+// and what they take.
+//
+// What the process takes: needBase, the bytes of two chunks of each
+// column and its compressed chunk, the function's, and maskResults a
+// condition a row. A page's buffer is a power of two that the chunk
+// does not fill, so this is the smaller of the two unless the chunks
+// are near a power of two or the conditions are many. One such count
+// took the process 15.7 to 22.8MB over the bytes of its chunks on the
+// same sets (51 to 130MiB over what it held idle), and 200 conditions
+// took 13 to 15MiB more than one.
+//
+// The column read last is rest in a file that stores it after message,
+// as Logpond does (restLast). A file in another order is counted its
+// largest compressed page.
+func (f *footer) maskNeed(r readSet) int64 {
+	var pages, z, process int64
+	for c := range r {
+		if pseudo(c) {
+			continue
+		}
+		ch := f.chunks[c]
+		pages = addNeed(pages, mulNeed(pow2(ch[0]), 2))
+		z = max(z, pow2(ch[1]))
+		process = addNeed(process, addNeed(mulNeed(ch[0], 2), ch[1]))
+	}
+	if _, rest := r[colRaw]; rest && f.restLast {
+		z = pow2(f.chunks[colRaw][1])
+	}
+	limit := addNeed(addNeed(pages, z), maskMargin)
+	process = addNeed(addNeed(needBase, process), mulNeed(vectorSize, mulNeed(maskResults, int64(r[colLines]))))
+	return addNeed(max(limit, process), f.rebuilt(r))
+}
+
+// rebuilt is what answering the conditions on raw of reads r takes on
+// one thread beside the columns, 0 when r has none: the buffer the
+// function builds a split row's line in, one line at a time
+// (lineLimit), and its result for a vector of rows, a byte a condition
+// in a text of 16 bytes a row. Nothing is counted for copies of the
+// columns: the function reads message and rest where DuckDB holds them
+// (line_mask.go), which the memory tests of #394 hold DuckDB to.
+func (f *footer) rebuilt(r readSet) int64 {
+	conds := r[colLines]
+	if conds == 0 {
+		return 0
+	}
+	result := mulNeed(vectorSize, int64(16+conds))
+	if r[colMessage] == 0 {
+		// No condition reads a message (maskReadsMessage), so no line
+		// is built: the function compares the bytes of rest.
+		return result
+	}
+	return addNeed(f.lineCharge(), result)
+}
+
+// lineLimit is the longest line a split row of the file can have, which
+// the function is held to (duckdb.ErrLineTooLong), so that a footer
+// that says too little fails the statement and takes no memory. It is
+// the largest line_bytes of the statistics, and no more than the line
+// of the largest rest and message a chunk can hold: a message is at
+// most six times as long in a line, in quotes. A file from elsewhere
+// may hold no line_bytes, and then the chunks alone bound it. A file
+// whose columns are cast as they are read (#411) holds other bytes
+// than the function is given, a number's digits or a byte written out,
+// so its bound is eight times that and a megabyte. A file whose
+// message_at are all NULL holds no split row, and its limit is a byte.
+func (f *footer) lineLimit() int64 {
+	if f.splitNone {
+		return 1
+	}
+	bound := addNeed(addNeed(f.chunks[colRaw][0], mulNeed(f.chunks[colMessage][0], 6)), 2)
+	if len(f.casts) > 0 || len(f.adds) > 0 {
+		bound = addNeed(mulNeed(bound, 8), 1<<20)
+	}
+	if f.lineMax > 0 {
+		return min(f.lineMax, bound)
+	}
+	return bound
+}
+
+// splitFound is f once a statement met a split row in it, where its
+// statistics say that it holds whole lines only (judgeRead): nothing
+// goes by those statistics any more, so a filter on raw reads the
+// messages, and its lines are held to, and charged, what the chunks
+// can hold.
+func (f *footer) splitFound() *footer {
+	nf := *f
+	nf.wholeRefuted, nf.wholeClaim, nf.splitNone = true, false, false
+	nf.layout = f.layout.withoutWhole()
+	if nf.layout.SchemaVersion() >= SchemaV2 {
+		nf.layout[layoutLineLimitKey] = strconv.FormatInt(nf.lineLimit(), 10)
+	}
+	return &nf
+}
+
+// lineCharge is what lineLimit's buffer takes: nothing in a file of
+// whole lines.
+func (f *footer) lineCharge() int64 {
+	if f.splitNone {
+		return 0
+	}
+	return f.lineLimit()
 }
 
 // peak is a statement's one-thread peak at a row-group boundary, when it
@@ -232,6 +499,9 @@ func (f *footer) peak(r readSet) int64 {
 	var z int64
 	filter := false
 	for c, k := range r {
+		if pseudo(c) {
+			continue
+		}
 		ch := f.chunks[c]
 		if k == readFilter {
 			filter = true
@@ -241,7 +511,7 @@ func (f *footer) peak(r readSet) int64 {
 			p = addNeed(p, mulNeed(addNeed(pow2(ch[0]), pow2(ch[1])), int64(k)))
 		}
 	}
-	p = addNeed(p, z)
+	p = addNeed(addNeed(p, z), f.rebuilt(r))
 	if !filter || p <= f.need(r) {
 		return 0
 	}
@@ -271,9 +541,14 @@ func (f *footer) vectorRoom(limit int64, r readSet, n int64) int64 {
 func (f *footer) vectors(r readSet) int64 {
 	var v int64
 	for c := range r {
+		if pseudo(c) {
+			continue
+		}
 		v = addNeed(v, f.vectorBytes(f.chunks[c][0]))
 	}
-	return v
+	// The rebuilt lines are outside memory_limit too: the function's
+	// result and Go's copies.
+	return addNeed(v, f.rebuilt(r))
 }
 
 // maxRowBytes is the most a column's bytes a row count as: more than any
@@ -304,7 +579,11 @@ func (f *footer) vectorBytes(u int64) int64 {
 }
 
 // eventBytes is about how large the file's events are: its largest raw
-// chunk over the rows of a row group.
+// chunk over the rows of a row group. A version 2 file stores a split
+// row's line as its message and its rest, so both chunks count: no more
+// than the file's longest split line where its footer gives one, or a
+// rest if that is longer, since a whole-line row holds its message
+// twice. A file of whole lines counts its rest alone.
 func (f *footer) eventBytes() int64 {
 	if f.rowGroups <= 0 || f.rows <= 0 {
 		return 0
@@ -313,7 +592,15 @@ func (f *footer) eventBytes() int64 {
 	if per <= 0 {
 		return 0
 	}
-	return f.chunks[colRaw][0] / per
+	rest := f.chunks[colRaw][0] / per
+	if f.layout.SchemaVersion() < SchemaV2 || f.splitNone {
+		return rest
+	}
+	n := addNeed(f.chunks[colRaw][0], f.chunks[colMessage][0]) / per
+	if f.lineMax > 0 {
+		n = min(n, max(f.lineMax, rest))
+	}
+	return n
 }
 
 // maxNeed is where every size worked out from a footer's stops. A
@@ -358,17 +645,48 @@ func pow2(n int64) int64 {
 // row groups, read from its footer on db. internal/reader sizes its
 // limit with it.
 func SealedNeed(ctx context.Context, db *sql.DB, path string) (need int64, rowGroups int, err error) {
-	f, err := readFooter(ctx, db, path)
+	f, err := readFooterFor(ctx, db, path, false)
 	if err != nil {
 		return 0, 0, err
 	}
-	return f.need(fetchReads().add(colAttributes, readJSON)), f.rowGroups, nil
+	if f.splitNone && !wholeLinesOnly(ctx, db, path) {
+		// Nothing holds the reader's lines to a length, and nothing
+		// runs its statement again: the line's buffer is charged unless
+		// the rows themselves say that there is none to build.
+		f.splitNone = false
+	}
+	r := fetchReads().add(colAttributes, readJSON)
+	if f.layout.SchemaVersion() >= SchemaV2 {
+		// Whatever the query: it may hold as many conditions on raw as
+		// a filter can (#394).
+		r = r.lines(MaxConditions)
+	}
+	return f.need(r), f.rowGroups, nil
+}
+
+// wholeLinesOnly reports whether every row of the version 2 file at path
+// has a message_at that is NULL or below 0 (wholeAtSQL), from the rows and
+// not from the footer. It reads that one column, which holds next to
+// nothing in such a file. The hash and the text keep DuckDB from answering
+// from the column's statistics. A file that cannot be read has not shown
+// it.
+func wholeLinesOnly(ctx context.Context, db *sql.DB, path string) bool {
+	var split int64
+	q := `SELECT count_if(hash(message_at) <> hash(NULL) AND NOT coalesce(starts_with(CAST(message_at AS VARCHAR), '-'), false)) FROM read_parquet('` + escapeSingleQuotes(path) + `', hive_partitioning = false)`
+	return db.QueryRowContext(ctx, q).Scan(&split) == nil && split == 0
 }
 
 // readFooter reads a Parquet's schema and per-column chunk maxima.
 func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
+	return readFooterFor(ctx, db, path, true)
+}
+
+// readFooterFor is readFooter that leaves out, without statement, what
+// only a compiled statement asks for: where the split rows start their
+// message, which takes another read of the footer.
+func readFooterFor(ctx context.Context, db *sql.DB, path string, statement bool) (*footer, error) {
 	f := &footer{layout: Layout{}, chunks: map[string][2]int64{}, perRow: map[string]int64{}}
-	types := map[string]string{}
+	var columns []FileColumn
 	src := escapeSingleQuotes(path)
 	rows, err := db.QueryContext(ctx, "DESCRIBE SELECT * FROM read_parquet('"+src+"')")
 	if err != nil {
@@ -379,6 +697,7 @@ func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
 		rows.Close()
 		return nil, err
 	}
+	message := false
 	for rows.Next() {
 		vals := make([]any, len(cols))
 		ptrs := make([]any, len(cols))
@@ -391,69 +710,178 @@ func readFooter(ctx context.Context, db *sql.DB, path string) (*footer, error) {
 		}
 		name, _ := vals[0].(string)
 		typ, _ := vals[1].(string)
-		types[name] = typ
+		columns = append(columns, FileColumn{name, typ})
+		switch asciiLower(name) {
+		case colMessage:
+			message = true
+			// Not yet followed by rest.
+			f.restLast = false
+		case colRest:
+			f.restLast = message
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	types := columnTypes(columns)
 	f.layout = LayoutOf(types)
 	if err := f.judgeColumns(ctx, db, src, types); err != nil {
 		return nil, err
 	}
 	line := f.layout.lineColumn()
+	// One query for all of it: each reads the whole footer again.
 	q := `SELECT path_in_schema, max(total_uncompressed_size), max(total_compressed_size), count(DISTINCT row_group_id), max(row_group_num_rows),
-		least(max(ceil(total_uncompressed_size / greatest(row_group_num_rows, 1))), 1e15)::BIGINT, ` + fileStatsAggs + `
-		FROM parquet_metadata('` + src + `') GROUP BY path_in_schema`
+		least(max(ceil(total_uncompressed_size / greatest(row_group_num_rows, 1))), 1e15)::BIGINT, ` + numberStatsAggs + `, ` + fileStatsAggs + `
+		FROM parquet_metadata('` + src + `') GROUP BY path_in_schema, column_id ORDER BY column_id`
 	mrows, err := db.QueryContext(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("reading segment footer: %w", err)
 	}
 	defer mrows.Close()
-	stats := newStatsBuilder(types)
+	var paths []string
+	var sizes []leafSizes
+	var numbers []numberStats
+	var rules []fileStatsRow
+	var perGroups []int64
 	for mrows.Next() {
 		var name string
 		var u, z, groups, perGroup, perRow int64
+		var ns numberStats
 		var sr fileStatsRow
-		if err := mrows.Scan(append([]any{&name, &u, &z, &groups, &perGroup, &perRow}, sr.dest()...)...); err != nil {
+		if err := mrows.Scan(append(append([]any{&name, &u, &z, &groups, &perGroup, &perRow}, ns.dest()...), sr.dest()...)...); err != nil {
 			return nil, fmt.Errorf("scanning segment footer: %w", err)
 		}
-		stats.add(name, sr)
-		if !strings.HasPrefix(name, AttributePrefix) {
-			name = asciiLower(name)
-		}
-		// A nested column is its leaves: "raw, list, element".
-		if top, _, nested := strings.Cut(name, ", "); nested && (top == colMessage || top == colAttributes || top == line) {
-			name = top
-		}
-		body := name
-		if name == line {
-			body = colRaw
-		}
-		if name == line || name == colMessage || name == colAttributes {
-			c := f.chunks[body]
-			f.chunks[body] = [2]int64{addNeed(c[0], u), addNeed(c[1], z)}
-		}
-		// Facets add up the widths of their columns.
-		f.perRow[name] = min(addNeed(f.perRow[name], perRow), maxRowBytes)
+		paths, sizes = append(paths, name), append(sizes, leafSizes{u: u, z: z, perRow: perRow})
+		numbers, rules, perGroups = append(numbers, ns), append(rules, sr), append(perGroups, perGroup)
 		if int(groups) > f.rowGroups {
 			f.rowGroups = int(groups)
-		}
-		if name == colTimestamp {
-			f.rows = mulNeed(perGroup, groups)
 		}
 	}
 	if err := mrows.Err(); err != nil {
 		return nil, err
 	}
+	of, err := leafColumns(ctx, db, src, columns, paths)
+	if err != nil {
+		return nil, err
+	}
+	stats := newStatsBuilder(types)
+	stats.addLeaves(of, rules)
+	known := of != nil
+	if !known {
+		// Charged by what the paths say.
+		for _, p := range paths {
+			top, _, _ := strings.Cut(p, ", ")
+			of = append(of, top)
+		}
+	}
+	var at, lines numberStats
+	for i, column := range of {
+		name := column
+		if !strings.HasPrefix(name, AttributePrefix) {
+			name = asciiLower(name)
+		}
+		if known && name == asciiLower(paths[i]) {
+			switch name {
+			case colMessageAt:
+				at = numbers[i]
+				at.name, at.found = column, true
+			case colLineBytes:
+				lines = numbers[i]
+			}
+		}
+		if name == colTimestamp {
+			f.rows = mulNeed(perGroups[i], int64(f.rowGroups))
+		}
+		body, l := name, sizes[i]
+		if name == line {
+			body = colRaw
+		}
+		if name == line || name == colMessage || name == colAttributes {
+			// A nested column is all its leaves.
+			c := f.chunks[body]
+			f.chunks[body] = [2]int64{addNeed(c[0], l.u), addNeed(c[1], l.z)}
+		}
+		// Facets add up the widths of their columns.
+		f.perRow[name] = min(addNeed(f.perRow[name], l.perRow), maxRowBytes)
+	}
+	if f.layout.SchemaVersion() >= SchemaV2 && lines.open == 0 {
+		f.lineMax = max(lines.most.Int64, 0)
+	}
+	v2 := f.layout.SchemaVersion() >= SchemaV2 && f.wrong == ""
+	f.splitNone = v2 && at.found && at.notBelow == 0
+	if v2 && at.bare {
+		// A column without a type holds no value and, as pyarrow writes
+		// it, no statistics that say so.
+		null, err := untyped(ctx, db, src, []string{colMessageAt})
+		if err != nil {
+			return nil, err
+		}
+		f.splitNone = null[colMessageAt]
+	}
+	f.wholeClaim = f.splitNone
+	var splitFrom int64
+	splitFromOK := false
+	if statement && at.name == colMessageAt && types[colMessageAt] == "INTEGER" && types[colRest] == "VARCHAR" && at.intBad == 0 {
+		switch {
+		case at.valued == 0:
+			// Every row group is all NULL: whole lines only.
+			splitFrom, splitFromOK = math.MaxInt32, true
+		case at.least32.Valid:
+			splitFrom, splitFromOK = at.least32.Int64, true
+		}
+	}
 	createdBy := ""
-	if hasDouble(types) {
+	if hasDouble(types) || splitFromOK {
 		if createdBy, err = readCreatedBy(ctx, db, src); err != nil {
 			return nil, err
 		}
 	}
 	f.stats = stats.done(createdBy)
+	if splitFromOK && v2 && len(f.casts) == 0 && len(f.adds) == 0 && trustedNumbers[createdBy] {
+		f.splitFrom, f.splitFromOK = splitFrom, true
+	}
 	return f, nil
+}
+
+// leafSizes is the sizes of one leaf of a file's columns: its largest
+// chunk, uncompressed and compressed, and its bytes a row.
+type leafSizes struct{ u, z, perRow int64 }
+
+// numberStats is what the footer says of message_at or line_bytes.
+type numberStats struct {
+	// name is DuckDB's name of the column, and found whether the file
+	// has it.
+	name  string
+	found bool
+	// most is the largest value of any row group whose statistics give
+	// one, and least32 the smallest of an INT32 column.
+	most, least32 sql.NullInt64
+	// valued counts the row groups that are not known to be all NULL,
+	// open those of them without a largest value, intBad those without a
+	// smallest INT32, and notBelow those that may hold a value of 0 or
+	// more. bare is set when no row group has any statistics.
+	valued, open, intBad, notBelow int64
+	bare                           bool
+}
+
+// numberStatsAggs is the aggregates of numberStats, for message_at and
+// line_bytes in any case: the CASE keeps the casts off the statistics of
+// the other columns, as in fileStatsAggs. A file can have more columns of
+// either name; leafColumns tells which one a statement reads.
+var numberStatsAggs = strings.NewReplacer(
+	"NUMBER", "lower(path_in_schema) IN ('"+colMessageAt+"', '"+colLineBytes+"')",
+	"ALLNULL", allNullGroup,
+).Replace(`max(CASE WHEN NUMBER THEN TRY_CAST(stats_max_value AS BIGINT) END),
+		min(CASE WHEN NUMBER AND type = 'INT32' THEN TRY_CAST(stats_min_value AS BIGINT) END),
+		count_if(CASE WHEN NUMBER THEN NOT ALLNULL ELSE false END),
+		count_if(CASE WHEN NUMBER THEN NOT ALLNULL AND TRY_CAST(stats_max_value AS BIGINT) IS NULL ELSE false END),
+		count_if(CASE WHEN NUMBER AND type = 'INT32' THEN NOT ALLNULL AND TRY_CAST(stats_min_value AS BIGINT) IS NULL ELSE NUMBER END),
+		count_if(CASE WHEN NUMBER AND type IN ('INT32', 'INT64') THEN NOT ALLNULL AND coalesce(TRY_CAST(stats_max_value AS BIGINT) >= 0, true) ELSE NUMBER END),
+		bool_and(stats_null_count IS NULL AND stats_min_value IS NULL AND stats_max_value IS NULL)`)
+
+func (s *numberStats) dest() []any {
+	return []any{&s.most, &s.least32, &s.valued, &s.open, &s.intBad, &s.notBelow, &s.bare}
 }
 
 // footerCacheMax bounds the footer cache (and so the layouts).
@@ -627,9 +1055,26 @@ func (e *Executor) footerOf(ctx context.Context, s catalog.Segment) (*footer, er
 		c.dbMu.Unlock()
 		return nil, err
 	}
+	if f.layout.SchemaVersion() >= SchemaV2 {
+		f.layout[layoutLineLimitKey] = strconv.FormatInt(f.lineLimit(), 10)
+	}
 	if !imported {
 		// Logpond wrote it: a column it lacks is an error, not a skip.
 		f.wrong = ""
+		if f.layout.SchemaVersion() >= SchemaV2 {
+			f.layout[layoutOwnKey] = "1"
+		}
+		if f.splitFromOK {
+			// And no row of it has an offset past its rest's end, which
+			// the statistics cannot show for a file from elsewhere.
+			f.layout[layoutSplitFromKey] = strconv.FormatInt(f.splitFrom, 10)
+		}
+	} else if f.wholeClaim {
+		// A file from elsewhere that says it holds whole lines only: a
+		// filter on raw reads no message, and fails on a row that has
+		// one (duckdb.ErrRowSplit), after which the file is read as any
+		// other from elsewhere.
+		f.layout[layoutWholeKey] = "1"
 	}
 	f.footerBytes = fb
 	f.key = key

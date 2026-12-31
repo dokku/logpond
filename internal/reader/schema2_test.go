@@ -18,7 +18,7 @@ func TestReadSchemaVersions(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
 	mixed := t.TempDir()
-	var v1, mix []string
+	var v1, mix, sealed []string
 	for _, w := range fixtureWindows {
 		dst := filepath.Join(mixed, filepath.Base(f.paths[w.hour]))
 		copyFile(t, f.paths[w.hour], dst)
@@ -34,11 +34,16 @@ func TestReadSchemaVersions(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		v1, mix = append(v1, f.paths[w.hour]), append(mix, dst)
+		v1, mix, sealed = append(v1, f.paths[w.hour]), append(mix, dst), append(sealed, f.sealedV2[w.hour])
 	}
-	for _, q := range []string{"", "request", `"in hour 11"`, "-request", "@status:500", "level:error hour", `"\"i\":3"`, "service:api OR nginx"} {
+	for _, q := range []string{"", "request", `"in hour 11"`, "-request", "@status:500", "level:error hour", `"\"i\":3"`, "service:api OR nginx",
+		// A filter on raw matches the line as sent on every file (#394).
+		"raw:*request*", "-raw:*request*", "raw:*hour*", `raw:*msg*`} {
 		for _, desc := range []bool{false, true} {
 			want := readAll(t, reader.Options{Paths: v1, Query: q, Desc: desc}, 0)
+			if strings.HasPrefix(q, "raw:") && len(want) == 0 {
+				t.Fatalf("%q matches nothing in the version 1 files", q)
+			}
 			got := readAll(t, reader.Options{Paths: mix, Query: q, Desc: desc}, 0)
 			if q == "" && len(want) != 48 {
 				t.Fatalf("version 1 files hold %d events, want 48", len(want))
@@ -46,11 +51,18 @@ func TestReadSchemaVersions(t *testing.T) {
 			if !reflect.DeepEqual(keys(got), keys(want)) {
 				t.Errorf("%q desc=%v: %d events from the mixed files, %d from version 1", q, desc, len(got), len(want))
 			}
+			// The files as this build seals them (#394).
+			if got := readAll(t, reader.Options{Paths: sealed, Query: q, Desc: desc}, 0); !reflect.DeepEqual(keys(got), keys(want)) {
+				t.Errorf("%q desc=%v: %d events from the files as sealed, %d from version 1", q, desc, len(got), len(want))
+			}
 		}
 	}
 	for _, format := range []string{"text", "json", "csv"} {
 		if want, got := writeOutput(t, v1, "", format, 0), writeOutput(t, mix, "", format, 0); want != got {
 			t.Errorf("%s output differs between version 1 and mixed files", format)
+		}
+		if want, got := writeOutput(t, v1, "", format, 0), writeOutput(t, sealed, "", format, 0); want != got {
+			t.Errorf("%s output differs between version 1 files and the files as sealed", format)
 		}
 	}
 	// A version 2 file reads alone.

@@ -56,7 +56,7 @@ func TestRunWritesLoadgenShapedSegment(t *testing.T) {
 			var lo, hi time.Time
 			err = conn.Conn().QueryRowContext(ctx, `SELECT count(*), count(DISTINCT substr(message, strpos(message, 'filler='))),
 				min(strlen(message)), max(strlen(message)), min("timestamp"), max("timestamp") FROM events
-				WHERE source = 'default' AND host = 'soakseg' AND attributes LIKE '%user_id%' AND raw LIKE '{"timestamp":%'`).
+				WHERE source = 'default' AND host = 'soakseg' AND attributes LIKE '%user_id%' AND rest LIKE '{"timestamp":%'`).
 				Scan(&n, &distinct, &minLen, &maxLen, &lo, &hi)
 			if err != nil {
 				t.Fatal(err)
@@ -158,7 +158,8 @@ func TestRunAttrsM173(t *testing.T) {
 	err = conn.Conn().QueryRowContext(ctx, `SELECT count(*),
 		count(*) FILTER (WHERE json_extract(attributes, '$.k')::INTEGER = 3),
 		count(DISTINCT json_extract_string(attributes, '$.request_id')),
-		count(*) FILTER (WHERE json_extract_string(raw, '$.request_id') = json_extract_string(attributes, '$.request_id')),
+		count(*) FILTER (WHERE json_extract_string(left(rest, message_at) || '"' || message || '"' || substr(rest, message_at + 1), '$.request_id') = json_extract_string(attributes, '$.request_id')
+			AND line_bytes = strlen(rest) + strlen(message) + 2),
 		count(*) FILTER (WHERE message LIKE '% needle173 filler=%')
 		FROM events`).Scan(&n, &k3, &ids, &rawOK, &needles)
 	if err != nil {

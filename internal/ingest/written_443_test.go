@@ -14,7 +14,7 @@ func TestDrainBytes443_CountsEncodedAttributes(t *testing.T) {
 		b := NewBuffer(1 << 30)
 		evs := make([]Event, 64)
 		for i := range evs {
-			evs[i] = Event{Raw: "r", Attributes: map[string]any{"k" + ch: []any{map[string]any{"v": strings.Repeat(ch, 60_000/len(ch))}}}}
+			evs[i] = Event{Rest: "r", Attributes: map[string]any{"k" + ch: []any{map[string]any{"v": strings.Repeat(ch, 60_000/len(ch))}}}}
 		}
 		if err := b.Append(evs); err != nil {
 			t.Fatal(err)
@@ -24,7 +24,7 @@ func TestDrainBytes443_CountsEncodedAttributes(t *testing.T) {
 			out, _ := b.DrainBytes(1000, limit)
 			var written, size int64
 			for _, ev := range out {
-				written += int64(len(ev.Raw) + len(EncodeAttributes(ev.Attributes)))
+				written += int64(len(ev.Rest) + len(ev.Message) + len(EncodeAttributes(ev.Attributes)))
 				size += EventSize(ev)
 			}
 			if written > limit {

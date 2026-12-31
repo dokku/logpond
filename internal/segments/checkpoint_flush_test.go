@@ -51,7 +51,7 @@ func wideEvents(start time.Time, prefix string, n int) []ingest.Event {
 			Source:     "default",
 			Level:      "info",
 			Attributes: map[string]any{},
-			Raw:        fmt.Sprintf("%s-%d %s", prefix, i, filler),
+			Rest:       fmt.Sprintf("%s-%d %s", prefix, i, filler),
 		}
 	}
 	return out

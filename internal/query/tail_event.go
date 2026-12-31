@@ -5,13 +5,14 @@ import (
 )
 
 // TailEventID is the id of an event the live tail sends: a time id that
-// names no segment, made of the event's timestamp, source and md5(raw)
-// as it was stored (#142). The fan-out only publishes stored events, so
-// the id resolves from the moment the frame is sent. It hashes raw, so
-// the tail calls it only for frames it sends.
+// names no segment, made of the event's timestamp, source and the sum
+// of its row as it was stored (#142, PRD §13.32). The fan-out only
+// publishes stored events, and the store marks an event it wrote as a
+// whole line (#143), so the id resolves from the moment the frame is
+// sent. It hashes the line, so the tail calls it only for frames it
+// sends.
 func TailEventID(ev ingest.Event) string {
-	// The event is stored as a whole-line row, whose sum is its line's.
-	id := eventID{kind: idTime, ts: ev.Timestamp.UnixMicro(), source: ev.Source, rawSum: TimeSum("", ev.RawLine(), -1)}
+	id := eventID{kind: idTime, ts: ev.Timestamp.UnixMicro(), source: ev.Source, rawSum: TimeSum(ev.Message, ev.Rest, ev.SplitAt())}
 	return id.encode()
 }
 

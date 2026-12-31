@@ -107,17 +107,24 @@ func fillSQL(ctx context.Context, conn *duckdb.Connection, opts options, ws time
 	}
 	total := int64(span.Seconds() * opts.Rate)
 	stepUS := int64(1e6 / opts.Rate)
-	// extra is the m173 attributes, in both the attributes and the raw
-	// line; needle puts needle173 in 1% of messages.
+	// extra is the m173 attributes, in both the attributes and the
+	// line; needle puts needle173 in 1% of messages. A row is stored as
+	// ingest stores it (#143): the message once, and the rest of the
+	// line with the offset the message goes back at. The messages hold
+	// no byte a JSON string escapes, so each is its own canonical
+	// encoding between the quotes.
 	extra, needle := `''`, `''`
 	if opts.Attrs == "m173" {
 		extra = `',"k":' || (r.i % 8) || ',"request_id":"r-' || r.i || '"'`
 		needle = `CASE WHEN hash(r.i, 6) % 100 = 0 THEN 'needle173 ' ELSE '' END`
 	}
-	q := `INSERT INTO ` + duckdb.CatalogA + `.events
+	q := `INSERT INTO ` + duckdb.CatalogA + `.events ("timestamp", service, level, message, host, source, attributes, rest, message_at, line_bytes)
 SELECT ts, svc, lvl, msg, 'soakseg', ?, '{"duration_ms":' || dur || ',"user_id":' || uid || extra || '}',
+  head || tail, strlen(head), strlen(head) + strlen(msg) + 2 + strlen(tail)
+FROM (SELECT *,
   '{"timestamp":"' || strftime(ts, '%Y-%m-%dT%H:%M:%S.%fZ') || '","service":"' || svc || '","level":"' || lvl ||
-  '","host":"soakseg","message":"' || msg || '","user_id":' || uid || ',"duration_ms":' || dur || extra || '}'
+  '","host":"soakseg","message":' AS head,
+  ',"user_id":' || uid || ',"duration_ms":' || dur || extra || '}' AS tail
 FROM (
   SELECT r.i, ?::TIMESTAMP + to_microseconds(r.i * ?) AS ts,
     'svc-' || lpad((hash(r.i, 1) % ?)::VARCHAR, 2, '0') AS svc,
@@ -126,7 +133,7 @@ FROM (
     ` + extra + ` AS extra,
     hash(r.i, 3) % 10000 AS uid, hash(r.i, 4) % 5000 AS dur
   FROM range(?, ?) r(i) JOIN temp.fillers f ON f.k = hash(r.i, 5) % ?
-)`
+))`
 	chunk := int64(rowGroupRows(opts))
 	began := time.Now()
 	var written int64

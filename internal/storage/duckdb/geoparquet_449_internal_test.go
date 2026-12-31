@@ -25,7 +25,7 @@ func TestGeoParquetIsOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	if err := file.InsertBatch(ctx, []ingest.Event{{Timestamp: time.Now().UTC(), Source: "x", Message: "m", Raw: "m"}}); err != nil {
+	if err := file.InsertBatch(ctx, []ingest.Event{{Timestamp: time.Now().UTC(), Source: "x", Message: "m", Rest: "m"}}); err != nil {
 		t.Fatal(err)
 	}
 	reader, err := OpenReader(ctx, file.Path(), ReaderOptions{TempDir: filepath.Join(dir, "t"), MemoryLimit: 64 << 20, Threads: 1, MaxTempBytes: -1})

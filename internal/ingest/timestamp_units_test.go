@@ -146,7 +146,7 @@ func TestDecodeEvent_UnstorableTimestamp(t *testing.T) {
 	journalNow = func() time.Time { return now }
 	t.Cleanup(func() { journalNow = old })
 	for _, attrs := range []map[string]any{nil, {"k": "v"}} {
-		ev := Event{Timestamp: time.UnixMilli(1715524321000000000).UTC(), Source: "default", Raw: `{"ts":1715524321000000000}`, Attributes: attrs}
+		ev := Event{Timestamp: time.UnixMilli(1715524321000000000).UTC(), Source: "default", Rest: `{"ts":1715524321000000000}`, Attributes: attrs}
 		got, err := decodeEvent(encodeEvent(1, ev))
 		if err != nil {
 			t.Fatal(err)
@@ -160,8 +160,8 @@ func TestDecodeEvent_UnstorableTimestamp(t *testing.T) {
 		if attrs != nil && got.Attributes["k"] != "v" {
 			t.Errorf("attributes %v lost k", got.Attributes)
 		}
-		if got.Raw != ev.Raw {
-			t.Errorf("raw %q, want %q", got.Raw, ev.Raw)
+		if got.RawLine() != ev.RawLine() {
+			t.Errorf("raw %q, want %q", got.RawLine(), ev.RawLine())
 		}
 	}
 }

@@ -97,7 +97,7 @@ func TestReview_LentSuspectOfSetAsideSegmentJournalledAtStop(t *testing.T) {
 	ring := int64(2 << 20)
 	first := marked("a", 3, map[int]string{0: "U"})
 	for i := range first {
-		first[i].Raw += strings.Repeat(" ", 300<<10)
+		first[i].Rest += strings.Repeat(" ", 300<<10)
 	}
 	appendJ(t, openJRing(t, dir, ring), first)
 	j, obs := openJObs(t, dir, ring)
@@ -271,7 +271,7 @@ func TestReview_DownStoreAtEndOfReplayQuarantinesNothing(t *testing.T) {
 func TestReview_DeadLetterDeletedFileNoPadding(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "dl")
 	d := OpenDeadLetter(DeadLetterOptions{Dir: dir})
-	big := deadEvent{ev: Event{Raw: strings.Repeat("a", 4096)}, reason: "conversion"}
+	big := deadEvent{ev: Event{Rest: strings.Repeat("a", 4096)}, reason: "conversion"}
 	if n, _ := d.Write([]deadEvent{big}); n != 1 {
 		t.Fatal("first write")
 	}
@@ -287,11 +287,11 @@ func TestReview_DeadLetterDeletedFileNoPadding(t *testing.T) {
 		}
 		return failingDLFile{f.(*os.File)}, nil
 	}
-	if n, err := d.Write([]deadEvent{{ev: Event{Raw: "x"}}}); n != 0 || err == nil {
+	if n, err := d.Write([]deadEvent{{ev: Event{Rest: "x"}}}); n != 0 || err == nil {
 		t.Fatalf("failed write: %d %v", n, err)
 	}
 	d.open = ok
-	if n, err := d.Write([]deadEvent{{ev: Event{Raw: "after"}}}); n != 1 || err != nil {
+	if n, err := d.Write([]deadEvent{{ev: Event{Rest: "after"}}}); n != 1 || err != nil {
 		t.Fatalf("write: %d %v", n, err)
 	}
 	files, _ = filepath.Glob(filepath.Join(dir, "*"+deadLetterExt))
@@ -326,7 +326,7 @@ func TestReview_DeadLetterCloseAfterSyncNotDropped(t *testing.T) {
 		}
 		return closeFailDLFile{f.(*os.File)}, nil
 	}
-	if n, err := d.Write([]deadEvent{{ev: Event{Raw: "kept"}}}); n != 1 || err != nil {
+	if n, err := d.Write([]deadEvent{{ev: Event{Rest: "kept"}}}); n != 1 || err != nil {
 		t.Fatalf("write: %d %v", n, err)
 	}
 	if recs := readDeadLetters(t, dir); len(recs) != 1 {

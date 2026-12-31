@@ -21,7 +21,17 @@ import (
 // the casts give the Parquet file the PRD §7.2 / §8.5 types instead:
 // TIMESTAMP_MICROS with isAdjustedToUTC=true, and the JSON logical type.
 // The JSON cast keeps the stored text byte for byte.
-const exportColumns = `CAST("timestamp" AS TIMESTAMPTZ) AS "timestamp", service, level, message, host, source, CAST(attributes AS JSON) AS attributes, raw`
+const exportColumns = `CAST("timestamp" AS TIMESTAMPTZ) AS "timestamp", service, level, message, host, source, CAST(attributes AS JSON) AS attributes, ` +
+	`rest, message_at, line_bytes, body_offset, body_length, body_cuts`
+
+// SchemaVersionKey is the key-value metadata key that holds a sealed
+// Parquet's row schema version, so a file read without its manifest
+// still says what it is (#143). SchemaVersion is the version this
+// build seals.
+const (
+	SchemaVersionKey = "logpond.schema_version"
+	SchemaVersion    = 2
+)
 
 // SealRowGroupBytes caps the uncompressed size of one Parquet row group
 // written by ExportParquet. The writer holds a whole row group in memory
@@ -189,7 +199,7 @@ func (c *Connection) ExportParquet(ctx context.Context, outPath string, promoted
 // is written via DuckDB's COPY statement, which guarantees a file
 // readable by the DuckDB CLI and pyarrow.
 //
-// Each promoted field becomes one more column after raw, named after
+// Each promoted field becomes one more column after body_cuts, named after
 // the field ("attributes.http.status_code") and holding
 // promote.ValueSQL computed from the attributes JSON, so a reader gets
 // the same value from the column as from the JSON. The value also
@@ -347,8 +357,8 @@ func (c *Connection) ExportParquetWith(ctx context.Context, outPath string, o Se
 		}
 	}
 	copyStmt := fmt.Sprintf(
-		`COPY (SELECT %s FROM %s) TO %s (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL %d, %s, KV_METADATA {%s: '%d'})`,
-		cols, src, quoteString(outPath), SealZstdLevel, rowGroup, ZstdLevelKey, SealZstdLevel,
+		`COPY (SELECT %s FROM %s) TO %s (FORMAT PARQUET, COMPRESSION 'zstd', COMPRESSION_LEVEL %d, %s, KV_METADATA {%s: '%d', %s: '%d'})`,
+		cols, src, quoteString(outPath), SealZstdLevel, rowGroup, ZstdLevelKey, SealZstdLevel, quoteString(SchemaVersionKey), SchemaVersion,
 	)
 	// setCopyThreads stores the copy's thread count and applies it. The
 	// clear after the copy runs on a context that is not cancelled, so a
@@ -590,13 +600,22 @@ func (c *Connection) planSeal(ctx context.Context, conn *sql.Conn, tr *sealTrace
 	return p, nil
 }
 
-// sealRowBytes estimates a row's event text (raw, attributes and
-// message) from a sample spread over each file: up to sealSampleRanges
+// sealRowBytes estimates a row's event text as it was before #143 (the
+// line, attributes and message) from a
+// sample spread over each file: up to sealSampleRanges
 // stretches of sealSampleRows rows, read through rowid ranges. It
 // returns the larger of the sample's mean and its 90th percentile, so a
 // burst of wider events between the stretches makes the slices smaller
 // rather than larger. The estimate sizes the slices and the parts' row
 // groups.
+//
+// A split row stores its message once, about half the text of a line
+// that is mostly message, and is still counted by its whole line
+// (line_bytes): sized by what is stored, a slice held twice the rows,
+// and the sealed file of an hour of 4KB events had 29 row groups of
+// 14MB of message where it had 39 of 10.5MB, which made a page of
+// results slower to read (#394). Counted this way a slice, and so a row
+// group, holds as many rows as before the split.
 func (c *Connection) sealRowBytes(ctx context.Context, conn *sql.Conn) (int64, error) {
 	files := 1
 	if c.path != "" {
@@ -615,8 +634,12 @@ func (c *Connection) sealRowBytes(ctx context.Context, conn *sql.Conn) (int64, e
 		step := n / k
 		for j := int64(0); j < k; j++ {
 			lo := j * step
-			parts = append(parts, fmt.Sprintf(`SELECT coalesce(strlen(raw), 0) + coalesce(strlen(attributes), 0) + coalesce(strlen(message), 0) AS b FROM %s WHERE rowid BETWEEN %d AND %d`,
-				c.sealTable(f), lo, lo+sealSampleRows-1))
+			line := "coalesce(line_bytes, strlen(rest), 0)"
+			if c.path != "" && c.LegacyFiles()[f] {
+				line = "coalesce(strlen(raw), 0)"
+			}
+			parts = append(parts, fmt.Sprintf(`SELECT %s + coalesce(strlen(attributes), 0) + coalesce(strlen(message), 0) AS b FROM %s WHERE rowid BETWEEN %d AND %d`,
+				line, c.sealTable(f), lo, lo+sealSampleRows-1))
 		}
 	}
 	if len(parts) == 0 {

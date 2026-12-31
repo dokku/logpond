@@ -161,7 +161,7 @@ func containsEvents(hour int) []ingest.Event {
 			Message:    fmt.Sprintf("row %d %s", i, v),
 			Source:     "default",
 			Attributes: map[string]any{"k": v, "s": v, "n": 1e6},
-			Raw:        fmt.Sprintf(`{"v":%q}`, v),
+			Rest:       fmt.Sprintf(`{"v":%q}`, v),
 		})
 	}
 	return out

@@ -55,6 +55,10 @@ func driverConn(dc any) driver.Conn {
 	return nil // which NewAppender refuses
 }
 
+// DriverConn is driverConn for a connection of this package that another
+// package's test helper appends through (internal/schema2test).
+func DriverConn(dc any) driver.Conn { return driverConn(dc) }
+
 // poolDriver leads from a pool to its connector.
 type poolDriver struct {
 	driver.Driver

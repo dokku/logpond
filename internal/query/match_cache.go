@@ -166,10 +166,15 @@ func (e *Executor) matchCache() *matchCache {
 }
 
 // whereKey is a compiled clause as a key: its SQL and its arguments with
-// their types, so "1" and 1 differ.
+// their types, so "1" and 1 differ, and its conditions on raw, which
+// are in neither: the SQL names each by a sum of what it compares.
 func whereKey(c Compiled) string {
 	var b strings.Builder
 	b.WriteString(c.SQL)
+	if len(c.mask) > 0 {
+		b.WriteByte(1)
+		b.WriteString(maskSpec(c.mask))
+	}
 	for _, a := range c.Args {
 		b.WriteByte(0)
 		switch v := a.(type) {

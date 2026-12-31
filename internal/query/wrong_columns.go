@@ -339,6 +339,13 @@ func (f *footer) judgeColumns(ctx context.Context, db *sql.DB, src string, types
 	if _, taken := byName["file_row_number"]; taken {
 		wrong, skip = append(wrong, `column "file_row_number" has a name that Logpond uses itself`), true
 	}
+	// And the names a filter on raw gives its own columns (maskSource):
+	// a stored one would answer in their place.
+	for name := range byName {
+		if ReservedColumn(name) {
+			wrong, skip = append(wrong, fmt.Sprintf("column %q has a name that Logpond uses itself", actual[name])), true
+		}
+	}
 	f.refused = strings.Join(wrong, "; ")
 	if skip {
 		f.wrong, f.adds = f.refused, nil

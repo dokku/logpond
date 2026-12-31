@@ -1,5 +1,7 @@
 package ingest
 
+import "unsafe"
+
 // The canonical string encoding (#143, PRD §7.2). A schema version 2
 // segment stores an event's line with its message value cut out, and
 // the line is rebuilt by putting the message back in this encoding, so
@@ -60,15 +62,22 @@ func appendCanonicalBody(dst []byte, s string) []byte {
 func CanonicalStringLen(s string) int {
 	n := len(s) + 2
 	for i := 0; i < len(s); i++ {
-		switch b := s[i]; {
-		case b == '"' || b == '\\' || b == '\b' || b == '\f' || b == '\n' || b == '\r' || b == '\t':
-			n++
-		case b < 0x20:
-			n += 5
-		}
+		n += int(canonicalExtra[s[i]])
 	}
 	return n
 }
+
+// canonicalExtra is how many bytes the encoding of each byte adds to
+// the byte itself: 1 for a short escape, 5 for a \u00xx one.
+var canonicalExtra = func() (t [256]uint8) {
+	for b := 0; b < 0x20; b++ {
+		t[b] = 5
+	}
+	for _, b := range []byte{'"', '\\', '\b', '\f', '\n', '\r', '\t'} {
+		t[b] = 1
+	}
+	return t
+}()
 
 // RebuildLine is the line of an event stored as its message and the
 // rest of the line: rest with the message's canonical encoding put
@@ -86,8 +95,12 @@ func RebuildLine(message, rest string, at int) string {
 	out = append(out, rest[:at]...)
 	out = AppendCanonicalString(out, message)
 	out = append(out, rest[at:]...)
-	return string(out)
+	return bytesString(out)
 }
+
+// bytesString is b as a string without a second copy. b must not be
+// used again.
+func bytesString(b []byte) string { return unsafe.String(unsafe.SliceData(b), len(b)) }
 
 // RebuildLinePrefix is the start of RebuildLine's line from the start
 // of its parts: message and rest are leading parts of the stored
@@ -106,9 +119,9 @@ func RebuildLinePrefix(message string, messageWhole bool, rest string, at int) s
 	out = append(out, '"')
 	out = appendCanonicalBody(out, message)
 	if !messageWhole {
-		return string(out)
+		return bytesString(out)
 	}
 	out = append(out, '"')
 	out = append(out, rest[at:]...)
-	return string(out)
+	return bytesString(out)
 }

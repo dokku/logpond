@@ -65,7 +65,7 @@ func evs(prefix string, n, pad int) []Event {
 			Timestamp: time.Date(2026, 12, 10, 12, 0, 0, i, time.UTC),
 			Source:    "default",
 			Message:   fmt.Sprintf("%s-%d", prefix, i),
-			Raw:       fmt.Sprintf(`{"m":"%s-%d","p":"%s"}`, prefix, i, strings.Repeat("x", pad)),
+			Rest:      fmt.Sprintf(`{"m":"%s-%d","p":"%s"}`, prefix, i, strings.Repeat("x", pad)),
 		}
 	}
 	return out
@@ -432,14 +432,14 @@ func TestJournal_RoundTrip(t *testing.T) {
 		{
 			Timestamp: time.Date(2026, 12, 10, 1, 2, 3, 456789123, time.UTC),
 			Service:   "svc", Level: "warn", Message: big, Host: "h", Source: "src",
-			Raw: "raw \xff\xfe invalid utf-8",
+			Rest: "raw \xff\xfe invalid utf-8",
 			Attributes: map[string]any{
 				"n": json.Number("1e+21"), "b": true, "z": nil, "s": "<tag>",
 				"a":      []any{json.Number("1"), "x", map[string]any{"k": json.Number("2.5")}},
 				"nested": map[string]any{"deep": map[string]any{"v": "ünïcode"}},
 			},
 		},
-		{Timestamp: time.Date(12000, 1, 1, 0, 0, 0, 1, time.UTC), Service: "\xc3", Raw: "{}"},
+		{Timestamp: time.Date(12000, 1, 1, 0, 0, 0, 1, time.UTC), Service: "\xc3", Rest: "{}"},
 		{Timestamp: time.Unix(0, 0).UTC(), Attributes: map[string]any{"nan": math.NaN()}},
 	}
 	dir := filepath.Join(t.TempDir(), "ingest-journal")
@@ -455,12 +455,12 @@ func TestJournal_RoundTrip(t *testing.T) {
 		g := got[i]
 		// Invalid UTF-8 comes back as U+FFFD (#323), as ingest makes it
 		// since; the rest of each string is kept byte for byte.
-		want.Service, want.Raw = validUTF8([]byte(want.Service)), validUTF8([]byte(want.Raw))
+		want.Service, want.Rest = validUTF8([]byte(want.Service)), validUTF8([]byte(want.RawLine()))
 		if !g.Timestamp.Equal(want.Timestamp) {
 			t.Errorf("%d: timestamp %v, want %v", i, g.Timestamp, want.Timestamp)
 		}
 		if g.Service != want.Service || g.Level != want.Level || g.Message != want.Message ||
-			g.Host != want.Host || g.Source != want.Source || g.Raw != want.Raw {
+			g.Host != want.Host || g.Source != want.Source || g.RawLine() != want.RawLine() {
 			t.Errorf("%d: core fields changed", i)
 		}
 		if a, b := EncodeAttributes(g.Attributes), EncodeAttributes(want.Attributes); a != b {
@@ -471,14 +471,14 @@ func TestJournal_RoundTrip(t *testing.T) {
 
 func TestJournal_LargestLegalEvent(t *testing.T) {
 	line := strings.Repeat(`"<`, MaxBodyBytes/2)
-	ev := Event{Timestamp: time.Now().UTC(), Raw: line, Attributes: map[string]any{"a": strings.Repeat("<", 1<<20)}}
+	ev := Event{Timestamp: time.Now().UTC(), Rest: line, Attributes: map[string]any{"a": strings.Repeat("<", 1<<20)}}
 	dir := filepath.Join(t.TempDir(), "ingest-journal")
 	j := openJ(t, dir)
 	appendJ(t, j, []Event{ev})
 	_ = j.Close()
 	j = openJ(t, dir)
 	got, err := j.loadChunk()
-	if err != nil || len(got) != 1 || got[0].Raw != line {
+	if err != nil || len(got) != 1 || got[0].RawLine() != line {
 		t.Fatalf("the 32MiB event did not come back: %d events, err %v", len(got), err)
 	}
 }
@@ -488,7 +488,7 @@ func TestJournal_RecordOverCapDroppedOthersKept(t *testing.T) {
 	maxRecordBytes = 4 << 10
 	t.Cleanup(func() { maxRecordBytes = old })
 	events := evs("e", 3, 0)
-	events[1].Raw = strings.Repeat("x", 8<<10)
+	events[1].Rest = strings.Repeat("x", 8<<10)
 	dir := filepath.Join(t.TempDir(), "ingest-journal")
 	j := openJ(t, dir)
 	dropped, err := j.Append(events)

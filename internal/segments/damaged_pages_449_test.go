@@ -99,7 +99,7 @@ func TestCopyCheck_DamagedParquetKeepsTheFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := c.DB().ExecContext(ctx, "INSERT INTO a.main.events BY NAME SELECT * FROM read_parquet('"+parquet+"')"); err != nil {
+			if _, err := c.DB().ExecContext(ctx, "INSERT INTO a.main.events BY NAME SELECT * EXCLUDE (raw), raw AS rest FROM read_parquet('"+parquet+"')"); err != nil {
 				t.Fatal(err)
 			}
 			if err := c.Close(); err != nil {

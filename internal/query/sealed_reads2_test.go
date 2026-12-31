@@ -28,7 +28,7 @@ func sizedEvent(e int) func(i int) ingest.Event {
 		return ingest.Event{
 			Service: []string{"api", "web"}[i%2], Level: "info", Source: "default",
 			Message:    fmt.Sprintf("m%05d needle %s", i, msg),
-			Raw:        fmt.Sprintf("r%05d %s", i, raw),
+			Rest:       fmt.Sprintf("r%05d %s", i, raw),
 			Attributes: map[string]any{"k": fmt.Sprintf("v%d", i%50), "pad": fmt.Sprintf("p%05d %s", i, attr)},
 		}
 	}

@@ -118,6 +118,7 @@ type file struct {
 	// a file out, and nil when they could not be read; ruledOut is set
 	// when the WHERE rules the file out, so it is never read.
 	types    map[string]string
+	columns  []query.FileColumn
 	stats    *query.FileStats
 	ruledOut bool
 }
@@ -247,9 +248,8 @@ const mostNeed = 1 << 46
 // sizeMemory sizes the memory limit from the files' footers (#173): a
 // derived limit grows to Threads times the largest one-thread need, a
 // set one too small for one thread is an error. The need includes the
-// file's footer, read under memory_limit (#304); a group's footers are
-// read one at a time (two 40MB footers read together at 64MB), and
-// their parsed copies live outside memory_limit.
+// file's footer, read under memory_limit (#304): each thread holds one
+// while it opens a file. Their parsed copies live outside memory_limit.
 func (r *Reader) sizeMemory(ctx context.Context, explicit bool) error {
 	var need int64
 	var path string
@@ -280,8 +280,27 @@ func (r *Reader) sizeMemory(ctx context.Context, explicit bool) error {
 		return nil
 	}
 	r.opts.MemoryLimit = formatKB(want)
-	if err := r.conn.SetMemoryLimit(ctx, r.opts.MemoryLimit); err != nil {
+	if err := r.applyLimit(ctx); err != nil {
 		return fmt.Errorf("setting the memory limit: %w", err)
+	}
+	return nil
+}
+
+// applyLimit sets the memory limit in opts, and the thread count again:
+// SetMemoryLimit goes back to a thread per CPU on a connection without an
+// expected event size. DuckDB opens as many files ahead as it has threads
+// and holds each one's footer while it reads it, so a limit for Threads of
+// them ran out of memory on files with large footers (#394).
+func (r *Reader) applyLimit(ctx context.Context) error {
+	if err := r.conn.SetMemoryLimit(ctx, r.opts.MemoryLimit); err != nil {
+		return err
+	}
+	return r.applyThreads(ctx)
+}
+
+func (r *Reader) applyThreads(ctx context.Context) error {
+	if _, err := r.conn.Conn().ExecContext(ctx, fmt.Sprintf("SET GLOBAL threads=%d", r.opts.Threads)); err != nil {
+		return fmt.Errorf("setting the thread count: %w", err)
 	}
 	return nil
 }
@@ -308,10 +327,13 @@ func (r *Reader) openDB(ctx context.Context) error {
 		return fmt.Errorf("opening duckdb: %w", err)
 	}
 	r.conn = conn
+	if err := r.applyThreads(ctx); err != nil {
+		_ = r.Close()
+		return err
+	}
 	// Every statement runs on the connection duckdb.Open keeps open:
 	// the reader runs one query at a time.
 	for _, stmt := range []string{
-		fmt.Sprintf("SET GLOBAL threads=%d", r.opts.Threads),
 		"SET GLOBAL temp_directory='" + escape(tmp) + "'",
 		"SET enable_progress_bar=false",
 		"SET GLOBAL parquet_metadata_cache=true",
@@ -365,7 +387,7 @@ func (r *Reader) fitFooter(ctx context.Context, path string, explicit bool) (int
 	cur, _ := config.ParseDuckDBSize(r.opts.MemoryLimit)
 	if want := fb + footerHeadroom; want > cur {
 		r.opts.MemoryLimit = formatKB(want)
-		if err := r.conn.SetMemoryLimit(ctx, r.opts.MemoryLimit); err != nil {
+		if err := r.applyLimit(ctx); err != nil {
 			return 0, fmt.Errorf("setting the memory limit: %w", err)
 		}
 	}
@@ -382,6 +404,7 @@ func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
 	}
 	cols := map[string]string{}
 	var schema []string
+	var columns []query.FileColumn
 	for rows.Next() {
 		var name, typ string
 		var a, b, c, d sql.NullString
@@ -391,6 +414,7 @@ func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
 		}
 		cols[name] = typ
 		schema = append(schema, name+" "+typ)
+		columns = append(columns, query.FileColumn{Name: name, Type: typ})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -406,10 +430,15 @@ func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
 	if len(missing) > 0 {
 		return nil, &InputError{Path: s.Path, Msg: "not a Logpond segment (missing columns: " + strings.Join(missing, ", ") + ")"}
 	}
+	for c := range cols {
+		if query.ReservedColumn(c) {
+			return nil, &InputError{Path: s.Path, Msg: fmt.Sprintf("column %q has a name that Logpond uses itself", c)}
+		}
+	}
 	if t := cols["timestamp"]; t != "TIMESTAMP" && t != "TIMESTAMP WITH TIME ZONE" {
 		return nil, &InputError{Path: s.Path, Msg: "not a Logpond segment (timestamp column is " + t + ")"}
 	}
-	f := &file{segmentFile: s, schemaKey: strings.Join(schema, "\x00"), layout: layout, types: cols}
+	f := &file{segmentFile: s, schemaKey: strings.Join(schema, "\x00"), layout: layout, types: cols, columns: columns}
 
 	stats, err := db.QueryContext(ctx, `SELECT row_group_num_rows,
 		epoch_us(TRY_CAST(stats_min_value AS TIMESTAMPTZ)), epoch_us(TRY_CAST(stats_max_value AS TIMESTAMPTZ))
@@ -524,7 +553,7 @@ func (r *Reader) compile(ctx context.Context, pres parser.Result) error {
 		}
 		if g.where.CanRuleOut() {
 			// Without statistics the file is read, as before #305.
-			if fs, err := query.ReadFileStats(ctx, r.conn.Conn(), f.Duck, f.types); err == nil {
+			if fs, err := query.ReadFileStats(ctx, r.conn.Conn(), f.Duck, f.columns); err == nil {
 				f.stats = fs
 			}
 			f.ruledOut = g.where.RuledOut(f.stats)
@@ -731,16 +760,12 @@ func (r *Reader) windowOf(ctx context.Context, cols Columns, a, b int64, n int, 
 		if len(paths) == 0 {
 			continue
 		}
-		where := `"timestamp" >= ? AND "timestamp" < ?`
-		args = append(args, from, to)
-		if g.where.SQL != "" {
-			where += " AND (" + g.where.SQL + ")"
-			args = append(args, g.where.Args...)
-		}
+		where := query.CombineAnd(query.Compiled{SQL: `"timestamp" >= ? AND "timestamp" < ?`, Args: []any{from, to}}, g.where)
 		fileCol, row, tie, rowOpt := g.positions()
+		src := g.layout.Masked(readParquet(paths, ", filename='"+fileCol+"'"+rowOpt), where)
+		args = append(args, where.Args...)
 		parts = append(parts, "SELECT "+query.StoredRowSelect(g.layout, attrsOnly, ts)+
-			", "+fileCol+" AS lp_file, "+row+" AS lp_row, "+tie+" AS lp_tie FROM "+
-			readParquet(paths, ", filename='"+fileCol+"'"+rowOpt)+" WHERE "+where)
+			", "+fileCol+" AS lp_file, "+row+" AS lp_row, "+tie+" AS lp_tie FROM "+src+" WHERE "+where.SQL)
 	}
 	if len(parts) == 0 {
 		return nil, nil

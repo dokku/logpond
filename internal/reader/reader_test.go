@@ -21,6 +21,7 @@ import (
 	"github.com/dokku/logpond/internal/query"
 	"github.com/dokku/logpond/internal/query/parser"
 	"github.com/dokku/logpond/internal/reader"
+	"github.com/dokku/logpond/internal/schema2test"
 	"github.com/dokku/logpond/internal/segments"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
@@ -50,9 +51,13 @@ var fixtureWindows = []fixtureWindow{
 }
 
 type fixture struct {
-	dataDir  string
-	sealed   string // the sealed segments directory
-	paths    map[int]string
+	dataDir string
+	sealed  string // the sealed segments directory
+	paths   map[int]string
+	// sealedV2 holds a copy of each window's file as this build sealed
+	// it, a row schema version 2 file; paths are the same events as
+	// version 1 files, the kind every build before #394 sealed.
+	sealedV2 map[int]string
 	cat      *catalog.Catalog
 	executor *query.Executor
 }
@@ -95,7 +100,7 @@ func windowEvents(hour int) []ingest.Event {
 			ev.Source = "nginx"
 		}
 		raw, _ := json.Marshal(map[string]any{"msg": ev.Message, "i": i, "hour": hour})
-		ev.Raw = string(raw)
+		ev.Rest = string(raw)
 		out = append(out, ev)
 	}
 	return out
@@ -152,6 +157,14 @@ func newFixture(t *testing.T) *fixture {
 		}
 		if seg.State != catalog.StateSealed || !seg.LocalPath.Valid {
 			t.Fatalf("segment %s is %s, want sealed", id, seg.State)
+		}
+		if f.sealedV2 == nil {
+			f.sealedV2 = map[int]string{}
+		}
+		f.sealedV2[w.hour] = filepath.Join(t.TempDir(), filepath.Base(seg.LocalPath.String))
+		copyFile(t, seg.LocalPath.String, f.sealedV2[w.hour])
+		if err := schema2test.Version1(ctx, seg.LocalPath.String); err != nil {
+			t.Fatalf("rewrite as version 1: %v", err)
 		}
 		if w.legacy {
 			rewriteLegacy(t, seg.LocalPath.String)

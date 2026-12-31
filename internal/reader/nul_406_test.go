@@ -38,7 +38,7 @@ func TestRead_NUL(t *testing.T) {
 	var evs []ingest.Event
 	for i, m := range msgs {
 		evs = append(evs, ingest.Event{Timestamp: clock.Add(time.Duration(i) * time.Second), Source: "default", Level: "info",
-			Message: m, Attributes: map[string]any{}, Raw: "{}"})
+			Message: m, Attributes: map[string]any{}, Rest: "{}"})
 	}
 	if err := mgr.Flush(ctx, evs); err != nil {
 		t.Fatal(err)

@@ -250,17 +250,15 @@ func facetValueSQL(field string, promoted promote.Snapshot, layout Layout) (stri
 	return facetExpr(field, promoted, layout)
 }
 
-// whereSQL is base's clause for layout as " WHERE ..." or "", and its
-// arguments.
-func facetWhere(base *segmentWhere, layout Layout) (string, []any, error) {
+// facetFrom is src with base's clause for layout applied, as the text
+// after FROM ("src WHERE ...", or src), and its arguments.
+func facetFrom(src string, base *segmentWhere, layout Layout) (string, []any, error) {
 	w, err := base.forLayout(layout)
 	if err != nil {
 		return "", nil, err
 	}
-	if w.SQL == "" {
-		return "", nil, nil
-	}
-	return " WHERE " + w.SQL, append([]any{}, w.Args...), nil
+	from, args := layout.filtered(src, w)
+	return from, append([]any{}, args...), nil
 }
 
 // exactSetQuery counts every value of jobs' fields in one statement,
@@ -285,7 +283,7 @@ func (e *Executor) exactSetQuery(jobs []*facetJob, promoted promote.Snapshot, ba
 		return r
 	}
 	q.build = func(src string, layout Layout) (string, []any, error) {
-		where, args, err := facetWhere(base, layout)
+		from, args, err := facetFrom(src, base, layout)
 		if err != nil {
 			return "", nil, err
 		}
@@ -304,7 +302,7 @@ func (e *Executor) exactSetQuery(jobs []*facetJob, promoted promote.Snapshot, ba
 		// Concatenated rather than formatted: the WHERE clause can hold
 		// a literal %.
 		return "SELECT " + strings.Join(gs, ", ") + ", " + strings.Join(rs, ", ") + ", COUNT(*) FROM (SELECT " +
-			strings.Join(vals, ", ") + " FROM " + src + where + ") GROUP BY GROUPING SETS (" + strings.Join(sets, ", ") + ")", args, nil
+			strings.Join(vals, ", ") + " FROM " + from + ") GROUP BY GROUPING SETS (" + strings.Join(sets, ", ") + ")", args, nil
 	}
 	q.scan = func(rows *sql.Rows) error {
 		n := len(jobs)
@@ -362,12 +360,12 @@ func (e *Executor) phaseAQuery(j *facetJob, i int, promoted promote.Snapshot, ba
 			if err != nil {
 				return "", nil, err
 			}
-			where, args, err := facetWhere(base, layout)
+			from, args, err := facetFrom(src, base, layout)
 			if err != nil {
 				return "", nil, err
 			}
 			return fmt.Sprintf("SELECT COUNT(pv), approx_count_distinct(pv), approx_top_k(r, %d) FROM (SELECT pv, ", j.k) +
-				render("pv") + " AS r FROM (SELECT " + value + " AS pv FROM " + src + where + ") WHERE pv IS NOT NULL)", args, nil
+				render("pv") + " AS r FROM (SELECT " + value + " AS pv FROM " + from + ") WHERE pv IS NOT NULL)", args, nil
 		},
 		scan: func(rows *sql.Rows) error {
 			p, err := scanPhaseA(rows)
@@ -400,12 +398,12 @@ func (e *Executor) candidateQuery(j *facetJob, promoted promote.Snapshot, base *
 			if err != nil {
 				return "", nil, err
 			}
-			where, args, err := facetWhere(base, layout)
+			from, args, err := facetFrom(src, base, layout)
 			if err != nil {
 				return "", nil, err
 			}
 			cands, candArgs := textList(j.cands)
-			return "SELECT r, COUNT(*) FROM (SELECT " + render("pv") + " AS r FROM (SELECT " + value + " AS pv FROM " + src + where +
+			return "SELECT r, COUNT(*) FROM (SELECT " + render("pv") + " AS r FROM (SELECT " + value + " AS pv FROM " + from +
 				") WHERE pv IS NOT NULL) WHERE r IN (SELECT " + cands + ") GROUP BY r", append(args, candArgs), nil
 		},
 		scan: func(rows *sql.Rows) error {
@@ -476,7 +474,7 @@ func (e *Executor) runFacetQueries(ctx context.Context, s catalog.Segment, base 
 			return nil
 		}
 		for _, q := range qs {
-			sqlText, args, err := q.build("events", nil)
+			sqlText, args, err := q.build("events", openLayout)
 			if err != nil {
 				return err
 			}

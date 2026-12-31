@@ -169,7 +169,7 @@ test("a segment rehydrated from the Segments tab shows its limit, extends and ev
     await expect(dialog(page)).toBeHidden();
 
     // The job finishes and the whole row is replaced, not nested.
-    await expect(row.locator(".rh156-limit")).toHaveText(/^until \w{3} \d+, \d\d:\d\d$/, { timeout: 30_000 });
+    await expect(row.locator(".rh156-limit")).toHaveText(/^until \w{3} \d+(, \d{4})?, \d\d:\d\d$/, { timeout: 30_000 });
     await expect(page.locator(`#segment-${id}`)).toHaveCount(1);
     await expect(page.locator("tr tr")).toHaveCount(0);
     const first = Date.parse(await row.locator(".rh156-limit time").getAttribute("datetime"));

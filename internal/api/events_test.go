@@ -52,7 +52,7 @@ func newEventsFixture(t *testing.T, cfg *config.Config) *eventsFixture {
 	}
 	t.Cleanup(func() { _ = fx.mgr.Close() })
 	big := mkAPIEvent(t, "2026-05-12T14:30:00Z", "api", "error", strings.Repeat("m", 10000))
-	big.Raw = `{"html":"<html><script>alert(1)</script>","pad":"` + strings.Repeat("r", 9000) + `"}`
+	big.Rest = `{"html":"<html><script>alert(1)</script>","pad":"` + strings.Repeat("r", 9000) + `"}`
 	big.Attributes = map[string]any{"stack": strings.Repeat("s", 5000), "http": map[string]any{"body": strings.Repeat("b", 5000)}, "n": 1}
 	small := mkAPIEvent(t, "2026-05-12T14:30:01Z", "api", "info", "small")
 	if err := fx.mgr.Flush(ctx, []ingest.Event{big, small}); err != nil {

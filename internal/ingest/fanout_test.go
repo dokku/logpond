@@ -116,7 +116,7 @@ func TestFanout_ConcurrentPublishersAndSubscribers(t *testing.T) {
 // (#142).
 func TestFanout_ByteBound(t *testing.T) {
 	f := NewFanout()
-	big := Event{Raw: strings.Repeat("x", 10_000)}
+	big := Event{Rest: strings.Repeat("x", 10_000)}
 	size := EventSize(big)
 	sub := f.SubscribeBounded(100, 2*size+size/2)
 	f.Publish([]Event{big, big, big, big})
@@ -132,7 +132,7 @@ func TestFanout_ByteBound(t *testing.T) {
 	}
 	<-sub.Events
 	sub.Release()
-	huge := Event{Raw: strings.Repeat("x", 100_000)}
+	huge := Event{Rest: strings.Repeat("x", 100_000)}
 	f.Publish([]Event{huge})
 	if got := len(sub.Events); got != 1 {
 		t.Fatalf("an event larger than the bound was not queued into an empty queue")
@@ -145,7 +145,7 @@ func TestFanout_ByteBound(t *testing.T) {
 func TestFanout_UnreleasedSizesDoNotBlockPublish(t *testing.T) {
 	f := NewFanout()
 	sub := f.SubscribeBounded(2, 1<<30)
-	ev := Event{Raw: "x"}
+	ev := Event{Rest: "x"}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

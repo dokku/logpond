@@ -60,6 +60,17 @@ const (
 	// faultJSONColumn is the same in a column that the file itself says is
 	// JSON: DuckDB checks its values as it reads them, before any cast.
 	faultJSONColumn
+	// faultLines is a row whose line is longer than the file's footer
+	// says a line can be (#394): a filter on raw is given memory for the
+	// longest line the footer tells of, and the function that builds the
+	// lines stops at a longer one (duckdb.ErrLineTooLong). No file that
+	// Logpond wrote has one.
+	faultLines
+	// faultSplit is a split row in a file from elsewhere whose footer
+	// says it has none, read as whole lines only (#394,
+	// duckdb.ErrRowSplit). The file is then read as one with split
+	// rows, and the statement runs again.
+	faultSplit
 )
 
 // why is the fault for the warning. DuckDB's own text is not in it: that
@@ -70,6 +81,10 @@ func (d dataFault) why() string {
 		return "a text column holds bytes that are not UTF-8"
 	case faultJSON, faultJSONColumn:
 		return "its attributes hold text that is not JSON"
+	case faultLines:
+		return "a line is longer than its footer says"
+	case faultSplit:
+		return "a row is split where its footer says none is"
 	}
 	return "some of its data is damaged or missing"
 }
@@ -139,6 +154,9 @@ var dataFaults = []struct {
 	// lower() of a text that is not UTF-8. The error also makes the
 	// instance useless.
 	{internalError, "invalid code point detected in Utf8Proc::", faultText},
+	// The function's own error, as the driver hands it to DuckDB.
+	{invalidInput, "database/sql/driver: API error: " + duckdb.ErrLineTooLong.Error(), faultLines},
+	{invalidInput, "database/sql/driver: API error: " + duckdb.ErrRowSplit.Error(), faultSplit},
 }
 
 var (
@@ -268,8 +286,10 @@ func (st *sealedStmt) again(err error, emitted bool) bool {
 	if emitted || !errors.As(err, &ra) {
 		return false
 	}
-	if faultOf(err) == faultJSON && !st.recast {
+	if fault := faultOf(err); fault == faultJSON && !st.recast {
 		st.recast = true
+	} else if fault == faultSplit && !st.resplit {
+		st.resplit = true
 	} else {
 		st.failed = true
 	}
@@ -308,6 +328,17 @@ func (e *Executor) judgeRead(ctx context.Context, sess *session, st sealedStmt, 
 		nf.jsonCast, nf.stat = true, stat
 		nf.casts = append(append([]string{}, f.casts...), castAttributes(`"attributes"`, "VARCHAR")+` AS "attributes"`)
 		e.footers.keep(f.key, seg.ID, &nf)
+		return errReadAgain{err}
+	}
+	if fault == faultSplit && !f.wholeRefuted {
+		if st.resplit {
+			return err // the footer that says so was lost meanwhile
+		}
+		e.logger.Warn("a segment's footer says it holds whole lines only, and a row of it is split; filters on raw read its messages from now on", "id", seg.ID, "path", path)
+		nf := f.splitFound()
+		nf.stat = stat
+		e.footers.keep(f.key, seg.ID, nf)
+		e.forgetMatches(seg.ID)
 		return errReadAgain{err}
 	}
 	if !st.failed || isErrorType(err, driver.ErrorTypeInternal) {

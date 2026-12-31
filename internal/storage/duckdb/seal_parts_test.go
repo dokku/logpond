@@ -404,7 +404,7 @@ func wideSegment(t *testing.T, n, size int) *duckdb.Connection {
 	for i := 0; i < n; i++ {
 		ev := orderEvent(i, i)
 		ev.Message += pad
-		ev.Raw += pad
+		ev.Rest += pad
 		batch = append(batch, ev)
 		if len(batch) == 200 || i == n-1 {
 			if err := c.InsertBatch(context.Background(), batch); err != nil {

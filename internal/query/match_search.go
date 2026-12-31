@@ -31,6 +31,22 @@ type searchTerm struct {
 	lazy *lazyKMP
 	// wild is a wildcard term's automaton; the fields above are unused.
 	wild *wildMatcher
+	// straddles is termStraddles of the term.
+	straddles bool
+}
+
+// inRest reports whether the term is in the rest of ev's line: in rest
+// before the place its message was taken from or after it, not across
+// the two (#394), as SQL reads a stored row (searchSplitSQL).
+func (t *searchTerm) inRest(ev *ingest.Event) bool {
+	if !t.in(ev.Rest) {
+		return false
+	}
+	at := int(ev.MessageAt)
+	if !t.straddles || at <= 0 || at >= len(ev.Rest) {
+		return true
+	}
+	return t.in(ev.Rest[:at]) || t.in(ev.Rest[at:])
 }
 
 // lazyKMP is a KMP table built the first time it is needed.
@@ -55,6 +71,12 @@ func PrepareSearch(search string) *Search {
 // refuses, which ValidateSearch keeps out but a stored search may still
 // hold, is matched as the literal text of its word, as SQL matches it.
 func prepareSearchTerm(t SearchTerm) *searchTerm {
+	p := prepareSearchTermOf(t)
+	p.straddles = termStraddles(t)
+	return p
+}
+
+func prepareSearchTermOf(t SearchTerm) *searchTerm {
 	if !t.Wildcard {
 		return prepareTerm(t.Text)
 	}
@@ -86,12 +108,12 @@ func prepareTerm(term string) *searchTerm {
 // event.
 func (q *Search) Empty() bool { return len(q.terms) == 0 }
 
-// Match reports whether every term is in ev's message or raw, ignoring
+// Match reports whether every term is in ev's message or rest, ignoring
 // case, as MatchSearch does. It stops at the first term in neither.
 func (q *Search) Match(ev ingest.Event) bool {
 	for i := range q.terms {
 		t := &q.terms[i]
-		if !t.in(ev.Message) && !t.in(ev.Raw) {
+		if !t.in(ev.Message) && !t.inRest(&ev) {
 			return false
 		}
 	}

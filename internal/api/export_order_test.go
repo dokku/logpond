@@ -210,7 +210,7 @@ func TestExport_WriteDeadline(t *testing.T) {
 	evs := make([]ingest.Event, 4000)
 	for i := range evs {
 		evs[i] = exportEventAt(i, nil)
-		evs[i].Raw = strings.Repeat("r", 4096)
+		evs[i].Rest = strings.Repeat("r", 4096)
 	}
 	if err := mgr.Flush(context.Background(), evs); err != nil {
 		t.Fatal(err)

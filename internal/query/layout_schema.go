@@ -4,6 +4,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"strconv"
+	"strings"
 )
 
 // Row schema versions (PRD §7.2, #143). A version 1 file stores an
@@ -20,6 +21,33 @@ const (
 // version when it is not 1. No column has this name: every other entry
 // is a promoted column, whose name starts with AttributePrefix.
 const layoutSchemaKey = "logpond.schema_version"
+
+// layoutSplitFromKey is the Layout entry that holds the smallest
+// message_at of a version 2 file's split rows, when the file's footer
+// proves it (footer.splitFrom); see Layout.splitFrom. Only a sealed
+// file's footer sets it.
+const layoutSplitFromKey = "logpond.message_at_min"
+
+// layoutLineLimitKey is the Layout entry that holds the longest line a
+// split row of a version 2 file can have (footer.lineLimit), which a
+// statement with conditions on raw holds the file to (maskSource). Only
+// a sealed file's footer sets it.
+const layoutLineLimitKey = "logpond.line_bytes_max"
+
+// layoutOwnKey is the Layout entry of a version 2 file or open segment
+// whose rows Logpond wrote itself and has had since: their line_bytes
+// is the line's length. An imported or rehydrated file's is whatever
+// its writer put there, and a filter on raw does not go by it
+// (Layout.ownLengths).
+const layoutOwnKey = "logpond.own_rows"
+
+// layoutWholeKey is the Layout entry of a version 2 file from elsewhere
+// whose footer says that no row has a message_at of 0 or more, so that
+// every row's line is its rest (Layout.wholeClaimed). The footer's
+// writer can have it wrong, so a statement that goes by it has the function check each
+// row (maskSource), and nothing else reads the entry: a file Logpond
+// sealed itself has layoutSplitFromKey for the same.
+const layoutWholeKey = "logpond.whole_lines_claimed"
 
 // Version 2's line columns.
 const (
@@ -52,14 +80,61 @@ func LayoutOf(columns map[string]string) Layout {
 	return l
 }
 
+// openLayout is the layout of an open segment: no promoted columns,
+// and version 2 rows. A file from before #143 is read through a
+// projection that gives it the same columns (duckdb.SchemaSQL), so
+// every open segment has this layout.
+var openLayout = Layout{layoutSchemaKey: strconv.Itoa(SchemaV2), layoutOwnKey: "1"}
+
 // SchemaVersion is the row schema version of the segment the layout
-// describes. A layout that names none, the nil layout of an open
-// segment included, is version 1.
+// describes. A layout that names none is version 1.
 func (l Layout) SchemaVersion() int {
 	if l[layoutSchemaKey] == strconv.Itoa(SchemaV2) {
 		return SchemaV2
 	}
 	return SchemaV1
+}
+
+// splitFrom is the offset every split row of the file starts its
+// message at or after, when that is known: no row of the file has a
+// message_at below it, and a row with none stores its line whole. A
+// file known to hold whole lines only gives the largest offset.
+func (l Layout) splitFrom() (int64, bool) {
+	s, ok := l[layoutSplitFromKey]
+	if !ok || l.SchemaVersion() < SchemaV2 {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	return n, err == nil
+}
+
+// ownLengths reports whether a row's line_bytes can be taken for its
+// line's length: Logpond wrote the rows.
+func (l Layout) ownLengths() bool { return l[layoutOwnKey] != "" }
+
+// wholeClaimed reports whether the footer of a file from elsewhere says
+// that it holds whole lines only, which is not known until its rows
+// are read.
+func (l Layout) wholeClaimed() bool {
+	return l[layoutWholeKey] != "" && l.SchemaVersion() >= SchemaV2
+}
+
+// withoutWhole is a copy of l that no longer says so.
+func (l Layout) withoutWhole() Layout {
+	out := Layout{}
+	for k, t := range l {
+		if k != layoutWholeKey {
+			out[k] = t
+		}
+	}
+	return out
+}
+
+// lineLimit is the longest line a split row of the file can have, 0
+// when nothing says: an open segment, or a file read outside the pool.
+func (l Layout) lineLimit() int64 {
+	n, _ := strconv.ParseInt(l[layoutLineLimitKey], 10, 64)
+	return max(n, 0)
 }
 
 // WithSchema returns a copy of l that names row schema version v.
@@ -78,7 +153,7 @@ func (l Layout) WithSchema(v int) Layout {
 // Promoted calls fn for each promoted column of the layout.
 func (l Layout) Promoted(fn func(name, sqlType string)) {
 	for name, typ := range l {
-		if name != layoutSchemaKey {
+		if strings.HasPrefix(name, AttributePrefix) {
 			fn(name, typ)
 		}
 	}
@@ -92,6 +167,23 @@ func (l Layout) lineColumn() string {
 	}
 	return colRaw
 }
+
+// wholeLineSQL is true for a version 2 row that stores its line whole.
+const wholeLineSQL = "(" + atSQL + " IS NULL OR " + atSQL + " < 0)"
+
+// atSQL is a row's message_at as the reader takes it. Logpond writes an
+// INTEGER, on which the cast does nothing; an imported file's column can
+// be any integer type (#411), and a value no line can have is read as
+// none, a whole-line row.
+const atSQL = "TRY_CAST(message_at AS INTEGER)"
+
+// wholeAtSQL is true for a row of a file read as whole lines only whose
+// message_at is as the footer says: NULL or below 0, before any cast.
+const wholeAtSQL = "(message_at IS NULL OR message_at < 0)"
+
+// lineBytesSQL is a row's line_bytes as a filter takes it: a value no
+// line can have, which only an imported file holds, is read as none.
+const lineBytesSQL = "CAST(TRY_CAST(line_bytes AS INTEGER) AS BIGINT)"
 
 // timeSumSQL is the SQL for the sum a time id carries (PRD §13.32), as
 // hex text. A version 1 row's is md5(raw). A version 2 whole-line

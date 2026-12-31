@@ -29,7 +29,7 @@ func events443(r *rand.Rand, n, size int) []ingest.Event {
 		for j := range b {
 			b[j] = letters[r.Intn(len(letters))]
 		}
-		out[i] = ingest.Event{Timestamp: time.Date(2026, 5, 12, 11, 0, i%3600, 0, time.UTC), Source: "s", Message: string(b), Raw: string(b)}
+		out[i] = ingest.Event{Timestamp: time.Date(2026, 5, 12, 11, 0, i%3600, 0, time.UTC), Source: "s", Message: string(b), Rest: string(b)}
 	}
 	return out
 }
@@ -568,7 +568,7 @@ func TestOpenWith443_EscapedEventsNeedMoreThanEstimated(t *testing.T) {
 	}
 	lt := strings.Repeat("<", 2<<20)
 	for range 6 {
-		if err := c.InsertBatch(ctx, []ingest.Event{{Timestamp: time.Date(2026, 5, 12, 11, 0, 0, 0, time.UTC), Source: "s", Raw: lt, Attributes: map[string]any{"m": lt}}}); err != nil {
+		if err := c.InsertBatch(ctx, []ingest.Event{{Timestamp: time.Date(2026, 5, 12, 11, 0, 0, 0, time.UTC), Source: "s", Rest: lt, Attributes: map[string]any{"m": lt}}}); err != nil {
 			t.Fatal(err)
 		}
 	}

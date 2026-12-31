@@ -140,6 +140,14 @@ type ReaderOptions struct {
 	// OnHeldReads, when set, is told once when Close has waited
 	// heldReadWarnAfter for reads still open.
 	OnHeldReads func(open int, d time.Duration)
+	// Legacy says which of the two files has the events table of before
+	// #143: the segment's Connection.LegacyFiles.
+	Legacy [2]bool
+	// LineLimit, above 0, is the longest line a filter on raw builds on
+	// the reader (#394): the line buffer is outside memory_limit, so it
+	// is held to what one thread of a statement is granted. A longer
+	// line fails the statement with ErrLineMemory.
+	LineLimit int64
 }
 
 // Reader is a read-only DuckDB instance on an active segment's two files
@@ -193,8 +201,15 @@ func OpenReader(ctx context.Context, path string, o ReaderOptions) (*Reader, err
 			for f, cat := range catalogs {
 				stmts = append(stmts, fmt.Sprintf("ATTACH %s AS %s (READ_ONLY)", quoteString(dbFile(path, f)), quoteIdent(cat)))
 			}
-			stmts = append(stmts, "USE memory", eventsViewSQL, keyedEventsViewSQL)
+			stmts = append(stmts, "USE memory")
 			for _, s := range stmts {
+				if initErr = exec(s); initErr != nil {
+					return
+				}
+			}
+			// The views read each file as version 2 rows, whichever
+			// table it has (#143).
+			for _, s := range viewsSQL(o.Legacy) {
 				if initErr = exec(s); initErr != nil {
 					return
 				}
@@ -212,6 +227,10 @@ func OpenReader(ctx context.Context, path string, o ReaderOptions) (*Reader, err
 	db.SetMaxOpenConns(maxConns)
 	db.SetMaxIdleConns(maxConns)
 	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("opening a reader on %s: %w", path, err)
+	}
+	if err := registerFunctions(ctx, db, o.LineLimit, nil); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("opening a reader on %s: %w", path, err)
 	}

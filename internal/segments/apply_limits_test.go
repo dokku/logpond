@@ -151,5 +151,5 @@ func TestApplyLimitsSmallExplicitOpen(t *testing.T) {
 type ingestEvent = ingest.Event
 
 func testEvent(ts time.Time) ingest.Event {
-	return ingest.Event{Timestamp: ts, Source: "default", Attributes: map[string]any{}, Message: "m", Raw: `{}`}
+	return ingest.Event{Timestamp: ts, Source: "default", Attributes: map[string]any{}, Message: "m", Rest: `{}`}
 }

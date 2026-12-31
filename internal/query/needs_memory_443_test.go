@@ -56,7 +56,7 @@ func TestEvent443_InAnHourThatNeedsMemory(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
 	late := now.Add(-48 * time.Hour)
-	if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: late, Source: "s", Message: "late", Raw: "late"}}); err != nil {
+	if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: late, Source: "s", Message: "late", Rest: "late"}}); err != nil {
 		t.Fatal(err)
 	}
 	req := query.Request{From: late.Add(-time.Minute), To: late.Add(time.Minute), Limit: 10}

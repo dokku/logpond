@@ -237,7 +237,7 @@ func newSealManagerAt392(t *testing.T, now *time.Time, obs segments.SealObserver
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
-	if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: *now, Source: "default", Attributes: map[string]any{}, Raw: "a"}}); err != nil {
+	if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: *now, Source: "default", Attributes: map[string]any{}, Rest: "a"}}); err != nil {
 		t.Fatal(err)
 	}
 	return mgr
@@ -379,7 +379,7 @@ func TestSealSegments392_AuditShutdown(t *testing.T) {
 	// Shutdown begins as the first of two seals commits.
 	mgr := newSealManagerAt392(t, &now, sealObserver392(stop))
 	now = now.Add(30 * time.Minute)
-	if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: now, Source: "default", Attributes: map[string]any{}, Raw: "b"}}); err != nil {
+	if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: now, Source: "default", Attributes: map[string]any{}, Rest: "b"}}); err != nil {
 		t.Fatal(err)
 	}
 	e.srv.sealer = mgr

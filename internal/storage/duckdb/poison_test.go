@@ -23,21 +23,21 @@ func TestInsertBatch_RefusedRowIsPoison(t *testing.T) {
 	}
 	defer c.Close()
 	now := time.Date(2026, 5, 12, 10, 0, 0, 0, time.UTC)
-	good := ingest.Event{Timestamp: now, Source: "s", Raw: "ok", Message: "m"}
+	good := ingest.Event{Timestamp: now, Source: "s", Rest: "ok", Message: "m"}
 	cases := []struct {
 		name   string
 		bad    ingest.Event
 		reason string
 	}{
-		{"timestamp past year 294246", ingest.Event{Timestamp: time.Date(300000, 1, 1, 0, 0, 0, 0, time.UTC), Source: "s", Raw: "x"}, "conversion"},
-		{"invalid UTF-8 in raw", ingest.Event{Timestamp: now, Source: "s", Raw: "a\xffb"}, "invalid_utf8"},
+		{"timestamp past year 294246", ingest.Event{Timestamp: time.Date(300000, 1, 1, 0, 0, 0, 0, time.UTC), Source: "s", Rest: "x"}, "conversion"},
+		{"invalid UTF-8 in rest", ingest.Event{Timestamp: now, Source: "s", Rest: "a\xffb"}, "invalid_utf8"},
 		{"invalid UTF-8 in message", ingest.Event{Timestamp: now, Source: "s", Message: "a\xffb"}, "invalid_utf8"},
 		{"invalid UTF-8 beside a NUL", ingest.Event{Timestamp: now, Source: "s", Message: "a\x00\xffb"}, "invalid_utf8"},
 		{"invalid UTF-8 in service", ingest.Event{Timestamp: now, Source: "s", Service: "a\xffb"}, "invalid_utf8"},
 		{"invalid UTF-8 in level", ingest.Event{Timestamp: now, Source: "s", Level: "a\xffb"}, "invalid_utf8"},
 		{"invalid UTF-8 in host", ingest.Event{Timestamp: now, Source: "s", Host: "a\xffb"}, "invalid_utf8"},
 		{"invalid UTF-8 in source", ingest.Event{Timestamp: now, Source: "a\xffb"}, "invalid_utf8"},
-		{"a surrogate in raw", ingest.Event{Timestamp: now, Source: "s", Raw: "a\xed\xa0\x80b"}, "invalid_utf8"},
+		{"a surrogate in rest", ingest.Event{Timestamp: now, Source: "s", Rest: "a\xed\xa0\x80b"}, "invalid_utf8"},
 	}
 	want := int64(0)
 	for _, tc := range cases {
@@ -74,7 +74,7 @@ func TestInsertBatch_OutOfMemoryIsRetained(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	big := ingest.Event{Timestamp: time.Now(), Source: "s", Raw: strings.Repeat("x", 300<<20)}
+	big := ingest.Event{Timestamp: time.Now(), Source: "s", Rest: strings.Repeat("x", 300<<20)}
 	err = c.InsertBatch(ctx, []ingest.Event{big})
 	if err == nil {
 		t.Skip("the 300MiB row stored under a 64MB limit")
@@ -137,7 +137,7 @@ func TestInsertBatch_ValidTextIsKept(t *testing.T) {
 		t.Errorf("%d of %d messages did not come back as they were", len(want), len(evs))
 	}
 
-	mustInsert(t, c, []ingest.Event{{Timestamp: now, Source: "attrs", Raw: "x", Attributes: map[string]any{"k\xff": "v\xff"}}})
+	mustInsert(t, c, []ingest.Event{{Timestamp: now, Source: "attrs", Rest: "x", Attributes: map[string]any{"k\xff": "v\xff"}}})
 	var nulls int64
 	if err := c.DB().QueryRowContext(ctx, "SELECT count(*) FROM events WHERE source = 'attrs' AND (attributes IS NULL OR NOT json_valid(attributes))").Scan(&nulls); err != nil || nulls != 0 {
 		t.Errorf("%d events lost their attributes, %v", nulls, err)

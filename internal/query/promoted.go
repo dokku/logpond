@@ -38,7 +38,20 @@ type segmentWhere struct {
 	search bool
 	// static holds the clause per row schema version (index version-1)
 	// when the filter names no promoted field.
-	static [SchemaV2]*Compiled
+	// A version 2 segment has two: one for rows Logpond wrote and has
+	// had since, and one for any other (staticSlot).
+	static [SchemaV2 + 1]*Compiled
+}
+
+// staticSlot is the index of layout's clause in segmentWhere.static.
+func staticSlot(layout Layout) int {
+	switch {
+	case layout.SchemaVersion() < SchemaV2:
+		return 0
+	case layout.ownLengths():
+		return 1
+	}
+	return 2
 }
 
 // newSegmentWhere compiles filter between head and the free-text
@@ -54,14 +67,20 @@ func newSegmentWhere(filter Node, promoted promote.Snapshot, head []Compiled, te
 	if referencesPromoted(filter, promoted) {
 		return w, nil
 	}
-	w.static[SchemaV1-1] = &c
-	w.static[SchemaV2-1] = &c
+	w.static = [SchemaV2 + 1]*Compiled{&c, &c, &c}
 	if w.search || readsLine(filter) {
-		c2, err := w.compile(Layout(nil).WithSchema(SchemaV2))
-		if err != nil {
-			return nil, err
+		for _, l := range []Layout{openLayout, Layout(nil).WithSchema(SchemaV2)} {
+			c2, err := w.compile(l)
+			if err != nil {
+				return nil, err
+			}
+			w.static[staticSlot(l)] = &c2
+			if rawRange(filter) {
+				// A range on raw compiles by the file's footer
+				// (Layout.splitFrom), so once per version 2 segment.
+				w.static[staticSlot(l)] = nil
+			}
 		}
-		w.static[SchemaV2-1] = &c2
 	}
 	return w, nil
 }
@@ -87,7 +106,7 @@ func (w *segmentWhere) window() Compiled { return CombineAnd(w.head...) }
 
 // forLayout returns the clause for a segment with the given layout.
 func (w *segmentWhere) forLayout(layout Layout) (Compiled, error) {
-	if c := w.static[layout.SchemaVersion()-1]; c != nil {
+	if c := w.static[staticSlot(layout)]; c != nil {
 		return *c, nil
 	}
 	return w.compile(layout)
@@ -105,6 +124,26 @@ func readsLine(n Node) bool {
 		}
 	case Leaf:
 		return x.Op == OpSearch || x.Field == colRaw
+	}
+	return false
+}
+
+// rawRange reports whether n holds a range on raw.
+func rawRange(n Node) bool {
+	switch x := n.(type) {
+	case Group:
+		for _, c := range x.Children {
+			if rawRange(c) {
+				return true
+			}
+		}
+	case Leaf:
+		if x.Field == colRaw {
+			switch x.Op {
+			case OpGt, OpGte, OpLt, OpLte:
+				return true
+			}
+		}
 	}
 	return false
 }

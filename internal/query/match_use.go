@@ -99,7 +99,7 @@ func (e *Executor) matchSearch(ctx context.Context, s catalog.Segment, w *segmen
 	var positions []int64
 	var keySeg catalog.Segment
 	// The filter is not in the statement: the entry's rows matched it.
-	keysWhere := andCompiled(window, cursorC)
+	keysWhere := CombineAnd(window, cursorC)
 	err = e.runSealed(ctx, sealedStmt{
 		seg: s, form: formMatchKeys, sameFile: m.key.file,
 		where: func(Layout) (Compiled, error) { return keysWhere, nil },

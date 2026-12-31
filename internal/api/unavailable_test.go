@@ -73,7 +73,7 @@ func TestQuery_UnavailableSegmentWarnings(t *testing.T) {
 	t.Cleanup(func() { _ = mgr.Close() })
 	for _, ts := range []time.Time{time.Date(2026, 5, 12, 13, 10, 0, 0, time.UTC), time.Date(2026, 5, 12, 14, 10, 0, 0, time.UTC)} {
 		now = ts.Add(20 * time.Minute)
-		if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: ts, Source: "default", Message: "m", Attributes: map[string]any{}, Raw: "m"}}); err != nil {
+		if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: ts, Source: "default", Message: "m", Attributes: map[string]any{}, Rest: "m"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -158,7 +158,7 @@ func TestQuery_SegmentReopeningIs503(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
-	if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: now.Add(-20 * time.Minute), Source: "default", Message: "m", Attributes: map[string]any{}, Raw: "m"}}); err != nil {
+	if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: now.Add(-20 * time.Minute), Source: "default", Message: "m", Attributes: map[string]any{}, Rest: "m"}}); err != nil {
 		t.Fatal(err)
 	}
 	buf := ingest.NewBuffer(1 << 20)

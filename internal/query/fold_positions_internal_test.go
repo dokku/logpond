@@ -30,7 +30,7 @@ func TestFoldKeysSQL(t *testing.T) {
 	} {
 		k := *keys
 		k.places = c.places
-		sqlText, args := foldKeysSQL("src", clause, c.bitmap, &k)
+		sqlText, args := foldKeysSQL("src", nil, clause, c.bitmap, &k)
 		if !reflect.DeepEqual(args, c.args) {
 			t.Errorf("%s: arguments %v, want %v", c.name, args, c.args)
 		}
@@ -64,7 +64,7 @@ func TestPositionsRows_BlockJoin(t *testing.T) {
 				sqlText, _ := facetPositionsSQL("src", " WHERE message LIKE ?", []any{"%x%"}, true, []scanCol{col("service")}, approx, match)
 				k := *keys
 				k.places = places
-				branch, _ := foldKeysSQL("src", clause, true, &k)
+				branch, _ := foldKeysSQL("src", nil, clause, true, &k)
 				sqlText += branch
 				label := fmt.Sprintf("%d approximate, match %d, places %q", len(approx), match, places.SQL)
 				for _, bad := range []string{", lp_k", "CROSS JOIN lp_k", "CROSS JOIN lp_bm", "JOIN lp_bm", "lp_bm.lp_b", "ON get_bit", "= 1 AND get_bit", "SEMI JOIN"} {

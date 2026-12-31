@@ -24,7 +24,7 @@ func largeBatch(start time.Time, first, n, size int) []ingest.Event {
 			Timestamp: start.Add(time.Duration(first+i) * time.Millisecond),
 			Source:    "default",
 			Message:   s,
-			Raw:       s,
+			Rest:      s,
 		}
 	}
 	return out
@@ -210,17 +210,17 @@ func TestInsertBatch_AttributesThatDoNotEncode(t *testing.T) {
 	ev := ingest.Event{
 		Timestamp:  time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC),
 		Source:     "default",
-		Raw:        "level=info took=NaN",
+		Rest:       "level=info took=NaN",
 		Attributes: map[string]any{"took": func() {}},
 	}
 	if err := c.InsertBatch(ctx, []ingest.Event{ev}); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
 	var attrs, raw string
-	if err := c.DB().QueryRowContext(ctx, "SELECT attributes, raw FROM events").Scan(&attrs, &raw); err != nil {
+	if err := c.DB().QueryRowContext(ctx, "SELECT attributes, rest FROM events").Scan(&attrs, &raw); err != nil {
 		t.Fatalf("select: %v", err)
 	}
-	if !strings.Contains(attrs, "logpond_attributes_error") || raw != ev.Raw {
+	if !strings.Contains(attrs, "logpond_attributes_error") || raw != ev.RawLine() {
 		t.Errorf("attributes = %s, raw = %q", attrs, raw)
 	}
 }

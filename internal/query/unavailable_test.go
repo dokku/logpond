@@ -80,7 +80,7 @@ func TestExecutor_SkipsUnavailableSegment(t *testing.T) {
 	t.Cleanup(func() { _ = mgr.Close() })
 	for _, ts := range []time.Time{time.Date(2026, 5, 12, 13, 10, 0, 0, time.UTC), time.Date(2026, 5, 12, 14, 10, 0, 0, time.UTC)} {
 		now = ts.Add(20 * time.Minute)
-		if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: ts, Source: "default", Attributes: map[string]any{}, Raw: ts.Format(time.Kitchen)}}); err != nil {
+		if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: ts, Source: "default", Attributes: map[string]any{}, Rest: ts.Format(time.Kitchen)}}); err != nil {
 			t.Fatal(err)
 		}
 	}
