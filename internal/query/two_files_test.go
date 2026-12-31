@@ -47,7 +47,7 @@ func TestExecutor_ReadsBothFilesOfAnActiveSegment(t *testing.T) {
 				Service:    "api",
 				Message:    tag,
 				Attributes: map[string]any{"tag": tag, "pad": filler},
-				Raw:        tag,
+				Rest:       tag,
 			}
 		}
 		return out

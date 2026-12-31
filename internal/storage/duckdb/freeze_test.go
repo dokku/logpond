@@ -19,7 +19,7 @@ func freezeEvents(prefix string, n int) []ingest.Event {
 			Timestamp:  time.Date(2026, 5, 12, 14, 0, 0, i*1000, time.UTC),
 			Source:     "default",
 			Attributes: map[string]any{},
-			Raw:        fmt.Sprintf("%s-%d", prefix, i),
+			Rest:       fmt.Sprintf("%s-%d", prefix, i),
 		}
 	}
 	return evs
@@ -206,7 +206,7 @@ func TestConnection_InsertsRaceExport(t *testing.T) {
 			if !frozen {
 				t.Fatalf("no insert returned ErrFrozen in %d batches after the export", maxBatches)
 			}
-			rows, err := c.DB().QueryContext(ctx, "SELECT split_part(raw, '-', 1), count(*) FROM read_parquet(?) GROUP BY 1", out)
+			rows, err := c.DB().QueryContext(ctx, "SELECT split_part(rest, '-', 1), count(*) FROM read_parquet(?) GROUP BY 1", out)
 			if err != nil {
 				t.Fatal(err)
 			}

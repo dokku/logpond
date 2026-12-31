@@ -38,7 +38,7 @@ func events443(n, size int, at time.Time) []ingest.Event {
 		for j := range b {
 			b[j] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[r.Intn(64)]
 		}
-		out[i] = ingest.Event{Timestamp: at.Add(time.Duration(i) * time.Second), Source: "old", Message: string(b), Raw: string(b), Attributes: map[string]any{}}
+		out[i] = ingest.Event{Timestamp: at.Add(time.Duration(i) * time.Second), Source: "old", Message: string(b), Rest: string(b), Attributes: map[string]any{}}
 	}
 	return out
 }
@@ -183,7 +183,7 @@ func (e *env443) flush(n int) {
 	e.t.Helper()
 	evs := make([]ingest.Event, n)
 	for i := range evs {
-		evs[i] = ingest.Event{Timestamp: e.clock.Now(), Source: "new", Message: "m", Raw: "m", Attributes: map[string]any{}}
+		evs[i] = ingest.Event{Timestamp: e.clock.Now(), Source: "new", Message: "m", Rest: "m", Attributes: map[string]any{}}
 	}
 	if err := e.mgr.Flush(context.Background(), evs); err != nil {
 		e.t.Fatalf("flush: %v", err)
@@ -356,7 +356,7 @@ func TestSeal443_HourThatNeverFits(t *testing.T) {
 		t.Errorf("bounds %v to %v, known %v; want those it had while it was open", lo, hi, ok)
 	}
 	// An event of that hour goes to the current one, marked late.
-	if err := e.mgr.Flush(ctx, []ingest.Event{{Timestamp: time.Date(2026, 5, 12, 14, 59, 0, 0, time.UTC), Source: "new", Raw: "x", Attributes: map[string]any{}}}); err != nil {
+	if err := e.mgr.Flush(ctx, []ingest.Event{{Timestamp: time.Date(2026, 5, 12, 14, 59, 0, 0, time.UTC), Source: "new", Rest: "x", Attributes: map[string]any{}}}); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.count("202605121500"); n != 1 {
@@ -450,7 +450,7 @@ func TestUnopened443_Concurrent(t *testing.T) {
 	go func() {
 		defer close(flushed)
 		for range 30 {
-			evs := []ingest.Event{{Timestamp: e.clock.Now(), Source: "new", Raw: "x", Attributes: map[string]any{}}}
+			evs := []ingest.Event{{Timestamp: e.clock.Now(), Source: "new", Rest: "x", Attributes: map[string]any{}}}
 			if err := e.mgr.Flush(ctx, evs); err != nil {
 				t.Errorf("flush: %v", err)
 			}
@@ -739,7 +739,7 @@ func TestReopen443_EscapedEventsStaySearchable(t *testing.T) {
 	e.start("128MB", "128MB") // to write them without a checkpoint
 	lt := strings.Repeat("<", 2<<20)
 	for range 6 {
-		if err := e.mgr.Flush(ctx, []ingest.Event{{Timestamp: e.clock.Now(), Source: "new", Raw: lt, Attributes: map[string]any{"m": lt}}}); err != nil {
+		if err := e.mgr.Flush(ctx, []ingest.Event{{Timestamp: e.clock.Now(), Source: "new", Rest: lt, Attributes: map[string]any{"m": lt}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -928,7 +928,7 @@ func TestFlush443_LateSegmentsArePaced(t *testing.T) {
 	}
 	for _, wait := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 4 * time.Minute} {
 		closeIt(id)
-		evs := []ingest.Event{{Timestamp: e.clock.Now(), Source: "new", Raw: "held", Attributes: map[string]any{}}}
+		evs := []ingest.Event{{Timestamp: e.clock.Now(), Source: "new", Rest: "held", Attributes: map[string]any{}}}
 		for i := range 3 {
 			err := e.mgr.Flush(ctx, evs)
 			if i == 0 && err != nil {
@@ -1251,7 +1251,7 @@ func TestSeal443_GivesItsPlaceUnderLoad(t *testing.T) {
 				return
 			default:
 			}
-			ev := ingest.Event{Timestamp: time.Date(2026, 5, 12, 14, 59, 0, 0, time.UTC), Source: "late", Raw: "x", Attributes: map[string]any{}}
+			ev := ingest.Event{Timestamp: time.Date(2026, 5, 12, 14, 59, 0, 0, time.UTC), Source: "late", Rest: "x", Attributes: map[string]any{}}
 			if err := e.mgr.Flush(ctx, []ingest.Event{ev}); err != nil {
 				t.Errorf("flush: %v", err)
 				return
@@ -1333,7 +1333,7 @@ func TestSeal443_WriteAsItGivesItsPlace(t *testing.T) {
 		}
 	}})
 	late := time.Date(2026, 5, 12, 14, 59, 0, 0, time.UTC)
-	if err := e.mgr.Flush(ctx, []ingest.Event{{Timestamp: late, Source: "late", Raw: "x", Attributes: map[string]any{}}}); err != nil {
+	if err := e.mgr.Flush(ctx, []ingest.Event{{Timestamp: late, Source: "late", Rest: "x", Attributes: map[string]any{}}}); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.count("202605121500"); n != 1 {

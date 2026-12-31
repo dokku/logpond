@@ -334,7 +334,7 @@ func TestRun_TiedRowsWrittenBetweenPages(t *testing.T) {
 		out := make([]ingest.Event, n)
 		for i := range out {
 			m := fmt.Sprintf("%s%04d", prefix, i)
-			out[i] = ingest.Event{Timestamp: pagingBase, Source: "default", Message: m, Raw: m, Attributes: map[string]any{"pad": pad}}
+			out[i] = ingest.Event{Timestamp: pagingBase, Source: "default", Message: m, Rest: m, Attributes: map[string]any{"pad": pad}}
 		}
 		return out
 	}

@@ -91,7 +91,7 @@ func TestConnector443_FailedOpenClosesTheInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.InsertBatch(ctx, []ingest.Event{{Timestamp: time.Now(), Source: "s", Raw: "x"}}); err != nil {
+	if err := c.InsertBatch(ctx, []ingest.Event{{Timestamp: time.Now(), Source: "s", Rest: "x"}}); err != nil {
 		t.Fatal(err)
 	}
 	if n := openFDs443(t, path); n == 0 {

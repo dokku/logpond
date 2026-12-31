@@ -288,10 +288,10 @@ func TestFoldWorstCasesLinear(t *testing.T) {
 // while both match.
 func TestSearchMatchesMatchSearch(t *testing.T) {
 	evs := []ingest.Event{
-		{Message: "GET /users/42 returned 500", Raw: `{"msg":"GET /users/42 returned 500"}`},
-		{Message: "İstanbul timeout", Raw: `{"m":"x"}`},
-		{Message: "café au lait", Raw: "{}"},
-		{Message: "", Raw: ""},
+		{Message: "GET /users/42 returned 500", Rest: `{"msg":"GET /users/42 returned 500"}`},
+		{Message: "İstanbul timeout", Rest: `{"m":"x"}`},
+		{Message: "café au lait", Rest: "{}"},
+		{Message: "", Rest: ""},
 	}
 	for _, term := range []string{"returned 500", "  RETURNED  ", "timeout", "Café", "users/42", "", "zzz"} {
 		q := PrepareSearch(term)
@@ -328,7 +328,7 @@ func TestSearchMatchesMatchSearch(t *testing.T) {
 func TestFoldAllocatesNothing(t *testing.T) {
 	text := strings.Repeat("hello world ", 100)
 	big := "İ" + strings.Repeat("lorem ipsum dolor sit amet ", 1200)
-	ev := ingest.Event{Message: text, Raw: big}
+	ev := ingest.Event{Message: text, Rest: big}
 	for _, sub := range []string{"needle", "café", "café au lait with milk", "café au lait with milk and sugar please", "timeout", "ʼn"} {
 		q := PrepareSearch(sub)
 		allocs := testing.AllocsPerRun(20, func() {

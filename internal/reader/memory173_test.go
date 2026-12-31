@@ -45,7 +45,7 @@ func TestRead173_LargeEventsSizeTheLimit(t *testing.T) {
 		evs = append(evs, ingest.Event{
 			Timestamp: time.Date(2026, 5, 12, 10, 0, 0, 0, time.UTC).Add(time.Duration(i) * time.Second),
 			Service:   "api", Level: "info", Source: "default", Message: fmt.Sprintf("m%d %s", i, pad),
-			Attributes: map[string]any{"pad": pad}, Raw: pad,
+			Attributes: map[string]any{"pad": pad}, Rest: pad,
 		})
 	}
 	if err := mgr.Flush(ctx, evs); err != nil {

@@ -101,7 +101,7 @@ func (e *diskEnv) flush13(t *testing.T, prefix string, n int) {
 	t.Helper()
 	evs := make([]ingest.Event, n)
 	for i := range evs {
-		evs[i] = ingest.Event{Timestamp: time.Date(2026, 5, 12, 13, 10, 0, i*1000, time.UTC), Source: "default", Attributes: map[string]any{}, Raw: fmt.Sprintf("%s-%d", prefix, i)}
+		evs[i] = ingest.Event{Timestamp: time.Date(2026, 5, 12, 13, 10, 0, i*1000, time.UTC), Source: "default", Attributes: map[string]any{}, Rest: fmt.Sprintf("%s-%d", prefix, i)}
 	}
 	if err := e.mgr.Flush(context.Background(), evs); err != nil {
 		t.Fatal(err)
@@ -201,7 +201,7 @@ func TestSeal_FailureRollsBackAndPutsSegmentBack(t *testing.T) {
 		t.Fatalf("spill folder left: %v", err)
 	}
 	// A late event for the window is written to it.
-	if err := e.mgr.Flush(context.Background(), []ingest.Event{{Timestamp: time.Date(2026, 5, 12, 13, 50, 0, 0, time.UTC), Source: "default", Attributes: map[string]any{}, Raw: "late"}}); err != nil {
+	if err := e.mgr.Flush(context.Background(), []ingest.Event{{Timestamp: time.Date(2026, 5, 12, 13, 50, 0, 0, time.UTC), Source: "default", Attributes: map[string]any{}, Rest: "late"}}); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.countOpen(t, w13); n != 11 {
@@ -473,7 +473,7 @@ func TestRecover_DeferredReopenOnFullDisk(t *testing.T) {
 	full.Store(false)
 	done := make(chan error, 1)
 	go func() {
-		done <- e.mgr.Flush(ctx, []ingest.Event{{Timestamp: e.clock.Now(), Source: "default", Attributes: map[string]any{}, Raw: "b"}})
+		done <- e.mgr.Flush(ctx, []ingest.Event{{Timestamp: e.clock.Now(), Source: "default", Attributes: map[string]any{}, Rest: "b"}})
 	}()
 	_, _ = e.mgr.SealOnce(ctx)
 	if err := <-done; err != nil {
@@ -630,7 +630,7 @@ func TestQueue_BehindClosedHourAndClose(t *testing.T) {
 	if _, err := e.mgr.Recover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.mgr.Flush(ctx, []ingest.Event{{Timestamp: e.clock.Now(), Source: "default", Attributes: map[string]any{}, Raw: "c"}}); err != nil {
+	if err := e.mgr.Flush(ctx, []ingest.Event{{Timestamp: e.clock.Now(), Source: "default", Attributes: map[string]any{}, Rest: "c"}}); err != nil {
 		t.Fatal(err)
 	}
 	e.clock.Set(time.Date(2026, 5, 12, 15, 30, 0, 0, time.UTC))

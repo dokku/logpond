@@ -49,7 +49,7 @@ func TestInsertBatch_CommitOutOfMemory(t *testing.T) {
 			ids = append(ids, id)
 			text := id + strings.Repeat("x", 8192)
 			events[i] = ingest.Event{Timestamp: time.UnixMicro(int64(next)).UTC(), Source: "s", Service: id, Host: id, Level: id,
-				Message: text, Raw: text, Attributes: map[string]any{"id": id}}
+				Message: text, Rest: text, Attributes: map[string]any{"id": id}}
 		}
 		err := c.InsertBatch(ctx, events)
 		if err == nil {
@@ -65,7 +65,7 @@ func TestInsertBatch_CommitOutOfMemory(t *testing.T) {
 		if _, err := c.DB().ExecContext(ctx, "SET GLOBAL memory_limit='1GB'"); err != nil {
 			t.Fatal(err)
 		}
-		rows, err := c.Query(ctx, "SELECT epoch_us(\"timestamp\"), service, host, level, message, raw, attributes::VARCHAR FROM events")
+		rows, err := c.Query(ctx, "SELECT epoch_us(\"timestamp\"), service, host, level, message, rest, attributes::VARCHAR FROM events")
 		if err != nil {
 			t.Fatalf("%s: %v", when, err)
 		}

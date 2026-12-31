@@ -151,7 +151,7 @@ func m142Events(size int) []ingest.Event {
 			Level:      "info",
 			Host:       "app-1",
 			Message:    msg,
-			Raw:        string(raw),
+			Rest:       string(raw),
 			Attributes: map[string]any{"http": map[string]any{"status_code": 200, "endpoint": "/v1/items"}},
 		}
 	}

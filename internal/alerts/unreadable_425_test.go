@@ -34,7 +34,7 @@ func TestAlert425_DamagedSegment(t *testing.T) {
 	defer func() { _ = mgr.Close() }()
 	var evs []ingest.Event
 	for i := range 200 {
-		evs = append(evs, ingest.Event{Timestamp: clock.Add(time.Duration(i) * time.Second), Service: "api", Level: "error", Message: "refused", Source: "default", Raw: "{}"})
+		evs = append(evs, ingest.Event{Timestamp: clock.Add(time.Duration(i) * time.Second), Service: "api", Level: "error", Message: "refused", Source: "default", Rest: "{}"})
 	}
 	if err := mgr.Flush(ctx, evs); err != nil {
 		t.Fatal(err)

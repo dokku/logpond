@@ -71,7 +71,7 @@ func countFixture(t *testing.T, maxThreads int) (*catalog.Catalog, *segments.Man
 			out[i] = ingest.Event{
 				Timestamp: base.Add(time.Duration(i) * time.Millisecond), Source: "default",
 				Level: []string{"info", "warn", "error"}[i%3], Service: "api", Message: fmt.Sprintf("%s %d", tag, i),
-				Attributes: map[string]any{"tag": tag, "odd": i%2 == 1, "pad": filler}, Raw: tag,
+				Attributes: map[string]any{"tag": tag, "odd": i%2 == 1, "pad": filler}, Rest: tag,
 			}
 		}
 		return out

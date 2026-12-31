@@ -29,6 +29,17 @@ import (
 // connector takes it.
 type settings struct {
 	mu sync.Mutex
+	// lazyFunctions is OpenOptions.LazyFunctions, and functions whether
+	// Functions has registered them since, under functionsMu: mu is taken
+	// by each connection as it opens, and registering opens one.
+	lazyFunctions bool
+	// lines bounds the large line buffers of a database file's
+	// statements at the memory limit it was opened with; nil without
+	// one. The limit a seal or a replay sets for a while does not move
+	// it, and a reopen keeps the count.
+	lines       *lineBudget
+	functionsMu sync.Mutex
+	functions   bool
 	// limit is the memory_limit in effect, "" for DuckDB's default.
 	limit string
 	// threads is the thread count for limit, 0 for DuckDB's default.
@@ -58,8 +69,11 @@ type settings struct {
 }
 
 func newSettings(opts OpenOptions) *settings {
-	s := &settings{eventSize: opts.EventSize, maxThreads: opts.MaxThreads}
+	s := &settings{eventSize: opts.EventSize, maxThreads: opts.MaxThreads, lazyFunctions: opts.LazyFunctions}
 	s.limit, s.threads = opts.MemoryLimit, s.threadsFor(opts.MemoryLimit)
+	if n, err := config.ParseDuckDBSize(opts.MemoryLimit); err == nil && n > 0 {
+		s.lines = &lineBudget{limit: n}
+	}
 	return s
 }
 

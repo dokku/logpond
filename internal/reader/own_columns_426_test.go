@@ -253,3 +253,31 @@ func TestRead414_NameIsNotAPattern(t *testing.T) {
 		}
 	}
 }
+
+// #394: a filter on raw of a version 2 file is answered from columns
+// that a function makes for the statement. A file with a column of such
+// a name would answer for itself, so it is refused, with or without a
+// filter, and on a version 1 file too.
+func TestRead394_ReservedColumnIsRefused(t *testing.T) {
+	for _, schema := range []int{1, 2} {
+		for _, extra := range []string{
+			`, '1' AS __logpond_raw_mask`,
+			`, true AS "__LOGPOND_RAW_0123456789abcdef"`,
+		} {
+			for _, q := range []string{"", "raw:*n*"} {
+				path := filepath.Join(t.TempDir(), "a.parquet")
+				write426(t, path, "a", schema, extra)
+				_, err := reader.Open(context.Background(), reader.Options{Paths: []string{path}, Query: q})
+				if !reader.IsInputError(err) || !strings.Contains(err.Error(), "has a name that Logpond uses itself") {
+					t.Errorf("v%d%s with %q: %v", schema, extra, q, err)
+				}
+			}
+		}
+	}
+	// The same file without the column reads, with the filter.
+	path := filepath.Join(t.TempDir(), "a.parquet")
+	write426(t, path, "a", 2, "")
+	if got := readAll(t, reader.Options{Paths: []string{path}, Query: "raw:*n*"}, 0); len(got) != 4 {
+		t.Errorf("%d events from the file without the column, want 4", len(got))
+	}
+}

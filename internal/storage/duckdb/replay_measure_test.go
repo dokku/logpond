@@ -295,7 +295,7 @@ func walReplayChild(t *testing.T) {
 		cstart := time.Now()
 		// The checkpointer looks at the WAL sizes after a write, as the
 		// flusher's next write after a restart does.
-		ev := ingest.Event{Timestamp: time.Date(2026, 5, 12, 14, 30, 0, 0, time.UTC), Source: "default", Raw: "{}"}
+		ev := ingest.Event{Timestamp: time.Date(2026, 5, 12, 14, 30, 0, 0, time.UTC), Source: "default", Rest: "{}"}
 		if err := c.InsertBatch(ctx, []ingest.Event{ev}); err != nil {
 			t.Fatal(err)
 		}

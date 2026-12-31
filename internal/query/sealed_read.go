@@ -88,11 +88,33 @@ var (
 // OutOfMemoryError is ErrSealedReadOutOfMemory with its segment.
 type OutOfMemoryError struct {
 	Segment  string
-	Limit    int64 // L_read
+	Limit    int64 // L_read, or the open segment's memory limit
 	DiskFull bool  // the disk had no room to spill
+	// Open is set for a statement on an open segment (#394), which
+	// runs under memory_limits.duckdb; Limit is 0 where that could not
+	// be read.
+	Open bool
+	// Sealing is set with Open for a segment that was sealing, or was
+	// gone, when the statement failed: its statement ran on the seal's
+	// reader, whose memory memory_limits.duckdb does not set.
+	Sealing bool
 }
 
 func (e *OutOfMemoryError) Error() string {
+	if e.Open && e.Sealing {
+		had := ""
+		if e.Limit > 0 {
+			had = "the " + formatDecimal(e.Limit) + " "
+		}
+		return fmt.Sprintf("the query needs more memory than %sa search gets on segment %s while it is sealed; try again once it is sealed, or narrow the search", had, e.Segment)
+	}
+	if e.Open {
+		limit := ""
+		if e.Limit > 0 {
+			limit = " (" + formatDecimal(e.Limit) + ")"
+		}
+		return fmt.Sprintf("the query needs more memory than memory_limits.duckdb%s allows on the open segment %s; raise memory_limits.duckdb or narrow the search", limit, e.Segment)
+	}
 	msg := fmt.Sprintf("the query needs more memory than memory_limits.sealed_reads (%s) allows on segment %s", formatDecimal(e.Limit), e.Segment)
 	if e.DiskFull {
 		msg = fmt.Sprintf("the query needs more memory than memory_limits.sealed_reads (%s) and the disk is too full to spill, on segment %s", formatDecimal(e.Limit), e.Segment)
@@ -235,6 +257,9 @@ type session struct {
 	// buildWaited is how long the request has waited on match-cache
 	// builds of other requests, in nanoseconds (#269).
 	buildWaited atomic.Int64
+	// openRead is the open segment the request last ran a statement
+	// on (openOOM).
+	openRead atomic.Pointer[string]
 
 	// The instance's parsed footers (#304), under mu. parsed maps each
 	// file's path to the key it was parsed from; parsedBytes is the sum
@@ -308,9 +333,9 @@ func (s *session) reader(ctx context.Context) (*duckdb.Connection, error) {
 	var conn *duckdb.Connection
 	var err error
 	if sr == nil {
-		conn, err = duckdb.Open(ctx, "", "")
+		conn, err = duckdb.OpenWith(ctx, "", duckdb.OpenOptions{LazyFunctions: true})
 	} else {
-		conn, err = duckdb.OpenWith(ctx, "", duckdb.OpenOptions{MemoryLimit: duckdbBytes(sr.opts.Limit)})
+		conn, err = duckdb.OpenWith(ctx, "", duckdb.OpenOptions{MemoryLimit: duckdbBytes(sr.opts.Limit), LazyFunctions: true})
 	}
 	if err != nil {
 		return nil, fmt.Errorf("opening sealed reader: %w", err)
@@ -444,9 +469,11 @@ type sealedStmt struct {
 	// skipped, when set, leaves the state a run that found no row
 	// leaves, for the file f.
 	skipped func(f *footer)
-	// failed is set once the file's data failed the statement, and recast
-	// once it was to run again with attributes cast (#425).
-	failed, recast bool
+	// failed is set once the file's data failed the statement, recast
+	// once it was to run again with attributes cast (#425), and resplit
+	// once it was to run again on a file that is not whole lines only
+	// (#394).
+	failed, recast, resplit bool
 }
 
 // ruleSkips turns skipping ruled-out files on; tests turn it off to
@@ -559,6 +586,65 @@ func oomLine(err error) string {
 		msg = msg[:i]
 	}
 	return msg
+}
+
+// openQuery is e.active's QueryActive, noted on the request.
+func (e *Executor) openQuery(ctx context.Context, id, sqlText string, args ...any) (*sql.Rows, bool, error) {
+	if err := noteOpenRead(ctx, id); err != nil {
+		return nil, false, err
+	}
+	return e.active.QueryActive(ctx, id, sqlText, args...)
+}
+
+// noteOpenRead notes on the request that a statement is about to run
+// on the open segment id; its error is a test's.
+func noteOpenRead(ctx context.Context, id string) error {
+	if s := sessionFrom(ctx); s != nil {
+		s.openRead.Store(&id)
+	}
+	if openStmtHook != nil {
+		return openStmtHook(id)
+	}
+	return nil
+}
+
+// openStmtHook, when set, runs before every statement on an open
+// segment but a facet's (tests).
+var openStmtHook func(segment string) error
+
+// openOOM names a request's out-of-memory error from a statement on an
+// open segment (#394): a filter on raw builds each line it checks, and
+// with messages large enough the open segment's memory limit does not
+// hold them. A sealed statement's own is named by runSealed, and a
+// facet's is the facet's alone (its values are left out), so what
+// reaches a request's end unnamed came from the open segment the
+// request last read. err goes to the log: its text holds SQL.
+func (e *Executor) openOOM(ctx context.Context, err error) error {
+	return e.openOOMOf(ctx, sessionFrom(ctx), err)
+}
+
+// openOOMOf is openOOM for the request whose session is s.
+func (e *Executor) openOOMOf(ctx context.Context, s *session, err error) error {
+	if !isOOM(err) || errors.Is(err, ErrSealedReadOutOfMemory) || s == nil || s.openRead.Load() == nil {
+		return err
+	}
+	id := *s.openRead.Load()
+	// The request's context may be over, and the segment may be gone.
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	limit, open, lerr := e.openLimit(lctx, id)
+	cancel()
+	// A segment that is sealing reads on the seal's reader, under a
+	// grant that follows the event size; one that is gone was sealed
+	// since.
+	sealing := lerr == nil && !open
+	if s, ok := e.active.(activeSealer); ok && lerr == nil && open {
+		sealing = s.SealingRead(id)
+	}
+	if lerr != nil || !open {
+		limit = 0
+	}
+	e.logger.Warn("a statement on an open segment ran out of memory", "segment", id, "sealing", sealing, "memory_limit", limit, "error", oomLine(err))
+	return &OutOfMemoryError{Segment: id, Limit: limit, Open: true, Sealing: sealing}
 }
 
 // errForcedOOM is what a test hook returns to make a statement run out
@@ -911,6 +997,21 @@ func (e *Executor) spillAllowed() bool {
 	return e.sealed.opts.SpillAllowed()
 }
 
+// lineFunction gives the session's instance the function that rebuilds a
+// line, when st filters on raw in a version 2 file (#394). The instance
+// is opened without it: registering it costs every request, and only a
+// filter on raw calls it. A filter's reads count its conditions
+// (segmentWhere.reads), which the statement's memory is sized by too.
+func lineFunction(ctx context.Context, db *duckdb.Connection, st sealedStmt, f *footer) error {
+	if st.reads(f.layout)[colLines] == 0 {
+		return nil
+	}
+	if err := db.Functions(ctx); err != nil {
+		return fmt.Errorf("registering %s: %w", duckdb.MaskFunction, err)
+	}
+	return nil
+}
+
 // execBounded sets the statement's limits on the session's instance and
 // runs it.
 func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt, seg catalog.Segment, f *footer, grant int64, threads int, n int64, attempt int, gi grantInfo) (emitted bool, err error) {
@@ -920,6 +1021,9 @@ func (e *Executor) execBounded(ctx context.Context, sess *session, st sealedStmt
 	parsed := sess.beforeRunLocked(path, f)
 	db, err := sess.reader(ctx)
 	if err != nil {
+		return false, err
+	}
+	if err := lineFunction(ctx, db, st, f); err != nil {
 		return false, err
 	}
 	conn := db.Conn()
@@ -1032,6 +1136,9 @@ func (e *Executor) execUnbounded(ctx context.Context, sess *session, st sealedSt
 	}
 	db, err := sess.reader(ctx)
 	if err != nil {
+		return emitted, err
+	}
+	if err := lineFunction(ctx, db, st, f); err != nil {
 		return emitted, err
 	}
 	gen := sess.gen

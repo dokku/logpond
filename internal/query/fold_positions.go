@@ -49,7 +49,7 @@ func foldPositionsOn() bool {
 // over src; otherwise those of clause over src. Its arguments follow
 // facet_positions' in text order: clause's in the clause form, then the
 // places'.
-func foldKeysSQL(src string, clause Compiled, bitmap bool, keys *foldKeys) (string, []any) {
+func foldKeysSQL(src string, layout Layout, clause Compiled, bitmap bool, keys *foldKeys) (string, []any) {
 	// Every form's rows end in a WHERE, so the places AND onto it.
 	var rows string
 	var args []any
@@ -57,7 +57,7 @@ func foldKeysSQL(src string, clause Compiled, bitmap bool, keys *foldKeys) (stri
 	case bitmap:
 		rows = positionsRows(src)
 	case clause.SQL != "":
-		rows = src + " WHERE (" + clause.SQL + ")"
+		rows = layout.Masked(src, clause) + " WHERE (" + clause.SQL + ")"
 		args = append(args, clause.Args...)
 	default:
 		rows = src + " WHERE true"
@@ -87,7 +87,7 @@ func buildFoldPositions(src string, layout Layout, bitmap bool, exact, approx []
 	if err != nil {
 		return "", nil, err
 	}
-	branch, more := foldKeysSQL(src, clause, bitmap, keys)
+	branch, more := foldKeysSQL(src, layout, clause, bitmap, keys)
 	return sqlText + branch, append(args, more...), nil
 }
 
@@ -160,7 +160,8 @@ func (e *Executor) execFoldPositions(ctx context.Context, conn *sql.Conn, seg ca
 // reports that it ran out of memory; open false that the segment is no
 // longer open.
 func (e *Executor) openFoldPositions(ctx context.Context, s catalog.Segment, fr *facetRun, promoted promote.Snapshot, base *segmentWhere, keys *foldKeys) (buf *facetScanBuf, open, plain bool, err error) {
-	sqlText, args, err := buildFoldPositions(duckdb.KeyedEventsView, nil, false, fr.exact, fr.approx, promoted, base, 0, keys)
+	src, bitmap := openForm(duckdb.KeyedEventsView, base)
+	sqlText, args, err := buildFoldPositions(src, openLayout, bitmap, fr.exact, fr.approx, promoted, base, 0, keys)
 	if err != nil {
 		return nil, true, false, err
 	}

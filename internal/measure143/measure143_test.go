@@ -35,7 +35,7 @@ var (
 	flagDir      = flag.String("m143-dir", "", "directory to build in; the test is skipped without it")
 	flagSize     = flag.Int("m143-size", 1024, "bytes of each event line")
 	flagRows     = flag.Int64("m143-rows", 100000, "events to store")
-	flagLayout   = flag.String("m143-layout", "both", "both, raw, message or preview")
+	flagLayout   = flag.String("m143-layout", "split", "split, whole, raw, message or preview")
 	flagWALBytes = flag.Int64("m143-wal-bytes", 48<<20, "event bytes written to the WAL probe")
 	flagPreview  = flag.Int("m143-preview", 4096, "preview bytes kept in the segment by the preview layout")
 	flagOver     = flag.Int("m143-threshold", 16<<10, "the preview layout moves lines longer than this out of the segment")
@@ -171,26 +171,33 @@ func (b *blob) close() error {
 // shape turns an extracted event into the layout's row.
 func shape(ev *ingest.Event, layout string, bl *blob) error {
 	switch layout {
-	case "both":
+	case "split":
+		// The layout Logpond writes (#394): the message stored once.
+	case "whole":
+		// Every event keeps its whole line beside its message, as before
+		// #394.
+		*ev = ev.WholeLine()
 	case "raw":
-		// The message is read back out of raw.
+		// The message is read back out of the line.
+		*ev = ev.WholeLine()
 		ev.Message = ""
 	case "message":
 		// The line is rebuilt from the columns.
-		ev.Raw = ""
+		ev.Rest, ev.MessageAt = "", 0
 	case "preview":
-		if len(ev.Raw) <= *flagOver {
+		line := ev.RawLine()
+		if len(line) <= *flagOver {
 			return nil
 		}
-		off, err := bl.add(ev.Raw)
+		off, err := bl.add(line)
 		if err != nil {
 			return err
 		}
-		n := len(ev.Raw)
+		n := len(line)
 		if len(ev.Message) > *flagPreview {
 			ev.Message = ev.Message[:*flagPreview]
 		}
-		ev.Raw = `{"logpond_body":{"offset":` + strconv.FormatInt(off, 10) + `,"bytes":` + strconv.Itoa(n) + `}}`
+		ev.Rest, ev.MessageAt = `{"logpond_body":{"offset":`+strconv.FormatInt(off, 10)+`,"bytes":`+strconv.Itoa(n)+`}}`, 0
 	default:
 		return fmt.Errorf("unknown layout %q", layout)
 	}

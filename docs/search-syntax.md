@@ -202,6 +202,8 @@ connection refused
 
 That matches events whose message or raw line contains both `connection` and `refused`: `connection refused`, `refused connection from 10.0.0.1`, and a `connection reset` event whose raw line holds `"reason":"refused"`.
 
+Logpond stores an event's message once: when the line holds the message as a plain JSON string, the message is kept apart from the rest of the line. A term is then looked for in the message's text and in the rest of the line, each on its own, and in the rest of the line before and after the place of the message: `":,"` does not match `"msg":,"status"`, which is in no line. So on such an event a term does not match across the edge between the message and the JSON around it (`message":"Conn` finds nothing), and it does not match the way the line spelled the message's escapes: a line break in a message is one character, not the two characters `\n`, and a quote in a message is `"`, not `\"`. A wildcard follows the same rule: a `*` or `?` no longer stands for the quote at the message's edge, so `message*refused` does not reach from the key into the message. A term inside the message's text, or anywhere in the rest of the line, matches as before. An event whose line is stored whole (see [Attributes versus raw](sources-and-extraction.md#attributes-versus-raw)) and every event stored before this change match against the whole line.
+
 To search for an exact phrase, quote it. A phrase matches only those words, in that order, with the same spaces between them:
 
 ```
@@ -248,6 +250,22 @@ conn**refused
 A quoted phrase is always literal: `"err*"` finds the text `err*`. In a bare word, `\*`, `\?` and `\\` are a literal `*`, `?` and `\`, so `a\*b*` finds `a*b` followed by anything. Any other backslash outside quotes is a syntax error; quote the word instead.
 
 A wildcard word may hold up to 1,024 characters and wildcards, and fewer when it holds many `?` and `*` or letters with several case forms (its search pattern must stay under 6KB). A longer one is a syntax error that says so; quote it to search for it literally. An alert on a saved query that already holds such a word keeps running, matching the word as its literal text.
+
+### Filtering on the raw line
+
+`raw:` filters the line as it was sent, whichever way Logpond stored it: `raw:*panic*` finds `panic` anywhere in the line, the message included.
+
+On events whose message is stored apart, a `raw` filter reads the message and the rest of the line and compares each line in one pass; where the start of the line decides the answer, it reads no further. Measured on sealed hours of 1KB and 4KB events, against the same events stored with their whole line:
+
+- a prefix (`starts_with`) is decided by the start of the line: a count took a fifth of the time or less, and a page of results less than a tenth.
+- a wildcard or `contains` value (`raw:*panic*`) reads every line: a count took about the same time, and a page of results about a third.
+- a range on the line (`raw:[a TO b]`, or `gt`, `gte`, `lt`, `lte` in a filter) is as fast as before when its value is shorter than the part of every line before the message, in an hour that is sealed and was not rehydrated or imported. When its value is longer than that, every line is read, where it used to be answered without reading the lines. Use the time range or a range on a field instead.
+
+On the open hour, a page with a facet and a `raw:*text*` filter took as long as before or up to half the time when events matched. When no event matched it took longer, since every line is rebuilt before it is searched: about 1.4s where it took 1.1s on a tenth of an hour of 1KB events, and about 2.5s where it took 2.1s at 4KB.
+
+To find text in the message, a free-text word (`panic`) or `message:*panic*` is the fastest. To filter on a field of a JSON line, use the field (`level:info`, or `@status:500` for a JSON key).
+
+A `raw` filter needs memory for the rest of the line and, where it has to read messages, for the message and one line of the hour's longest. A prefix or a range that the start of every line decides reads no message, and neither does any `raw` filter on a sealed hour whose lines are all stored whole. On a rehydrated or imported hour every `raw` filter reads the messages unless the file's footer says that all its lines are stored whole, and `eq` and `in` compare every line. A sealed hour that needs more than `memory_limits.sealed_reads` holds is left out with a [`segment_too_large`](api-reference.md#post-apiquery) warning that names the memory it needs; set [`expected_load.event_size`](configuration.md) to the size of your events, or raise `memory_limits.sealed_reads`. With the defaults for 1KB events, a sealed hour of 8KB events with different messages, half of them stored whole, is answered for a `raw` filter that reads messages, as a count, in the histogram and as a page of the Search view: it needs 108MB of the 109MB that sealed reads have. Such an hour of 16KB events is left out (it needs 208MB). So is one of 8KB events whose messages hardly compress, such as random or encoded data: a count with a `raw` `contains`, or with a range whose value reaches into the message, needs 112MB there and is left out at the defaults. Set `expected_load.event_size` to 4KB or more, or raise `memory_limits.sealed_reads`, to give it room. On the open hour, see [Search or export fails with `Out of Memory Error`](troubleshooting.md#search-or-export-fails-with-out-of-memory-error).
 
 ## Bare words
 

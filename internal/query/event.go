@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/dokku/logpond/internal/ingest"
 	"hash/fnv"
 	"strings"
 	"time"
@@ -295,7 +296,17 @@ func rawSumOf(ev ResultEvent) ([rawSumBytes]byte, bool) {
 	if !ev.mint.rawWhole {
 		return out, false
 	}
-	return TimeSum("", ev.Raw, -1), true
+	at := ev.mint.splitAt
+	if at < 0 {
+		return TimeSum("", ev.Raw, -1), true
+	}
+	// A split row's sum is made of its rest: the line without the
+	// message's encoding.
+	end := at + ingest.CanonicalStringLen(ev.Message.String)
+	if at > len(ev.Raw) || end > len(ev.Raw) {
+		return out, false
+	}
+	return TimeSum(ev.Message.String, ev.Raw[:at]+ev.Raw[end:], at), true
 }
 
 // PlaceKey names where ev is stored: its segment and its position
@@ -318,13 +329,14 @@ func (ev ResultEvent) PlaceKey() string {
 // read now gives ErrSegmentSealing when its seal's reader cannot open,
 // or diskspace.ErrSegmentUnavailable while the disk is full: both can be
 // asked again.
-func (e *Executor) Event(ctx context.Context, raw string) (EventResult, error) {
+func (e *Executor) Event(ctx context.Context, raw string) (_ EventResult, err error) {
 	id, err := parseEventID(raw)
 	if err != nil {
 		return EventResult{}, err
 	}
 	ctx, done := e.withSession(ctx)
 	defer done()
+	defer func() { err = e.openOOM(ctx, err) }()
 	if e.cat == nil {
 		return EventResult{}, ErrEventNotFound
 	}
@@ -622,7 +634,7 @@ func (e *Executor) sealedCandidates(ctx context.Context, id eventID, s catalog.S
 	ts := time.UnixMicro(id.ts).UTC()
 	where := timeSpan(ts, ts)
 	if id.kind == idTime {
-		where = andCompiled(where, Compiled{SQL: "source = ?", Args: []any{id.source}})
+		where = CombineAnd(where, Compiled{SQL: "source = ?", Args: []any{id.source}})
 	}
 	var out []eventFit
 	err := e.runSealed(ctx, sealedStmt{
@@ -632,9 +644,9 @@ func (e *Executor) sealedCandidates(ctx context.Context, id eventID, s catalog.S
 		skipped: func(*footer) { out = nil },
 		run: func(ctx context.Context, conn *sql.Conn, seg catalog.Segment, f *footer) (bool, error) {
 			out = nil
-			q := "SELECT file_row_number, " + candidateCols(id, f.layout) + " FROM " + f.positions(seg.LocalPath.String) +
-				" WHERE " + where.SQL + " ORDER BY file_row_number"
-			rows, err := conn.QueryContext(ctx, q, where.Args...)
+			from, args := f.layout.filtered(f.positions(seg.LocalPath.String), where)
+			q := "SELECT file_row_number, " + candidateCols(id, f.layout) + " FROM " + from + " ORDER BY file_row_number"
+			rows, err := conn.QueryContext(ctx, q, args...)
 			if err != nil {
 				return false, fmt.Errorf("finding event candidates: %w", err)
 			}
@@ -664,14 +676,14 @@ func (e *Executor) openCandidates(ctx context.Context, id eventID, s catalog.Seg
 	}
 	ts := time.UnixMicro(id.ts).UTC()
 	file, row := quoteIdent(duckdb.KeyFileColumn), quoteIdent(duckdb.KeyRowColumn)
-	q := "SELECT " + file + ", " + row + ", " + candidateCols(id, nil) + " FROM " + duckdb.KeyedEventsView + ` WHERE "timestamp" = ?`
+	q := "SELECT " + file + ", " + row + ", " + candidateCols(id, openLayout) + " FROM " + duckdb.KeyedEventsView + ` WHERE "timestamp" = ?`
 	args := []any{ts}
 	if id.kind == idTime {
 		q += " AND source = ?"
 		args = append(args, id.source)
 	}
 	q += " ORDER BY " + file + ", " + row
-	rows, open, err := e.active.QueryActive(ctx, s.ID, q, args...)
+	rows, open, err := e.openQuery(ctx, s.ID, q, args...)
 	if err != nil {
 		if errors.Is(err, duckdb.ErrReaderUnavailable) {
 			return nil, openSealing, nil

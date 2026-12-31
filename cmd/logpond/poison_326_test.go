@@ -56,9 +56,9 @@ func TestIngest_RefusedRowSetAside(t *testing.T) {
 	go func() { fl.Run(ctx); close(done) }()
 
 	batch := []ingest.Event{
-		{Timestamp: h.clock, Source: "default", Message: "one", Raw: `{"msg":"one"}`},
-		{Timestamp: time.Date(300000, 1, 1, 0, 0, 0, 0, time.UTC), Source: "default", Message: "far", Raw: `{"msg":"far","ts":9e15}`},
-		{Timestamp: h.clock, Source: "default", Message: "two", Raw: `{"msg":"two"}`},
+		{Timestamp: h.clock, Source: "default", Message: "one", Rest: `{"msg":"one"}`},
+		{Timestamp: time.Date(300000, 1, 1, 0, 0, 0, 0, time.UTC), Source: "default", Message: "far", Rest: `{"msg":"far","ts":9e15}`},
+		{Timestamp: h.clock, Source: "default", Message: "two", Rest: `{"msg":"two"}`},
 	}
 	if err := buf.Append(batch); err != nil {
 		t.Fatal(err)
@@ -78,7 +78,7 @@ func TestIngest_RefusedRowSetAside(t *testing.T) {
 		t.Fatalf("stored %v, want %d rows", h.storedRaw(mgr), n)
 	}
 	waitRows(2)
-	if err := buf.Append([]ingest.Event{{Timestamp: h.clock, Source: "default", Message: "later", Raw: `{"msg":"later"}`}}); err != nil {
+	if err := buf.Append([]ingest.Event{{Timestamp: h.clock, Source: "default", Message: "later", Rest: `{"msg":"later"}`}}); err != nil {
 		t.Fatal(err)
 	}
 	waitRows(3)

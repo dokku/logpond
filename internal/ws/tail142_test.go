@@ -47,7 +47,7 @@ func readUntil(t *testing.T, conn *websocket.Conn, ctx context.Context, want fun
 func apiEvents(n int, service string) []ingest.Event {
 	evs := make([]ingest.Event, n)
 	for i := range evs {
-		evs[i] = ingest.Event{Timestamp: time.Now().UTC(), Service: service, Source: "default", Message: "msg", Raw: `{"m":"msg"}`}
+		evs[i] = ingest.Event{Timestamp: time.Now().UTC(), Service: service, Source: "default", Message: "msg", Rest: `{"m":"msg"}`}
 	}
 	return evs
 }
@@ -143,7 +143,7 @@ func TestWS_FramesCutWithIDs(t *testing.T) {
 
 	long := strings.Repeat("x", 1000)
 	attrs := map[string]any{"stack": long, "n": 1.0}
-	fan.Publish([]ingest.Event{{Timestamp: time.Now().UTC(), Service: "api", Source: "default", Message: long, Raw: long, Attributes: attrs}})
+	fan.Publish([]ingest.Event{{Timestamp: time.Now().UTC(), Service: "api", Source: "default", Message: long, Rest: long, Attributes: attrs}})
 	f := readUntil(t, conn, ctx, func(f frame) bool { return f.Type == "event" })
 	ev := f.Event
 	if ev.Message == nil || len(*ev.Message) > 256 || len(ev.Raw) > 256 || len(ev.Attributes["stack"].(string)) > 256 {
@@ -179,7 +179,7 @@ func TestWS_ByteCapCountsRenderedFrames(t *testing.T) {
 	quotes := strings.Repeat(`"`, 4000) // 8,000 bytes once escaped
 	evs := make([]ingest.Event, 200)
 	for i := range evs {
-		evs[i] = ingest.Event{Timestamp: time.Now().UTC(), Service: "api", Source: "default", Raw: quotes}
+		evs[i] = ingest.Event{Timestamp: time.Now().UTC(), Service: "api", Source: "default", Rest: quotes}
 	}
 	fan.Publish(evs)
 	// Read for a second and a half: the batch's frames and the status
@@ -278,7 +278,7 @@ func realisticEvents(n int) []ingest.Event {
 		if i%100 == 0 {
 			svc = "api"
 		}
-		evs[i] = ingest.Event{Timestamp: time.Now().UTC(), Service: svc, Source: "default", Message: strings.Repeat("m", 100), Raw: strings.Repeat("r", 1024), Attributes: attrs}
+		evs[i] = ingest.Event{Timestamp: time.Now().UTC(), Service: svc, Source: "default", Message: strings.Repeat("m", 100), Rest: strings.Repeat("r", 1024), Attributes: attrs}
 	}
 	return evs
 }

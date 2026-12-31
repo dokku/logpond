@@ -15,7 +15,7 @@ func makeEvent() ingest.Event {
 		Message:   "request failed for user 42",
 		Host:      "host-1",
 		Source:    "default",
-		Raw:       "raw payload",
+		Rest:      "raw payload",
 		Attributes: map[string]any{
 			"user_id": float64(42),
 			"trace": map[string]any{

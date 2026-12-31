@@ -76,6 +76,7 @@ func (e *Executor) Histogram(ctx context.Context, req Request) (HistogramResult,
 	ctx, done := e.withSession(ctx)
 	defer done()
 	out, err := e.histogram(ctx, req)
+	err = e.openOOM(ctx, err)
 	out.Unavailable, out.WrongColumns = un.IDs(), un.WrongColumns()
 	out.TooLarge = un.TooLarge()
 	return out, err
@@ -172,9 +173,9 @@ func (e *Executor) histogramSegment(ctx context.Context, s catalog.Segment, w *s
 func (e *Executor) histogramSegmentWith(ctx context.Context, s catalog.Segment, w *segmentWhere, ivMs int64, add func(b, n int64), useMatch bool) error {
 	// Concatenated rather than formatted: the WHERE clause can hold a
 	// literal %.
-	sqlFor := func(src string, where Compiled) string {
-		return fmt.Sprintf(`SELECT epoch_ms("timestamp") // %d AS b, COUNT(*) FROM `, ivMs) + src +
-			" WHERE " + where.SQL + " GROUP BY 1"
+	sqlFor := func(src string, layout Layout, where Compiled) (string, []any) {
+		from, args := layout.filtered(src, where)
+		return fmt.Sprintf(`SELECT epoch_ms("timestamp") // %d AS b, COUNT(*) FROM `, ivMs) + from + " GROUP BY 1", args
 	}
 	collect := func(rows *sql.Rows) (map[int64]int64, error) {
 		got := map[int64]int64{}
@@ -194,11 +195,12 @@ func (e *Executor) histogramSegmentWith(ctx context.Context, s catalog.Segment, 
 		if e.active == nil {
 			return nil
 		}
-		where, err := w.forLayout(nil)
+		where, err := w.forLayout(openLayout)
 		if err != nil {
 			return err
 		}
-		r, open, err := e.active.QueryActive(ctx, s.ID, sqlFor("events", where), where.Args...)
+		sqlText, args := sqlFor("events", openLayout, where)
+		r, open, err := e.openQuery(ctx, s.ID, sqlText, args...)
 		if err != nil && skipUnavailable(ctx, s.ID, err) {
 			return nil
 		}
@@ -226,8 +228,8 @@ func (e *Executor) histogramSegmentWith(ctx context.Context, s catalog.Segment, 
 				if err != nil {
 					return false, err
 				}
-				src := f.source(seg.LocalPath.String)
-				r, err := conn.QueryContext(ctx, sqlFor(src, where), where.Args...)
+				sqlText, args := sqlFor(f.source(seg.LocalPath.String), f.layout, where)
+				r, err := conn.QueryContext(ctx, sqlText, args...)
 				if err != nil {
 					return false, err
 				}

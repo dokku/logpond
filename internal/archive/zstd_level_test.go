@@ -34,7 +34,7 @@ func TestManifestFor_ZstdLevel(t *testing.T) {
 	}
 	defer c.Close()
 	ts := time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC)
-	if err := c.InsertBatch(ctx, []ingest.Event{{Timestamp: ts, Source: "default", Raw: "{}"}}); err != nil {
+	if err := c.InsertBatch(ctx, []ingest.Event{{Timestamp: ts, Source: "default", Rest: "{}"}}); err != nil {
 		t.Fatal(err)
 	}
 	sealed := filepath.Join(dir, "segment-202605121400.parquet")

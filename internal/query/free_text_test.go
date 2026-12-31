@@ -57,7 +57,7 @@ func freeTextEvents(hour int) []ingest.Event {
 			Service:   r.service,
 			Message:   r.message,
 			Source:    "default",
-			Raw:       raw,
+			Rest:      raw,
 		})
 	}
 	return out
@@ -210,8 +210,8 @@ func TestFreeText_StoredOverLimitWildcardRuns(t *testing.T) {
 			t.Errorf("%s: %d events, want %d", name, len(resp.Events), want)
 		}
 	}
-	literal := ingest.Event{Message: "x " + word + " y", Raw: "{}"}
-	if !query.MatchSearch(word, literal) || query.MatchSearch(word, ingest.Event{Message: "connection refused", Raw: "{}"}) {
+	literal := ingest.Event{Message: "x " + word + " y", Rest: "{}"}
+	if !query.MatchSearch(word, literal) || query.MatchSearch(word, ingest.Event{Message: "connection refused", Rest: "{}"}) {
 		t.Error("live tail doesn't match the stored word as its literal text")
 	}
 }

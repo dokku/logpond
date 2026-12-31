@@ -154,7 +154,7 @@ func TestRule_ForeignFiles(t *testing.T) {
 			if trustedNumbers[f.stats.CreatedBy] {
 				t.Fatalf("the foreign file claims DuckDB's writer")
 			}
-			types := map[string]string{}
+			var columns []FileColumn
 			rows, err := db.DB().QueryContext(ctx, "DESCRIBE SELECT * FROM read_parquet('"+path+"')")
 			if err != nil {
 				t.Fatal(err)
@@ -165,10 +165,10 @@ func TestRule_ForeignFiles(t *testing.T) {
 				if err := rows.Scan(&name, &typ, &a, &b, &c2, &d); err != nil {
 					t.Fatal(err)
 				}
-				types[name] = typ
+				columns = append(columns, FileColumn{name, typ})
 			}
 			rows.Close()
-			readStats, err := ReadFileStats(ctx, db.DB(), path, types)
+			readStats, err := ReadFileStats(ctx, db.DB(), path, columns)
 			if err != nil {
 				t.Fatal(err)
 			}

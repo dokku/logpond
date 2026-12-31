@@ -38,7 +38,7 @@ func padFooter(t *testing.T, path string, pad int) {
 // DuckDB reads under memory_limit: one footer over the 64MB default is
 // read (before #304: "could not allocate block of size 66.7 MiB"). A
 // schema group whose footers together are over it reads too: DuckDB
-// reads them one at a time.
+// holds as many at once as it has threads, which the limit allows for.
 func TestReadLargeFooters(t *testing.T) {
 	if testing.Short() {
 		t.Skip("70MB footers")
@@ -54,7 +54,7 @@ func TestReadLargeFooters(t *testing.T) {
 		t.Fatal("no events")
 	}
 
-	// Two footers of 40MB, read together by one read_parquet.
+	// Two footers of 40MB, read by one read_parquet on two threads.
 	padFooter(t, a, 40_000_000)
 	padFooter(t, b, 40_000_000)
 	if got := keys(readAll(t, opts, 1000)); !reflect.DeepEqual(got, want) {
@@ -71,5 +71,33 @@ func TestReadLargeFooters(t *testing.T) {
 	// does not fit under it.
 	if _, err := reader.Open(context.Background(), reader.Options{Paths: []string{a}, MemoryLimit: "64MB"}); err == nil {
 		t.Error("a 70MB footer at a set 64MB: no error")
+	}
+}
+
+// The reader keeps its thread count when a file raises its memory limit:
+// setting the limit had put DuckDB back to a thread per CPU, against a
+// limit for two (#394).
+func TestReadLargeFooters_KeepTheThreads(t *testing.T) {
+	f := newFixture(t)
+	path := filepath.Join(t.TempDir(), "a.parquet")
+	copyFile(t, f.paths[12], path)
+	padFooter(t, path, 70_000_000)
+	// Neither the default nor what the machine has.
+	for _, threads := range []int{0, 1, 3} {
+		r, err := reader.Open(context.Background(), reader.Options{Paths: []string{path}, Threads: threads})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := threads
+		if want == 0 {
+			want = reader.DefaultThreads
+		}
+		if got, err := r.SettingForTest(context.Background(), "threads"); err != nil || got != fmt.Sprint(want) {
+			t.Errorf("%d threads asked for: DuckDB has %s: %v", threads, got, err)
+		}
+		if limit := r.MemoryLimitForTest(); limit == reader.DefaultMemoryLimit {
+			t.Errorf("the footer did not raise the limit: %s", limit)
+		}
+		r.Close()
 	}
 }

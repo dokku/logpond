@@ -232,7 +232,7 @@ func mkEvent(t *testing.T, ts, service, level, message string, attrs map[string]
 		Message:    message,
 		Source:     "default",
 		Attributes: attrs,
-		Raw:        fmt.Sprintf(`{"timestamp":%q,"service":%q,"level":%q,"msg":%q}`, ts, service, level, message),
+		Rest:       fmt.Sprintf(`{"timestamp":%q,"service":%q,"level":%q,"msg":%q}`, ts, service, level, message),
 	}
 }
 

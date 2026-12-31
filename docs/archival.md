@@ -224,7 +224,7 @@ Every invocation sets these variables:
 | `LOGPOND_SEGMENT_TIME_END`        | RFC 3339 segment window end                                 |
 | `LOGPOND_SEGMENT_ROW_COUNT`       | Row count                                                   |
 | `LOGPOND_SEGMENT_PARQUET_SHA256`  | SHA-256 of the Parquet file (hex)                           |
-| `LOGPOND_MANIFEST_VERSION`        | Manifest schema version (currently `1`)                     |
+| `LOGPOND_MANIFEST_VERSION`        | The segment's manifest version, `1` or `2`; `2` for a `verify` |
 | `LOGPOND_INVOCATION_ID`           | Unique ID for log correlation                               |
 | `LOGPOND_MODE`                    | `archive`, `verify`, or `retrieve`                          |
 | every `archive.script.env.*` key  | Passed through verbatim                                     |
@@ -280,12 +280,12 @@ For a script backend, the reload probes the new script in the background (see [P
 
 ## What gets archived
 
-Each archived segment is a pair of files - the Parquet (the data) and a JSON manifest (the metadata). The manifest version is `1`. Logpond also accepts manifest version `2`, which names a Parquet with `schema_version` `2` (see [Reading segment files](reading-segments.md#schema-versions)), on import, rehydrate and `logpond read`:
+Each archived segment is a pair of files - the Parquet (the data) and a JSON manifest (the metadata). Segments sealed by this release have `schema_version` `2` (see [Reading segment files](reading-segments.md#schema-versions)) and manifest version `2`. Segments sealed before it have version `1` of both, and Logpond archives, imports, rehydrates and reads either:
 
 ```json
 {
-  "manifest_version": 1,
-  "schema_version": 1,
+  "manifest_version": 2,
+  "schema_version": 2,
   "segment_id": "202605121400",
   "time_start": "2026-05-12T14:00:00.012Z",
   "time_end": "2026-05-12T14:59:59.981Z",

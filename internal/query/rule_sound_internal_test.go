@@ -180,12 +180,12 @@ func TestRule_Soundness(t *testing.T) {
 				name string
 				c    Compiled
 			}{
-				{"keys", andCompiled(w, cur.clause("s", rowParquet))},
-				{"keys other segment", andCompiled(w, cur.clause("t", rowParquet))},
+				{"keys", CombineAnd(w, cur.clause("s", rowParquet))},
+				{"keys other segment", CombineAnd(w, cur.clause("t", rowParquet))},
 				{"facets", w},
-				{"match keys", andCompiled(timeSpan(from, to), cur.clause("s", rowParquet))},
-				{"export keys", andCompiled(w, bound)},
-				{"before", andCompiled(w, cur.beforeClause("s", rowParquet))},
+				{"match keys", CombineAnd(timeSpan(from, to), cur.clause("s", rowParquet))},
+				{"export keys", CombineAnd(w, bound)},
+				{"before", CombineAnd(w, cur.beforeClause("s", rowParquet))},
 			} {
 				if !st.c.RuledOut(fl.f.stats) {
 					continue

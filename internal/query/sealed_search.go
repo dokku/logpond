@@ -14,16 +14,23 @@ import (
 // w and cursorC, in orderBy's order (#173). When the clause reads no
 // body (an unfiltered search, or one filtered only on core non-body
 // columns and attributes) it picks the rows by their keys first and
-// then fetches them by position; with a search term or a message or raw
+// then fetches them by position; with a search term or a message
 // filter, which already reads every body, it reads the full rows in one
-// statement. RowsScanned is the rows the keys query (or the full-row
+// statement, and with a filter on raw it picks the rows first again. RowsScanned is the rows the keys query (or the full-row
 // statement) returned.
 func (e *Executor) querySealed(ctx context.Context, s catalog.Segment, w *segmentWhere, cursorC Compiled, orderBy string, limit int) ([]ResultEvent, int64, error) {
 	f, err := e.footerOf(ctx, s)
 	if err != nil {
 		return nil, 0, err
 	}
-	if w.reads(f.layout).readsBody() {
+	// A filter on raw of a segment that stores the message apart is
+	// answered by a function over every row (maskSource), so a single
+	// statement would decode the whole select list for every row too,
+	// where DuckDB decodes it for the top rows only behind a filter of
+	// its own. The keys query reads what the function reads and no more.
+	// A range on raw that is answered on rest alone, with no function,
+	// goes the same way: one rule for every comparison of raw.
+	if r := w.reads(f.layout); r.readsBody() && (f.layout.SchemaVersion() < SchemaV2 || !readsRaw(w.filter)) {
 		return e.querySealedFullRow(ctx, s, w, cursorC, orderBy, limit)
 	}
 	return e.querySealedKeysFirst(ctx, s, w, cursorC, orderBy, limit)
@@ -37,7 +44,7 @@ func (e *Executor) querySealedFullRow(ctx context.Context, s catalog.Segment, w 
 	fc := fetchColsOf(ctx)
 	whereFor := func(l Layout) (Compiled, error) {
 		where, err := w.forLayout(l)
-		return andCompiled(where, cursorC), err
+		return CombineAnd(where, cursorC), err
 	}
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: formFullRow, where: whereFor,
@@ -50,12 +57,10 @@ func (e *Executor) querySealedFullRow(ctx context.Context, s catalog.Segment, w 
 			if err != nil {
 				return false, err
 			}
-			sqlText := "SELECT " + fc.list(false, f.layout) + ", file_row_number FROM " + f.positions(seg.LocalPath.String)
-			if where.SQL != "" {
-				sqlText += " WHERE " + where.SQL
-			}
+			from, args := f.layout.filtered(f.positions(seg.LocalPath.String), where)
+			sqlText := "SELECT " + fc.list(false, f.layout) + ", file_row_number FROM " + from
 			sqlText += " ORDER BY " + orderBy + fmt.Sprintf(" LIMIT %d", limit)
-			rows, err := conn.QueryContext(ctx, sqlText, where.Args...)
+			rows, err := conn.QueryContext(ctx, sqlText, args...)
 			if err != nil {
 				return false, fmt.Errorf("querying sealed: %w", err)
 			}
@@ -84,7 +89,7 @@ func (e *Executor) querySealedKeysFirst(ctx context.Context, s catalog.Segment, 
 	var keyFile string
 	whereFor := func(l Layout) (Compiled, error) {
 		where, err := w.forLayout(l)
-		return andCompiled(where, cursorC), err
+		return CombineAnd(where, cursorC), err
 	}
 	err := e.runSealed(ctx, sealedStmt{
 		seg: s, form: formKeys, where: whereFor,
@@ -100,12 +105,10 @@ func (e *Executor) querySealedKeysFirst(ctx context.Context, s catalog.Segment, 
 			if err != nil {
 				return false, err
 			}
-			q := "SELECT file_row_number FROM " + f.positions(seg.LocalPath.String)
-			if where.SQL != "" {
-				q += " WHERE " + where.SQL
-			}
+			from, args := f.layout.filtered(f.positions(seg.LocalPath.String), where)
+			q := "SELECT file_row_number FROM " + from
 			q += " ORDER BY " + orderBy + fmt.Sprintf(" LIMIT %d", limit)
-			rows, err := conn.QueryContext(ctx, q, where.Args...)
+			rows, err := conn.QueryContext(ctx, q, args...)
 			if err != nil {
 				return false, fmt.Errorf("querying sealed keys: %w", err)
 			}

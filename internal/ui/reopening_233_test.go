@@ -48,7 +48,7 @@ func TestUI_SegmentReopeningShowsRetryMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
-	if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: now.Add(-time.Minute), Message: "m", Source: "default", Attributes: map[string]any{}, Raw: "{}"}}); err != nil {
+	if err := mgr.Flush(ctx, []ingest.Event{{Timestamp: now.Add(-time.Minute), Message: "m", Source: "default", Attributes: map[string]any{}, Rest: "{}"}}); err != nil {
 		t.Fatal(err)
 	}
 	s, err := New(Options{Executor: query.NewExecutor(cat, reopeningSource{}, nil), MaxTimeRange: 86400})

@@ -315,20 +315,20 @@ func TestDottedKeys_PromotedColumnStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	types := map[string]string{}
+	var columns []query.FileColumn
 	layout := query.Layout{}
 	for rows.Next() {
 		var n, ty string
 		if err := rows.Scan(&n, &ty); err != nil {
 			t.Fatal(err)
 		}
-		types[n] = ty
+		columns = append(columns, query.FileColumn{Name: n, Type: ty})
 		if strings.HasPrefix(n, query.AttributePrefix) {
 			layout[n] = ty
 		}
 	}
 	rows.Close()
-	fs, err := query.ReadFileStats(ctx, conn.DB(), seg.LocalPath.String, types)
+	fs, err := query.ReadFileStats(ctx, conn.DB(), seg.LocalPath.String, columns)
 	if err != nil {
 		t.Fatal(err)
 	}

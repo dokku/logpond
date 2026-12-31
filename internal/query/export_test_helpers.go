@@ -3,9 +3,11 @@ package query
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/promote"
 )
 
 // AcquireForTest exposes the executor's per-segment refcount for tests
@@ -126,6 +128,13 @@ func ParsedFooterBytes(raw int64) int64 { return parsedFooterBytes(raw) }
 
 // ForcedOOM is a DuckDB out-of-memory error, for test hooks.
 var ForcedOOM = errForcedOOM
+
+// SetOpenStmtHookForTest sets a function run before every statement on an
+// open segment but a facet's, and returns the function that removes it.
+func SetOpenStmtHookForTest(fn func(segment string) error) func() {
+	openStmtHook = fn
+	return func() { openStmtHook = nil }
+}
 
 // SealedPoolInUseForTest is the bytes the sealed-read pool has granted
 // now; 0 without a pool.
@@ -372,4 +381,148 @@ func SetSegmentsForHookForTest(fn func(id string)) func() {
 // sum is sum (TimeSum), naming no segment.
 func TimeIDForTest(ts time.Time, source string, sum [rawSumBytes]byte) string {
 	return eventID{kind: idTime, ts: ts.UnixMicro(), source: source, rawSum: sum}.encode()
+}
+
+// SplitFromForTest is what a sealed segment's footer says of its split
+// rows' smallest message_at (Layout.splitFrom, #394), as a statement on
+// the segment is compiled with.
+func (e *Executor) SplitFromForTest(ctx context.Context, s catalog.Segment) (int64, bool, error) {
+	f, err := e.footerOf(ctx, s)
+	if err != nil {
+		return 0, false, err
+	}
+	n, ok := f.layout.splitFrom()
+	return n, ok, nil
+}
+
+// SetLineRangeOnRestForTest turns a range on raw that compares rest
+// alone on or off (#394) and returns a function that restores it.
+func SetLineRangeOnRestForTest(on bool) func() {
+	old := lineRangeOnRest
+	lineRangeOnRest = on
+	return func() { lineRangeOnRest = old }
+}
+
+// SplitFromLayoutForTest is a version 2 layout of a file whose split
+// rows start their message at from or later.
+func SplitFromLayoutForTest(from int64) Layout {
+	l := Layout(nil).WithSchema(SchemaV2)
+	l[layoutSplitFromKey] = strconv.FormatInt(from, 10)
+	return l
+}
+
+// OpenLayoutForTest is the layout of an open segment.
+func OpenLayoutForTest() Layout { return openLayout }
+
+// MaskedForTest is src with the columns that the conditions on raw of
+// clauses read, for a test that puts each clause in its own statement
+// text.
+func MaskedForTest(src string, layout Layout, clauses ...Compiled) string {
+	var all Compiled
+	for _, c := range clauses {
+		all.mask = joinMasks(all.mask, c.mask)
+	}
+	masked := layout.Masked(src, all)
+	return masked
+}
+
+// MaskCondsForTest is the number of conditions on raw c leaves to its
+// statement's source.
+func MaskCondsForTest(c Compiled) int { return len(c.mask) }
+
+// WhereForTest is the clause a request with filter runs on a segment
+// with the given layout.
+func WhereForTest(filter Node, layout Layout) (Compiled, error) {
+	w, err := newSegmentWhere(filter, promote.Snapshot{}, nil, "")
+	if err != nil {
+		return Compiled{}, err
+	}
+	return w.forLayout(layout)
+}
+
+// SetPositionsMaxRowsForTest sets the most rows a file may have for
+// the bitmap form of facet_positions and fold_positions, and returns a
+// function that restores it.
+func SetPositionsMaxRowsForTest(n int64) func() {
+	old := positionsMaxRows
+	positionsMaxRows = n
+	return func() { positionsMaxRows = old }
+}
+
+// ClaimWholeLinesForTest makes the cached footer of sealed segment id
+// say that the file holds whole lines only, as the footer of a file
+// from elsewhere can of rows that are split, and WholeLinesClaimedForTest
+// reports whether its footer says so now.
+func (e *Executor) ClaimWholeLinesForTest(ctx context.Context, id string) error {
+	seg, err := e.cat.GetSegment(ctx, id)
+	if err != nil {
+		return err
+	}
+	f, err := e.footerOf(ctx, seg)
+	if err != nil {
+		return err
+	}
+	nf := *f
+	nf.wholeClaim, nf.wholeRefuted, nf.splitNone = true, false, true
+	nf.layout = f.layout.withoutWhole()
+	nf.layout[layoutWholeKey] = "1"
+	nf.layout[layoutLineLimitKey] = strconv.FormatInt(nf.lineLimit(), 10)
+	e.footers.keep(f.key, id, &nf)
+	return nil
+}
+
+func (e *Executor) WholeLinesClaimedForTest(ctx context.Context, id string) (bool, error) {
+	seg, err := e.cat.GetSegment(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	f, err := e.footerOf(ctx, seg)
+	if err != nil {
+		return false, err
+	}
+	return f.layout.wholeClaimed(), nil
+}
+
+// LineMaxForTest is the longest line that a segment's line_bytes
+// statistics give, 0 when they give none (#394).
+func (e *Executor) LineMaxForTest(ctx context.Context, id string) (int64, error) {
+	seg, err := e.cat.GetSegment(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	f, err := e.footerOf(ctx, seg)
+	if err != nil {
+		return 0, err
+	}
+	return f.lineMax, nil
+}
+
+// SizesForTest is the largest chunks of the body columns of the file at
+// path, uncompressed and compressed, and each column's bytes a row, as
+// its footer gives them (#394).
+func SizesForTest(ctx context.Context, db *sql.DB, path string) (chunks map[string][2]int64, perRow map[string]int64, err error) {
+	f, err := readFooter(ctx, db, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	return f.chunks, f.perRow, nil
+}
+
+// RuledOutForTest is whether the statistics of a sealed segment's file
+// rule it out for the leaf, and whether they have its field (#394).
+func (e *Executor) RuledOutForTest(ctx context.Context, id string, filter Leaf) (out, has bool, err error) {
+	seg, err := e.cat.GetSegment(ctx, id)
+	if err != nil {
+		return false, false, err
+	}
+	f, err := e.footerOf(ctx, seg)
+	if err != nil {
+		return false, false, err
+	}
+	c, err := CompileWith(filter, e.promoted.Snapshot(), f.layout)
+	if err != nil {
+		return false, false, err
+	}
+	_, has = f.stats.Columns[filter.Field]
+	return c.RuledOut(f.stats), has, nil
 }

@@ -75,7 +75,7 @@ func (e *lateEnv) timeStart(id string) time.Time {
 func hm(h, m int) time.Time { return time.Date(2026, 5, 12, h, m, 0, 0, time.UTC) }
 
 func rawEvent(ts time.Time, raw, service string) ingest.Event {
-	return ingest.Event{Timestamp: ts, Service: service, Source: "default", Level: "info", Attributes: map[string]any{}, Raw: raw}
+	return ingest.Event{Timestamp: ts, Service: service, Source: "default", Level: "info", Attributes: map[string]any{}, Rest: raw}
 }
 
 // pages runs the search one event a page, following the cursor, and

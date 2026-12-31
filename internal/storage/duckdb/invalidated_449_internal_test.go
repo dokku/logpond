@@ -29,7 +29,7 @@ func TestIsInvalidated_LaterStatement(t *testing.T) {
 	if err := c.Conn().QueryRowContext(ctx, "SELECT count(*) FROM a.main.events").Scan(&n); !IsInvalidated(err) {
 		t.Fatalf("the statement after it: %v; not seen as invalidated", err)
 	}
-	ev := []ingest.Event{{Timestamp: time.Date(2026, 5, 12, 13, 30, 0, 0, time.UTC), Source: "s", Raw: "{}"}}
+	ev := []ingest.Event{{Timestamp: time.Date(2026, 5, 12, 13, 30, 0, 0, time.UTC), Source: "s", Rest: "{}"}}
 	if err := c.InsertBatch(ctx, ev); err != nil {
 		if !IsInvalidated(err) {
 			t.Fatalf("first batch: %v", err)

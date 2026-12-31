@@ -32,10 +32,10 @@ func TestRestart_UnstorableTimestampJournalRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := []ingest.Event{
-		{Timestamp: h.clock, Level: "info", Source: "default", Message: "good", Raw: `{"msg":"good"}`},
+		{Timestamp: h.clock, Level: "info", Source: "default", Message: "good", Rest: `{"msg":"good"}`},
 		{
 			Timestamp: time.UnixMilli(1715524321000000000).UTC(), Level: "info", Source: "default", Message: "ns",
-			Raw: `{"msg":"ns","ts":1715524321000000000}`,
+			Rest: `{"msg":"ns","ts":1715524321000000000}`,
 		},
 	}
 	if dropped, err := j.Append(old); err != nil || len(dropped) > 0 {
@@ -60,7 +60,7 @@ func TestRestart_UnstorableTimestampJournalRecovers(t *testing.T) {
 	done := make(chan struct{})
 	go func() { fl.Run(runCtx); close(done) }()
 	waitFor(t, "the journal replayed", sig.ch(replayedMsg))
-	after := ingest.Event{Timestamp: h.clock, Level: "info", Source: "default", Message: "after", Raw: `{"msg":"after"}`}
+	after := ingest.Event{Timestamp: h.clock, Level: "info", Source: "default", Message: "after", Rest: `{"msg":"after"}`}
 	if err := buf.Append([]ingest.Event{after}); err != nil {
 		t.Fatal(err)
 	}

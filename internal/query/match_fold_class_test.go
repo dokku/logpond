@@ -204,7 +204,7 @@ func searchOracle(t *testing.T, search string, ev ingest.Event) bool {
 		case term.Wildcard:
 			in = func(s string) bool { return wildOracle(t, term.Text, s) }
 		}
-		if !in(ev.Message) && !in(ev.Raw) {
+		if !in(ev.Message) && !in(ev.RawLine()) {
 			return false
 		}
 	}
@@ -239,7 +239,7 @@ func TestSearchClassScanRandom(t *testing.T) {
 		search := strings.Join(parts, " ")
 		q := PrepareSearch(search)
 		for range 4 {
-			ev := ingest.Event{Message: foldGen(r, text, r.IntN(40)), Raw: foldGen(r, text, r.IntN(40))}
+			ev := ingest.Event{Message: foldGen(r, text, r.IntN(40)), Rest: foldGen(r, text, r.IntN(40))}
 			if r.IntN(3) == 0 {
 				// Build the event from the terms, so all of them match often.
 				var sb strings.Builder
@@ -250,7 +250,7 @@ func TestSearchClassScanRandom(t *testing.T) {
 				ev.Message = sb.String()
 			}
 			if got, want := q.Match(ev), searchOracle(t, search, ev); got != want {
-				t.Fatalf("case %d: %q on %q / %q = %v, want %v", it, search, ev.Message, ev.Raw, got, want)
+				t.Fatalf("case %d: %q on %q / %q = %v, want %v", it, search, ev.Message, ev.RawLine(), got, want)
 			}
 		}
 	}
@@ -269,7 +269,7 @@ func FuzzSearch(f *testing.F) {
 		if !utf8.ValidString(search) || ValidateSearch(search) != nil {
 			return
 		}
-		ev := ingest.Event{Message: msg, Raw: raw}
+		ev := ingest.Event{Message: msg, Rest: raw}
 		if got, want := PrepareSearch(search).Match(ev), searchOracle(t, search, ev); got != want {
 			t.Fatalf("%q on %q / %q = %v, want %v", search, msg, raw, got, want)
 		}
@@ -280,7 +280,7 @@ func FuzzSearch(f *testing.F) {
 func TestFoldClassAllocatesNothing(t *testing.T) {
 	text := strings.Repeat("hello wörld ошибки エラ ", 100)
 	tr := "İK" + text
-	ev := ingest.Event{Message: text, Raw: tr}
+	ev := ingest.Event{Message: text, Rest: tr}
 	for _, search := range []string{`"café"`, `"ошибка"`, `"エラー"`, "timeout", "kafka", `"ik"`, `é?a`, `"ошибка" timeout "エラー"`} {
 		q := PrepareSearch(search)
 		if a := testing.AllocsPerRun(20, func() { q.Match(ev) }); a != 0 {

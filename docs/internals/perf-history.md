@@ -611,3 +611,32 @@ Not a read action, but recorded here because DuckDB 1.5.6 made it slower (#449).
 | 2026-12-27, 07:12-07:36 | fe03044 | main, DuckDB 1.4.1 | 14,847 | 4.0s (13.9s) | 1.4s | 0 |
 | 2026-12-27, 07:12-07:36 | 9d47d32 | #449, DuckDB 1.5.6 | 14,279 | 7.1s (14.0s) | 2.7s | 0 |
 | 2026-12-27, 07:12-07:36 | 2b147af | #449, checkpoints on one thread | 15,285 | 7.2s (15.6s) | 3.2s | 493 in 2 rounds |
+
+## Event bodies stored once (#394)
+
+Main 3d9022e against #394's branch (PR #422) on DuckDB 1.5.6, on 2026-12-28, 02:21-04:47 UTC. `bench-a` (`s-2vcpu-4gb`), a scratch harness on the executor (not in the repo), limits and sealed read pool as a server derives them at 1,000 events a second (open 128MB, sealed reads 109MB at 1KB and 361MB at 4KB). One sealed hour and one open hour of 300,000 events of 1KB (85 row groups on main, 89 on the branch) and of 100,000 events of 4KB (34 and 34). Medians in seconds of 4 rounds of 2 timed passes; for the rows that give two figures, the second is the median of 9 rounds of 7 timed passes. Peak RSS of the process: main 142-159MiB and the branch 126-138MiB at 1KB, 339-342MiB and 258-266MiB at 4KB. The two lists disagree on the UI page and the attribute count at 1KB; `notes/143-body-storage.md` has the rounds' ranges, every action, and the branch on main's own files.
+
+| Action | 1KB main | 1KB #394 | 4KB main | 4KB #394 |
+| --- | --- | --- | --- | --- |
+| UI page | 0.105 / 0.112 | 0.118 / 0.111 | 0.100 / 0.096 | 0.101 / 0.101 |
+| API page | 0.118 / 0.122 | 0.120 / 0.118 | 0.124 / 0.123 | 0.099 / 0.105 |
+| Full page | 0.123 / 0.122 | 0.123 / 0.119 | 0.123 / 0.126 | 0.101 / 0.103 |
+| Page with a term | 1.762 | 1.053 | 1.995 | 1.053 |
+| Page with an attribute filter | 0.284 / 0.277 | 0.289 / 0.267 | 0.159 / 0.150 | 0.158 / 0.158 |
+| Count with a term | 3.470 | 2.036 | 3.865 | 2.077 |
+| Count with an attribute filter | 0.094 / 0.101 | 0.105 / 0.097 | 0.095 / 0.091 | 0.100 / 0.095 |
+| Histogram with a term | 1.740 | 1.044 | 2.185 | 1.095 |
+| Facets with a term | 1.919 | 1.257 | 2.309 | 1.264 |
+| Export with a term | 5.219 | 2.260 | 4.190 | 2.298 |
+| Export of everything | 0.461 / 0.485 | 0.387 / 0.360 | 1.142 / 1.064 | 0.768 / 0.790 |
+| Count, `raw` contains | 2.836 | 4.162 | 3.180 | 4.968 |
+| Count, `raw` equals | 2.515 | 2.743 | 2.968 | 3.284 |
+| Count, `raw` starts with | 1.352 | 0.906 | 1.809 | 1.007 |
+| Count, `raw` gte, short value | 0.106 | 0.845 | 0.272 | 0.964 |
+| Count, `raw` gte that rebuilds every line | 0.113 | 2.168 | 0.264 | 2.605 |
+| Count, `raw` contains `"level":"info"` | 0.220 | 0.548 | 0.647 | 1.582 |
+| 8 UI pages at once | 0.914 / 0.868 | 0.931 / 0.876 | 0.653 / 0.659 | 0.659 / 0.686 |
+| 8 pages with a term at once | 13.415 | 8.282 | 16.365 | 8.973 |
+| UI page of the open hour | 0.014 / 0.016 | 0.014 / 0.015 | 0.012 / 0.010 | 0.012 / 0.012 |
+| API page of the open hour | 0.015 / 0.015 | 0.015 / 0.014 | 0.014 / 0.013 | 0.014 / 0.014 |
+| Count with a term, open hour | 0.026 / 0.024 | 0.019 / 0.018 | 0.028 / 0.025 | 0.017 / 0.016 |

@@ -190,7 +190,7 @@ func (e *Executor) foldSegment(ctx context.Context, fr *facetRun, s catalog.Segm
 		return nil, 0, false, nil
 	}
 	places := func(kind byte) Compiled {
-		return andCompiled(cursor.clause(s.ID, kind), bound.beforeClause(s.ID, kind))
+		return CombineAnd(cursor.clause(s.ID, kind), bound.beforeClause(s.ID, kind))
 	}
 	if s.State == catalog.StateActive {
 		return e.openFold(ctx, fr, i, s, base, promoted, places(rowOpen), sortKeys, needed)
@@ -257,7 +257,7 @@ func (e *Executor) sealedFold(ctx context.Context, fr *facetRun, i int, s catalo
 			// fold_positions off runs today's statements; out of memory
 			// too, the facets' under a grant of their own.
 			runPositions := func() (bool, error) {
-				if !foldPositionsOn() {
+				if !foldPositionsOn() || linesHeldOften(f, base, append(append([]*facetJob{}, fr.exact...), fr.approx...), promoted) {
 					return false, nil
 				}
 				k := keys
@@ -472,12 +472,12 @@ func (e *Executor) openFold(ctx context.Context, fr *facetRun, i int, s catalog.
 		if miss != nil {
 			// Today's statement, which reads the keys again (once more on
 			// a second miss): up to three reads where today has two.
-			where, err := base.forLayout(nil)
+			where, err := base.forLayout(openLayout)
 			if err != nil {
 				return nil, 0, true, err
 			}
 			fr.folded[i] = buf
-			evs, n, err := e.queryActive(ctx, s.ID, andCompiled(where, places), sortKeys, needed)
+			evs, n, err := e.queryActive(ctx, s.ID, CombineAnd(where, places), sortKeys, needed)
 			return evs, n, true, err
 		}
 		out = append(out, evs...)
@@ -490,7 +490,7 @@ func (e *Executor) openFold(ctx context.Context, fr *facetRun, i int, s catalog.
 // insertion order off for it alone, m holding at most b + 1 rows. A nil
 // buffer: it ran out of memory, and today's statements run.
 func (e *Executor) openFoldScan(ctx context.Context, uq activeUnorderedQuerier, s catalog.Segment, fr *facetRun, promoted promote.Snapshot, base *segmentWhere, keys *foldKeys, b int64) (*facetScanBuf, bool, error) {
-	sqlText, args, err := buildFacetScan(duckdb.KeyedEventsView, nil, fr.exact, fr.approx, promoted, base, b+1, keys, 0)
+	sqlText, args, err := buildFacetScan(duckdb.KeyedEventsView, openLayout, fr.exact, fr.approx, promoted, base, b+1, keys, 0)
 	if err != nil {
 		return nil, true, err
 	}

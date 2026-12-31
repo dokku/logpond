@@ -124,7 +124,8 @@ func TestExtractTrace_SameAsExtract(t *testing.T) {
 				if wantErr != gotErr {
 					t.Fatalf("%s/%s %q: err = %v, Extract gave %v", seed.spec.Name, kind, line, gotErr, wantErr)
 				}
-				if !reflect.DeepEqual(want, got) {
+				// The preview does not split (#143): it shows the line.
+				if want = want.WholeLine(); !reflect.DeepEqual(want, got) {
 					t.Fatalf("%s/%s %q:\n trace   %+v\n extract %+v", seed.spec.Name, kind, line, got, want)
 				}
 			}

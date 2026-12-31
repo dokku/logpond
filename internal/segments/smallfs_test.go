@@ -94,7 +94,7 @@ func randomEvents(rnd *rand.Rand, n, from int, at time.Time) []ingest.Event {
 		for k := range b {
 			b[k] = byte('a' + rnd.IntN(26))
 		}
-		out[i] = ingest.Event{Timestamp: at.Add(time.Duration(from+i) * time.Millisecond), Source: "default", Attributes: map[string]any{"n": from + i}, Raw: string(b)}
+		out[i] = ingest.Event{Timestamp: at.Add(time.Duration(from+i) * time.Millisecond), Source: "default", Attributes: map[string]any{"n": from + i}, Rest: string(b)}
 	}
 	return out
 }

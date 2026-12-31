@@ -47,8 +47,8 @@ Segments sealed by any Logpond version work, including the older ones with a pla
 
 A segment file has a row schema version, which `read` tells from the file's columns:
 
-- **Version 1** stores each event's original line in a `raw` column.
-- **Version 2** stores the line once. It has no `raw` column: `rest` holds the line with the message's value cut out, and `message_at` the byte offset where the message goes back, written as a JSON string. A row whose `message_at` is NULL holds the whole line in `rest`.
+- **Version 1** stores each event's original line in a `raw` column. Segments sealed before Logpond stored each message once are version 1.
+- **Version 2** stores the line once, and is what Logpond seals now. It has no `raw` column: `rest` holds the line with the message's value cut out, and `message_at` the byte offset where the message goes back, written as a JSON string. A row whose `message_at` is NULL holds the whole line in `rest`. `line_bytes` is the line's length for a row with a `message_at`. The columns `body_offset`, `body_length` and `body_cuts` are NULL in every row. The file's key-value metadata has `logpond.schema_version` set to `2`.
 
 `read` reads both, together, and prints the same events for both: the `raw` field of the `json` and `csv` output is the rebuilt line. Free text matches in the message or in `rest` on a version 2 file. A manifest names its file's version in `schema_version`; `read` accepts manifest versions `1` and `2`.
 
@@ -111,7 +111,7 @@ logpond read --sort asc --limit 0 /data 'service:worker' | less -R
 
 ## Memory
 
-`read` uses the same embedded DuckDB as the service, with a memory limit of 64MB by default, or more when a file needs it: before reading, it looks at each file's footer and raises the limit to two threads' worth of what one thread needs to read the largest file's message, raw and attributes columns and its footer (for example about 1.4GB for a segment of 32KB events). Set it with `--memory-limit`, for example `--memory-limit 256MB`; a limit too small for one thread fails before reading, naming the file and the limit it needs.
+`read` uses the same embedded DuckDB as the service, with a memory limit of 64MB by default, or more when a file needs it: before reading, it looks at each file's footer and raises the limit to two threads' worth of what one thread needs to read the largest file's message, raw and attributes columns and its footer (for example about 1.4GB for a segment of 32KB events). Set it with `--memory-limit`, for example `--memory-limit 256MB`; a limit too small for one thread fails before reading, naming the file and the limit it needs. For a segment with `schema_version` 2, one thread's need also counts one line of the file's longest and about 2MB for filters on `raw`, whatever the query, so a `--memory-limit` that was just enough for such events before can be too small.
 
 It reads the files a slice of time at a time, sized from the files' own statistics, and writes each slice before reading the next, so memory stays about the same however many events match. Reading all 4 million events of two 2-million-event segments as NDJSON peaked at about 110MB of resident memory (the DuckDB engine included), at a 32MB, 64MB or 256MB limit alike.
 

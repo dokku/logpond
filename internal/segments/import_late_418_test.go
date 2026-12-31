@@ -162,6 +162,15 @@ func TestImport418_ReservedFile(t *testing.T) {
 			segments.DrainQueue(ctx, m, nil)
 			wantSealedRaws(t, cat, "a-0", "already-late", "b-0", "b-1")
 			wantImported(t, cat, lid, catalog.StateRehydrated)
+			// The file sealed under a new id: its row has its Parquet's
+			// schema version, as any seal's has (#394).
+			renumbered, err := cat.GetSegment(ctx, lateWindow+"-late-2")
+			if err != nil || !renumbered.SealedAt.Valid {
+				t.Fatalf("renumbered row = %+v, %v", renumbered, err)
+			}
+			if onDisk, err := segments.ParquetSchemaVersion(renumbered.LocalPath.String); err != nil || onDisk != segments.SchemaVersion2 || renumbered.Schema() != onDisk {
+				t.Errorf("renumbered row schema %d, file %d, %v", renumbered.Schema(), onDisk, err)
+			}
 			if names := activeNames(t, dir); len(names) != 0 {
 				t.Errorf("files left in active/: %v", names)
 			}

@@ -97,8 +97,18 @@ type hourFixture struct {
 
 func newHourFixture(t *testing.T, checkpointBytes int64) *hourFixture {
 	t.Helper()
+	return newHourFixtureIn(t, t.TempDir(), checkpointBytes)
+}
+
+// hourFixtureLimit is the open segments' memory limit of a fixture; a
+// test that writes an hour of large events raises it while it does.
+var hourFixtureLimit = "128MB"
+
+// newHourFixtureIn is newHourFixture on a data directory, which may
+// hold an earlier fixture's files.
+func newHourFixtureIn(t *testing.T, dir string, checkpointBytes int64) *hourFixture {
+	t.Helper()
 	ctx := context.Background()
-	dir := t.TempDir()
 	cat, err := catalog.Open(ctx, filepath.Join(dir, "catalog.db"), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +116,7 @@ func newHourFixture(t *testing.T, checkpointBytes int64) *hourFixture {
 	t.Cleanup(func() { _ = cat.Close() })
 	fx := &hourFixture{cat: cat, clock: time.Date(2026, 5, 12, 13, 5, 0, 0, time.UTC), dir: dir}
 	fx.mgr, err = segments.New(segments.Options{
-		DataDir: dir, Window: time.Hour, SealGrace: time.Second, MemoryLimit: "128MB",
+		DataDir: dir, Window: time.Hour, SealGrace: time.Second, MemoryLimit: hourFixtureLimit,
 		Catalog: cat, Now: func() time.Time { return fx.clock }, CheckpointBytes: checkpointBytes,
 		EventSize: 2048, MaxThreads: 4,
 	})
@@ -128,7 +138,7 @@ func (fx *hourFixture) write(t *testing.T, hour, n int, prefix string, attrs map
 			Source:     "default",
 			Message:    fmt.Sprintf("%s-%d", prefix, i),
 			Attributes: attrs,
-			Raw:        strings.Repeat("r", 2000),
+			Rest:       strings.Repeat("r", 2000),
 		}
 	}
 	if err := fx.mgr.Flush(context.Background(), evs); err != nil {

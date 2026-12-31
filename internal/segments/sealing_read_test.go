@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/dokku/logpond/internal/catalog"
 	"github.com/dokku/logpond/internal/ingest"
+	"github.com/dokku/logpond/internal/limits"
 	"github.com/dokku/logpond/internal/segments"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 	duckdbdriver "github.com/duckdb/duckdb-go/v2"
@@ -57,7 +59,7 @@ func sealingSetupWith(t *testing.T, before func(*segments.Manager)) (*segments.M
 // readAll reads the 14:00 segment by every form and returns the counts.
 func readAll(t *testing.T, ctx context.Context, mgr *segments.Manager) (query, count, unordered int64, open bool) {
 	t.Helper()
-	rows, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT raw FROM events")
+	rows, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT rest FROM events")
 	if err != nil {
 		t.Fatalf("QueryActive: %v", err)
 	}
@@ -80,7 +82,7 @@ func readAll(t *testing.T, ctx context.Context, mgr *segments.Manager) (query, c
 			unordered++
 		}
 		return r.Err()
-	}, "SELECT raw FROM events")
+	}, "SELECT rest FROM events")
 	if err != nil || !open {
 		t.Fatalf("QueryActiveUnordered: %v open=%v", err, open)
 	}
@@ -179,7 +181,7 @@ func TestSealing_OpenRowsHoldTheReader(t *testing.T) {
 	done := startSeal(mgr)
 	waitFor(t, reached, "the export")
 
-	rows, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT raw FROM events")
+	rows, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT rest FROM events")
 	if err != nil || !open {
 		t.Fatalf("QueryActive: %v open=%v", err, open)
 	}
@@ -622,7 +624,7 @@ func TestSealing_FailedSealClosesTheReaderFirst(t *testing.T) {
 	segments.SetSealingHooks(mgr, segments.SealingHooks{Route: func(id string) { routes.Add(1) }})
 	done := startSeal(mgr)
 	waitFor(t, reached, "the export")
-	held, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT raw FROM events")
+	held, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT rest FROM events")
 	if err != nil || !open {
 		t.Fatalf("query: %v", err)
 	}
@@ -919,7 +921,7 @@ func TestSealing_TempCapRetryWithAReaderOpen(t *testing.T) {
 		var err error
 		once.Do(func() {
 			go func() {
-				rows, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT raw FROM events")
+				rows, open, err := mgr.QueryActive(ctx, raceClosedID, "SELECT rest FROM events")
 				if err != nil || !open {
 					close(started)
 					heldDone <- held{err: fmt.Errorf("query: %v open=%v", err, open)}
@@ -986,6 +988,53 @@ func TestSealing_SealBetweenRouteAndRead(t *testing.T) {
 	n, open, err := mgr.CountActive(ctx, raceClosedID, "SELECT count(*) FROM events")
 	if err != nil || !open || n != sealRows {
 		t.Fatalf("count across the seal's move = %d, open=%v, err=%v; want %d", n, open, err, sealRows)
+	}
+	release()
+	if err := <-done; err != nil {
+		t.Fatalf("seal: %v", err)
+	}
+}
+
+// lineStub is a duckdb.LineMatcher that reads every line whole and
+// matches none.
+type lineStub struct{}
+
+func (lineStub) Conds() int      { return 1 }
+func (lineStub) Prefix() int     { return -1 }
+func (lineStub) Skip(int64) bool { return false }
+func (lineStub) Match(_ string, _ bool, out []byte) {
+	out[0] = '0'
+}
+
+// #394: a sealing segment's reader builds no line for a filter on raw
+// that is longer than one thread's grant, which is all the memory its
+// statement was given: the statement fails as out of memory. The same
+// statement is answered before the seal.
+func TestSealing_ReaderBuildsNoLineOverItsGrant(t *testing.T) {
+	old := duckdb.LineMatch
+	defer func() { duckdb.LineMatch = old }()
+	duckdb.LineMatch = func(string) (duckdb.LineMatcher, error) { return lineStub{}, nil }
+	ctx := context.Background()
+	mgr, _, _, _ := sealingSetup(t)
+	mgr.SetSealingReads(&fakeGate{})
+	// A message of n control characters makes a line of 6n+8 bytes.
+	grant := limits.ReaderThreadBytes(0)
+	stmt := func(line int64) string {
+		return fmt.Sprintf(`SELECT count(*) FROM (SELECT %s(repeat(chr(1), %d), '{"m":}', 5, -1, 0, 'x') AS m) WHERE m = '0'`, duckdb.MaskFunction, (line-8)/6)
+	}
+	if n, open, err := mgr.CountActive(ctx, raceClosedID, stmt(grant+600)); err != nil || !open || n != 1 {
+		t.Fatalf("before the seal: %d, open %v, %v", n, open, err)
+	}
+	reached, release := holdAfterExport(mgr)
+	defer release()
+	done := startSeal(mgr)
+	waitFor(t, reached, "the export")
+	if n, open, err := mgr.CountActive(ctx, raceClosedID, stmt(grant-600)); err != nil || !open || n != 1 {
+		t.Errorf("a line under the grant during the seal: %d, open %v, %v", n, open, err)
+	}
+	_, _, err := mgr.CountActive(ctx, raceClosedID, stmt(grant+600))
+	if err == nil || !strings.Contains(err.Error(), duckdb.ErrLineMemory.Error()) {
+		t.Errorf("a line over the grant during the seal: %v", err)
 	}
 	release()
 	if err := <-done; err != nil {

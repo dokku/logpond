@@ -444,7 +444,7 @@ func m240ShortEvent(i int) ingest.Event {
 	}
 	return ingest.Event{
 		Service: []string{"api", "web", "worker", "cron", "db"}[i%5], Level: []string{"info", "warn"}[i%2],
-		Source: "default", Host: fmt.Sprintf("h-%d", i%50), Message: msg, Raw: msg,
+		Source: "default", Host: fmt.Sprintf("h-%d", i%50), Message: msg, Rest: msg,
 		Attributes: map[string]any{
 			"request_id": fmt.Sprintf("%032x-r%02d", i, i%100),
 			"url":        fmt.Sprintf("/api/v1/%s%d", strings.Repeat("segment/", 10), i%1000),
@@ -520,7 +520,7 @@ func m240G4f(t *testing.T, dir string) {
 		if i%2 == 0 {
 			msg += " " + largeTerm
 		}
-		return ingest.Event{Service: "api", Level: "info", Source: "default", Message: msg, Raw: msg,
+		return ingest.Event{Service: "api", Level: "info", Source: "default", Message: msg, Rest: msg,
 			Attributes: map[string]any{"v": fmt.Sprintf("%06d-%s", i, long)}}
 	})
 	defer cat.Close()

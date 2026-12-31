@@ -128,6 +128,7 @@ func CoreMigrations() []Migration {
 		retentionSettingsMigration(),  // v13, #158 (retention_settings.go)
 		sourceExtractMigration(),      // v14, #159 (source_extract.go)
 		segmentSchemaMigration(),      // v15, #143 (segment_schema.go)
+		startupChecksMigration(),      // v16, #143 (startup_checks.go)
 	}
 }
 

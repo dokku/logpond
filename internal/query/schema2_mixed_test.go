@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -50,6 +51,19 @@ func schema2TwoHours(t *testing.T, evs []ingest.Event, v2 ...string) *query.Exec
 		}
 		clock = step.seal
 		if _, err := mgr.SealOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The others are version 1 files, as an older build sealed them.
+	for _, id := range []string{"202605121300", "202605121400"} {
+		if slices.Contains(v2, id) {
+			continue
+		}
+		seg, err := cat.GetSegment(ctx, id)
+		if err != nil || seg.State != catalog.StateSealed {
+			t.Fatalf("segment %s: state %s, %v", id, seg.State, err)
+		}
+		if err := schema2test.Version1(ctx, seg.LocalPath.String); err != nil {
 			t.Fatal(err)
 		}
 	}

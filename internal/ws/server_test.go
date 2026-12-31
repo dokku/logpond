@@ -280,7 +280,7 @@ func TestWS_SlowClientCloses4003(t *testing.T) {
 				Timestamp: time.Now().UTC(),
 				Service:   "api",
 				Message:   "msg",
-				Raw:       bigRaw,
+				Rest:      bigRaw,
 			}
 		}
 		for {

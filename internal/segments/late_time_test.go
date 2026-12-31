@@ -20,7 +20,7 @@ import (
 func at12(m int) time.Time { return time.Date(2026, 5, 12, 12, m, 0, 0, time.UTC) }
 
 func lateEvent(ts time.Time, raw string) ingest.Event {
-	return ingest.Event{Timestamp: ts, Source: "default", Level: "info", Attributes: map[string]any{}, Raw: raw}
+	return ingest.Event{Timestamp: ts, Source: "default", Level: "info", Attributes: map[string]any{}, Rest: raw}
 }
 
 // flushLate13 writes, at 13:30, an on-time event at 13:10 and late

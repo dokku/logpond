@@ -176,7 +176,9 @@ type exportKey struct {
 // order, the keys of its first rows, merged across segments. Errors here
 // come before a response is started: an open segment sealing when the
 // export starts or during this step is ErrSegmentSealing.
-func (e *Executor) PrepareExport(ctx context.Context, req Request) (*Export, error) {
+func (e *Executor) PrepareExport(ctx context.Context, req Request) (_ *Export, err error) {
+	var sess *session
+	defer func() { err = e.openOOMOf(ctx, sess, err) }()
 	sortKeys, w, err := e.exportRequest(ctx, req)
 	if err != nil {
 		return nil, err
@@ -187,6 +189,7 @@ func (e *Executor) PrepareExport(ctx context.Context, req Request) (*Export, err
 	}
 	sctx, done := e.withSession(context.WithoutCancel(ctx))
 	x.sess, x.closeSess = sessionFrom(sctx), done
+	sess = x.sess
 	ctx = x.withSess(ctx)
 	if err := e.takeSnapshot(ctx, req, &x.snap); err != nil {
 		x.Close()
@@ -471,12 +474,12 @@ func (x *Export) segmentKeys(ctx context.Context, s *exportSegment, idx int32, n
 		boundC = timeCmp(op, bound.UTC())
 	}
 	if s.open {
-		where, err := x.where.forLayout(nil)
+		where, err := x.where.forLayout(openLayout)
 		if err != nil {
 			return nil, err
 		}
 		s.where = where
-		raw, open, err := e.activeKeys(ctx, id, andCompiled(where, boundC), x.sortKeys, n, &s.ss.marks)
+		raw, open, err := e.activeKeys(ctx, id, CombineAnd(where, boundC), x.sortKeys, n, &s.ss.marks)
 		exportQueryHook("keys", id)
 		if err != nil {
 			if skipForExport(ctx, id, err) {
@@ -511,7 +514,7 @@ func (x *Export) segmentKeys(ctx context.Context, s *exportSegment, idx int32, n
 		reads: x.where.reads,
 		where: func(l Layout) (Compiled, error) {
 			where, err := x.where.forLayout(l)
-			return andCompiled(where, boundC), err
+			return CombineAnd(where, boundC), err
 		},
 		// A run with no rows leaves the segment's where set and no keys.
 		skipped: func(f *footer) {
@@ -548,13 +551,11 @@ func (x *Export) segmentKeys(ctx context.Context, s *exportSegment, idx int32, n
 				return false, fmt.Errorf("segment %s: %w", id, err)
 			}
 			s.where = where
-			where = andCompiled(where, boundC)
-			q := `SELECT "timestamp", file_row_number FROM ` + f.positions(seg.LocalPath.String)
-			if where.SQL != "" {
-				q += " WHERE " + where.SQL
-			}
+			where = CombineAnd(where, boundC)
+			from, args := f.layout.filtered(f.positions(seg.LocalPath.String), where)
+			q := `SELECT "timestamp", file_row_number FROM ` + from
 			q += ` ORDER BY "timestamp" ` + dir + `, file_row_number ` + dir + fmt.Sprintf(" LIMIT %d", n)
-			rows, err := conn.QueryContext(ctx, q, where.Args...)
+			rows, err := conn.QueryContext(ctx, q, args...)
 			exportQueryHook("keys", id)
 			if err != nil {
 				return false, fmt.Errorf("segment %s: reading keys: %w", id, err)
@@ -641,6 +642,11 @@ func (x *Export) Stream(ctx context.Context, cols StreamColumns, fn func(ResultE
 		return 0, nil
 	}
 	ctx = x.withSess(ctx)
+	n, err := x.stream(ctx, cols, fn)
+	return n, x.e.openOOM(ctx, err)
+}
+
+func (x *Export) stream(ctx context.Context, cols StreamColumns, fn func(ResultEvent) error) (int, error) {
 	if x.legacy {
 		return x.streamLegacy(ctx, cols, fn)
 	}
@@ -705,6 +711,10 @@ func (x *Export) EachAttributes(ctx context.Context, fn func(ResultEvent) error)
 		return nil
 	}
 	ctx = x.withSess(ctx)
+	return x.e.openOOM(ctx, x.eachAttributes(ctx, fn))
+}
+
+func (x *Export) eachAttributes(ctx context.Context, fn func(ResultEvent) error) error {
 	if x.legacy {
 		_, err := x.streamLegacy(ctx, StreamAttributes, fn)
 		return err
@@ -792,12 +802,13 @@ func (x *Export) readSubRun(ctx context.Context, cols StreamColumns, s *exportSe
 			for _, k := range keys {
 				lo, hi = min(lo, k.num), max(hi, k.num)
 			}
-			q := "SELECT " + columnsFor(cols, f.layout) + ", file_row_number FROM " + f.positions(seg.LocalPath.String) + " WHERE file_row_number BETWEEN ? AND ?"
-			args := []any{lo, hi}
-			if hi-lo+1 != int64(len(keys)) && s.where.SQL != "" {
-				q += " AND (" + s.where.SQL + ")"
-				args = append(args, s.where.Args...)
+			// The clause again only where other rows lie between the keys.
+			where := rowsBetween(lo, hi, Compiled{})
+			if hi-lo+1 != int64(len(keys)) {
+				where = rowsBetween(lo, hi, s.where)
 			}
+			from, args := f.layout.filtered(f.positions(seg.LocalPath.String), where)
+			q := "SELECT " + columnsFor(cols, f.layout) + ", file_row_number FROM " + from
 			q += " ORDER BY " + parquetRowOrder(x.desc)
 			rows, err := conn.QueryContext(ctx, q, args...)
 			exportQueryHook("fetch", id)
@@ -1015,12 +1026,12 @@ func (x *Export) fetchGroupSealed(ctx context.Context, conn *sql.Conn, cols Stre
 			want[k.num] = k
 			lo, hi = min(lo, k.num), max(hi, k.num)
 		}
-		q := "SELECT " + columnsFor(cols, f.layout) + ", file_row_number FROM " + f.positions(path) + " WHERE file_row_number BETWEEN ? AND ?"
-		args := []any{lo, hi}
-		if hi-lo+1 != int64(len(keys)) && s.where.SQL != "" {
-			q += " AND (" + s.where.SQL + ")"
-			args = append(args, s.where.Args...)
+		where := rowsBetween(lo, hi, Compiled{})
+		if hi-lo+1 != int64(len(keys)) {
+			where = rowsBetween(lo, hi, s.where)
 		}
+		from, args := f.layout.filtered(f.positions(path), where)
+		q := "SELECT " + columnsFor(cols, f.layout) + ", file_row_number FROM " + from
 		extras, err := run(q, args, want)
 		if extras > len(keys) {
 			s.unsorted = true
@@ -1152,14 +1163,11 @@ func (e *Executor) streamSegment(ctx context.Context, ss snapSegment, w *segment
 			if err != nil {
 				return false, err
 			}
-			tail := ""
-			if where.SQL != "" {
-				tail = " WHERE " + where.SQL
-			}
+			from, args := f.layout.filtered(f.positions(seg.LocalPath.String), where)
 			// Ties go in the order Run pages them in (#232).
 			desc := strings.EqualFold(sortKeys[0].Order, "desc")
-			tail += " ORDER BY " + orderBy + ", " + parquetRowOrder(desc) + fmt.Sprintf(" LIMIT %d", limit)
-			rows, err := conn.QueryContext(ctx, "SELECT "+columnsFor(cols, f.layout)+" FROM "+f.positions(seg.LocalPath.String)+tail, where.Args...)
+			tail := " ORDER BY " + orderBy + ", " + parquetRowOrder(desc) + fmt.Sprintf(" LIMIT %d", limit)
+			rows, err := conn.QueryContext(ctx, "SELECT "+columnsFor(cols, f.layout)+" FROM "+from+tail, args...)
 			if err != nil {
 				return n > 0, fmt.Errorf("segment %s: querying sealed: %w", seg.ID, err)
 			}
@@ -1314,7 +1322,7 @@ var marksSQL = fmt.Sprintf(`SELECT (SELECT COALESCE(max(rowid), -1) FROM %s.main
 // no longer open, or sealing.
 func (e *Executor) activeMarks(ctx context.Context, id string) ([2]int64, bool, error) {
 	var marks [2]int64
-	rows, open, err := e.active.QueryActive(ctx, id, marksSQL)
+	rows, open, err := e.openQuery(ctx, id, marksSQL)
 	if err != nil || !open {
 		return marks, open, err
 	}
@@ -1342,7 +1350,7 @@ func (e *Executor) activeMarks(ctx context.Context, id string) ([2]int64, bool, 
 // fetch closed before its rows reach fn. A rowid never changes while the
 // segment is open, so the fetch is exact.
 func (e *Executor) streamActive(ctx context.Context, id string, w *segmentWhere, sortKeys []SortKey, marks [2]int64, limit int, cols StreamColumns, fn func(ResultEvent) error) (int, error) {
-	where, err := w.forLayout(nil)
+	where, err := w.forLayout(openLayout)
 	if err != nil {
 		return 0, err
 	}
@@ -1441,12 +1449,13 @@ func (e *Executor) activeKeys(ctx context.Context, id string, where Compiled, so
 		conds = append(conds, fmt.Sprintf("((%s = 0 AND %s <= ?) OR (%s = 1 AND %s <= ?))", file, row, file, row))
 		args = append(args, marks[0], marks[1])
 	}
-	sqlText := "SELECT " + strings.Join(keyCols, ", ") + " FROM " + duckdb.KeyedEventsView
+	src := openLayout.Masked(duckdb.KeyedEventsView, where)
+	sqlText := "SELECT " + strings.Join(keyCols, ", ") + " FROM " + src
 	if len(conds) > 0 {
 		sqlText += " WHERE " + strings.Join(conds, " AND ")
 	}
 	sqlText += " ORDER BY " + strings.Join(order, ", ") + fmt.Sprintf(" LIMIT %d", limit)
-	rows, open, err := e.active.QueryActive(ctx, id, sqlText, args...)
+	rows, open, err := e.openQuery(ctx, id, sqlText, args...)
 	if err != nil || !open {
 		return nil, open, err
 	}
@@ -1500,12 +1509,23 @@ func rowKeysOf(id string, keys [][]any) ([]rowKey, error) {
 // found, when one was not. With StreamAll, a search's page reads the
 // columns its request's form asks for (#142).
 func (e *Executor) fetchActivePage(ctx context.Context, segmentID string, cols StreamColumns, keys []rowKey) ([]ResultEvent, *rowKey, bool, error) {
-	// An open segment's table has no layout of its own.
-	columns := columnsFor(cols, nil)
 	fc := fetchColsOf(ctx)
-	if cols == StreamAll {
-		columns = fc.list(true, nil)
+	columnsOf := func(layout Layout) string {
+		if cols == StreamAll {
+			return fc.list(true, layout)
+		}
+		return columnsFor(cols, layout)
 	}
+	// Rows are read from a file's own table with the columns it has, the
+	// statement of before #143 for a file from before it: a view costs
+	// each fetch its binding, and the projection of an old file more.
+	// Without the files' tables known, from the file's view.
+	var legacy [2]bool
+	known := false
+	if src, ok := e.active.(activeTables); ok {
+		legacy, known = src.LegacyFiles(segmentID)
+	}
+	cats := [2]string{duckdb.CatalogA, duckdb.CatalogB}
 	ids := [2][]any{}
 	for _, k := range keys {
 		if k.file != 0 && k.file != 1 {
@@ -1514,14 +1534,22 @@ func (e *Executor) fetchActivePage(ctx context.Context, segmentID string, cols S
 		ids[k.file] = append(ids[k.file], k.row)
 	}
 	got := make(map[rowKey]ResultEvent, len(keys))
-	cats := [2]string{duckdb.CatalogA, duckdb.CatalogB}
 	for f, list := range ids {
 		if len(list) == 0 {
 			continue
 		}
 		marks := strings.TrimSuffix(strings.Repeat("?, ", len(list)), ", ")
-		sqlText := "SELECT " + columns + ", rowid FROM " + quoteIdent(cats[f]) + ".main.events WHERE rowid IN (" + marks + ")"
-		rows, open, err := e.active.QueryActive(ctx, segmentID, sqlText, list...)
+		// The file's view reads a file from before #143 as version 2
+		// rows too.
+		sqlText := "SELECT " + columnsOf(openLayout) + ", " + duckdb.KeyRowColumn + " FROM " + duckdb.FileEventsView(f) + " WHERE " + duckdb.KeyRowColumn + " IN (" + marks + ")"
+		if known {
+			layout := openLayout
+			if legacy[f] {
+				layout = nil
+			}
+			sqlText = "SELECT " + columnsOf(layout) + ", rowid FROM " + quoteIdent(cats[f]) + ".main.events WHERE rowid IN (" + marks + ")"
+		}
+		rows, open, err := e.openQuery(ctx, segmentID, sqlText, list...)
 		if err != nil || !open {
 			return nil, nil, open, err
 		}

@@ -146,7 +146,7 @@ func TestParse_NonASCIIBareWord_FieldsAndWildcards(t *testing.T) {
 // quoted form, and the live tail matches the same events with it.
 func TestParse_NonASCIIBareWord_SearchAndLiveTailSameAsQuoted(t *testing.T) {
 	events := []ingest.Event{
-		{Message: "Bienvenue au café", Raw: `{"msg":"Bienvenue au café"}`},
+		{Message: "Bienvenue au café", Rest: `{"msg":"Bienvenue au café"}`},
 		{Message: "cafe without an accent"},
 		{Message: "un café naïve"},
 		{Message: "Привет, мир"},

@@ -92,7 +92,7 @@ func flushN(t *testing.T, mgr *segments.Manager, clock *fakeClock, n int) {
 	t.Helper()
 	evs := make([]ingest.Event, n)
 	for i := range evs {
-		evs[i] = ingest.Event{Timestamp: clock.Now(), Source: "default", Attributes: map[string]any{}, Raw: "x"}
+		evs[i] = ingest.Event{Timestamp: clock.Now(), Source: "default", Attributes: map[string]any{}, Rest: "x"}
 	}
 	if err := mgr.Flush(context.Background(), evs); err != nil {
 		t.Fatalf("flush: %v", err)

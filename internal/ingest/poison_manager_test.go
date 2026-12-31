@@ -55,7 +55,7 @@ func (h *realHarness) manager() *segments.Manager {
 
 func (h *realHarness) raws(mgr *segments.Manager, id string) []string {
 	h.t.Helper()
-	rows, ok, err := mgr.QueryActive(context.Background(), id, "SELECT raw FROM events")
+	rows, ok, err := mgr.QueryActive(context.Background(), id, "SELECT rest FROM events")
 	if err != nil {
 		h.t.Fatalf("query %s: %v", id, err)
 	}
@@ -90,7 +90,7 @@ func flushFunc(mgr *segments.Manager) ingest.FlushFunc {
 }
 
 func ev(t time.Time, raw string) ingest.Event {
-	return ingest.Event{Timestamp: t, Source: "web", Message: raw, Raw: raw}
+	return ingest.Event{Timestamp: t, Source: "web", Message: raw, Rest: raw}
 }
 
 // A journal holding a record a real segment refuses (a timestamp past
@@ -178,7 +178,7 @@ func TestIsolate_RealTwoSegmentsNoDuplicates(t *testing.T) {
 		batch = append(batch, ev(cur.Add(time.Duration(i)*time.Second), "c"+string(rune('a'+i))))
 	}
 	// A refused row in the current (later id) window.
-	bad := ingest.Event{Timestamp: cur, Source: "web", Raw: "bad\xff"}
+	bad := ingest.Event{Timestamp: cur, Source: "web", Rest: "bad\xff"}
 	batch = append(batch[:31], append([]ingest.Event{bad}, batch[31:]...)...)
 	if err := buf.Append(batch); err != nil {
 		t.Fatal(err)

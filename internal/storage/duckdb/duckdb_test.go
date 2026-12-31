@@ -35,14 +35,14 @@ func TestConnection_InsertAndSelect(t *testing.T) {
 				"user_id":      42,
 				"logpond_late": false,
 			},
-			Raw: `{"msg":"hello"}`,
+			Rest: `{"msg":"hello"}`,
 		},
 		{
 			Timestamp:  time.Date(2026, 5, 12, 14, 0, 1, 0, time.UTC),
 			Level:      "error",
 			Source:     "default",
 			Attributes: map[string]any{},
-			Raw:        `{"msg":"oops"}`,
+			Rest:       `{"msg":"oops"}`,
 		},
 	}
 	if err := c.InsertBatch(ctx, events); err != nil {
@@ -109,7 +109,7 @@ func TestConnection_ExportParquet(t *testing.T) {
 			Level:      "info",
 			Message:    "row",
 			Attributes: map[string]any{"i": i},
-			Raw:        `{}`,
+			Rest:       `{}`,
 		})
 	}
 	if err := c.InsertBatch(ctx, events); err != nil {
@@ -156,7 +156,7 @@ func TestConnection_ExportParquetTypes(t *testing.T) {
 		Timestamp:  ts,
 		Source:     "default",
 		Attributes: map[string]any{"big": 1e21, "nested": map[string]any{"z": 1, "a": "é <&>"}},
-		Raw:        `{}`,
+		Rest:       `{}`,
 	}}); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
@@ -274,7 +274,7 @@ func TestConnection_ReleaseMemory(t *testing.T) {
 	pad := strings.Repeat("x", 300)
 	batch := make([]ingest.Event, 0, 5000)
 	for i := 0; i < n; i++ {
-		batch = append(batch, ingest.Event{Timestamp: start.Add(time.Duration(i) * time.Millisecond), Source: "default", Message: pad, Raw: pad})
+		batch = append(batch, ingest.Event{Timestamp: start.Add(time.Duration(i) * time.Millisecond), Source: "default", Message: pad, Rest: pad})
 		if len(batch) == cap(batch) {
 			if err := c.InsertBatch(ctx, batch); err != nil {
 				t.Fatalf("insert: %v", err)
@@ -325,7 +325,7 @@ func TestOpen_SmallRowGroups(t *testing.T) {
 	start := time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC)
 	batch := make([]ingest.Event, 0, 1000)
 	for i := 0; i < n; i++ {
-		batch = append(batch, ingest.Event{Timestamp: start.Add(time.Duration(i) * time.Millisecond), Source: "default", Message: "m", Raw: "{}"})
+		batch = append(batch, ingest.Event{Timestamp: start.Add(time.Duration(i) * time.Millisecond), Source: "default", Message: "m", Rest: "{}"})
 		if len(batch) == cap(batch) || i == n-1 {
 			if err := c.InsertBatch(ctx, batch); err != nil {
 				t.Fatalf("insert: %v", err)

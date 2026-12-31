@@ -78,7 +78,7 @@ func TestRun_PagesThroughEqualTimestamps(t *testing.T) {
 					}
 					want := []string{}
 					for _, ev := range append(append([]ingest.Event{}, l.first...), l.late...) {
-						want = append(want, ev.Raw)
+						want = append(want, ev.RawLine())
 					}
 					got := e.pagesOf(hm(14, 40), hm(14, 50), order, limit)
 

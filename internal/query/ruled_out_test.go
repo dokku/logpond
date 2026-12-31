@@ -419,6 +419,13 @@ func TestRuledOut_SettingApplied(t *testing.T) {
 		if v != query.SealedDisabledOptimizers {
 			t.Errorf("disabled_optimizers %q, want %q", v, query.SealedDisabledOptimizers)
 		}
+		// A filter on raw depends on this one (#394): with it on, DuckDB
+		// copies a vector's texts for the function that answers the
+		// filter, outside memory_limit (TestRawLeaf394_MemoryOfRawFilters
+		// measures that).
+		if !strings.Contains(v, "statistics_propagation") {
+			t.Errorf("disabled_optimizers %q leaves statistics_propagation on", v)
+		}
 	}
 }
 

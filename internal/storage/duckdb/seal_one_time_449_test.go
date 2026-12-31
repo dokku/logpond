@@ -104,7 +104,7 @@ func TestExportParquet_OneTimeWithinTheLimit(t *testing.T) {
 						ms = (done + i) % 2000
 					}
 					evs[i] = orderEvent(ms, done+i)
-					evs[i].Raw = strings.Repeat(evs[i].Message+" ", 25)
+					evs[i].Rest = strings.Repeat(evs[i].Message+" ", 25)
 				}
 				if err := c.InsertBatch(ctx, evs); err != nil {
 					t.Fatal(err)

@@ -313,6 +313,7 @@ func (m *Manager) sealOne(ctx context.Context, id string) (err error) {
 		TimeStart:      timeStart,
 		TimeEnd:        timeEnd,
 		Counts:         counts,
+		SchemaVersion:  SchemaVersion2,
 	})
 	if m.hooks.markSealed != nil {
 		err = m.hooks.markSealed(id, err)
@@ -498,8 +499,10 @@ func (m *Manager) capSealSpill(ctx context.Context, seg *activeSegment) error {
 // writer, still frozen. DuckDB 1.5.6 reads every string of a block for
 // each row a filter picks from rows the same instance wrote, which made
 // a seal of 32KB events take twice as long; a new instance reads only
-// the picked rows (#449). The freeze lets no read run on the writer and
-// the reader is not open yet, so the reopen waits for nothing.
+// the picked rows (#449). The freeze lets no new read run on the writer
+// and the reader is not open yet, so the reopen waits only for rows a
+// search was given before the freeze, for as long as that search takes
+// to read them.
 //
 // A checkpoint that fails leaves the WAL for the reader to replay, and
 // the writer as it is; one that invalidated the database reopens the

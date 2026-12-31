@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -335,6 +336,7 @@ func (b *ScriptBackend) Archive(ctx context.Context, ref SegmentRef) (ArchiveRes
 	defer cancel()
 
 	env := segmentEnv(ref)
+	env[manifestVersionEnv] = strconv.Itoa(manifest.ManifestVersion)
 	env["LOGPOND_SEGMENT_PARQUET_PATH"] = ref.ParquetPath
 	env["LOGPOND_SEGMENT_MANIFEST_PATH"] = manifestPath
 	out, err := b.exec(invocationCtx, ModeArchive, []string{
@@ -382,6 +384,7 @@ func (b *ScriptBackend) Retrieve(ctx context.Context, ref SegmentRef, outDir str
 	defer cancel()
 
 	env := segmentEnv(ref)
+	env[manifestVersionEnv] = strconv.Itoa(segments.ManifestVersionFor(ref.SchemaVersion))
 	env["LOGPOND_OUTPUT_PARQUET"] = parquetPath
 	env["LOGPOND_OUTPUT_MANIFEST"] = manifestPath
 	out, err := b.exec(invocationCtx, ModeRetrieve, []string{
@@ -567,6 +570,10 @@ func (b *ScriptBackend) exec(ctx context.Context, mode string, args []string, ex
 	return out, err
 }
 
+// manifestVersionEnv tells the script the version of the manifest the
+// invocation is about (PRD §7.9.3, #143).
+const manifestVersionEnv = "LOGPOND_MANIFEST_VERSION"
+
 // buildEnv assembles the environment passed to the script. PRD §7.9.3
 // enumerates the LOGPOND_* variables and notes that any
 // archive.script.env.* entries are passed through verbatim. extra
@@ -583,7 +590,11 @@ func (b *ScriptBackend) buildEnv(mode, invocationID string, extra map[string]str
 	env := scrubInheritedEnv(os.Environ())
 	env = append(env, "LOGPOND_MODE="+mode)
 	env = append(env, "LOGPOND_INVOCATION_ID="+invocationID)
-	env = append(env, "LOGPOND_MANIFEST_VERSION=1")
+	// The manifest's own version for an invocation that has one (archive
+	// and retrieve set it); otherwise the newest this Logpond writes.
+	if _, ok := extra[manifestVersionEnv]; !ok {
+		env = append(env, manifestVersionEnv+"="+strconv.Itoa(segments.ManifestVersion2))
+	}
 	for k, v := range b.env {
 		if _, override := extra[k]; override {
 			continue

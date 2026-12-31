@@ -134,7 +134,7 @@ Read on one thread, 5,000 rows of 32KB, best of 5:
 | 16 rows by row number | 0.003s | 0.11-0.15s | 0.003s |
 | 16 rows by time | 0.004-0.005s | 0.10-0.16s | 0.006s |
 
-**The seal** reads the open segment in slices by time, so it met this in each slice. `checkpointAtFreeze` now opens the writer's database again after its checkpoint. No read runs on that instance then and the reader is not open yet, so it waits for nothing and stops no search. After a checkpoint that failed without invalidating the database it stays as it is, since the WAL would have to be replayed. A reopen that fails fails the seal, which is tried again. Seals of one hour, medians of 3 on bench-a:
+**The seal** reads the open segment in slices by time, so it met this in each slice. `checkpointAtFreeze` now opens the writer's database again after its checkpoint. No new read runs on that instance then and the reader is not open yet, so it stops no search; it waits only for rows a search was given before the freeze, for as long as that search takes to read them. After a checkpoint that failed without invalidating the database it stays as it is, since the WAL would have to be replayed. A reopen that fails fails the seal, which is tried again. Seals of one hour, medians of 3 on bench-a:
 
 | Events | 1.4.1 | 1.5.6 | 1.5.6 with the reopen |
 | --- | --- | --- | --- |
