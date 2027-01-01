@@ -82,13 +82,13 @@ From version 66 on one method, `DICT_FSST`, replaces both and needs less than 1.
 | 80,000 of 1KB, random letters | 14MB, 112MB | 8MB, 103MB | 14MB, 206MB | 8MB, 229MB |
 | 20,000 of 4KB, log text | 14MB, 21MB | 10MB, 20MB | 14MB, 50MB | 10MB, 134MB |
 
-**ZSTD.** The format of 1.3 also allows ZSTD, and 2.0.1 picks it on its own for a text column whose values average 4,096 bytes or more (`zstd_min_string_length`). It packs 2,048 values as one stream, and reading one unpacks all before it. #453 was merged with it on, and the measurements on bench-a (2 CPUs) found it. The user decided on 2027-01-01 to turn it off, with the same setting as the other two. In no release was it on.
+**ZSTD.** The format of 1.3 also allows ZSTD, and 2.0.1 considers it on its own for a text column whose values average 4,096 bytes or more (`zstd_min_string_length`). It wins for larger values: columns of 4,096, 8,000 and 8,192 bytes were stored with `DICT_FSST`, and those of 16,384 and 32,768 with ZSTD. It packs 2,048 values as one stream, and reading one unpacks all before it. #453 was merged with it on, and the measurements on bench-a (2 CPUs) found it. The user decided on 2027-01-01 to turn it off, with the same setting as the other two. In no release was it on.
 
 | Events of 32KB | 1.5.6 | 2.0.1, ZSTD on | 2.0.1, ZSTD off |
 | --- | --- | --- | --- |
 | Seal of 16,000 events | 14.5-15.9s | 58-62s | 14.2s, 14.6s |
 | Seal of 64,000 events, one run | 59.5s | 174.9s | 60.0s |
-| Open 10 single events of the open hour | 32ms | 2,119ms | 55ms |
+| Open 10 single events of the open hour, one after the other | 32ms | 2,119ms | 55ms |
 | Newest page of the open hour | 17ms | 222ms | 26ms |
 | Least `memory_limit` to store and checkpoint, random text | 93MB | 42MB | 42MB |
 | Open file for about 250MB of events | 249MB | 78MB | 249MB |
@@ -154,13 +154,37 @@ Bursts at 128MB, as checkpoints that ran out of all that ran:
 
 Raising the limit for a while was the other choice. It only moves the failure, as the need grows with the file, and a host without spare memory has nothing to raise it with.
 
-What is left: with a threshold below 4MB, large events still run out of memory as on main. A checkpoint still holds a column of the events new in its WAL. With the message alone and a WAL of 128MB, twice the threshold, it needs 132MB. It then fails as before: the segment is reopened and nothing is lost. A commit that no longer fits is refused and tried again. The seal needs as much as before, 855MB for 160 events of 1MB, whether their row groups were merged or not. One event over the size turns merging off for the rest of its file; with 1KB events the file had the same size and row groups with and without one.
+What is left: with a threshold below 4MB, large events still run out of memory as on main. A checkpoint still holds a column of the events new in its WAL. With the message alone and a WAL of 128MB, twice the threshold, it needs 132MB. It then fails as before: the segment is reopened and nothing is lost. A commit that no longer fits is refused and tried again. The seal needs as much as before, 855MB for 160 events of 1MB, whether their row groups were merged or not. One event over the size turns merging off for the rest of its file; with 1KB events the file had the same size and row groups with and without one. The size adds up the longest value of each column, also when they come from different events, so ordinary events with long values in different columns can count as large. Each close and reopen then leaves a row group of its own: in the review of #457, three events of 32KB before each of 12 restarts left 12 groups and 16MB, against one and 0.8MB before #457. The user accepted that, since an hour rarely has that many restarts and the file goes away with the seal.
 
 With 1KB, 4KB and 8KB events the open hour is stored with `DICT_FSST` either way, with the same need and size. In the profile of a slow seal 52% of the samples were in ZSTD's decompression. An hour that a build with ZSTD began opened with it turned off, took more events and sealed with the same rows, at 8KB and 32KB; what was stored with ZSTD stays so, and slow, until the seal. Sealed Parquet files are still compressed with zstd, which this setting does not reach.
 
 The tests of #443 rely on a WAL that does not replay, or whose checkpoint does not fit, under a small limit. With the smaller need they no longer ran out, so their WALs are larger or have more transactions. Three of them, with stored events of 32KB, ran out only because the checkpoint unpacked ZSTD, and have other events since it is off. What they expect is the same.
 
 With less merging some of them no longer ran out either, nor did four older tests of failed checkpoints (#165, #204), of which two skipped themselves and one passed without testing anything. Their events are larger now, or the checkpoint that has to fail runs under a lower limit than the writes. Those four now fail when no checkpoint does.
+
+## A failed commit that was stored
+
+2.0.1 can return an error for a `COMMIT` that it stored. The flusher would then try the batch again, and its events would be in the hour twice. It was found in `TestInsertBatch_CommitOutOfMemory`, in 3 of about 24,000 failed commits, each time while the other file was being checkpointed.
+
+The cause is that DuckDB allocates the result of the statement only once the transaction is committed and its WAL is synced. The stack of the error, caught where it is thrown, is `Executor::FinishExecution`, `Executor::NextExecutor`, `PipelineExecutor`, `DataChunk::Initialize`: 2,048 bytes for the one column of `COMMIT`'s result. When something else has taken the memory by then, the statement fails with `failed to allocate data of size 2.0 KiB`, and nothing undoes the commit. To show it, a second connection lowered `memory_limit` to what was in use while the WAL of a plain table was synced, without a spill folder:
+
+| DuckDB | Commits | Errors | Of them stored |
+| --- | --- | --- | --- |
+| 2.0.1 | 300 | 40 | 40 |
+| 1.5.6 | 300 | 0 | 0 |
+| 1.4.1 | 300 | 0 | 0 |
+
+So no release of Logpond is known to have this. That the checkpoint is what takes the memory in Logpond fits all that was seen, but it was not caught in the act there.
+
+**What Logpond does.** `insertFile` already reopened the segment after a failed `COMMIT` (#449), and the replay of the WAL decides what is stored. `Connection.rows` holds how many events each file has: every open counts them, and a store adds its own. After the reopen a file either has as many as before or as many as before and the batch. In the second case `InsertBatch` logs a warning and returns no error, and everything after it goes on as for any other store: the live tail gets the events, the journal marks them as stored, and events in a file from before #143 are marked as whole lines. The count is exact, since a commit is stored whole or not at all and nothing else is written between the commit and the count. It doesn't depend on which file it was, on a checkpoint in the reopen or on how DuckDB wrote the batch, as the size of the WAL would. An ordinary store adds one number. A `count(*)` for each file is added to every open and reopen, which took 0.2 to 0.3ms for 3.6 million rows on a laptop.
+
+`TestInsertBatch_CommitOutOfMemory` ran 360 times with this and passed. One of its 16,080 failed commits was stored, and the warning shows that it was noticed. `commit_stored_453_internal_test.go` has the cases that do not depend on timing.
+
+The reopen after a failed `COMMIT` is no longer cancelled with the store, as the commit itself isn't, so a stop that runs out of time waits for it.
+
+**What is left.** When that reopen fails too, as for a full disk or too little memory, nobody knows whether the batch is stored. It is then an error as before: the events are tried again, or go to a late segment when the hour was closed for memory, and can be there twice. Losing them would be worse. A kill between the commit and the answer was and is at least once for events from the ingest journal, which warns about them at the next start (#166). In-memory connections, which only tests write to, return the error as it is.
+
+**The same elsewhere.** Any statement can fail like this after it has done its work. A `CHECKPOINT` that reports such an error has emptied the WAL, so at most it runs again. A seal, a fold and a late export write a new file or repeat the work. The catalog is SQLite. A `SET threads=1` before a checkpoint can have taken effect although it failed: that checkpoint is then put off, and searches of the hour run on one thread until the next one that works. This was read in the code, not seen, and is left as it is.
 
 ## Query plans
 

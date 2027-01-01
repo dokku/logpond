@@ -143,6 +143,9 @@ type Connection struct {
 	// inTx, when set by a test, runs inside InsertBatch's transaction
 	// just before it commits.
 	inTx func()
+	// commitReply, when set by a test, gets COMMIT's error and returns
+	// the one InsertBatch sees.
+	commitReply func(error) error
 	// testCheckpoint, when set by a test, holds seams inside a
 	// background checkpoint (checkpointTestHooks).
 	testCheckpoint atomic.Pointer[checkpointTestHooks]
@@ -167,6 +170,12 @@ type Connection struct {
 	commits commitGate
 
 	ck checkpointState // guarded by mu; see checkpointer.go
+
+	// rows is how many events each file holds, -1 when that could not be
+	// counted; guarded by mu. An attach counts them and a store adds its
+	// own, so a store whose COMMIT failed can tell after the reopen
+	// whether it is there (insertFile). Nothing else writes to the files.
+	rows [2]int64
 
 	// spillCap is the max_temp_directory_size set on the instance, in
 	// bytes, 0 for none; guarded by mu. ExportParquet holds its parts to
@@ -398,7 +407,7 @@ func OpenWith(ctx context.Context, path string, opts OpenOptions) (*Connection, 
 	if err != nil {
 		return nil, err
 	}
-	c := &Connection{path: path, db: h.db, conn: h.conn, ckptConn: h.ckptConn, set: set, checkpointBytes: opts.CheckpointBytes, opts: opts}
+	c := &Connection{path: path, db: h.db, conn: h.conn, ckptConn: h.ckptConn, set: set, checkpointBytes: opts.CheckpointBytes, opts: opts, rows: h.rows}
 	c.setLegacy(h.legacy)
 	c.scope.Store(newReadScope())
 	c.memoryFailedAt.Store(failed)
@@ -417,6 +426,7 @@ type handles struct {
 	conn     *sql.Conn
 	ckptConn *sql.Conn
 	legacy   [2]bool
+	rows     [2]int64 // see Connection.rows
 }
 
 // schemaFor is SchemaSQL creating the events table in catalog cat.
@@ -499,12 +509,14 @@ const maxConns = 5
 // earlier Logpond left keeps its format, so newConnector turns the
 // two off, and the rest of its hour is stored uncompressed.
 //
-// The format of 1.3 also allows ZSTD, which DuckDB then picks for a text
-// column whose values average 4KB or more. It packs 2,048 values as one
-// stream, and a read of one unpacks all before it: with 32KB events a
-// seal took four times as long and opening an event of the open hour up
-// to 2s. newConnector turns it off as well. Sealed Parquet files are
-// still written with zstd, which the setting does not reach.
+// The format of 1.3 also allows ZSTD, which DuckDB considers for a text
+// column whose values average 4,096 bytes or more, and picks for larger
+// ones: not yet at 8KB, but at 16KB. It packs 2,048 values as one stream,
+// and a read of one unpacks all before it: with 32KB events a seal took
+// four times as long, and opening ten single events of the open hour, one
+// after the other, 2.1s. newConnector turns it off as well. Sealed
+// Parquet files are still written with zstd, which the setting does not
+// reach.
 //
 // async_threads are the threads 2.0 starts beside the ones of the threads
 // setting, four for each CPU in every instance, to read and write in the
@@ -659,6 +671,10 @@ func openDB(ctx context.Context, path string, set *settings, rowGroupSize int) (
 			return fail(fmt.Errorf("reading the events table of %s: %w", cat, err))
 		}
 		h.legacy[f] = raw > 0
+		// Without a count the files are as good as before.
+		if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM "+quoteIdent(cat)+".main.events").Scan(&h.rows[f]); err != nil {
+			h.rows[f] = -1
+		}
 	}
 	for _, stmt := range viewsSQL(h.legacy) {
 		if _, err := conn.ExecContext(ctx, stmt); err != nil {
@@ -1107,11 +1123,20 @@ func (c *Connection) Conn() *sql.Conn {
 // appender made for the batch. It is all or nothing: on success every
 // event is committed (in the WAL, so it survives a crash), and on error
 // none is, so the caller can retry the whole batch without duplicating
-// rows (#165). An error that invalidated the database reopens it first,
-// so a retry can succeed. An error from appending the rows or flushing
-// the appender that is not known to be transient comes back as an
-// *ingest.PoisonError (#326), so the caller can look for the rows that
-// cause it.
+// rows (#165). An error that invalidated the database, and any failed
+// COMMIT, reopens it first, so a retry can succeed.
+//
+// DuckDB can report a failed COMMIT for a batch it stored (#453). On a
+// file-backed connection InsertBatch counts the rows after the reopen and
+// returns nil when the batch is there. One case is left where an error
+// does not mean that nothing is stored: the COMMIT failed and the reopen,
+// or its count, failed too. The batch is then retried and may be stored
+// twice, since leaving it out could lose it. An in-memory connection
+// returns COMMIT's error as it is.
+//
+// An error from appending the rows or flushing the appender that is not
+// known to be transient comes back as an *ingest.PoisonError (#326), so
+// the caller can look for the rows that cause it.
 //
 // On a file-backed connection the batch goes to the file writes are
 // routed to, and a checkpoint that becomes due runs in the background
@@ -1212,27 +1237,38 @@ func (c *Connection) insertLocked(ctx context.Context, events []ingest.Event, ca
 	if c.inTx != nil {
 		c.inTx()
 	}
-	// The commit is not cancelled with ctx, so a store's outcome is
-	// always known: everything before it stores nothing when cancelled
-	// (#166).
-	if _, err := c.conn.ExecContext(context.WithoutCancel(ctx), "COMMIT"); err != nil {
+	// The commit is not cancelled with ctx, which would leave open whether
+	// it stored the batch: everything before it stores nothing when
+	// cancelled (#166).
+	_, err = c.conn.ExecContext(context.WithoutCancel(ctx), "COMMIT")
+	if c.commitReply != nil {
+		err = c.commitReply(err)
+	}
+	if err != nil {
 		return rollback(&commitError{err})
 	}
-	if legacy {
-		// The events are stored as whole-line rows, and say so from here
-		// on: the live tail mints an event's id from how it was stored
-		// (PRD §13.32).
-		for i := range events {
-			events[i] = events[i].WholeLine()
-		}
-	}
+	c.markStored(events, cat)
 	return nil
+}
+
+// markStored marks events stored in a file from before #143 as the
+// whole-line rows they are there: the live tail mints an event's id from
+// how it was stored (PRD §13.32).
+func (c *Connection) markStored(events []ingest.Event, cat string) {
+	if !c.legacyCatalog(cat) {
+		return
+	}
+	for i := range events {
+		events[i] = events[i].WholeLine()
+	}
 }
 
 // commitError is a failed COMMIT. DuckDB 1.5 can leave part of the batch
 // behind, some columns longer than others, when it runs out of memory
 // while it appends (#449), so the database is reopened after one, as if
-// it had been invalidated.
+// it had been invalidated. It does not say that the batch is not stored:
+// DuckDB 2.0 allocates the statement's result once the transaction is
+// committed, and returns an error when there is no memory for it (#453).
 type commitError struct{ err error }
 
 func (e *commitError) Error() string { return "committing: " + e.err.Error() }
@@ -1424,6 +1460,7 @@ func (c *Connection) attachLocked(ctx context.Context) error {
 	c.hmu.Lock()
 	c.db, c.conn, c.ckptConn, c.broken = h.db, h.conn, h.ckptConn, false
 	c.hmu.Unlock()
+	c.rows = h.rows
 	c.setLegacy(h.legacy)
 	c.noteStateLocked()
 	if c.opts.OnAttach != nil {
