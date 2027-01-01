@@ -1,11 +1,14 @@
 package duckdb
 
 import (
+	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -127,6 +130,36 @@ func TestLargestTransaction443_ReadsDuckDBsWAL(t *testing.T) {
 	}
 }
 
+// The WAL that an earlier Logpond with DuckDB 1.5.6 left has a shorter
+// header, and is read as well (#453).
+func TestWALScan453_FileOf156(t *testing.T) {
+	in, err := os.Open("testdata/open-hour-1.5.6.duckdb.wal.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = in.Close() }()
+	z, err := gzip.NewReader(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(z)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "a.wal")
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if n, _, err := scanTransactions(f, int64(len(b))); err != nil || n <= 0 {
+		t.Errorf("the largest transaction has %d bytes, %v", n, err)
+	}
+}
+
 // Anything the scan does not know counts as one transaction with all that
 // follows it, and a size in it is never allocated.
 func TestLargestTransaction443_FallsBackToTheWholeWAL(t *testing.T) {
@@ -157,6 +190,10 @@ func TestLargestTransaction443_FallsBackToTheWholeWAL(t *testing.T) {
 	if last <= 0 || last >= int64(len(good)) {
 		t.Fatalf("the last transaction starts at %d of %d", last, len(good))
 	}
+	first, err := scanHeader(bufio.NewReader(bytes.NewReader(good)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	whole := func(b []byte) int64 { return int64(len(b)) }
 	tail := func(b []byte) int64 { return max(int64(len(b))-last, largestTransaction(path+".wal")) }
 	for _, tc := range []struct {
@@ -166,8 +203,10 @@ func TestLargestTransaction443_FallsBackToTheWholeWAL(t *testing.T) {
 	}{
 		{"another version", edit(5, 3), whole},
 		{"a cut-off header", good[:4], whole},
-		{"a huge entry", edit(8, huge...), whole},
-		{"an entry of no size", edit(8, make([]byte, 8)...), whole},
+		{"a header cut off in its fields", good[:first-3], whole},
+		{"an identifier of another length", edit(8, 17), whole},
+		{"a huge entry", edit(int(first), huge...), whole},
+		{"an entry of no size", edit(int(first), make([]byte, 8)...), whole},
 		{"no WAL at all", []byte("not a write-ahead log, but a text file"), whole},
 		// What a kill or a full disk leaves counts from the last flush
 		// entry before it, so one does not close an hour whose replay
@@ -193,7 +232,7 @@ func TestLargestTransaction443_FallsBackToTheWholeWAL(t *testing.T) {
 // the segment then runs under its own limit.
 func TestOpenWith443_RaisesForTheReplay(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.duckdb")
-	files443(t, path, 32000, 100, 100)
+	files443(t, path, 64000, 100, 100)
 	if _, err := OpenWith(context.Background(), path, OpenOptions{MemoryLimit: "10MB"}); !isMemoryFailure(err) {
 		t.Fatalf("opening under 10MB without a raise = %v; the fixture no longer runs out of memory", err)
 	}
@@ -209,7 +248,7 @@ func TestOpenWith443_RaisesForTheReplay(t *testing.T) {
 // While the server runs it is not even tried.
 func TestOpenWith443_OverTheCeiling(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.duckdb")
-	files443(t, path, 32000, 100, 100)
+	files443(t, path, 64000, 100, 100)
 	before := read443(t, path)
 	for _, startup := range []bool{true, false} {
 		_, err := OpenWith(context.Background(), path, OpenOptions{MemoryLimit: "8MB", RaiseReplay: grant443(10e6, startup)})
@@ -242,12 +281,17 @@ func read443(t *testing.T, path string) []byte {
 	return all
 }
 
+// walOf400 is 400 events of 32KB in eight transactions, for files443. With
+// DuckDB 2.0.1 they replay under 5MB, one after the other, and need 29MB
+// for their checkpoint.
+var walOf400 = []int{50, 50, 50, 50, 50, 50, 50, 50}
+
 // A checkpoint that ran out of memory is not repeated at the limit it
 // failed at: the reopen after it replays and checkpoints with more.
 func TestReopen443_RaisesAfterACheckpointOutOfMemory(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "s.duckdb")
-	files443(t, path, 32000, 400, 20)
+	files443(t, path, 32000, 20, walOf400...)
 	c, err := OpenWith(ctx, path, OpenOptions{MemoryLimit: "16MB", CheckpointBytes: 1 << 40, RaiseReplay: grant443(128e6, false)})
 	if err != nil {
 		t.Fatal(err)

@@ -54,7 +54,7 @@ func TestWrongFile_ImportAndSearchAgree(t *testing.T) {
 	v2 := parquettest.Columns2()
 	// A search reads a missing column as NULL, or casts one, where an
 	// import refuses it.
-	read := map[string]bool{"long s for s": true, "long s in source": true, "root counts fewer": true}
+	read := map[string]bool{"long s for s": true, "long s in source": true}
 	for name, c := range map[string]struct {
 		file   []byte
 		schema int
@@ -71,7 +71,7 @@ func TestWrongFile_ImportAndSearchAgree(t *testing.T) {
 		"position column":       {file(parquettest.Int64("file_row_number")), 1, `column "file_row_number" has a name`},
 		"position column, case": {file(parquettest.String("File_Row_Number")), 1, `column "file_row_number" has a name`},
 		"file name column":      {file(parquettest.String("filename"), parquettest.String("file_index"), parquettest.String("rowid")), 1, ""},
-		"root counts fewer":     {parquettest.File("", parquettest.Schema{Columns: parquettest.Columns(), Root: 7}), 1, `column "raw" is missing`},
+		"root counts fewer":     {parquettest.File("", parquettest.Schema{Columns: parquettest.Columns(), Root: 7}), 1, damagedFooter},
 		"root counts more":      {parquettest.File("", parquettest.Schema{Columns: parquettest.Columns(), Root: 9}), 1, damagedFooter},
 		"two schemas":           {parquettest.File("", parquettest.Schema{Columns: parquettest.Columns()}, parquettest.Schema{Columns: cols{parquettest.Int64("x")}}), 1, "more than one schema"},
 		"garbage":               {[]byte("PAR1 this is no footerPAR1"), 1, damagedFooter},

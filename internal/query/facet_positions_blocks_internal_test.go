@@ -216,11 +216,12 @@ func TestPositionsPlan_HashJoin(t *testing.T) {
 		if got.joins != 3 {
 			t.Errorf("%s: %d block hash joins, want 3:\n%s", label, got.joins, got.plan)
 		}
-		// Negative control: the semi join with get_bit in its ON, the shape
-		// that cost 43s at 8M rows, must show up as a blockwise join.
+		// Negative control: a semi join on get_bit alone must show up as a
+		// blockwise join. Until DuckDB 2.0 the block's condition beside it
+		// did not help, which cost 43s at 8M rows; now that is a hash join.
 		on := fmt.Sprintf("ON lp_k.lp_k = file_row_number >> %d ", positionsBlockShift)
 		semi := strings.ReplaceAll(sqlText, " JOIN lp_k "+on, " SEMI JOIN lp_k "+on)
-		semi = strings.ReplaceAll(semi, on+"WHERE get_bit(", on+"AND get_bit(")
+		semi = strings.ReplaceAll(semi, on+"WHERE get_bit(", "ON get_bit(")
 		if !strings.Contains(semi, " SEMI JOIN lp_k ") {
 			t.Fatalf("%s: the control did not rewrite the SQL:\n%s", label, sqlText)
 		}
@@ -308,7 +309,10 @@ func blockPlan(t *testing.T, db *sql.Conn, sqlText string, args []any) blockPlan
 		case "NESTED_LOOP_JOIN", "BLOCKWISE_NL_JOIN", "PIECEWISE_MERGE_JOIN", "IE_JOIN":
 			out.loops = append(out.loops, name)
 		case "HASH_JOIN":
-			if fmt.Sprint(p.Extra["Conditions"]) == cond {
+			// The bit test is a condition of the join as well, beside the
+			// block's, which is the one with a hash.
+			conds, _ := p.Extra["Conditions"].([]any)
+			if slices.Contains(conds, any(cond)) {
 				out.joins++
 				// The build side is the right child.
 				if len(p.Children) != 2 || !readsLpK(p.Children[1]) {

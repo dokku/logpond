@@ -22,8 +22,8 @@ var reopenReadWait = 5 * time.Second
 // commitGate keeps a segment's commits and reads apart (#449). A COMMIT
 // that runs out of memory while it writes the WAL takes its rows out of
 // the table again, and DuckDB frees them under a read that has already
-// reached them, which crashes the process: duckdb/duckdb#30370. The gate
-// can go once the DuckDB that Logpond uses has the fix.
+// reached them, which crashes the process: duckdb/duckdb#30370, open and in
+// 2.0.1 too. The gate can go once the DuckDB that Logpond uses has the fix.
 //
 // A commit closes the gate and waits for the reads running, and reads
 // that come then wait behind it, so neither many short reads nor steady

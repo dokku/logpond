@@ -25,7 +25,7 @@ import (
 const (
 	w14 = "202605121400"
 	// low443 is a limit the fixture's WAL does not replay under (it needs
-	// 12MB), and enough443 one it does.
+	// 12MB with DuckDB 2.0.1), and enough443 one it does.
 	low443    = 10_000_000
 	enough443 = 128_000_000
 )
@@ -44,11 +44,15 @@ func events443(n, size int, at time.Time) []ingest.Event {
 }
 
 // bigHour443 writes the files of the open hour 14:00 into dir: 100 events
-// of 32KB in its database, and 100 in one transaction in its WAL.
+// of 32KB in its database, and 100 of 50KB in one transaction in its WAL.
 func bigHour443(t *testing.T, dir string) { hour443(t, dir, 100) }
 
 // hour443 is bigHour443 with pre events in the database.
-func hour443(t *testing.T, dir string, pre int) {
+func hour443(t *testing.T, dir string, pre int) { hourOf443(t, dir, pre, 50000, 1) }
+
+// hourOf443 is hour443 with txs transactions in the WAL, each of 100
+// events of size bytes.
+func hourOf443(t *testing.T, dir string, pre, size, txs int) {
 	t.Helper()
 	ctx := context.Background()
 	src := filepath.Join(t.TempDir(), "src.duckdb")
@@ -58,16 +62,17 @@ func hour443(t *testing.T, dir string, pre int) {
 	}
 	defer func() { _ = c.Close() }()
 	at := time.Date(2026, 5, 12, 14, 1, 0, 0, time.UTC)
-	for _, n := range []int{pre, 100} {
-		if err := c.InsertBatch(ctx, events443(n, 32000, at)); err != nil {
+	if err := c.InsertBatch(ctx, events443(pre, 32000, at)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CheckpointAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range txs {
+		at = at.Add(5 * time.Minute)
+		if err := c.InsertBatch(ctx, events443(100, size, at)); err != nil {
 			t.Fatal(err)
 		}
-		if at.Minute() == 1 {
-			if err := c.CheckpointAll(ctx); err != nil {
-				t.Fatal(err)
-			}
-		}
-		at = at.Add(5 * time.Minute)
 	}
 	active := filepath.Join(dir, "segments", "active")
 	if err := os.MkdirAll(active, 0o755); err != nil {
@@ -633,7 +638,9 @@ func TestUnopened443_ClosesInOneStep(t *testing.T) {
 // does not, at a start and from the seal loop.
 func TestUnopened443_OpensWhenOnlyTheCheckpointDoesNotFit(t *testing.T) {
 	e := newEnv443(t)
-	hour443(t, e.dir, 400) // the replay is estimated at 17MB, the checkpoint needs over 26MB
+	// The replay needs 11MB and is estimated at 20MB, and the checkpoint
+	// needs all three transactions' 27MB.
+	hourOf443(t, e.dir, 200, 45000, 3)
 	e.ceiling.Store(low443)
 	e.start("10MB", "10MB")
 	e.assertUnopened(true)
@@ -910,7 +917,7 @@ func TestFlush443_LateSegmentsArePaced(t *testing.T) {
 	big := func(id string) {
 		t.Helper()
 		for i := range 2 {
-			if err := e.mgr.Flush(ctx, events443(100, 32000, e.clock.Now())); err != nil {
+			if err := e.mgr.Flush(ctx, events443(100, 50000, e.clock.Now())); err != nil {
 				t.Fatal(err)
 			}
 			if i == 0 {

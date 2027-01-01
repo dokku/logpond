@@ -86,13 +86,32 @@ var errConnectorClosed = errors.New("sql: database is closed")
 //
 // Before init it turns off the reading of GeoParquet metadata, which
 // DuckDB 1.5 parses out of every Parquet footer into memory that no
-// memory_limit counts (#449). The Parquet extension brings the setting,
-// so it is not known yet when the driver applies the DSN.
+// memory_limit counts (#449), and the prefetching of Parquet files, which
+// DuckDB 2.0 does for local ones too: it holds each column chunk a second
+// time, compressed, so a read needs up to a third more memory than the
+// executor counts for it (#453). The Parquet extension brings both
+// settings, so they are not known yet when the driver applies the DSN.
+//
+// The compression methods are turned off for the reason at instanceDSN.
+// DuckDB drops that setting from a DSN. The statement clears its list
+// before it fills it, so only an instance's first connection runs it,
+// when no checkpoint can be choosing a method.
 func newConnector(init func(driver.ExecerContext) error) (*connector, error) {
+	var methodsOff atomic.Bool
 	c, err := duckdbdriver.NewConnector(instanceDSN, func(ex driver.ExecerContext) error {
-		if _, err := ex.ExecContext(context.Background(), "SET GLOBAL enable_geoparquet_conversion=false", nil); err != nil {
-			return err
+		sets := []string{
+			"SET GLOBAL enable_geoparquet_conversion=false",
+			"SET GLOBAL disable_parquet_prefetching=true",
 		}
+		if !methodsOff.Load() {
+			sets = append(sets, "SET GLOBAL disabled_compression_methods='fsst,dictionary'")
+		}
+		for _, set := range sets {
+			if _, err := ex.ExecContext(context.Background(), set, nil); err != nil {
+				return err
+			}
+		}
+		methodsOff.Store(true)
 		return init(ex)
 	})
 	if err != nil {

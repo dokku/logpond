@@ -397,8 +397,7 @@ func (r *Reader) fitFooter(ctx context.Context, path string, explicit bool) (int
 // inspect reads a file's schema and its row-group time statistics.
 func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
 	db := r.conn.Conn()
-	src := readParquet([]string{s.Duck}, "")
-	rows, err := db.QueryContext(ctx, "DESCRIBE SELECT * FROM "+src)
+	rows, err := db.QueryContext(ctx, "DESCRIBE SELECT * FROM "+readParquet([]string{s.Duck}, "", ""))
 	if err != nil {
 		return nil, &InputError{Path: s.Path, Msg: "reading Parquet schema: " + duckReason(err)}
 	}
@@ -435,7 +434,9 @@ func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
 			return nil, &InputError{Path: s.Path, Msg: fmt.Sprintf("column %q has a name that Logpond uses itself", c)}
 		}
 	}
-	if t := cols["timestamp"]; t != "TIMESTAMP" && t != "TIMESTAMP WITH TIME ZONE" {
+	// A file in nanoseconds with a zone is TIMESTAMPTZ_NS since DuckDB 2.0;
+	// before, it was a TIMESTAMP WITH TIME ZONE as well (#453).
+	if t := cols["timestamp"]; t != "TIMESTAMP" && t != "TIMESTAMP WITH TIME ZONE" && t != "TIMESTAMPTZ_NS" {
 		return nil, &InputError{Path: s.Path, Msg: "not a Logpond segment (timestamp column is " + t + ")"}
 	}
 	f := &file{segmentFile: s, schemaKey: strings.Join(schema, "\x00"), layout: layout, types: cols, columns: columns}
@@ -468,7 +469,7 @@ func (r *Reader) inspect(ctx context.Context, s segmentFile) (*file, error) {
 		// No usable statistics: one interval for the whole file.
 		var n int64
 		var lo, hi sql.NullInt64
-		q := `SELECT count(*), epoch_us(min(CAST("timestamp" AS TIMESTAMPTZ))), epoch_us(max(CAST("timestamp" AS TIMESTAMPTZ))) FROM ` + src
+		q := `SELECT count(*), epoch_us(min(CAST("timestamp" AS TIMESTAMPTZ))), epoch_us(max(CAST("timestamp" AS TIMESTAMPTZ))) FROM ` + readParquet([]string{s.Duck}, "", cols["timestamp"])
 		if err := db.QueryRowContext(ctx, q).Scan(&n, &lo, &hi); err != nil {
 			return nil, fmt.Errorf("%s: reading time range: %w", s.Path, duckError{err})
 		}
@@ -762,7 +763,7 @@ func (r *Reader) windowOf(ctx context.Context, cols Columns, a, b int64, n int, 
 		}
 		where := query.CombineAnd(query.Compiled{SQL: `"timestamp" >= ? AND "timestamp" < ?`, Args: []any{from, to}}, g.where)
 		fileCol, row, tie, rowOpt := g.positions()
-		src := g.layout.Masked(readParquet(paths, ", filename='"+fileCol+"'"+rowOpt), where)
+		src := g.layout.Masked(readParquet(paths, ", filename='"+fileCol+"'"+rowOpt, g.files[0].types["timestamp"]), where)
 		args = append(args, where.Args...)
 		parts = append(parts, "SELECT "+query.StoredRowSelect(g.layout, attrsOnly, ts)+
 			", "+fileCol+" AS lp_file, "+row+" AS lp_row, "+tie+" AS lp_tie FROM "+src+" WHERE "+where.SQL)
@@ -801,15 +802,20 @@ func (r *Reader) windowOf(ctx context.Context, cols Columns, a, b int64, n int, 
 }
 
 // readParquet is a read_parquet call over paths (from duckPath), with opts (", name=value")
-// added. Hive partitioning is off (#426): DuckDB turns it on by itself for
+// added, for files whose timestamp column has DuckDB type tsType: one in
+// nanoseconds is floored to the microsecond (query.MicrosSQL). Hive partitioning is off (#426): DuckDB turns it on by itself for
 // a file under a folder named like host=web-1, and then answers web-1 for
 // the file's own host column.
-func readParquet(paths []string, opts string) string {
+func readParquet(paths []string, opts, tsType string) string {
 	quoted := make([]string, len(paths))
 	for i, p := range paths {
 		quoted[i] = "'" + escape(p) + "'"
 	}
-	return "read_parquet([" + strings.Join(quoted, ", ") + "], hive_partitioning=false" + opts + ")"
+	src := "read_parquet([" + strings.Join(quoted, ", ") + "], hive_partitioning=false" + opts + ")"
+	if micros := query.MicrosSQL(tsType); micros != "" {
+		src = `(SELECT * REPLACE (` + micros + ` AS "timestamp") FROM ` + src + ")"
+	}
+	return src
 }
 
 var globEscaper = strings.NewReplacer("*", "[*]", "?", "[?]", "[", "[[]")

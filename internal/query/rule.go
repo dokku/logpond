@@ -7,6 +7,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
 // A rule says whether a compiled WHERE fragment can match any row of a
@@ -281,16 +283,18 @@ func cmpFloat(a, b float64) int {
 }
 
 // DuckDBCreatedBy is the writer string of every Parquet file Logpond
-// seals, with the DuckDB its bindings pin (v1.5.6).
-const DuckDBCreatedBy = "DuckDB version v1.5.6 (build 069cc9f9b5)"
+// seals, with the DuckDB its bindings pin (v2.0.1).
+const DuckDBCreatedBy = "DuckDB version v2.0.1 (build 8d78114e90)"
 
 // trustedNumbers are the writers whose number statistics are trusted:
 // the DuckDB versions Logpond has sealed with. None writes min/max for a
 // chunk holding NaN, and promotion stores no NaN (#305). An upgrade adds
 // its version and keeps the others, or the files sealed before it lose
-// their skipping (#449).
+// their skipping (#449), and each has a file in testdata that goes through
+// the rule's tests.
 var trustedNumbers = map[string]bool{
 	"DuckDB version v1.4.1 (build b390a7c376)": true,
+	"DuckDB version v1.5.6 (build 069cc9f9b5)": true,
 	DuckDBCreatedBy: true,
 }
 
@@ -399,6 +403,23 @@ func (r *fileStatsRow) dest() []any {
 		&r.minF, &r.maxF, &r.doubleBad, &r.minB, &r.maxB, &r.boolBad}
 }
 
+// nanosTypes are the types DuckDB gives a timestamp stored in
+// nanoseconds, without a zone and with one.
+var nanosTypes = map[string]bool{"TIMESTAMP_NS": true, "TIMESTAMPTZ_NS": true}
+
+// MicrosSQL is the "timestamp" column, of DuckDB type typ, floored to the
+// microsecond, or "" for one that needs no cut. Every statement reads a
+// nanosecond column through it: since DuckDB 2.0 a cast to TIMESTAMPTZ
+// rounds, while the text of the file's statistics is still floored, so
+// that a rule from them could leave out a row the statement matches
+// (#453).
+func MicrosSQL(typ string) string {
+	if !nanosTypes[typ] {
+		return ""
+	}
+	return duckdb.FloorNanosSQL
+}
+
 // columnKind is the kind of a column of DuckDB type duckType stored as
 // Parquet physical type physical. A timestamp is decided only when
 // stored as INT64 (never INT96, which DuckDB also reads as TIMESTAMP).
@@ -407,7 +428,7 @@ func columnKind(duckType, physical string) ColumnKind {
 	case physical == "BYTE_ARRAY" && duckType == "VARCHAR":
 		return KindString
 	case physical == "INT64" && (duckType == "TIMESTAMP WITH TIME ZONE" || duckType == "TIMESTAMP" ||
-		duckType == "TIMESTAMP_NS" || duckType == "TIMESTAMP_MS"):
+		duckType == "TIMESTAMP_MS" || nanosTypes[duckType]):
 		return KindTime
 	case physical == "DOUBLE" && duckType == "DOUBLE":
 		return KindDouble
@@ -477,9 +498,7 @@ func (b *statsBuilder) add(name string, r fileStatsRow) {
 		if r.timeBad > 0 || (cs.HasMinMax && (!r.minUs.Valid || !r.maxUs.Valid)) {
 			ok = false
 		}
-		// Before 1970 a nanosecond statistic's cast floors while the
-		// statements' cast of the row truncates toward zero, so the
-		// bounds need not hold the rows' values: not decided.
+		// Before 1970 nothing is decided, as with minTimeRuleUs.
 		if cs.HasMinMax && r.minUs.Int64 < 0 {
 			ok = false
 		}

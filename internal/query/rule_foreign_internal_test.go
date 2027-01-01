@@ -21,6 +21,7 @@ import (
 // neither DuckDB's created_by nor, here, the exactness flags.
 type foreignSpec struct {
 	tsUnit     arrow.TimeUnit
+	noZone     bool
 	int96      bool
 	bigService bool
 	noStats    bool
@@ -32,6 +33,9 @@ type foreignSpec struct {
 func writeForeign(t *testing.T, path string, s foreignSpec) {
 	t.Helper()
 	tsType := &arrow.TimestampType{Unit: s.tsUnit, TimeZone: "UTC"}
+	if s.noZone {
+		tsType.TimeZone = ""
+	}
 	serviceType := arrow.DataType(arrow.BinaryTypes.String)
 	if s.bigService {
 		serviceType = arrow.PrimitiveTypes.Int64
@@ -104,6 +108,15 @@ func TestRule_ForeignFiles(t *testing.T) {
 		node Node
 		out  bool
 	}
+	// The last row is 10:01:39.000000999; the statements cut it to .000000
+	// as the statistics are, and a bound between the two is floored to
+	// .000000 too.
+	nanos := []check{
+		{leaf("timestamp", OpGt, "2026-05-12T10:01:39.0000005Z"), true},
+		{leaf("timestamp", OpGte, "2026-05-12T10:01:39.0000005Z"), false},
+		{leaf("timestamp", OpGt, "2026-05-12T10:01:39.000001Z"), true},
+		{leaf("timestamp", OpLt, "2026-05-12T10:00:00Z"), true},
+	}
 	for _, c := range []struct {
 		name   string
 		spec   foreignSpec
@@ -118,15 +131,8 @@ func TestRule_ForeignFiles(t *testing.T) {
 			// Strings only with exact flags.
 			{csLeaf("level", OpEq, "zzz"), false},
 		}},
-		{"nanos", foreignSpec{tsUnit: arrow.Nanosecond, extraNanos: 999}, []check{
-			// The last row is 10:01:39.000000999; the statements cast it
-			// to .000000 as the statistics are, and a bound between the
-			// two is floored to .000000 too.
-			{leaf("timestamp", OpGt, "2026-05-12T10:01:39.0000005Z"), true},
-			{leaf("timestamp", OpGte, "2026-05-12T10:01:39.0000005Z"), false},
-			{leaf("timestamp", OpGt, "2026-05-12T10:01:39.000001Z"), true},
-			{leaf("timestamp", OpLt, "2026-05-12T10:00:00Z"), true},
-		}},
+		{"nanos", foreignSpec{tsUnit: arrow.Nanosecond, extraNanos: 999}, nanos},
+		{"nanos without a zone", foreignSpec{tsUnit: arrow.Nanosecond, noZone: true, extraNanos: 999}, nanos},
 		{"bigint service", foreignSpec{tsUnit: arrow.Microsecond, bigService: true}, []check{
 			// "10" sorts below "9" as text: a byte-order reading would
 			// rule out what DuckDB matches.
@@ -181,7 +187,10 @@ func TestRule_ForeignFiles(t *testing.T) {
 				if got != ch.out || gotRead != ch.out {
 					t.Errorf("%s %v: ruled out %v (logpond read %v), want %v; stats %+v", cc.SQL, cc.Args, got, gotRead, ch.out, f.stats.Columns)
 				}
-				n := countWhere(t, db, path, cc)
+				var n int64
+				if err := db.DB().QueryRowContext(ctx, "SELECT count(*) FROM "+f.source(path)+" WHERE "+cc.SQL, cc.Args...).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
 				if got && n != 0 {
 					t.Errorf("%s %v ruled out, but %d rows match", cc.SQL, cc.Args, n)
 				}

@@ -18,10 +18,20 @@ const walScanBuffer = 64 << 10
 // version entry, which has no checksum; every later entry is its size
 // and its checksum, 8 bytes each, and then its bytes. A transaction ends
 // with a flush entry.
+//
+// A file in the format of DuckDB 1.3 or later has two more fields in the
+// version entry (#453): 0x66, the database's identifier, a list of
+// numbers, and 0x67, the number of its checkpoint.
 var (
-	walHeaderV2   = []byte{0x64, 0x00, 0x62, 0x65, 0x00, 0x02, 0xff, 0xff}
+	walHeaderV2   = []byte{0x64, 0x00, 0x62, 0x65, 0x00, 0x02}
+	walFieldID    = [2]byte{0x66, 0x00}
+	walFieldCkpt  = [2]byte{0x67, 0x00}
+	walEntryEnd   = [2]byte{0xff, 0xff}
 	walFlushEntry = []byte{0x64, 0x00, 0x64, 0xff, 0xff}
 )
+
+// walIDLen is the length of a database's identifier.
+const walIDLen = 16
 
 // errWALFormat is a WAL the scan does not understand.
 var errWALFormat = errors.New("not a WAL this version of Logpond can read")
@@ -54,15 +64,67 @@ func largestTransaction(path string) int64 {
 	return n
 }
 
+// scanHeader reads the version entry and returns its length.
+func scanHeader(r *bufio.Reader) (int64, error) {
+	head := make([]byte, len(walHeaderV2))
+	if _, err := io.ReadFull(r, head); err != nil || !bytes.Equal(head, walHeaderV2) {
+		return 0, errWALFormat
+	}
+	n := int64(len(head))
+	field := func() (f [2]byte, err error) {
+		if _, err = io.ReadFull(r, f[:]); err != nil {
+			return f, errWALFormat
+		}
+		n += int64(len(f))
+		return f, nil
+	}
+	number := func() (v uint64, err error) {
+		for shift := 0; shift < 64; shift += 7 {
+			b, err := r.ReadByte()
+			if err != nil {
+				return 0, errWALFormat
+			}
+			n++
+			v |= uint64(b&0x7f) << shift
+			if b&0x80 == 0 {
+				return v, nil
+			}
+		}
+		return 0, errWALFormat
+	}
+	f, err := field()
+	if err == nil && f == walFieldID {
+		var c uint64
+		if c, err = number(); err != nil || c != walIDLen {
+			return 0, errWALFormat
+		}
+		for range c {
+			if _, err = number(); err != nil {
+				return 0, err
+			}
+		}
+		f, err = field()
+	}
+	if err == nil && f == walFieldCkpt {
+		if _, err = number(); err != nil {
+			return 0, err
+		}
+		f, err = field()
+	}
+	if err != nil || f != walEntryEnd {
+		return 0, errWALFormat
+	}
+	return n, nil
+}
+
 // scanTransactions is the largest whole transaction, and where the last
 // one ends when an error stops the scan.
 func scanTransactions(f *os.File, size int64) (largest, read int64, err error) {
 	r := bufio.NewReaderSize(f, walScanBuffer)
-	head := make([]byte, len(walHeaderV2))
-	if _, err := io.ReadFull(r, head); err != nil || !bytes.Equal(head, walHeaderV2) {
-		return largest, read, errWALFormat
+	off, err := scanHeader(r)
+	if err != nil {
+		return largest, read, err
 	}
-	off := int64(len(head))
 	var tx int64
 	var frame [16]byte
 	for off < size {

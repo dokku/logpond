@@ -717,8 +717,11 @@ func inspectWith(ctx context.Context, c *sql.Conn, path string, memory int64, th
 
 	// The check has to read the pages: a copy of the rows may be deleted
 	// on its word. DuckDB 1.5 answers count, min and max from the footer
-	// alone; bit_xor needs every value and has no statistics (#449).
-	q := fmt.Sprintf("SELECT count(*), min(timestamp), max(timestamp), bit_xor(epoch_us(timestamp)) FROM read_parquet('%s')", escapeSingleQuotes(path))
+	// alone; bit_xor needs every value and has no statistics (#449). A
+	// file from elsewhere can have its times in nanoseconds, which the
+	// functions do not all take (#453).
+	q := fmt.Sprintf("SELECT count(*), min(ts), max(ts), bit_xor(epoch_us(ts)) FROM (SELECT %s AS ts FROM read_parquet('%s'))",
+		duckdb.MicrosAnyTypeSQL, escapeSingleQuotes(path))
 	row := c.QueryRowContext(ctx, q)
 	var loNT, hiNT sql.NullTime
 	var read sql.NullInt64

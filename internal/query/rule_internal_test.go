@@ -34,10 +34,13 @@ var rulePromoted = promote.NewSnapshot([]promote.Field{
 
 func newRuleFixture(t *testing.T) *ruleFixture { return ruleFixtureOf(t, "") }
 
-// olderRuleFixture is the same file as DuckDB 1.4.1 wrote it, for
-// Logpond releases before #449.
-func olderRuleFixture(t *testing.T) *ruleFixture {
-	return ruleFixtureOf(t, "testdata/rule-duckdb-1.4.1.parquet")
+// olderRuleVersions are the DuckDB versions of earlier releases: 1.4.1
+// before #449, and 1.5.6 before #453.
+var olderRuleVersions = []string{"1.4.1", "1.5.6"}
+
+// olderRuleFixture is the same file as an older DuckDB wrote it.
+func olderRuleFixture(t *testing.T, version string) *ruleFixture {
+	return ruleFixtureOf(t, "testdata/rule-duckdb-"+version+".parquet")
 }
 
 // ruleFixtureOf is the fixture in the file at path, or in a new one.
@@ -108,10 +111,12 @@ func csLeaf(field string, op Op, v any) Leaf {
 // Every shape the compiler emits, compiled for the fixture's layout:
 // the rule rules the file out exactly where expected, and DuckDB finds
 // no row wherever it does.
-// A file from DuckDB 1.4.1 is decided as one from the pinned version.
+// A file from an older DuckDB is decided as one from the pinned version.
 func TestRule_Emission(t *testing.T) {
 	t.Run("sealed now", func(t *testing.T) { testRuleEmission(t, newRuleFixture(t)) })
-	t.Run("sealed by 1.4.1", func(t *testing.T) { testRuleEmission(t, olderRuleFixture(t)) })
+	for _, v := range olderRuleVersions {
+		t.Run("sealed by "+v, func(t *testing.T) { testRuleEmission(t, olderRuleFixture(t, v)) })
+	}
 }
 
 func testRuleEmission(t *testing.T, x *ruleFixture) {
@@ -364,8 +369,10 @@ func TestRule_CreatedBy(t *testing.T) {
 	if x.f.stats.CreatedBy != DuckDBCreatedBy {
 		t.Errorf("created_by %q, want %q", x.f.stats.CreatedBy, DuckDBCreatedBy)
 	}
-	if by := olderRuleFixture(t).f.stats.CreatedBy; by == DuckDBCreatedBy || !trustedNumbers[by] {
-		t.Errorf("created_by %q of the file from 1.4.1, want it trusted", by)
+	for _, v := range olderRuleVersions {
+		if by := olderRuleFixture(t, v).f.stats.CreatedBy; !strings.Contains(by, " v"+v+" ") || !trustedNumbers[by] {
+			t.Errorf("created_by %q of the file from %s, want it trusted", by, v)
+		}
 	}
 }
 
@@ -472,9 +479,9 @@ func TestFileStats_StringCap(t *testing.T) {
 	}
 }
 
-// A nanosecond timestamp before 1970 is cast to its floor in the
-// statistics but truncated toward zero in the statements, so a file
-// with one is never ruled out on time.
+// A nanosecond timestamp before 1970 is floored in the statements
+// (MicrosSQL) as in the statistics. A file with one is never ruled out on
+// time.
 func TestFileStats_TimeBefore1970(t *testing.T) {
 	ctx := context.Background()
 	db, err := duckdb.Open(ctx, "", "1GB")
@@ -495,19 +502,18 @@ func TestFileStats_TimeBefore1970(t *testing.T) {
 	if ts := f.stats.Columns["timestamp"]; ts.Kind != KindTime || ts.StatsOK {
 		t.Errorf("timestamp %+v, want a time column without usable statistics", ts)
 	}
-	// The leaf casts the row to 1970-01-01 00:00:00, so it matches; the
-	// request's span compares without a cast and may not.
+	// The row is read as the last microsecond of 1969.
 	for i, c := range []Compiled{
 		mustCompile(t, leaf("timestamp", OpGte, "1970-01-01T00:00:00Z"), f.layout),
 		timeCmp(OpGte, time.Unix(0, 0).UTC()),
 		timeCmp(OpLt, time.Unix(0, 0).UTC()),
 	} {
 		var n int
-		if err := db.DB().QueryRowContext(ctx, "SELECT count(*) FROM read_parquet('"+path+"') WHERE "+c.SQL, c.Args...).Scan(&n); err != nil {
+		if err := db.DB().QueryRowContext(ctx, "SELECT count(*) FROM "+f.source(path)+" WHERE "+c.SQL, c.Args...).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
-		if i == 0 && n != 1 {
-			t.Fatalf("%s matches %d rows, want the row", c.SQL, n)
+		if want := i / 2; n != want {
+			t.Fatalf("%s matches %d rows, want %d", c.SQL, n, want)
 		}
 		if n > 0 && c.RuledOut(f.stats) {
 			t.Errorf("%s matches %d rows but ruled the file out", c.SQL, n)

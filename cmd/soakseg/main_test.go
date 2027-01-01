@@ -119,7 +119,7 @@ func TestRunRefusesExistingFile(t *testing.T) {
 	dir := t.TempDir()
 	opts := options{
 		Out: dir, Start: time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC), Window: time.Hour,
-		Span: time.Second, Rate: 10, MessageBytes: 64, Filler: "repeat", Method: "sql", Seed: 1,
+		Span: time.Second, Rate: 10, MessageBytes: 64, Filler: "repeat", Services: 8, Method: "sql", Seed: 1,
 		MemoryLimit: "64MB", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	if _, _, err := run(ctx, opts); err != nil {

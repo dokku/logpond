@@ -259,6 +259,9 @@ func TestWrongColumns_AcceptedVariations(t *testing.T) {
 		"JSON as text":        "* REPLACE (attributes::VARCHAR AS attributes)",
 		"time without a zone": "* REPLACE (timestamp AT TIME ZONE 'UTC' AS timestamp)",
 		"time in nanoseconds": "* REPLACE ((timestamp AT TIME ZONE 'UTC')::TIMESTAMP_NS AS timestamp)",
+		// Past the microsecond, which a cast to one would round up.
+		"nanoseconds, more digits": "* REPLACE (make_timestamp_ns(epoch_ns(timestamp) + 999) AS timestamp)",
+		"nanoseconds with a zone":  "* REPLACE (make_timestamp_ns(epoch_ns(timestamp) + 999)::TIMESTAMPTZ_NS AS timestamp)",
 	} {
 		t.Run(name, func(t *testing.T) {
 			plain, _, _ := wrongFixture(t, "*", true)

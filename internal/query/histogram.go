@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
 // Event-count histogram (PRD §7.12.5, §13.26): matching events counted
@@ -175,7 +176,7 @@ func (e *Executor) histogramSegmentWith(ctx context.Context, s catalog.Segment, 
 	// literal %.
 	sqlFor := func(src string, layout Layout, where Compiled) (string, []any) {
 		from, args := layout.filtered(src, where)
-		return fmt.Sprintf(`SELECT epoch_ms("timestamp") // %d AS b, COUNT(*) FROM `, ivMs) + from + " GROUP BY 1", args
+		return fmt.Sprintf(`SELECT %s // %d AS b, COUNT(*) FROM `, duckdb.EpochMsSQL, ivMs) + from + " GROUP BY 1", args
 	}
 	collect := func(rows *sql.Rows) (map[int64]int64, error) {
 		got := map[int64]int64{}

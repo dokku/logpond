@@ -64,8 +64,10 @@ func insert394(t *testing.T, e *sealedEnv, to, rows int, path string, check bool
 }
 
 // Every integer type of message_at, over an hour with split rows whose
-// footer says so and one whose footer says that no row is split: each
-// kind of request gives the rows the hour gives as Logpond sealed it.
+// footer says so: each kind of request gives the rows the hour gives as
+// Logpond sealed it. And over one whose footer says that every offset is
+// NULL: DuckDB 2.0 takes that from the footer (#453), so the rows are
+// those of a file whose offsets are NULL, and the claim stands.
 func TestRawForeign394_OffsetTypes(t *testing.T) {
 	filters := map[string]query.Node{
 		"contains":    query.Leaf{Field: "raw", Op: query.OpContains, Value: "needle"},
@@ -73,7 +75,7 @@ func TestRawForeign394_OffsetTypes(t *testing.T) {
 		"starts with": query.Leaf{Field: "raw", Op: query.OpStartsWith, Value: maskLine394(1)[:30], CaseSensitive: true},
 	}
 	e := maskEnv394(t)
-	check := func(what string, h int, id string, lie bool, want map[string]map[string]string) {
+	check := func(what string, h int, id string, lie, after bool, want map[string]map[string]string) {
 		t.Helper()
 		if claimed, err := e.exec.WholeLinesClaimedForTest(e.ctx, id); err != nil || claimed != lie {
 			t.Errorf("%s: read as whole lines %v: %v", what, claimed, err)
@@ -83,18 +85,20 @@ func TestRawForeign394_OffsetTypes(t *testing.T) {
 				got := answers394(t, e, h, filter)
 				for kind, w := range want[name] {
 					if got[kind] != w {
-						t.Errorf("%s, %s, %s, %s search: %s, and %s on the hour Logpond sealed", what, name, kind, try, got[kind], w)
+						t.Errorf("%s, %s, %s, %s search: %s, want %s", what, name, kind, try, got[kind], w)
 					}
 				}
 			}
 		}
-		if claimed, err := e.exec.WholeLinesClaimedForTest(e.ctx, id); err != nil || claimed {
-			t.Errorf("%s: still read as whole lines: %v", what, err)
+		if claimed, err := e.exec.WholeLinesClaimedForTest(e.ctx, id); err != nil || claimed != after {
+			t.Errorf("%s: read as whole lines after the searches %v: %v", what, claimed, err)
 		}
 	}
-	want := map[string]map[string]string{}
+	want, asNull := map[string]map[string]string{}, map[string]map[string]string{}
+	asNull394(t, e, 9)
 	for name, filter := range filters {
 		want[name] = answers394(t, e, 10, filter)
+		asNull[name] = answers394(t, e, 9, filter)
 	}
 	for i, typ := range integers394 {
 		if i == len(integers394)/2 {
@@ -106,12 +110,13 @@ func TestRawForeign394_OffsetTypes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			path := copy394(t, src.LocalPath.String, "* REPLACE ("+moved394(h)+", message_at::"+typ+" AS message_at)")
+			path, want := copy394(t, src.LocalPath.String, "* REPLACE ("+moved394(h)+", message_at::"+typ+" AS message_at)"), want
 			if lie {
 				allNull394(t, path, "message_at")
+				want = asNull
 			}
 			id := insert394(t, e, h, 600, path, true)
-			check(fmt.Sprintf("%s, false statistics %v", typ, lie), h, id, lie, want)
+			check(fmt.Sprintf("%s, false statistics %v", typ, lie), h, id, lie, lie, want)
 		}
 	}
 	// An import refuses a column of the wrong type; a segment that is
@@ -120,15 +125,16 @@ func TestRawForeign394_OffsetTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Said to be below 0, its offsets are read, and the claim is dropped.
 	path := copy394(t, src.LocalPath.String, "* EXCLUDE (service) REPLACE ("+moved394(8)+", 1.5::DOUBLE AS host)")
-	allNull394(t, path, "message_at")
-	check("host cast, service missing, false statistics", 8, insert394(t, e, 8, 600, path, false), true, want)
+	below394(t, path, "message_at")
+	check("host cast, service missing, false statistics", 8, insert394(t, e, 8, 600, path, false), true, false, want)
 }
 
 // arrowWhole394 writes an hour of whole lines with another writer: with
-// message_at as a column without a type, as pyarrow writes one that is
-// always null, or as a BIGINT without statistics.
-func arrowWhole394(t *testing.T, to, rows int, line func(int) string, untyped bool) string {
+// message_at, by the name given, as a column without a type, as pyarrow
+// writes one that is always null, or as a BIGINT without statistics.
+func arrowWhole394(t *testing.T, to, rows int, line func(int) string, untyped bool, name string) string {
 	t.Helper()
 	at := arrow.DataType(arrow.PrimitiveTypes.Int64)
 	if untyped {
@@ -138,7 +144,7 @@ func arrowWhole394(t *testing.T, to, rows int, line func(int) string, untyped bo
 	for _, c := range []string{"service", "level", "host", "source", "attributes", "message", "rest"} {
 		fields = append(fields, arrow.Field{Name: c, Type: arrow.BinaryTypes.String, Nullable: true})
 	}
-	fields = append(fields, arrow.Field{Name: "message_at", Type: at, Nullable: true},
+	fields = append(fields, arrow.Field{Name: name, Type: at, Nullable: true},
 		arrow.Field{Name: "line_bytes", Type: arrow.PrimitiveTypes.Int32, Nullable: true})
 	schema := arrow.NewSchema(fields, nil)
 	b := array.NewRecordBuilder(memory.DefaultAllocator, schema)
@@ -206,7 +212,7 @@ func TestRawForeign394_WholeLinesOfEveryOffsetType(t *testing.T) {
 		hours = append(hours, hour{typ, copy394(t, src.LocalPath.String, "* REPLACE ("+moved394(i)+", message_at::"+typ+" AS message_at)"), true, true})
 	}
 	add := func(name, path string, check, whole bool) { hours = append(hours, hour{name, path, check, whole}) }
-	add("no type", arrowWhole394(t, len(hours), rows, line, true), true, true)
+	add("no type", arrowWhole394(t, len(hours), rows, line, true, "message_at"), true, true)
 	add("names in capitals", copy394(t, src.LocalPath.String, `* EXCLUDE (message_at, line_bytes, message, rest) REPLACE (`+moved394(len(hours))+`), message AS "MESSAGE", rest AS "Rest", message_at::BIGINT AS "Message_At", line_bytes AS "LINE_BYTES"`), true, true)
 	// An import refuses the next two; a segment that is there is read.
 	at := func() int { return len(hours) + 1 } // not hour 10
@@ -214,7 +220,8 @@ func TestRawForeign394_WholeLinesOfEveryOffsetType(t *testing.T) {
 	add("rest cast", copy394(t, src.LocalPath.String, `* REPLACE (`+moved394(at())+`, encode(rest) AS rest)`), false, true)
 	add("below 0", copy394(t, src.LocalPath.String, `* REPLACE (`+moved394(at())+`, -1::INTEGER AS message_at)`), true, true)
 	add("NULL and below 0, BIGINT", copy394(t, src.LocalPath.String, `* REPLACE (`+moved394(at())+`, CASE WHEN file_row_number % 2 = 0 THEN -5000000000 END::BIGINT AS message_at)`), true, true)
-	add("no statistics", arrowWhole394(t, at(), rows, line, false), true, false)
+	add("no type, name in capitals", arrowWhole394(t, at(), rows, line, true, "MESSAGE_AT"), true, true)
+	add("no statistics", arrowWhole394(t, at(), rows, line, false, "message_at"), true, false)
 	ids := map[string]int{}
 	for i, h := range hours {
 		if i >= 10 {
@@ -271,10 +278,12 @@ func TestRawForeign394_WholeLinesOfEveryOffsetType(t *testing.T) {
 	}
 }
 
-// logpond read rebuilds the lines of a file whose footer says that no
-// row is split, and its estimate counts the line's buffer: what the
-// footer says is taken from the rows. A file that does hold whole lines
-// only is charged no buffer.
+// logpond read rebuilds the lines of a file whose footer says that its
+// offsets are below 0, and its estimate counts the line's buffer: what
+// the footer says is taken from the rows. A file that does hold whole
+// lines only is charged no buffer, and neither is one whose footer says
+// that every offset is NULL: DuckDB 2.0 takes that from the footer (#453),
+// so its lines are the stored rest, and there is none to rebuild.
 func TestSealedNeed394_FalseOffsetStatistics(t *testing.T) {
 	e := maskEnv394(t)
 	src, err := e.cat.GetSegment(e.ctx, "202605121000")
@@ -294,10 +303,50 @@ func TestSealedNeed394_FalseOffsetStatistics(t *testing.T) {
 		}
 		return n
 	}
-	longest := int64(0)
+	longest, rests := int64(0), make([]string, 600)
+	ex := ingest.NewExtractor(split394Source)
 	for i := range 600 {
+		ev, err := ex.Extract([]byte(maskLine394(i)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rests[i] = ev.Rest
 		if i%11 != 0 {
 			longest = max(longest, int64(len(maskLine394(i))))
+		}
+	}
+	// The lines that a query finds in the file: those of split rows as
+	// they came in, or without their message.
+	lines := func(what, path string, rebuilt bool) {
+		t.Helper()
+		for _, q := range []string{"", "raw:*needle*", "raw:*m00001*"} {
+			want := map[string]bool{}
+			for i := range 600 {
+				line := maskLine394(i)
+				if !rebuilt && i%11 != 0 {
+					line = rests[i]
+				}
+				if q == "" || strings.Contains(line, strings.Trim(strings.TrimPrefix(q, "raw:"), "*")) {
+					want[line] = true
+				}
+			}
+			r, err := reader.Open(e.ctx, reader.Options{Paths: []string{path}, Query: q})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = r.Each(e.ctx, reader.AllColumns, 0, func(ev query.ResultEvent) error {
+				if !want[ev.Raw] {
+					return fmt.Errorf("%s is not expected, or came twice", ev.Raw)
+				}
+				delete(want, ev.Raw)
+				return nil
+			})
+			if err != nil || len(want) > 0 {
+				t.Errorf("%s, %q: %d lines missing: %v", what, q, len(want), err)
+			}
+			if err := r.Close(); err != nil {
+				t.Error(err)
+			}
 		}
 	}
 	// Offsets below 0 are whole lines too, and statistics that say so of
@@ -310,6 +359,7 @@ func TestSealedNeed394_FalseOffsetStatistics(t *testing.T) {
 		if got := need(path); got != right {
 			t.Errorf("%s said to be below 0: a need of %d, and %d with the right statistics", typ, got, right)
 		}
+		lines(typ+", message_at said to be below 0", path, true)
 		whole := need(copy394(t, src.LocalPath.String, "* REPLACE (CASE WHEN line_bytes % 2 = 0 THEN -7 END::"+typ+" AS message_at, NULL::INTEGER AS line_bytes)"))
 		if right-whole != longest {
 			t.Errorf("%s: lines marked below 0 need %d and split ones %d, where the longest line is %d", typ, whole, right, longest)
@@ -319,37 +369,16 @@ func TestSealedNeed394_FalseOffsetStatistics(t *testing.T) {
 		path := copy394(t, src.LocalPath.String, "* REPLACE (message_at::"+typ+" AS message_at)")
 		right := need(path)
 		whole := need(copy394(t, src.LocalPath.String, "* REPLACE (NULL::"+typ+" AS message_at, NULL::INTEGER AS line_bytes)"))
-		for _, column := range []string{"message_at", "line_bytes"} {
-			allNull394(t, path, column)
-			if got := need(path); got < right {
-				t.Errorf("%s, %s said to be NULL: a need of %d, and %d with the right statistics", typ, column, got, right)
-			}
-			for _, q := range []string{"", "raw:*needle*", "raw:*m00001*"} {
-				want := map[string]bool{}
-				for i := range 600 {
-					if q != "raw:*m00001*" || i == 1 {
-						want[maskLine394(i)] = true
-					}
-				}
-				r, err := reader.Open(e.ctx, reader.Options{Paths: []string{path}, Query: q})
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = r.Each(e.ctx, reader.AllColumns, 0, func(ev query.ResultEvent) error {
-					if !want[ev.Raw] {
-						return fmt.Errorf("%s is not expected, or came twice", ev.Raw)
-					}
-					delete(want, ev.Raw)
-					return nil
-				})
-				if err != nil || len(want) > 0 {
-					t.Errorf("%s, %s said to be NULL, %q: %d lines missing: %v", typ, column, q, len(want), err)
-				}
-				if err := r.Close(); err != nil {
-					t.Error(err)
-				}
-			}
+		allNull394(t, path, "line_bytes")
+		if got := need(path); got < right {
+			t.Errorf("%s, line_bytes said to be NULL: a need of %d, and %d with the right statistics", typ, got, right)
 		}
+		lines(typ+", line_bytes said to be NULL", path, true)
+		allNull394(t, path, "message_at")
+		if got := need(path); got != whole {
+			t.Errorf("%s, message_at said to be NULL: a need of %d, and %d when it is", typ, got, whole)
+		}
+		lines(typ+", message_at said to be NULL", path, false)
 		if right-whole != longest {
 			t.Errorf("%s: whole lines need %d and split ones %d, %d more, where the longest line is %d", typ, whole, right, right-whole, longest)
 		}
@@ -357,7 +386,7 @@ func TestSealedNeed394_FalseOffsetStatistics(t *testing.T) {
 	// Without a type, and the same file without anything that says that
 	// its lines are whole.
 	line := func(i int) string { return fmt.Sprintf(`{"message":"%d\u003c%s"}`, i, strings.Repeat("x", 1024)) }
-	untyped, silent := need(arrowWhole394(t, 10, 600, line, true)), need(arrowWhole394(t, 10, 600, line, false))
+	untyped, silent := need(arrowWhole394(t, 10, 600, line, true, "message_at")), need(arrowWhole394(t, 10, 600, line, false, "message_at"))
 	if untyped+600*1024 > silent {
 		t.Errorf("whole lines without a type need %d, and without statistics %d", untyped, silent)
 	}
