@@ -82,7 +82,33 @@ From version 66 on one method, `DICT_FSST`, replaces both and needs less than 1.
 | 80,000 of 1KB, random letters | 14MB, 112MB | 8MB, 103MB | 14MB, 206MB | 8MB, 229MB |
 | 20,000 of 4KB, log text | 14MB, 21MB | 10MB, 20MB | 14MB, 50MB | 10MB, 134MB |
 
-The tests of #443 rely on a WAL that does not replay, or whose checkpoint does not fit, under a small limit. With the smaller need they no longer ran out, so their WALs are larger or have more transactions. What they expect is the same.
+**ZSTD.** The format of 1.3 also allows ZSTD, and 2.0.1 picks it on its own for a text column whose values average 4,096 bytes or more (`zstd_min_string_length`). It packs 2,048 values as one stream, and reading one unpacks all before it. #453 was merged with it on, and the measurements on bench-a (2 CPUs) found it. The user decided on 2027-01-01 to turn it off, with the same setting as the other two. In no release was it on.
+
+| Events of 32KB | 1.5.6 | 2.0.1, ZSTD on | 2.0.1, ZSTD off |
+| --- | --- | --- | --- |
+| Seal of 16,000 events | 14.5-15.9s | 58-62s | 14.2s, 14.6s |
+| Seal of 64,000 events, one run | 59.5s | 174.9s | 60.0s |
+| Open 10 single events of the open hour | 32ms | 2,119ms | 55ms |
+| Newest page of the open hour | 17ms | 222ms | 26ms |
+| Least `memory_limit` to store and checkpoint, random text | 93MB | 42MB | 42MB |
+| Open file for about 250MB of events | 249MB | 78MB | 249MB |
+
+The least `memory_limit` for storing random letters with a checkpoint about every 32MB, searched for on a laptop:
+
+| Events | 1.5.6 | 2.0.1, ZSTD on | 2.0.1, ZSTD off |
+| --- | --- | --- | --- |
+| 2,560 of 32KB | 83MB | 70MB | 70MB |
+| 640 of 128KB | 100MB | 100MB | 70MB |
+| 320 of 256KB | 100MB | 100MB | 69MB |
+| 96 of 1MB, 2 at a time | 146MB | 105MB | 139MB |
+| 96 of 1MB, 8 at a time | 170MB | 122MB | 163MB |
+| 24 of 4MB | 157MB | 114MB | 149MB |
+
+So events of 1MB and more need more than with ZSTD on, and no size needs more than with 1.5.6.
+
+With 1KB, 4KB and 8KB events the open hour is stored with `DICT_FSST` either way, with the same need and size. In the profile of a slow seal 52% of the samples were in ZSTD's decompression. An hour that a build with ZSTD began opened with it turned off, took more events and sealed with the same rows, at 8KB and 32KB; what was stored with ZSTD stays so, and slow, until the seal. Sealed Parquet files are still compressed with zstd, which this setting does not reach.
+
+The tests of #443 rely on a WAL that does not replay, or whose checkpoint does not fit, under a small limit. With the smaller need they no longer ran out, so their WALs are larger or have more transactions. Three of them, with stored events of 32KB, ran out only because the checkpoint unpacked ZSTD, and have other events since it is off. What they expect is the same.
 
 ## Query plans
 

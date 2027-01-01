@@ -521,7 +521,8 @@ func TestReopen443_StaysOpenWhenOnlyTheCheckpointDoesNotFit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "s.duckdb")
-			files443(t, path, 32000, 400, 20)
+			// The checkpoint needs more than 24MB, storing another event does not.
+			files443(t, path, 8000, 1600, 20)
 			c, err := OpenWith(ctx, path, OpenOptions{MemoryLimit: tc.limit, CheckpointBytes: 1 << 40, RaiseReplay: grant443(tc.ceiling, false)})
 			if err != nil {
 				t.Fatal(err)
@@ -537,8 +538,8 @@ func TestReopen443_StaysOpenWhenOnlyTheCheckpointDoesNotFit(t *testing.T) {
 				if broken, err := c.ReopenState(); broken {
 					t.Fatalf("round %d: closed after a checkpoint that ran out: %v", round, err)
 				}
-				if n, err := c.RowCount(ctx); err != nil || n != 420+round-1 {
-					t.Fatalf("round %d: %d rows, %v; want %d", round, n, err, 420+round-1)
+				if n, err := c.RowCount(ctx); err != nil || n != 1620+round-1 {
+					t.Fatalf("round %d: %d rows, %v; want %d", round, n, err, 1620+round-1)
 				}
 				if err := c.InsertBatch(ctx, events443(rand.New(rand.NewSource(1)), 1, 100)); err != nil {
 					t.Fatal(err)
@@ -583,16 +584,33 @@ func TestInsert443_CheckpointsThatRunOutLoseNoSearch(t *testing.T) {
 	}
 }
 
+// checkpoint443 fails the test unless a copy of the segment at path opens
+// under limit and its checkpoint runs out of memory there.
+func checkpoint443(t *testing.T, path, limit string) {
+	t.Helper()
+	to := filepath.Join(t.TempDir(), "s.duckdb")
+	copy443(t, path, to)
+	c, err := OpenWith(context.Background(), to, OpenOptions{MemoryLimit: limit, CheckpointBytes: 1 << 40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := c.CheckpointAll(context.Background()); !isMemoryFailure(err) {
+		t.Fatalf("checkpoint under %s = %v; the fixture no longer runs out of memory", limit, err)
+	}
+}
+
 // A replay over the segment's limit whose checkpoint does not fit the
 // ceiling opens too: under more memory while it replays, and under its
 // own limit after.
 func TestOpenWith443_ReplayFitsAndCheckpointDoesNot(t *testing.T) {
 	for _, startup := range []bool{true, false} {
 		path := filepath.Join(t.TempDir(), "s.duckdb")
-		files443(t, path, 32000, 400, 100)
-		// The replay is estimated at 17MB, the checkpoint needs over 26MB.
-		if n := rows443(t, path, OpenOptions{MemoryLimit: "10MB", RaiseReplay: grant443(20e6, startup)}); n != 500 {
-			t.Errorf("startup %v: %d rows, want 500", startup, n)
+		files443(t, path, 32000, 20, append([]int{100}, walOf400...)...)
+		// The replay is estimated at 17MB, the checkpoint needs 29MB.
+		checkpoint443(t, path, "20MB")
+		if n := rows443(t, path, OpenOptions{MemoryLimit: "10MB", RaiseReplay: grant443(20e6, startup)}); n != 520 {
+			t.Errorf("startup %v: %d rows, want 520", startup, n)
 		}
 		if _, err := os.Stat(path + replayMarkerName); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("the marker is still there: %v", err)

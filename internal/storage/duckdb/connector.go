@@ -104,7 +104,7 @@ func newConnector(init func(driver.ExecerContext) error) (*connector, error) {
 			"SET GLOBAL disable_parquet_prefetching=true",
 		}
 		if !methodsOff.Load() {
-			sets = append(sets, "SET GLOBAL disabled_compression_methods='fsst,dictionary'")
+			sets = append(sets, "SET GLOBAL disabled_compression_methods='fsst,dictionary,zstd'")
 		}
 		for _, set := range sets {
 			if _, err := ex.ExecContext(context.Background(), set, nil); err != nil {
