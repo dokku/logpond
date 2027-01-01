@@ -34,7 +34,7 @@ func runeLoopContainsFold(s, sub string) bool {
 }
 
 func lowerContains(s, sub string) bool {
-	return strings.Contains(strings.ToLower(s), strings.ToLower(sub))
+	return strings.Contains(lowerText(s), lowerText(sub))
 }
 
 // checkFold fails t when containsFold, a prepared term over a single
@@ -51,7 +51,7 @@ func checkFold(t testing.TB, s, sub string) {
 		}
 	}
 	if o := lowerContains(s, sub); o != want {
-		t.Fatalf("strings.ToLower oracle on (%q, %q) = %v, rune loop %v", s, sub, o, want)
+		t.Fatalf("lowerText oracle on (%q, %q) = %v, rune loop %v", s, sub, o, want)
 	}
 }
 
@@ -60,7 +60,7 @@ func checkFold(t testing.TB, s, sub string) {
 func TestFoldRunesLoweringToASCII(t *testing.T) {
 	var got []rune
 	for r := rune(utf8.RuneSelf); r <= unicode.MaxRune; r++ {
-		if unicode.ToLower(r) < utf8.RuneSelf {
+		if lowerRune(r) < utf8.RuneSelf {
 			got = append(got, r)
 		}
 	}
@@ -233,7 +233,7 @@ func foldWorstCases() []foldCase {
 	// The class scan's (#316): candidates at every position that fail
 	// late, mixed-width prefixes the fallback backs off over, and the
 	// costliest runes for KMP once the budget runs out (dense invalid
-	// bytes, and Latin Extended-B, where unicode.ToLower's search is
+	// bytes, and Latin Extended-B, where lowerRune's search is
 	// slow; from the plan review).
 	for _, k := range []int{64, 1024, 8192} {
 		cs = append(cs,

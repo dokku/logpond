@@ -16,14 +16,14 @@ import (
 // lowered, term by term.
 
 // lowerPreimages holds, for every rune, exactly the other runes
-// unicode.ToLower maps to it, and unicode.ToLower is idempotent, so a
+// lowerRune maps to it, and lowerRune is idempotent, so a
 // class always holds its own lowercase.
 func TestFoldClassPreimages(t *testing.T) {
 	want := map[rune][]rune{}
 	for r := rune(0); r <= unicode.MaxRune; r++ {
-		l := unicode.ToLower(r)
-		if unicode.ToLower(l) != l {
-			t.Fatalf("ToLower(ToLower(%U)) = %U, not %U", r, unicode.ToLower(l), l)
+		l := lowerRune(r)
+		if lowerRune(l) != l {
+			t.Fatalf("lowerRune(lowerRune(%U)) = %U, not %U", r, lowerRune(l), l)
 		}
 		if l != r {
 			want[l] = append(want[l], r)
@@ -42,15 +42,14 @@ func TestFoldClassPreimages(t *testing.T) {
 	}
 }
 
-// The classes whose runes differ in length end a run. The list pins them
-// for each Unicode version Go has shipped them in, so a version that
-// adds one is seen: an unknown version fails rather than skips (#339).
+// The classes whose runes differ in length end a run. The list pins them,
+// so a DuckDB whose lower adds one is seen (#339).
 func TestFoldMixedWidthClasses(t *testing.T) {
-	want, ok := mixedWidthClasses[unicode.Version]
+	want := []rune("ikßåȿɀɐɑɒɜɡɥɦɪɫɬɱɽʂʇʝʞωⱥⱦ")
 	var got []rune
 	seen := map[rune]bool{}
 	for r := rune(0); r <= unicode.MaxRune; r++ {
-		l := unicode.ToLower(r)
+		l := lowerRune(r)
 		if seen[l] {
 			continue
 		}
@@ -64,19 +63,9 @@ func TestFoldMixedWidthClasses(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	if !ok {
-		t.Fatalf("no mixed-width classes pinned for Unicode %s; this toolchain's are %q", unicode.Version, string(got))
-	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("mixed-width classes on Unicode %s:\n got %q\nwant %q", unicode.Version, string(got), string(want))
+		t.Fatalf("mixed-width classes:\n got %q\nwant %q", string(got), string(want))
 	}
-}
-
-// mixedWidthClasses is keyed by unicode.Version. Unicode 17.0 (Go 1.27)
-// adds ɤ and ƛ, the lowercase of the 3-byte U+A7CB and U+A7DC.
-var mixedWidthClasses = map[string][]rune{
-	"15.0.0": []rune("ikßåȿɀɐɑɒɜɡɥɦɪɫɬɱɽʂʇʝʞωⱥⱦ"),
-	"17.0.0": []rune("ikßåƛȿɀɐɑɒɜɡɤɥɦɪɫɬɱɽʂʇʝʞωⱥⱦ"),
 }
 
 // Decoding backward from a rune start gives the runes decoding forward
@@ -357,7 +346,7 @@ func TestFoldClassEveryClass(t *testing.T) {
 	seen := map[rune]bool{}
 	var ps []rune
 	for r := rune(0); r <= unicode.MaxRune; r++ {
-		if l := unicode.ToLower(r); l != r && !seen[l] {
+		if l := lowerRune(r); l != r && !seen[l] {
 			seen[l] = true
 			ps = append(ps, l)
 		}
@@ -386,7 +375,7 @@ func TestFoldClassEveryClass(t *testing.T) {
 	}
 }
 
-// checkFoldFast is checkFold against the strings.ToLower oracle only.
+// checkFoldFast is checkFold against the lowerText oracle only.
 func checkFoldFast(t *testing.T, s, sub string) {
 	t.Helper()
 	want := lowerContains(s, sub)

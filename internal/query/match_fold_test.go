@@ -15,15 +15,16 @@ var foldCorpus = []string{
 	"K", "k", "K", "Kelvin", "kelvin", "İstanbul", "istanbul", "i̇stanbul", "ISTANBUL",
 	"ß", "SS", "ẞ", "straße", "STRASSE", "Σίσυφος", "ΣΊΣΥΦΟΣ", "σς", "ΣΣ",
 	"日本語のログ", "ログ", "😀 smile", "😀", "\xff", "\xffabc", "ab\xfe", "�", "a�",
+	"Ᲊ", "ᲊ", "Ɤ", "ɤ", "𐵐", "𐵰",
 	"Ǆ", "ǅ", "ǆ", "ﬃ", "FFI", "Ω", "ω", "Ω",
 }
 
 // The allocation-free matchers answer exactly as comparing
-// strings.ToLower of both sides did, for every pair in the corpus.
+// lowerText of both sides does, for every pair in the corpus.
 func TestFoldMatchesLower(t *testing.T) {
 	for _, s := range foldCorpus {
 		for _, sub := range foldCorpus {
-			ls, lsub := strings.ToLower(s), strings.ToLower(sub)
+			ls, lsub := lowerText(s), lowerText(sub)
 			if got, want := containsFold(s, sub), strings.Contains(ls, lsub); got != want {
 				t.Errorf("containsFold(%q, %q) = %v, want %v", s, sub, got, want)
 			}

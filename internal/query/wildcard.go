@@ -4,14 +4,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode"
 	"unicode/utf8"
 )
 
 // Wildcard terms (#321). A wildcard word matches when some substring of
 // the message or of the raw line matches its whole pattern, comparing
-// lower cases rune by rune (unicode.ToLower, a simple case mapping): a
+// lower cases rune by rune (lowerRune, a simple case mapping): a
 // character of the word matches a character with the same lower case,
 // `?` any one character that is not whitespace (unicode.IsSpace), `*`
 // any run of such characters, possibly empty, and `**` (two or more
@@ -227,7 +226,7 @@ func (w *wildMatcher) in1(s string) bool {
 		} else {
 			r, size := utf8.DecodeRuneInString(s[i:])
 			i += size
-			lr := unicode.ToLower(r)
+			lr := lowerRune(r)
 			if lr < utf8.RuneSelf {
 				// U+0130 and U+212A lower to ASCII; neither is space.
 				b = w.ascii[lr]
@@ -264,7 +263,7 @@ func (w *wildMatcher) inK(s string) bool {
 		} else {
 			r, size := utf8.DecodeRuneInString(s[i:])
 			i += size
-			lr := unicode.ToLower(r)
+			lr := lowerRune(r)
 			if lr < utf8.RuneSelf {
 				row, extra = w.ascii[int(lr)*k:int(lr)*k+k], nil
 			} else {
@@ -306,34 +305,12 @@ func (w *wildMatcher) inK(s string) bool {
 	return false
 }
 
-// foldClasses maps a lowered rune to the other runes that lower to it,
-// for the runes that have any (about 1,400), built once.
-var foldClasses = func() func(rune) []rune {
-	var m map[rune][]rune
-	build := func() {
-		m = map[rune][]rune{}
-		for r := rune(0); r <= unicode.MaxRune; r++ {
-			if r >= 0xD800 && r <= 0xDFFF {
-				continue
-			}
-			if l := unicode.ToLower(r); l != r {
-				m[l] = append(m[l], r)
-			}
-		}
-	}
-	var once sync.Once
-	return func(l rune) []rune {
-		once.Do(build)
-		return m[l]
-	}
-}()
-
 // nonSpaceClass is RE2's class of the runes unicode.IsSpace rejects.
 const nonSpaceClass = `[^\s\v\x{85}\p{Z}]`
 
 // writeRuneClass writes, as RE2, the runes whose lower case is lr.
 func writeRuneClass(sb *strings.Builder, lr rune) {
-	others := foldClasses(lr)
+	others := lowerPreimages()[lr]
 	if len(others) == 0 {
 		writeQuotedRune(sb, lr)
 		return

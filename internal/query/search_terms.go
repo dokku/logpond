@@ -82,9 +82,9 @@ func SearchTerms(search string) []SearchTerm {
 			return out
 		}
 		i = next
-		key := "p" + strings.ToLower(t.Text)
+		key := "p" + lowerText(t.Text)
 		if t.Wildcard {
-			key = "w" + strings.ToLower(t.Text)
+			key = "w" + lowerText(t.Text)
 		}
 		if seen == nil {
 			seen = map[string]bool{}

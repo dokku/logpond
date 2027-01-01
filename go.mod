@@ -1,6 +1,6 @@
 module github.com/dokku/logpond
 
-go 1.26.3
+go 1.27
 
 require (
 	github.com/apache/arrow-go/v18 v18.9.0
