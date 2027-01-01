@@ -109,7 +109,7 @@ var dataFaults = []struct {
 	{invalidInput, "Malformed JSON at byte", faultJSON},
 	{invalidInput, "Invalid JSON found in Parquet file", faultJSONColumn},
 	// A page's decompression, header, sizes or encoding.
-	{invalidInput, `Failed to read file "`, faultPages},
+	{invalidData, `Failed to read file "`, faultPages},
 	{invalidData, "Out of buffer", faultPages}, // a read past a page's end
 	{invalidData, "Page size mismatch", faultPages},
 	{invalidData, "Failed to decompress GZIP block", faultPages},
@@ -148,6 +148,18 @@ var dataFaults = []struct {
 	{invalidData, "Prefetch registered for bytes outside file", faultPages},
 	{invalidData, "Prefetch registered requested for bytes outside file", faultPages},
 	{ioError, "Could not read enough bytes from file", faultPages},
+	// What DuckDB 2.0 says besides (#453).
+	{invalidData, "Parquet metadata is corrupt", faultPages},
+	{invalidData, "Parquet row group ", faultPages}, // column count mismatch
+	{invalidData, "Parquet file (", faultPages},     // page size mismatch
+	{invalidData, "Parquet file is corrupt: ", faultPages},
+	{invalidData, "Parquet file has invalid miniblocks", faultPages},
+	{invalidData, "Corrupt Parquet file: ", faultPages},
+	{invalidData, "DELTA_BYTE_ARRAY value count is too large", faultPages},
+	{invalidData, "DELTA_BYTE_ARRAY encoding is only supported", faultPages},
+	{invalidData, "Invalid decimal encoding in Parquet file", faultPages},
+	{invalidData, "Invalid TIME value ", faultPages},
+	{invalidData, "Int96 timestamp is out of range", faultPages},
 	// What DuckDB 1.5 reports as IO besides.
 	{ioError, "The width (", faultPages},
 	{ioError, "Data corruption detected, read of ", faultPages},
@@ -161,7 +173,9 @@ var dataFaults = []struct {
 
 var (
 	invalidInput = []driver.ErrorType{driver.ErrorTypeInvalidInput}
-	// The Parquet reader throws the same text as either type in places.
+	// The Parquet reader throws the same text as either type in places,
+	// and since DuckDB 2.0 some as "Data Corruption", for which the driver
+	// has no type and gives Invalid.
 	invalidData = []driver.ErrorType{driver.ErrorTypeInvalid, driver.ErrorTypeInvalidInput}
 	ioError     = []driver.ErrorType{driver.ErrorTypeIO}
 

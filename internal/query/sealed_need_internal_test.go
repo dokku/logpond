@@ -312,12 +312,12 @@ func TestFacetCandidates_HashJoin(t *testing.T) {
 	}
 	rows.Close()
 	p := plan.String()
-	if !strings.Contains(p, "HASH_JOIN") {
+	if !strings.Contains(p, "─ Hash Join ─") {
 		t.Errorf("no hash join in the plan:\n%s", p)
 	}
 	// The statement has no other condition, so any FILTER would be the
 	// list's.
-	if strings.Contains(p, "FILTER") {
+	if strings.Contains(p, "─ Filter ─") || strings.Contains(p, "Filters:") {
 		t.Errorf("a FILTER carries the candidate list:\n%s", p)
 	}
 }

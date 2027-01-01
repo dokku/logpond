@@ -3,6 +3,7 @@ package query_test
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"testing"
 
@@ -18,6 +19,14 @@ import (
 func allNull394(t *testing.T, path, column string) {
 	t.Helper()
 	stats394(t, path, column, func(_ int, rows int64) ([]byte, []byte, int64) { return nil, nil, rows })
+}
+
+// below394 is allNull394 that says of an INTEGER column that every value
+// is -1.
+func below394(t *testing.T, path, column string) {
+	t.Helper()
+	below := bytes.Repeat([]byte{0xff}, 4)
+	stats394(t, path, column, func(int, int64) ([]byte, []byte, int64) { return below, below, 0 })
 }
 
 // stats394 writes the file's footer again with the least and greatest
@@ -74,25 +83,47 @@ func footer394(t *testing.T, path string, change func(*metadata.FileMetaData)) {
 }
 
 // falseImport394 adds hour to as an import of hour 10's file with its
-// times moved, whose footer then says that no row has an offset.
-func falseImport394(t *testing.T, e *sealedEnv, to int) string {
+// times moved, whose footer then says of its offsets what say does.
+func falseImport394(t *testing.T, e *sealedEnv, to int, say func(t *testing.T, path, column string)) string {
 	t.Helper()
 	src, err := e.cat.GetSegment(e.ctx, "202605121000")
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := copy394(t, src.LocalPath.String, "* REPLACE ("+moved394(to)+")")
-	allNull394(t, path, "message_at")
+	say(t, path, "message_at")
 	return insert394(t, e, to, 600, path, true)
 }
 
+// asNull394 adds hour to as an import of hour 10's file with its times
+// moved and every message_at really NULL. It has no split row, so the
+// message of a row that was one is not in its line.
+func asNull394(t *testing.T, e *sealedEnv, to int) string {
+	t.Helper()
+	src, err := e.cat.GetSegment(e.ctx, "202605121000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return insert394(t, e, to, 600, copy394(t, src.LocalPath.String, "* REPLACE ("+moved394(to)+", NULL::INTEGER AS message_at)"), true)
+}
+
 // A file from elsewhere whose footer says that no row is split, and
-// whose rows are: every kind of request gives the rows the hour gives
-// as Logpond sealed it, the one that meets the split row and the one
-// after it. The statistics that make the claim also held the file's
-// lines to a byte, so the statement that was run again failed on its
-// first split row and every search left the hour out for an hour (#394
-// review). TestRawForeign394_OffsetTypes has the other integer types.
+// whose rows are.
+//
+// Said with offsets below 0, every kind of request gives the rows the
+// hour gives as Logpond sealed it, the one that meets the split row and
+// the one after it. The statistics that make the claim also held the
+// file's lines to a byte, so the statement that was run again failed on
+// its first split row and every search left the hour out for an hour
+// (#394 review).
+//
+// Said with a null count, the rows read as if their offsets were NULL.
+// DuckDB 2.0 does not read a column chunk whose statistics say that every
+// value is NULL and has no setting for it (#453), so no statement meets a
+// split row. Such a footer is forged or written wrongly, and the user
+// accepted that a filter on raw leaves its rows out.
+//
+// TestRawForeign394_OffsetTypes has the other integer types.
 func TestRawForeign394_FooterOnDiskThatSaysWholeLines(t *testing.T) {
 	e := maskEnv394(t)
 	filters := map[string]query.Node{
@@ -100,42 +131,63 @@ func TestRawForeign394_FooterOnDiskThatSaysWholeLines(t *testing.T) {
 		"eq":          query.Leaf{Field: "raw", Op: query.OpEq, Value: maskLine394(1), CaseSensitive: true},
 		"starts with": query.Leaf{Field: "raw", Op: query.OpStartsWith, Value: maskLine394(1)[:30], CaseSensitive: true},
 	}
-	want := map[string]map[string]string{}
+	sealed, asNull := map[string]map[string]string{}, map[string]map[string]string{}
+	asNull394(t, e, 6)
 	for name, filter := range filters {
-		want[name] = answers394(t, e, 10, filter)
+		sealed[name] = answers394(t, e, 10, filter)
+		asNull[name] = answers394(t, e, 6, filter)
 	}
-	check := func(what string, h int) {
+	if sealed["contains"]["count"] != "600" || asNull["contains"]["count"] != "55" {
+		t.Fatalf("%s lines match as Logpond sealed them, and %s without their messages", sealed["contains"]["count"], asNull["contains"]["count"])
+	}
+	check := func(what string, h int, want map[string]map[string]string) {
 		t.Helper()
 		for name, filter := range filters {
 			for _, try := range []string{"first", "second"} {
 				got := answers394(t, e, h, filter)
 				for kind, w := range want[name] {
 					if got[kind] != w {
-						t.Errorf("%s, %s, %s, %s search: %s, and %s on the hour Logpond sealed", what, name, kind, try, got[kind], w)
+						t.Errorf("%s, %s, %s, %s search: %s, want %s", what, name, kind, try, got[kind], w)
 					}
 				}
 			}
 		}
 	}
-	id := falseImport394(t, e, 8)
-	if claimed, err := e.exec.WholeLinesClaimedForTest(e.ctx, id); err != nil || !claimed {
-		t.Fatalf("the imported file is not read as whole lines (%v): %v", claimed, err)
-	}
-	check("imported", 8)
-	if claimed, err := e.exec.WholeLinesClaimedForTest(e.ctx, id); err != nil || claimed {
-		t.Errorf("the imported file is still read as whole lines: %v", err)
-	}
+	for _, c := range []struct {
+		name               string
+		say                func(t *testing.T, path, column string)
+		imported, restored int
+		want               map[string]map[string]string
+		refuted            bool
+	}{
+		{"said to be below 0", below394, 8, 11, sealed, true},
+		// Hour 10 is the source of the imports, so it comes last.
+		{"said to be NULL", allNull394, 7, 10, asNull, false},
+	} {
+		id := falseImport394(t, e, c.imported, c.say)
+		if claimed, err := e.exec.WholeLinesClaimedForTest(e.ctx, id); err != nil || !claimed {
+			t.Fatalf("%s: the imported file is not read as whole lines (%v): %v", c.name, claimed, err)
+		}
+		check("imported, "+c.name, c.imported, c.want)
+		if claimed, err := e.exec.WholeLinesClaimedForTest(e.ctx, id); err != nil || claimed == c.refuted {
+			t.Errorf("%s: the imported file is read as whole lines after the searches: %v, %v", c.name, claimed, err)
+		}
 
-	seg, err := e.cat.GetSegment(e.ctx, "202605121100")
-	if err != nil {
-		t.Fatal(err)
+		id = fmt.Sprintf("20260512%02d00", c.restored)
+		seg, err := e.cat.GetSegment(e.ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.say(t, seg.LocalPath.String, "message_at")
+		rehydrate394(t, e, c.restored)
+		if claimed, err := e.exec.WholeLinesClaimedForTest(e.ctx, id); err != nil || !claimed {
+			t.Fatalf("%s: the rehydrated file is not read as whole lines (%v): %v", c.name, claimed, err)
+		}
+		check("rehydrated, "+c.name, c.restored, c.want)
+		if claimed, err := e.exec.WholeLinesClaimedForTest(e.ctx, id); err != nil || claimed == c.refuted {
+			t.Errorf("%s: the rehydrated file is read as whole lines after the searches: %v, %v", c.name, claimed, err)
+		}
 	}
-	allNull394(t, seg.LocalPath.String, "message_at")
-	rehydrate394(t, e, 11)
-	if claimed, err := e.exec.WholeLinesClaimedForTest(e.ctx, "202605121100"); err != nil || !claimed {
-		t.Fatalf("the rehydrated file is not read as whole lines (%v): %v", claimed, err)
-	}
-	check("rehydrated", 11)
 }
 
 // A filter that holds a condition on raw more than once is counted as

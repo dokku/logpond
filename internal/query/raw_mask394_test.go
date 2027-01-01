@@ -332,7 +332,7 @@ func TestRawMask394_OneCallARow(t *testing.T) {
 		rows.Close()
 		// A projection shows the call by the name it is given, and a
 		// filter that holds a call shows the call.
-		if strings.Contains(plan, duckdb.MaskFunction+"(") || !strings.Contains(plan, "__logpond_raw_mask") || !strings.Contains(plan, "FILTER") {
+		if strings.Contains(plan, duckdb.MaskFunction+"(") || !strings.Contains(plan, "__logpond_raw_mask") || !strings.Contains(plan, " Filter ") {
 			t.Errorf("%d threads: the function is not computed in a projection of its own:\n%s", threads, plan)
 		}
 	}

@@ -488,7 +488,25 @@ const maxConns = 5
 // local files through DuckDB, so the cache held nothing but footers
 // the page cache already has. The driver rejects an unknown option, so
 // a renamed setting fails every open.
-const instanceDSN = "?enable_external_file_cache=false"
+//
+// New files are written in the storage format of DuckDB 1.3 (#453). An
+// older DuckDB can't open 2.0's own format, so there would be no way back
+// to an earlier Logpond with the open hours it left. In the format of
+// DuckDB 1.0, which 1.x wrote by default, a checkpoint tries dictionary
+// and FSST compression, and 2.0 counts the strings it collects for that
+// against memory_limit: 104MB for 4KB events, where 1.5.6 counted 22MB.
+// Since 1.3 one method replaces both and needs far less. A file that an
+// earlier Logpond left keeps its format, so newConnector turns the
+// two off, and the rest of its hour is stored uncompressed.
+//
+// async_threads are the threads 2.0 starts beside the ones of the threads
+// setting, four for each CPU in every instance, to read and write in the
+// background (#453). Logpond has an instance for each open hour and each
+// request, plans memory by its threads, and checkpoints on one of them.
+// With none DuckDB does the work on the statement's threads, as before
+// 2.0. The files of a read are then also opened one after the other, not
+// ahead of it, which held the footers of several at once.
+const instanceDSN = "?enable_external_file_cache=false&storage_compatibility_version=v1.3.0&async_threads=0"
 
 func openDB(ctx context.Context, path string, set *settings, rowGroupSize int) (handles, error) {
 	if path != "" {

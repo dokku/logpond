@@ -124,7 +124,7 @@ func facetScanSQL(src, where string, exact, approx []scanCol, limit int64, keys 
 		cols = append(cols, keys.cols...)
 	}
 	if match > 0 {
-		cols = append(cols, `file_row_number AS lp_pos`, `epoch_ms("timestamp") AS lp_ms`)
+		cols = append(cols, `file_row_number AS lp_pos`, duckdb.EpochMsSQL+` AS lp_ms`)
 	}
 	var b strings.Builder
 	// Concatenated rather than formatted: the WHERE clause can hold a

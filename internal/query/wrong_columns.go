@@ -2,7 +2,6 @@ package query
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
@@ -200,6 +199,7 @@ var passingErrors = []string{
 	"Failed to get file size",
 	"Failed to get last modified time",
 	"Failed to get stats for file",
+	"Failed to get stats for path",
 	"std::bad_alloc",
 }
 
@@ -283,14 +283,14 @@ func castAttributes(q, typ string) string {
 
 // judgeColumns sets f's refused, wrong and casts for a file whose
 // columns have the given types, by the names and in the words of DuckDB's
-// DESCRIBE. src is the file's path, quoted for SQL.
+// DESCRIBE.
 //
 // A column of the wrong type is cast where a statement reads it, rather
 // than have each statement that filters, sorts or groups on it skip the
 // segment: before #411 only those failed, and everything else returned
 // the segment's events. The cast is in the one place that names the file,
 // and answers those too.
-func (f *footer) judgeColumns(ctx context.Context, db *sql.DB, src string, types map[string]string) error {
+func (f *footer) judgeColumns(types map[string]string) {
 	// DuckDB ignores the case of ASCII letters in a name, and only that,
 	// and has given a second column of one name another.
 	byName := make(map[string]string, len(types))
@@ -299,16 +299,6 @@ func (f *footer) judgeColumns(ctx context.Context, db *sql.DB, src string, types
 		byName[asciiLower(name)], actual[asciiLower(name)] = typ, name
 	}
 	needs := neededColumns(f.layout.SchemaVersion())
-	var maybeNull []string
-	for _, need := range needs {
-		if byName[need.name] == "INTEGER" && need.name != "timestamp" && !need.ok("INTEGER") {
-			maybeNull = append(maybeNull, need.name)
-		}
-	}
-	null, err := untyped(ctx, db, src, maybeNull)
-	if err != nil {
-		return err
-	}
 	var wrong, casts []string
 	skip := false
 	for _, need := range needs {
@@ -322,7 +312,20 @@ func (f *footer) judgeColumns(ctx context.Context, db *sql.DB, src string, types
 			}
 			continue
 		}
-		if need.ok(typ) || null[need.name] {
+		if micros := MicrosSQL(typ); micros != "" && need.name == colTimestamp {
+			casts = append(casts, micros+` AS "`+colTimestamp+`"`)
+			continue
+		}
+		if typ == untyped && need.name != colTimestamp {
+			// Read as NULL of the type the statements expect.
+			as := "BIGINT"
+			if need.cast != nil {
+				as = "VARCHAR"
+			}
+			casts = append(casts, fmt.Sprintf(`"%s"::%s AS "%s"`, need.name, as, need.name))
+			continue
+		}
+		if need.ok(typ) {
 			continue
 		}
 		wrong = append(wrong, fmt.Sprintf("column %q is %s and must be %s", need.name, typeLabel(typ), need.want))
@@ -352,38 +355,11 @@ func (f *footer) judgeColumns(ctx context.Context, db *sql.DB, src string, types
 	} else {
 		f.casts = casts
 	}
-	return nil
 }
 
-// untyped reports which of the columns names have no type, as pyarrow
-// writes one whose every value is null. DESCRIBE gives such a column as
-// an INTEGER, but beside a BOOLEAN it takes that type, and an INTEGER
-// does not. One statement asks for all, since each parses the footer.
-func untyped(ctx context.Context, db *sql.DB, src string, names []string) (map[string]bool, error) {
-	if len(names) == 0 {
-		return nil, nil
-	}
-	list := make([]string, len(names))
-	for i, n := range names {
-		list[i] = fmt.Sprintf(`typeof(coalesce("%s", TRUE)) = 'BOOLEAN'`, n)
-	}
-	// Typed from the plan: LIMIT 0 reads no rows, and the outer row is
-	// there for a file without any.
-	q := "SELECT " + strings.Join(list, ", ") + " FROM (SELECT 1) LEFT JOIN (SELECT * FROM read_parquet('" + src + "') LIMIT 0) ON TRUE"
-	vals := make([]bool, len(names))
-	ptrs := make([]any, len(names))
-	for i := range vals {
-		ptrs[i] = &vals[i]
-	}
-	if err := db.QueryRowContext(ctx, q).Scan(ptrs...); err != nil {
-		return nil, fmt.Errorf("reading segment schema: %w", err)
-	}
-	out := map[string]bool{}
-	for i, n := range names {
-		out[n] = vals[i]
-	}
-	return out, nil
-}
+// untyped is DESCRIBE's type of a column without one, as pyarrow writes
+// one whose every value is null.
+const untyped = `"NULL"`
 
 func asciiLower(s string) string {
 	return strings.Map(func(r rune) rune {

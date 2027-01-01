@@ -200,7 +200,7 @@ func facetPositionsFrom(src, matching string, whereArgs []any, bitmap bool, exac
 		// gives a HUGEINT) and, with match, the first time.
 		kt0, t0 := "", ""
 		if match > 0 {
-			kt0, t0 = `, MIN(epoch_ms("timestamp")) AS lp_kt0`, ", MIN(lp_kt0) AS lp_t0"
+			kt0, t0 = `, MIN(`+duckdb.EpochMsSQL+`) AS lp_kt0`, ", MIN(lp_kt0) AS lp_t0"
 		}
 		mask := strconv.FormatInt(int64(1)<<positionsBlockShift-1, 10)
 		ctes = append(ctes, "lp_k AS MATERIALIZED (SELECT file_row_number >> "+strconv.Itoa(positionsBlockShift)+" AS lp_k, bitstring_agg(file_row_number & "+mask+", 0, "+mask+
@@ -222,7 +222,7 @@ func facetPositionsFrom(src, matching string, whereArgs []any, bitmap bool, exac
 			// t 6 in ag, one pass fewer and one hash table fewer (#360):
 			// lp_g is lp_bm's one row. Over match rows the FILTER keeps
 			// none, as t 6's own pass returns none.
-			vals = append(vals, `epoch_ms("timestamp") AS lp_ms`, "file_row_number AS lp_frn")
+			vals = append(vals, duckdb.EpochMsSQL+` AS lp_ms`, "file_row_number AS lp_frn")
 			keep := " FILTER (WHERE lp_gn <= " + n + ")"
 			aggs = append(aggs, "string_agg(lp_frn::VARCHAR || ':' || (lp_ms - lp_gt0)::VARCHAR, ',' ORDER BY lp_frn)"+keep+" AS lp_r6",
 				"COUNT(*)"+keep+" AS lp_c6", "ANY_VALUE(lp_gt0)"+keep+" AS lp_t6")
@@ -291,7 +291,7 @@ func facetPositionsFrom(src, matching string, whereArgs []any, bitmap bool, exac
 		// Its own pass: the first time is a scalar subquery, and over
 		// match rows the join's build side is empty, so DuckDB skips the
 		// scan and builds no table.
-		b.WriteString(` UNION ALL SELECT 6, 1, string_agg(lp_frn::VARCHAR || ':' || (lp_ms - lp_t0)::VARCHAR, ',' ORDER BY lp_frn), COUNT(*), ANY_VALUE(lp_t0), NULL FROM (SELECT epoch_ms("timestamp") AS lp_ms, file_row_number AS lp_frn, (SELECT lp_t0 FROM lp_bm) AS lp_t0 FROM ` +
+		b.WriteString(` UNION ALL SELECT 6, 1, string_agg(lp_frn::VARCHAR || ':' || (lp_ms - lp_t0)::VARCHAR, ',' ORDER BY lp_frn), COUNT(*), ANY_VALUE(lp_t0), NULL FROM (SELECT ` + duckdb.EpochMsSQL + ` AS lp_ms, file_row_number AS lp_frn, (SELECT lp_t0 FROM lp_bm) AS lp_t0 FROM ` +
 			positionsJoin(src, "(SELECT lp_k, lp_b FROM lp_k WHERE (SELECT lp_n FROM lp_bm) <= "+n+") lp_k") + ")")
 	}
 	return b.String(), args

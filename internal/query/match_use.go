@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dokku/logpond/internal/catalog"
+	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
 // The match cache's consumers (#269): the histogram, the count and a
@@ -173,7 +174,7 @@ func matchCandidates(m *matchEntry, cursor *cursorState, desc bool, limit int) (
 		if !ok {
 			return nil, false
 		}
-		cms = t.UnixMilli()
+		cms = duckdb.EpochMs(t)
 	}
 	// before reports whether ms a comes before ms b in the order.
 	before := func(a, b int64) bool {

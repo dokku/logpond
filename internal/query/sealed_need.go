@@ -668,7 +668,8 @@ func SealedNeed(ctx context.Context, db *sql.DB, path string) (need int64, rowGr
 // has a message_at that is NULL or below 0 (wholeAtSQL), from the rows and
 // not from the footer. It reads that one column, which holds next to
 // nothing in such a file. The hash and the text keep DuckDB from answering
-// from the column's statistics. A file that cannot be read has not shown
+// from the column's statistics, but not from believing that a chunk is all
+// NULL when they say so (#453). A file that cannot be read has not shown
 // it.
 func wholeLinesOnly(ctx context.Context, db *sql.DB, path string) bool {
 	var split int64
@@ -726,9 +727,7 @@ func readFooterFor(ctx context.Context, db *sql.DB, path string, statement bool)
 	}
 	types := columnTypes(columns)
 	f.layout = LayoutOf(types)
-	if err := f.judgeColumns(ctx, db, src, types); err != nil {
-		return nil, err
-	}
+	f.judgeColumns(types)
 	line := f.layout.lineColumn()
 	// One query for all of it: each reads the whole footer again.
 	q := `SELECT path_in_schema, max(total_uncompressed_size), max(total_compressed_size), count(DISTINCT row_group_id), max(row_group_num_rows),
@@ -813,11 +812,7 @@ func readFooterFor(ctx context.Context, db *sql.DB, path string, statement bool)
 	if v2 && at.bare {
 		// A column without a type holds no value and, as pyarrow writes
 		// it, no statistics that say so.
-		null, err := untyped(ctx, db, src, []string{colMessageAt})
-		if err != nil {
-			return nil, err
-		}
-		f.splitNone = null[colMessageAt]
+		f.splitNone = types[at.name] == untyped
 	}
 	f.wholeClaim = f.splitNone
 	var splitFrom int64

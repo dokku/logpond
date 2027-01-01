@@ -81,7 +81,8 @@ type matchRows struct {
 
 func (r matchRows) len() int { return len(r.pos) }
 
-// msAt is row i's time in epoch milliseconds.
+// msAt is row i's time in epoch milliseconds, as duckdb.EpochMsSQL
+// gives it.
 func (r matchRows) msAt(i int) int64 { return r.base + int64(r.ms[i]) }
 
 // packMatches packs rows given as positions and times in epoch

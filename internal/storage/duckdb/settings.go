@@ -144,9 +144,9 @@ func (s *settings) applyNew(ctx context.Context, exec execer) error {
 }
 
 // lowerThreads puts the instance on one thread for a CHECKPOINT, until
-// raiseThreads. DuckDB 1.5 can crash the process when a checkpoint on
+// raiseThreads. DuckDB can crash the process when a checkpoint on
 // several threads runs out of memory: one thread frees segments that
-// another still writes (duckdb/duckdb#28847, fixed after 1.5.6; this can
+// another still writes (duckdb/duckdb#28847, fixed after 2.0.1; this can
 // go with that fix).
 //
 // DuckDB stops its threads for it, each once its task is done, and a task

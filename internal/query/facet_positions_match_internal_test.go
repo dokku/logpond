@@ -44,7 +44,7 @@ func TestFacetPositionsSQL_Match(t *testing.T) {
 				}
 				continue
 			}
-			for _, want := range []string{`COUNT(*) AS lp_kn, MIN(epoch_ms("timestamp")) AS lp_kt0 FROM src WHERE`,
+			for _, want := range []string{`COUNT(*) AS lp_kn, MIN(` + duckdb.EpochMsSQL + `) AS lp_kt0 FROM src WHERE`,
 				"lp_bm AS MATERIALIZED (SELECT COALESCE(SUM(lp_kn), 0)::BIGINT AS lp_n, MIN(lp_kt0) AS lp_t0 FROM lp_k)"} {
 				if !strings.Contains(sqlText, want) {
 					t.Errorf("%s: no %q:\n%s", label, want, sqlText)

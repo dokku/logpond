@@ -203,6 +203,9 @@ func run(ctx context.Context, opts options) (string, int64, error) {
 	if opts.Rate <= 0 {
 		return "", 0, errors.New("rate must be > 0")
 	}
+	if opts.Services <= 0 {
+		return "", 0, errors.New("services must be > 0")
+	}
 	span := opts.Span
 	if span <= 0 || span > opts.Window {
 		span = opts.Window
