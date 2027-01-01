@@ -233,7 +233,7 @@ connection -refused
 
 The first matches error events and events mentioning `timeout`; the second matches events mentioning `connection` and not mentioning `refused` anywhere. To match the message alone, use the field: `message:*timeout*`.
 
-Case is compared with Unicode's simple case mapping, one character to one character: `istanbul` finds `İstanbul` and `KELVIN` finds the Kelvin sign `K`, but `strasse` does not find `straße`.
+Case is compared with Unicode's simple case mapping, one character to one character: `istanbul` finds `İstanbul` and `KELVIN` finds the Kelvin sign `K`, but `strasse` does not find `straße`. The mapping is that of Unicode 15.0: the few letters that got a second case later, such as `Ᲊ`, match only as written.
 
 ### Wildcards in free text
 

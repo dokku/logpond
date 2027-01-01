@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,11 +11,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/dokku/logpond/internal/ingest"
 	"github.com/dokku/logpond/internal/storage/duckdb"
 )
 
-// DuckDB's side of #321's free-text parity: its LOWER, which a plain
-// term past the regexp limits relies on, is Go's unicode.ToLower for
+// DuckDB's side of #321's free-text parity: its LOWER is lowerRune for
 // every code point; its RE2 reads the non-space class and every class of
 // several runes as Go does; and a pattern at the limits runs in time
 // linear in the text.
@@ -33,58 +34,21 @@ func openParityDB(t *testing.T) *duckdb.Connection {
 // chr refuses.
 const allCodePoints = `SELECT cp FROM range(0, 1114112) t(cp) WHERE cp < 55296 OR cp > 57343`
 
-// lowerNewerThanDuckDB holds, for each unicode.Version, the code points
-// Go lowercases and DuckDB's lower, on Unicode 15.0's tables, leaves as
-// they are. Only the contains(LOWER(col), ?) fallback reads DuckDB's
-// lowercase, so there a term with one of these misses what the class
-// scan finds (#339, #342).
-var lowerNewerThanDuckDB = map[string][]rune{
-	"15.0.0": nil,
-	// Latin additions, Garay (U+10D50-U+10D65) and Beria Erfe
-	// (U+16EA0-U+16EB8).
-	"17.0.0": slices.Concat(
-		[]rune{0x1C89, 0xA7CB, 0xA7CC, 0xA7CE, 0xA7D2, 0xA7D4, 0xA7DA, 0xA7DC},
-		runeRange(0x10D50, 0x10D65),
-		runeRange(0x16EA0, 0x16EB8),
-	),
-}
-
-func runeRange(lo, hi rune) []rune {
-	var rs []rune
-	for r := lo; r <= hi; r++ {
-		rs = append(rs, r)
-	}
-	return rs
-}
-
-// DuckDB's lower is Go's unicode.ToLower for every code point but the
-// ones pinned for this Unicode version, which DuckDB leaves as they are.
-// An unknown version fails rather than skips, and the pinned set is
-// exact both ways: a Go upgrade that lowers more shows as a new
-// disagreement, a DuckDB upgrade that catches up as a pinned code point
-// DuckDB now lowers.
-func TestSearchParity_LowerAllCodePoints(t *testing.T) {
-	newer, ok := lowerNewerThanDuckDB[unicode.Version]
-	if !ok {
-		t.Fatalf("no DuckDB lower disagreements pinned for Unicode %s; add an entry after comparing DuckDB's lower with this toolchain's", unicode.Version)
-	}
-	if n := len(lowerNewerThanDuckDB["17.0.0"]); n != 55 {
-		t.Fatalf("Unicode 17.0.0 pins %d code points, want 55", n)
-	}
+// lowerRanges is DuckDB's lower, for every code point. A DuckDB whose
+// lower knows more letters fails here, and the message has the table to
+// paste into lower.go.
+func TestLowerRanges_AreDuckDBs(t *testing.T) {
 	if testing.Short() {
 		t.Skip("reads every code point")
 	}
-	pinned := map[rune]bool{}
-	for _, r := range newer {
-		pinned[r] = true
-	}
 	c := openParityDB(t)
-	rows, err := c.DB().QueryContext(context.Background(), `SELECT cp, lower(chr(cp::INTEGER)) FROM (`+allCodePoints+`)`)
+	rows, err := c.DB().QueryContext(context.Background(), `SELECT cp, lower(chr(cp::INTEGER)) FROM (`+allCodePoints+`) ORDER BY cp`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	n, bad, caught := 0, 0, 0
+	n, bad := 0, 0
+	var want []lowerRange
 	for rows.Next() {
 		var cp int64
 		var got string
@@ -93,20 +57,27 @@ func TestSearchParity_LowerAllCodePoints(t *testing.T) {
 		}
 		n++
 		r := rune(cp)
-		goLower := string(unicode.ToLower(r))
-		if !pinned[r] {
-			if got != goLower {
-				if bad++; bad <= 10 {
-					t.Errorf("U+%04X: DuckDB lower %q, Go %q", cp, got, goLower)
-				}
+		if l := lowerRune(r); got != string(l) {
+			if bad++; bad <= 10 {
+				t.Errorf("U+%04X: DuckDB's lower is %+q, lowerRune %+q", r, got, l)
 			}
+		}
+		l, size := utf8.DecodeRuneInString(got)
+		if size != len(got) {
+			t.Fatalf("U+%04X: DuckDB's lower is %+q, not one character", r, got)
+		}
+		if r < utf8.RuneSelf || l == r {
 			continue
 		}
-		if got != string(r) || goLower == string(r) {
-			if caught++; caught <= 10 {
-				t.Errorf("U+%04X, pinned for Unicode %s: DuckDB lower %q, Go %q, want DuckDB %q and Go another rune", cp, unicode.Version, got, goLower, string(r))
+		if k := len(want) - 1; k >= 0 && want[k].delta == l-r {
+			last := &want[k]
+			step := r - last.hi
+			if step <= 2 && (last.lo == last.hi || last.step == step) {
+				last.hi, last.step = r, step
+				continue
 			}
 		}
+		want = append(want, lowerRange{r, r, 1, l - r})
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -114,11 +85,68 @@ func TestSearchParity_LowerAllCodePoints(t *testing.T) {
 	if n != 1112064 {
 		t.Errorf("%d code points, want 1112064", n)
 	}
-	if bad > 0 {
-		t.Errorf("Unicode %s: %d new disagreements between DuckDB's lower and Go's", unicode.Version, bad)
+	if !slices.Equal(lowerRanges[:], want) {
+		var sb strings.Builder
+		for i, lr := range want {
+			if i%4 == 0 {
+				sb.WriteString("\n\t")
+			}
+			fmt.Fprintf(&sb, "{0x%04X, 0x%04X, %d, %d}, ", lr.lo, lr.hi, lr.step, lr.delta)
+		}
+		t.Errorf("lowerRanges is not DuckDB's lower: %d code points differ. DuckDB's table:%s", bad, sb.String())
 	}
-	if caught > 0 {
-		t.Errorf("Unicode %s: %d pinned code points no longer differ the pinned way (DuckDB now lowers them, or Go does not)", unicode.Version, caught)
+}
+
+// Letters that have a lowercase in Unicode 16 and 17 but not for
+// DuckDB (#342): every comparison that ignores case gives the live
+// tail's answer in DuckDB too, whatever Go lowers them to.
+func TestSearchParity_NewerLetters(t *testing.T) {
+	letters := []string{"\u1c89", "\u1c8a", "\ua7cb", "\u0264", "\ua7dc", "\u019b", "\U00010d50", "\U00010d70", "\U00016ea0", "\U00016ebb"}
+	c := openParityDB(t)
+	ctx := context.Background()
+	if _, err := c.DB().ExecContext(ctx, `CREATE TABLE t (message VARCHAR, raw VARCHAR)`); err != nil {
+		t.Fatal(err)
+	}
+	var evs []ingest.Event
+	for _, l := range letters {
+		ev := ingest.Event{Message: l + "É"}
+		if _, err := c.DB().ExecContext(ctx, `INSERT INTO t VALUES (?, '')`, ev.Message); err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, ev)
+	}
+	check := func(name string, where Compiled, match func(ingest.Event) bool) {
+		t.Helper()
+		for _, ev := range evs {
+			var got int
+			if err := c.DB().QueryRowContext(ctx, `SELECT count(*) FROM t WHERE message = ? AND (`+where.SQL+`)`, append([]any{ev.Message}, where.Args...)...).Scan(&got); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if want := match(ev); (got == 1) != want {
+				t.Errorf("%s on %+q: DuckDB finds %d rows, the live tail matches: %v", name, ev.Message, got, want)
+			}
+		}
+	}
+	for _, l := range letters {
+		for _, leaf := range []Leaf{
+			{Field: "message", Op: OpEq, Value: l + "é"},
+			{Field: "message", Op: OpIn, Value: []any{l + "é"}},
+			{Field: "message", Op: OpContains, Value: l},
+			{Field: "message", Op: OpStartsWith, Value: l},
+		} {
+			where, err := Compile(leaf)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(fmt.Sprintf("%s %+q", leaf.Op, leaf.Value), where, func(ev ingest.Event) bool { return Match(leaf, ev) })
+		}
+		for _, search := range []string{l, l + "*é"} {
+			check(fmt.Sprintf("search %+q", search), CompileSearch(search), func(ev ingest.Event) bool { return MatchSearch(search, ev) })
+		}
+	}
+	// Two terms DuckDB tells apart are two terms.
+	if got := SearchTerms("\u1c89 \u1c8a"); len(got) != 2 {
+		t.Errorf("terms %+v, want both letters", got)
 	}
 }
 
@@ -161,7 +189,7 @@ func TestSearchParity_ClassesInDuckDB(t *testing.T) {
 		if r >= 0xD800 && r <= 0xDFFF {
 			continue
 		}
-		if l := unicode.ToLower(r); len(foldClasses(l)) > 0 {
+		if l := lowerRune(r); len(lowerPreimages()[l]) > 0 {
 			members = append(members, string(r))
 			if !seen[l] {
 				seen[l] = true
@@ -191,7 +219,7 @@ func TestSearchParity_ClassesInDuckDB(t *testing.T) {
 				t.Fatal(err)
 			}
 			for i, l := range chunk {
-				if want := unicode.ToLower([]rune(s)[0]) == l; got[i] != want {
+				if want := lowerRune([]rune(s)[0]) == l; got[i] != want {
 					t.Errorf("U+%04X's class on %q: DuckDB %v, want %v", l, s, got[i], want)
 				}
 			}

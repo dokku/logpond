@@ -684,7 +684,7 @@ func (c *compiler) like(l Leaf, col, leftWild, rightWild string) (string, error)
 	lower := shouldLower(l)
 	if lower {
 		left = "LOWER(" + col + ")"
-		pattern = strings.ToLower(pattern)
+		pattern = lowerText(pattern)
 	}
 	patternExpr, arg := textParam(pattern)
 	if lower {
@@ -707,7 +707,7 @@ func (c *compiler) contains(l Leaf, col string) (string, error) {
 	}
 	needle := fmt.Sprintf("%v", val)
 	if shouldLower(l) {
-		param, arg := textParam(strings.ToLower(needle))
+		param, arg := textParam(lowerText(needle))
 		c.args = append(c.args, arg)
 		return "contains(LOWER(" + col + "), LOWER(" + param + "))", nil
 	}
@@ -835,7 +835,7 @@ func toFloat(v any) (float64, bool) {
 
 func lowerString(v any) any {
 	if s, ok := v.(string); ok {
-		return strings.ToLower(s)
+		return lowerText(s)
 	}
 	return v
 }
@@ -866,13 +866,13 @@ func CompileSearch(text string) Compiled { return CompileSearchFor(text, nil) }
 //
 // A term is an RE2 regexp over the stored text with no LOWER: each
 // character of the term is the class of the characters whose lower case
-// (unicode.ToLower, Go's own tables) is the term character's, so a
-// substring matches exactly when its lower case, rune by rune, is the
-// term's, as the live tail's matchers test. It reads the column once
+// (lowerRune) is the term character's, so a substring matches exactly
+// when its lower case, rune by rune, is the term's, as the live tail's
+// matchers test. It reads the column once
 // and is faster than lowering it (#321's measurements). A plain term
 // past MaxSearchPositions or MaxSearchPattern, where RE2 can slow down
 // by hundreds of times, uses contains(LOWER(col), ?) instead, whose
-// agreement with Go's case mapping the all-code-point test pins.
+// agreement with lowerRune the all-code-point test pins.
 func CompileSearchFor(text string, layout Layout) Compiled {
 	terms := SearchTerms(text)
 	if len(terms) == 0 {
@@ -970,7 +970,7 @@ func searchTermSQL(t SearchTerm) (string, string) {
 			return searchRegexpSQL, p
 		}
 	}
-	param, arg := textArg(strings.ToLower(t.Text))
+	param, arg := textArg(lowerText(t.Text))
 	return strings.ReplaceAll(searchContainsSQL, "?", param), arg
 }
 

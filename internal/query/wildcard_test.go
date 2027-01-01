@@ -287,7 +287,7 @@ func TestSearchPattern_AllCodePoints(t *testing.T) {
 		if ns.MatchString(s) == unicode.IsSpace(r) {
 			t.Errorf("U+%04X: non-space class says %v, IsSpace %v", r, ns.MatchString(s), unicode.IsSpace(r))
 		}
-		byLower[unicode.ToLower(r)] = append(byLower[unicode.ToLower(r)], r)
+		byLower[lowerRune(r)] = append(byLower[lowerRune(r)], r)
 	}
 	for l, members := range byLower {
 		p := plainPattern(string(l))
@@ -308,7 +308,7 @@ func TestSearchPattern_AllCodePoints(t *testing.T) {
 			}
 		}
 		for _, other := range []rune{l + 1, l - 1, unicode.ToUpper(l + 1), unicode.SimpleFold(l)} {
-			if utf8.ValidRune(other) && unicode.ToLower(other) != l && re.MatchString(string(other)) {
+			if utf8.ValidRune(other) && lowerRune(other) != l && re.MatchString(string(other)) {
 				t.Errorf("U+%04X: %q matches U+%04X", l, p, other)
 			}
 		}

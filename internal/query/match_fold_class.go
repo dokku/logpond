@@ -4,7 +4,6 @@ import (
 	"math/bits"
 	"strings"
 	"sync"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -12,7 +11,7 @@ import (
 // the text holds U+0130 or U+212A, is found by a scan over bytes too
 // (#316), as an ASCII term is (#315).
 //
-// A rune of the term matches the runes whose unicode.ToLower is its
+// A rune of the term matches the runes whose lowerRune is its
 // lowercase: its class. When every rune of a class is encoded in the
 // same number of bytes, as for é (é, É: two bytes each) or ш (ш, Ш), a
 // run of such classes covers a fixed number of bytes of the text, and
@@ -41,15 +40,17 @@ import (
 // earliest match not yet ruled out. A term with no run at all (only i,
 // k and the like) runs KMP directly.
 
-// lowerPreimages maps each rune to the other runes unicode.ToLower maps
-// to it. unicode.ToLower changes only runes in unicode.CaseRanges.
+// lowerPreimages maps each rune to the other runes lowerRune maps to it,
+// in order.
 var lowerPreimages = sync.OnceValue(func() map[rune][]rune {
 	m := map[rune][]rune{}
-	for _, cr := range unicode.CaseRanges {
-		for r := rune(cr.Lo); r <= rune(cr.Hi); r++ {
-			if l := unicode.ToLower(r); l != r {
-				m[l] = append(m[l], r)
-			}
+	add := func(r rune) { m[lowerRune(r)] = append(m[lowerRune(r)], r) }
+	for r := 'A'; r <= 'Z'; r++ {
+		add(r)
+	}
+	for _, lr := range lowerRanges {
+		for r := lr.lo; r <= lr.hi; r += lr.step {
+			add(r)
 		}
 	}
 	return m
@@ -61,7 +62,7 @@ func foldClass(p rune) (class []rune, ok bool) {
 	if p == utf8.RuneError {
 		return nil, false
 	}
-	if unicode.ToLower(p) == p {
+	if lowerRune(p) == p {
 		class = append(class, p)
 	}
 	return append(class, lowerPreimages()[p]...), true
@@ -104,7 +105,7 @@ func newFoldTerm(term string, pat []rune, fail []int32) *foldTerm {
 			maxW[j] = utf8.UTFMax
 			continue
 		}
-		// unicode.ToLower is idempotent (TestFoldClassPreimages), so p, a
+		// lowerRune is idempotent (TestFoldClassPreimages), so p, a
 		// lowercase, is class[0].
 		if len(class) > 1 {
 			exact = false
@@ -305,7 +306,7 @@ func (t *foldTerm) verify(s string, p, limit int) (bool, int) {
 		} else {
 			r, w := utf8.DecodeRuneInString(s[i:])
 			i += w
-			c = unicode.ToLower(r)
+			c = lowerRune(r)
 		}
 		n++
 		if c != t.pat[j] {
@@ -326,7 +327,7 @@ func (t *foldTerm) verify(s string, p, limit int) (bool, int) {
 		} else {
 			r, w := utf8.DecodeLastRuneInString(s[:i])
 			i -= w
-			c = unicode.ToLower(r)
+			c = lowerRune(r)
 		}
 		n++
 		if c != t.pat[j] {

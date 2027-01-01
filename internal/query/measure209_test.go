@@ -10,7 +10,7 @@ package query_test
 // `go vet -tags measure209 ./internal/query`. Run in a container with
 // the reference host's limits:
 //
-//	docker run --rm --cpus 1 --memory 2g -v "$PWD":/src -w /src golang:1.26-bookworm \
+//	docker run --rm --cpus 1 --memory 2g -v "$PWD":/src -w /src golang:1.27-bookworm \
 //	  go test -tags measure209 ./internal/query -run '^TestMeasure209$' -v -timeout 90m
 //
 // LP209_SIZES picks the event sizes (default "1024,2048") and LP209_ROWS

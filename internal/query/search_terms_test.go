@@ -167,7 +167,7 @@ func TestCompileSearchTerms(t *testing.T) {
 		strings.Repeat("Ω", 400), // 400 runes, a 9.6KB pattern
 	} {
 		c := CompileSearch(`"` + term + `"`)
-		if c.SQL != searchContainsSQL || c.Args[0] != strings.ToLower(term) {
+		if c.SQL != searchContainsSQL || c.Args[0] != lowerText(term) {
 			t.Errorf("a term past the limits compiled to %q", c.SQL)
 		}
 	}

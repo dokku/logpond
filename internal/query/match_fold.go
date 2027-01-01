@@ -3,17 +3,17 @@ package query
 import (
 	"math/bits"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
 // The live tail matches every event against every client's filter, so
 // its case-insensitive comparisons must not allocate (#142) and must be
 // cheap per byte (#315). Each one gives the same answer as comparing
-// strings.ToLower of both sides: strings.ToLower maps each rune with
-// unicode.ToLower, invalid bytes become U+FFFD both ways, and UTF-8 is
+// lowerText of both sides: lowerText maps each rune with lowerRune,
+// invalid bytes become U+FFFD both ways, and UTF-8 is
 // self-synchronising, so a match in the lowered strings is a match of
-// whole runes, rune for rune.
+// whole runes, rune for rune. lowerRune is DuckDB's lower, not Go's
+// (lower.go).
 //
 // containsFold has two paths (#315):
 //
@@ -21,7 +21,7 @@ import (
 //     rare byte of the term while candidates stay rare, else eight start
 //     positions at a time on two bytes of the term. Each candidate is
 //     verified byte by byte, folding ASCII case. The only non-ASCII
-//     runes whose unicode.ToLower is ASCII are U+0130 (İ, to i) and
+//     runes whose lowerRune is ASCII are U+0130 (İ, to i) and
 //     U+212A (the Kelvin sign, to k), so a term holding i or k is matched
 //     rune by rune on a text holding either; on any other text, bytes of
 //     0x80 and up never fold to ASCII and the byte scan is exact.
@@ -253,14 +253,6 @@ var byteRank = func() (r [256]uint8) {
 
 func isLetterASCII(c byte) bool { return 'a' <= c|0x20 && c|0x20 <= 'z' }
 
-// lowerRune is unicode.ToLower, with a fast path for ASCII.
-func lowerRune(r rune) rune {
-	if r < utf8.RuneSelf {
-		return rune(lowerASCII(byte(r)))
-	}
-	return unicode.ToLower(r)
-}
-
 // nextRune decodes the rune at the start of s, as
 // utf8.DecodeRuneInString does, with a fast path for ASCII.
 func nextRune(s string) (rune, int) {
@@ -312,7 +304,7 @@ func kmpFold(s string, pat []rune, fail []int32) bool {
 		return true
 	}
 	for i, k := 0, int32(0); i < len(s); {
-		// nextRune and lowerRune, by hand: neither is inlined.
+		// nextRune and lowerRune for ASCII, by hand: neither is inlined.
 		c := rune(s[i])
 		if c < utf8.RuneSelf {
 			i++
@@ -322,7 +314,7 @@ func kmpFold(s string, pat []rune, fail []int32) bool {
 		} else {
 			r, w := utf8.DecodeRuneInString(s[i:])
 			i += w
-			c = unicode.ToLower(r)
+			c = lowerRune(r)
 		}
 		for k > 0 && c != pat[k] {
 			k = fail[k-1]
@@ -358,7 +350,7 @@ func prefixFold(s, prefix string) (int, bool) {
 		}
 		a, wa := utf8.DecodeRuneInString(s[i:])
 		b, wb := utf8.DecodeRuneInString(prefix[j:])
-		if a != b && unicode.ToLower(a) != unicode.ToLower(b) {
+		if a != b && lowerRune(a) != lowerRune(b) {
 			return 0, false
 		}
 		i += wa
