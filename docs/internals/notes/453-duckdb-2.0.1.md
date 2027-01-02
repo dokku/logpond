@@ -104,11 +104,40 @@ The least `memory_limit` for storing random letters with a checkpoint about ever
 | 96 of 1MB, 8 at a time | 170MB | 122MB | 163MB |
 | 24 of 4MB | 157MB | 114MB | 149MB |
 
-So events of 1MB and more need more than with ZSTD on, and no size needs more than with 1.5.6.
+So events of 1MB and more need more than with ZSTD on, and no size needs more than with 1.5.6. These figures are from before the next part.
+
+**Merging row groups.** With the limits for 1KB events (128MB, a checkpoint every 64MB) a burst of 1MB events ran out of memory in a checkpoint after 160 events, and after 224 with ZSTD on. Neither the WAL nor the size of an event was the cause. Every checkpoint leaves a part-filled row group, and the next one merges those at the end of the file. From 2,048 rows on DuckDB does that only when it doubles the first of them, but below that it does it each time. A file of 1MB events stays below 2,048 rows for a long time, so every checkpoint read and rewrote all of it, with the rows in memory together. The least `memory_limit` for one file's checkpoints with 64MB of WAL each, searched for in a Linux container:
+
+| Events, each with its line and message | 1st | 3rd | 6th | 6th or later, not merged |
+| --- | --- | --- | --- | --- |
+| 32KB | 22MB | 22MB | 78MB | merged as before |
+| 256KB | 37MB | 138MB | 343MB | not measured |
+| 1MB | 35MB | 137MB | 340MB | 35MB |
+| 4MB | 35MB | 140MB | 342MB | not measured |
+
+With the message alone, 1MB events need 69MB for the first, 137MB for the third and 340MB for the sixth, and 69MB for the sixth when nothing is merged.
+
+`row_group_merge.go` turns the merge off (`max_vacuum_tasks=0`) for a checkpoint when 2,048 events as large as the file's largest could take more than the limit: from 62KB at 128MB, and from 262KB with the limits for 32KB events. The size comes from the file's column statistics, which takes one read of one row (about 1.5ms) and is still there after a restart. So events of 1KB to 32KB with the limits for their size are merged as before. Folds of a WAL in their own instance never merge. Nothing gets a higher limit, so this also holds on a host with no memory to spare.
+
+Bursts at 128MB, as checkpoints that ran out of all that ran:
+
+| Burst | Before | After |
+| --- | --- | --- |
+| 320 of 1MB, line and message | 6 of 10 | 0 of 10 |
+| 800 of 1MB, line and message | not run | 0 of 25 |
+| 640 of 1MB, message alone | 6 of 8 | 0 of 10 |
+| 2,560 of 256KB, message alone | 5 of 9, and 2 batches refused | 0 of 10 |
+| 200 of 4MB, message alone | not run | 0 of 12 |
+
+Raising the limit for a while was the other choice. It only moves the failure, as the need grows with the file, and a host without spare memory has nothing to raise it with.
+
+What is left: a checkpoint still holds a column of the events new in its WAL. With the message alone and a WAL of 128MB, twice the threshold, it needs 132MB. It then fails as before: the segment is reopened and nothing is lost. A commit that no longer fits is refused and tried again. The seal needs as much as before, 855MB for 160 events of 1MB, whether their row groups were merged or not. One event over the size turns merging off for the rest of its file; with 1KB events the file had the same size and row groups with and without one.
 
 With 1KB, 4KB and 8KB events the open hour is stored with `DICT_FSST` either way, with the same need and size. In the profile of a slow seal 52% of the samples were in ZSTD's decompression. An hour that a build with ZSTD began opened with it turned off, took more events and sealed with the same rows, at 8KB and 32KB; what was stored with ZSTD stays so, and slow, until the seal. Sealed Parquet files are still compressed with zstd, which this setting does not reach.
 
 The tests of #443 rely on a WAL that does not replay, or whose checkpoint does not fit, under a small limit. With the smaller need they no longer ran out, so their WALs are larger or have more transactions. Three of them, with stored events of 32KB, ran out only because the checkpoint unpacked ZSTD, and have other events since it is off. What they expect is the same.
+
+With less merging some of them no longer ran out either, nor did four older tests of failed checkpoints (#165, #204), of which two skipped themselves and one passed without testing anything. Their events are larger now, or the checkpoint that has to fail runs under a lower limit than the writes. Those four now fail when no checkpoint does.
 
 ## Query plans
 

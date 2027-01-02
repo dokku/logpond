@@ -46,6 +46,7 @@ func foldWAL(ctx context.Context, path string, o PrivateOptions) error {
 		// A checkpoint on several threads that runs out of memory can
 		// crash the process: duckdb/duckdb#28847 (#449).
 		"SET threads=1",
+		setMergeTasks(noMergeTasks),
 		"ATTACH " + quoteString(path) + " AS fold",
 		"CHECKPOINT fold",
 		"DETACH fold",

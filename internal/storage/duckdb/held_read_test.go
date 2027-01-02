@@ -215,9 +215,7 @@ func TestQuery_RetriesAReadBesideAnyFailedCheckpoint(t *testing.T) {
 
 // Reads held open across checkpoints that fail fatally, well past the
 // warning delay, never see the files opened in a second instance and do
-// not crash the process; every stored row is read back after. 128KB
-// events under a 48MB limit make checkpoints fail the way #165 found; a
-// run where none fails proves nothing and is skipped.
+// not crash the process; every stored row is read back after.
 func TestQuery_HeldReadsAcrossFatalCheckpoints(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes about 80MB")
@@ -227,7 +225,7 @@ func TestQuery_HeldReadsAcrossFatalCheckpoints(t *testing.T) {
 	fatal := &ckptRecorder{}
 	var heldOpen, attachedWhileHeld atomic.Int32
 	c, err := duckdb.OpenWith(ctx, filepath.Join(t.TempDir(), "seg.duckdb"), duckdb.OpenOptions{
-		MemoryLimit: "48MB",
+		MemoryLimit: "64MB",
 		Observer:    fatal,
 		OnAttach: func() {
 			if heldOpen.Load() > 0 {
@@ -265,18 +263,13 @@ func TestQuery_HeldReadsAcrossFatalCheckpoints(t *testing.T) {
 			}
 		}()
 	}
-	start := time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC)
 	var stored int64
-	for b := 0; b < 20; b++ {
-		if err := c.InsertBatch(ctx, largeBatch(start, b*20, 20, 128<<10)); err == nil {
-			stored += 20
-		}
-	}
+	storeThroughFatalCheckpoints(t, c, func(n int64) { stored += n })
 	close(stop)
 	wg.Wait()
 	s := fatal.snapshot()
 	if s.failed == 0 {
-		t.Skip("no checkpoint failed on this host; nothing to check")
+		t.Fatal("no checkpoint failed; nothing to check")
 	}
 	t.Logf("%d checkpoints failed; %d reopens waited past the warning delay", s.failed, len(fatal.heldReports()))
 	if n := attachedWhileHeld.Load(); n > 0 {

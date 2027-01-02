@@ -24,10 +24,11 @@ import (
 
 const (
 	w14 = "202605121400"
-	// low443 is a limit the fixture's WAL does not replay under (it needs
-	// 12MB with DuckDB 2.0.1), and enough443 one it does.
+	// low443 is a limit the fixture's WAL, of events of size443, neither
+	// replays nor checkpoints under, and enough443 one it does.
 	low443    = 10_000_000
 	enough443 = 128_000_000
+	size443   = 80_000
 )
 
 func events443(n, size int, at time.Time) []ingest.Event {
@@ -44,11 +45,11 @@ func events443(n, size int, at time.Time) []ingest.Event {
 }
 
 // bigHour443 writes the files of the open hour 14:00 into dir: 100 events
-// of 32KB in its database, and 100 of 50KB in one transaction in its WAL.
+// of 32KB in its database, and 100 of 80KB in one transaction in its WAL.
 func bigHour443(t *testing.T, dir string) { hour443(t, dir, 100) }
 
 // hour443 is bigHour443 with pre events in the database.
-func hour443(t *testing.T, dir string, pre int) { hourOf443(t, dir, pre, 50000, 1) }
+func hour443(t *testing.T, dir string, pre int) { hourOf443(t, dir, pre, size443, 1) }
 
 // hourOf443 is hour443 with txs transactions in the WAL, each of 100
 // events of size bytes.
@@ -267,7 +268,7 @@ func TestRecover443_HourThatNeverFits(t *testing.T) {
 	before := hourFiles443(t, e.dir)
 	e.ceiling.Store(low443)
 	for round := 1; round <= 2; round++ {
-		rec := e.start("10MB", "64MB")
+		rec := e.start("10MB", "128MB")
 		if fmt.Sprint(rec.Unopened) != "["+w14+"]" || len(rec.OpenPending) != 0 {
 			t.Fatalf("start %d: Unopened %v, OpenPending %v; want [%s] and none", round, rec.Unopened, rec.OpenPending, w14)
 		}
@@ -672,13 +673,14 @@ func TestUnopened443_AfterTheProcessEndedTwice(t *testing.T) {
 }
 
 // Large events at a steady rate on a host with nothing to spare, whose
-// checkpoints run out again and again: no hour is closed, its own files
+// checkpoints, under less than the writes, run out again and again: no hour is closed, its own files
 // or a late segment's, and every event that was stored stays searchable,
 // also after a restart and once the hour has ended.
 func TestFlush443_LargeEventsCloseNoHour(t *testing.T) {
 	ctx := context.Background()
+	const limit, low = "32MB", "11MB"
 	for _, late := range []bool{false, true} {
-		for _, sh := range []struct{ size, flush, n int }{{32 << 10, 25, 500}, {128 << 10, 6, 120}, {512 << 10, 2, 40}} {
+		for _, sh := range []struct{ size, flush int }{{32 << 10, 25}, {120 << 10, 6}, {512 << 10, 2}} {
 			t.Run(fmt.Sprintf("%dKB, late %v", sh.size>>10, late), func(t *testing.T) {
 				e := newEnv443(t)
 				e.logger = slog.New(slog.DiscardHandler)
@@ -690,8 +692,8 @@ func TestFlush443_LargeEventsCloseNoHour(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				e.ceiling.Store(24e6)
-				e.start("24MB", "24MB")
+				e.ceiling.Store(11e6)
+				e.start(limit, limit)
 				stored, failed := int64(0), 0
 				check := func(when string) {
 					t.Helper()
@@ -702,28 +704,41 @@ func TestFlush443_LargeEventsCloseNoHour(t *testing.T) {
 						t.Fatalf("%s: %d events, want the %d stored", when, n, stored)
 					}
 				}
-				// The checkpoint runs after each write and not by itself,
-				// so nothing here depends on timing. The writes go on until
-				// one has run out, however much DuckDB needs for it: the
-				// need grows with the file's last row group.
-				for i := 0; i < sh.n || failed == 0; i += sh.flush {
-					if i > 10*sh.n {
+				// The checkpoint runs after a write and not by itself, so
+				// nothing here depends on timing: after each one, once the
+				// WAL alone is more than a checkpoint can hold.
+				for i := 0; failed < 4; i += sh.flush {
+					if i*sh.size > 64<<20 {
 						t.Fatalf("no checkpoint failed in %d events; the shape no longer tests anything", i)
+					}
+					evs := events443(sh.flush, sh.size, e.clock.Now())
+					for j := range evs {
+						evs[j].Rest = ""
 					}
 					// One that DuckDB refuses is not stored, and is retried
 					// by the flusher.
-					if e.mgr.Flush(ctx, events443(sh.flush, sh.size, e.clock.Now())) == nil {
+					if e.mgr.Flush(ctx, evs) == nil {
 						stored += int64(sh.flush)
 					}
 					if us := e.mgr.Unopened(); len(us) != 0 {
 						t.Fatalf("closed after %d events: %+v", i, us)
 					}
-					if segments.Conn(e.mgr, id).CheckpointAll(ctx) != nil {
+					conn := segments.Conn(e.mgr, id)
+					if conn.WALBytes() < 26e6 {
+						continue
+					}
+					if err := conn.SetMemoryLimit(ctx, low); err != nil {
+						t.Fatal(err)
+					}
+					if conn.CheckpointAll(ctx) != nil {
 						failed++
+					}
+					if err := conn.SetMemoryLimit(ctx, limit); err != nil {
+						t.Fatal(err)
 					}
 				}
 				check("after the writes")
-				e.start("24MB", "24MB")
+				e.start(limit, limit)
 				check("after a restart")
 				e.clock.Set(time.Date(2026, 5, 12, 15, 0, 0, 0, time.UTC))
 				e.flush(1)
@@ -917,7 +932,7 @@ func TestFlush443_LateSegmentsArePaced(t *testing.T) {
 	big := func(id string) {
 		t.Helper()
 		for i := range 2 {
-			if err := e.mgr.Flush(ctx, events443(100, 50000, e.clock.Now())); err != nil {
+			if err := e.mgr.Flush(ctx, events443(100, size443, e.clock.Now())); err != nil {
 				t.Fatal(err)
 			}
 			if i == 0 {

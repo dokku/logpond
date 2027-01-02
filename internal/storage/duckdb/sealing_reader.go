@@ -60,7 +60,10 @@ func (c *Connection) CheckpointFrozen(ctx context.Context) error {
 		if err := c.set.lowerThreads(ctx, exec); err != nil {
 			return fmt.Errorf("checkpointing %s before its seal: %w", dbFile(c.path, f), err)
 		}
-		_, err := conn.ExecContext(ctx, "CHECKPOINT "+quoteIdent(cat))
+		err := c.setMerges(ctx, conn, f)
+		if err == nil {
+			_, err = conn.ExecContext(ctx, "CHECKPOINT "+quoteIdent(cat))
+		}
 		c.raiseThreads(exec)
 		if err != nil {
 			c.noteCheckpointMemory(err)

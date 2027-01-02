@@ -30,6 +30,34 @@ func largeBatch(start time.Time, first, n, size int) []ingest.Event {
 	return out
 }
 
+// storeThroughFatalCheckpoints stores 400 events of 128KB in c, opened
+// with 64MB, and returns how many were stored. Every 100 a checkpoint of
+// each file runs under 12MB, which is less than it needs: it fails and
+// invalidates the database. stored is called after each batch.
+func storeThroughFatalCheckpoints(t *testing.T, c *duckdb.Connection, stored func(n int64)) {
+	t.Helper()
+	ctx := context.Background()
+	if err := c.SetCheckpointThreshold(ctx, "1GB"); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC)
+	for b := 0; b < 20; b++ {
+		if err := c.InsertBatch(ctx, largeBatch(start, b*20, 20, 128<<10)); err == nil {
+			stored(20)
+		}
+		if b%5 != 4 {
+			continue
+		}
+		if err := c.SetMemoryLimit(ctx, "12MB"); err != nil {
+			t.Fatal(err)
+		}
+		_ = c.CheckpointAll(ctx)
+		if err := c.SetMemoryLimit(ctx, "64MB"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // countRows counts the rows once no background checkpoint or reopen is
 // in progress. A checkpoint that invalidates the database fails reads
 // until the checkpointer has reopened it, so an invalidated read is
@@ -102,6 +130,8 @@ func TestOpen_DisablesAutomaticCheckpoints(t *testing.T) {
 // events under a small memory limit, where DuckDB's checkpoints run out
 // of memory. Before the fix, a checkpoint that failed inside a commit
 // dropped every row stored so far while later flushes reported success.
+// The checkpoints that fail run under less than the writes, whose own
+// limit holds all that a checkpoint needs.
 // Now every batch InsertBatch accepts is in the table, a batch it
 // refuses leaves no row behind, and the rows survive a reopen. Since
 // #204 the checkpoints run in the background, so the failures are
@@ -118,7 +148,8 @@ func TestInsertBatch_FailedCheckpointsLoseNothing(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	defer func() { _ = c.Close() }()
-	if err := c.SetCheckpointThreshold(ctx, "1MB"); err != nil {
+	// Only the checkpoints below run.
+	if err := c.SetCheckpointThreshold(ctx, "1GB"); err != nil {
 		t.Fatalf("setting checkpoint threshold: %v", err)
 	}
 
@@ -148,13 +179,10 @@ func TestInsertBatch_FailedCheckpointsLoseNothing(t *testing.T) {
 	defer stopReader()
 
 	start := time.Date(2026, 5, 12, 14, 0, 0, 0, time.UTC)
-	const perBatch, size = 20, 128 << 10
+	const perBatch, size = 5, 128 << 10
 	var stored int64
 	var insertFailures int
-	// 40 batches rather than 20: each of the segment's two files holds
-	// about half the rows (#204), so it takes twice as many to reach the
-	// row-group sizes where checkpoints fail.
-	for b := 0; b < 40; b++ {
+	for b := 0; b < 160; b++ {
 		before := countRows(t, c)
 		err := c.InsertBatch(ctx, largeBatch(start, b*perBatch, perBatch, size))
 		after := countRows(t, c)
@@ -169,8 +197,16 @@ func TestInsertBatch_FailedCheckpointsLoseNothing(t *testing.T) {
 		if after != stored {
 			t.Fatalf("batch %d: table holds %d rows, %d were stored", b, after, stored)
 		}
-		if _, err := c.CheckpointIfDue(ctx); err != nil && !duckdb.IsInvalidated(err) {
-			t.Logf("batch %d: checkpoint failed without invalidating: %v", b, err)
+		if b%20 == 19 {
+			// The second one fits and empties the WAL.
+			for _, limit := range []string{"16MB", "64MB"} {
+				if err := c.SetMemoryLimit(ctx, limit); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.CheckpointAll(ctx); err != nil && !duckdb.IsInvalidated(err) {
+					t.Logf("batch %d: checkpoint failed without invalidating: %v", b, err)
+				}
+			}
 		}
 		if n := countRows(t, c); n != stored {
 			t.Fatalf("batch %d: after checkpoint the table holds %d rows, %d were stored", b, n, stored)
