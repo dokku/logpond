@@ -64,4 +64,4 @@ One bad value would cost a whole segment, so `attributes` is read through #411's
 ## Not covered
 
 - Damage that still decodes gives other values and no error. About half of the files damaged at random read without one.
-- Some damaged pages crash DuckDB, and Logpond with it: one changed byte in a page's definition levels is enough (#447). Nothing in this change makes that better or worse. The test of the texts runs each codec in a process of its own for that reason.
+- Some damaged pages crash DuckDB, and Logpond with it: one changed byte in a page's definition levels is enough (#444). Nothing in this change makes that better or worse. The test of the texts runs each codec in a process of its own for that reason.
