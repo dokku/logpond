@@ -35,16 +35,48 @@ const (
 
 func setMergeTasks(n int) string { return fmt.Sprintf("SET GLOBAL max_vacuum_tasks=%d", n) }
 
+// A merge needs its strings' blocks, not only their bytes. DuckDB puts
+// strings of 4,096 bytes and more one after the other into blocks of
+// 256KB, and starts a new block when the next one does not fit. Two blocks
+// in a row then hold more than one block of text, so the blocks are at
+// most mergePacking times the text: 135,000-byte strings came to 1.8.
+// mergeOther is for all else the checkpoint holds, 3MB where measured.
+const (
+	mergePacking = 2
+	mergeOther   = 4_000_000
+)
+
+// minUnmergedWAL is the checkpoint threshold from which a background
+// checkpoint may leave row groups unmerged. Each takes about 280KB of the
+// file beside its rows, so with a smaller threshold, which only an
+// explicit setting gives, they could take many times what the events do.
+// Checkpoints then merge as DuckDB does on its own, also where that needs
+// more memory than the limit.
+const minUnmergedWAL = 4_000_000
+
+// mergeFits reports whether a merge of rows of up to n bytes fits limit.
+func mergeFits(n, limit int64) bool {
+	return n <= (limit-mergeOther)/(mergePacking*mergeRows)
+}
+
+// setBackgroundMerges is setMerges for a background checkpoint of file f.
+func (c *Connection) setBackgroundMerges(ctx context.Context, conn *sql.Conn, f int) error {
+	if c.CheckpointThreshold() < minUnmergedWAL {
+		return c.setMerges(ctx, conn)
+	}
+	return c.setMerges(ctx, conn, f)
+}
+
 // setMerges turns the merges of the checkpoint that conn runs next on or
-// off: off when mergeRows events as large as the largest in one of files
-// could take more than the memory limit in effect. DuckDB keeps that size
-// in the file, so it is known after a restart as well, and ordinary events
-// that follow large ones do not bring the merge back.
+// off: off when a merge of events as large as the largest in one of files
+// may not fit the memory limit in effect. DuckDB keeps that size in the
+// file, so it is known after a restart as well, and ordinary events that
+// follow large ones do not bring the merge back.
 func (c *Connection) setMerges(ctx context.Context, conn *sql.Conn, files ...int) error {
 	tasks := mergeTasks
 	if limit, err := config.ParseDuckDBSize(c.set.Limit()); err == nil && limit > 0 {
 		for _, f := range files {
-			if n, ok := c.largestRow(ctx, conn, f); !ok || n > limit/mergeRows {
+			if n, ok := c.largestRow(ctx, conn, f); !ok || !mergeFits(n, limit) {
 				tasks = noMergeTasks
 			}
 		}

@@ -2,6 +2,7 @@ package duckdb
 
 import (
 	"context"
+	"fmt"
 	"math/rand"
 	"path/filepath"
 	"testing"
@@ -76,6 +77,110 @@ func TestCheckpoint453_LargeEventsFitHoweverMany(t *testing.T) {
 	}
 }
 
+// Events just below the size whose text alone fills the limit: DuckDB
+// needs more than the text, a fifth more at 52,500 bytes, of which four
+// share a block. They ran out at the fourth checkpoint.
+func TestCheckpoint453_MergesLeaveRoom(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		limit      string
+		checkpoint int64
+		size       int
+	}{
+		{"64MB", 32 << 20, 30000}, // while another hour seals
+		{"128MB", 64_000_000, 52500},
+	} {
+		t.Run(tc.limit, func(t *testing.T) {
+			o := results453{done: make(chan error, 100)}
+			c, err := OpenWith(ctx, filepath.Join(t.TempDir(), "s.duckdb"), OpenOptions{MemoryLimit: tc.limit, EventSize: 1024, MaxThreads: 1, CheckpointBytes: 1 << 40, Observer: o})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.Close() }()
+			r := rand.New(rand.NewSource(443))
+			// One file only, which fills in half the time.
+			for n, rows := 0, 0; rows < 5000; {
+				evs := events443(r, 2_000_000/tc.size, tc.size)
+				for i := range evs {
+					evs[i].Rest = ""
+				}
+				if err := c.InsertBatch(ctx, evs); err != nil {
+					t.Fatal(err)
+				}
+				if rows += len(evs); c.walBytes(0) < tc.checkpoint {
+					continue
+				}
+				if err := c.CheckpointAll(ctx); err != nil {
+					t.Fatalf("checkpoint %d, after %d events: %v", n+1, rows, err)
+				}
+				n++
+			}
+		})
+	}
+}
+
+// With a checkpoint threshold far below the derived ones, every event can
+// leave a row group of 280KB. Those are merged also after a large event.
+func TestCheckpoint453_SmallThresholdMerges(t *testing.T) {
+	ctx := context.Background()
+	o := results453{done: make(chan error, 200)}
+	c, err := OpenWith(ctx, filepath.Join(t.TempDir(), "s.duckdb"), OpenOptions{MemoryLimit: "128MB", MaxThreads: 1, CheckpointBytes: 1024, Observer: o})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	r := rand.New(rand.NewSource(443))
+	size := 100000
+	for i := 0; i < 40; i++ {
+		if err := c.InsertBatch(ctx, events443(r, 1, size)); err != nil {
+			t.Fatal(err)
+		}
+		size = 1000
+		select {
+		case err := <-o.done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("no checkpoint after event %d", i+1)
+		}
+	}
+	if n := groups453(t, c); n != 1 {
+		t.Errorf("%d row groups, want 1", n)
+	}
+}
+
+// Events of the size that Logpond is set up for are merged, under the
+// limit of the open hour and under that while another hour seals.
+func TestCheckpoint453_MergesWithMatchingLimits(t *testing.T) {
+	ctx := context.Background()
+	for _, size := range []int{1 << 10, 2 << 10, 4 << 10, 8 << 10, 16 << 10, 32 << 10} {
+		l := limits.Derive(limits.Load{EventSize: int64(size), Rate: 1000}, limits.Overrides{}, limits.GoMem{}, limits.Host{}, limits.FitTerms{})
+		for _, limit := range []string{l.OpenLimit, l.SealLimit} {
+			t.Run(fmt.Sprintf("%dKB at %s", size>>10, limit), func(t *testing.T) {
+				c, err := OpenWith(ctx, filepath.Join(t.TempDir(), "s.duckdb"), OpenOptions{MemoryLimit: limit, EventSize: int64(size), RowGroupSize: l.RowGroupRows, MaxThreads: 1, CheckpointBytes: 1 << 40})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = c.Close() }()
+				r := rand.New(rand.NewSource(443))
+				for i := 0; i < 3; i++ {
+					// Each with its line and its message.
+					if err := c.InsertBatch(ctx, events443(r, 20, size)); err != nil {
+						t.Fatal(err)
+					}
+					if err := c.CheckpointAll(ctx); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if n := groups453(t, c); n != 1 {
+					t.Errorf("%d row groups, want 1", n)
+				}
+			})
+		}
+	}
+}
+
 // groups453 is the number of row groups of c's first file.
 func groups453(t *testing.T, c *Connection) int {
 	t.Helper()
@@ -131,14 +236,14 @@ func TestCheckpoint453_MergesOrdinaryEventsOnly(t *testing.T) {
 		}},
 	} {
 		// The largest event with its line, and the groups after each of
-		// four checkpoints: 2,048 rows of 62KB are as much as the limit.
+		// four checkpoints. Merges are off from 30KB at this limit.
 		for _, ev := range []struct {
 			name  string
 			sizes [4]int
 			want  [4]int
 		}{
 			{"1KB", [4]int{1000, 1000, 1000, 1000}, [4]int{1, 1, 1, 1}},
-			{"30KB", [4]int{30000, 30000, 30000, 30000}, [4]int{1, 1, 1, 1}},
+			{"30KB", [4]int{15000, 15000, 15000, 15000}, [4]int{1, 1, 1, 1}},
 			{"large, then ordinary", [4]int{1000, 300000, 1000, 1000}, [4]int{1, 2, 3, 4}},
 		} {
 			t.Run(tc.name+", "+ev.name, func(t *testing.T) {

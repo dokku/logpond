@@ -466,7 +466,7 @@ func (c *Connection) checkpointFile(conn *sql.Conn, f int) (time.Duration, error
 		err = th.fail(catalogs[f])
 	}
 	if err == nil {
-		err = c.setMerges(context.Background(), conn, f)
+		err = c.setBackgroundMerges(context.Background(), conn, f)
 	}
 	if err == nil {
 		_, err = conn.ExecContext(context.Background(), "CHECKPOINT "+quoteIdent(catalogs[f]))
