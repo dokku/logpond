@@ -326,7 +326,7 @@ func (c *Connection) runOp(must bool) error {
 	c.mu.Unlock()
 	c.observeCheckpoint(f, wal, d, err)
 	if stopDone != nil {
-		if rerr := c.finishReopen(context.Background(), stopDone); rerr != nil {
+		if _, rerr := c.finishReopen(context.Background(), stopDone); rerr != nil {
 			if obs, ok := c.opts.Observer.(ReopenObserver); ok {
 				obs.ObserveReopenFailed(rerr)
 			}
@@ -418,8 +418,10 @@ func (c *Connection) beginStopLocked() chan struct{} {
 // stop begun by beginStopLocked. It closes the handles under mu, waits
 // outside mu for every connection to the old instance to close (drain),
 // stopping the statements that run on, and only then opens the files
-// again, so two instances never have them open at once (#204).
-func (c *Connection) finishReopen(ctx context.Context, stopDone chan struct{}) error {
+// again, so two instances never have them open at once (#204). It
+// returns the rows each file then has (Connection.rows), read before
+// another write can add to them.
+func (c *Connection) finishReopen(ctx context.Context, stopDone chan struct{}) ([2]int64, error) {
 	c.mu.Lock()
 	old, gen := c.detachLocked()
 	c.mu.Unlock()
@@ -434,7 +436,7 @@ func (c *Connection) finishReopen(ctx context.Context, stopDone chan struct{}) e
 	c.noteStateLocked()
 	close(stopDone)
 	c.maybeStartLocked()
-	return err
+	return c.rows, err
 }
 
 // reopenFromLocked starts a reopen on a connection that is not already
@@ -442,7 +444,7 @@ func (c *Connection) finishReopen(ctx context.Context, stopDone chan struct{}) e
 // so Freeze, writes and reads never find the dead instance idle. It
 // waits outside mu for an operation in progress, then reopens, and
 // returns without mu.
-func (c *Connection) reopenFromLocked(ctx context.Context) error {
+func (c *Connection) reopenFromLocked(ctx context.Context) ([2]int64, error) {
 	stopDone := c.beginStopLocked()
 	wait := c.settleOpLocked()
 	c.mu.Unlock()
@@ -642,13 +644,13 @@ func (c *Connection) insertFile(ctx context.Context, events []ingest.Event) erro
 			if needsReopenAfterWrite(err) {
 				// Under mu since this write started, so no reopen ran or
 				// is in progress: start one before releasing mu.
-				if rerr := c.reopenFromLocked(ctx); rerr != nil {
-					return errors.Join(err, rerr)
-				}
-				return err
+				return c.settleFailedStore(ctx, events, f, err)
 			}
 			c.mu.Unlock()
 			return err
+		}
+		if c.rows[f] >= 0 {
+			c.rows[f] += int64(len(events))
 		}
 		var warn bool
 		var lastErr error
@@ -671,6 +673,33 @@ func (c *Connection) insertFile(ctx context.Context, events []ingest.Event) erro
 		}
 		return nil
 	}
+}
+
+// settleFailedStore reopens the database after a store of events in file
+// f that failed with err, and returns what InsertBatch does: nil when a
+// failed COMMIT had stored them after all (commitError). The replay
+// decides that, and the count is exact: a commit is stored whole or not
+// at all, and no other write gets in between, since stopping is set
+// before mu, held here, is released.
+func (c *Connection) settleFailedStore(ctx context.Context, events []ingest.Event, f int, err error) error {
+	var ce *commitError
+	commit := errors.As(err, &ce)
+	if commit {
+		// As the commit itself, so the outcome does not stay unknown.
+		ctx = context.WithoutCancel(ctx)
+	}
+	before := c.rows[f]
+	rows, rerr := c.reopenFromLocked(ctx)
+	if rerr != nil {
+		return errors.Join(err, rerr)
+	}
+	if !commit || before < 0 || rows[f] != before+int64(len(events)) {
+		return err
+	}
+	c.markStored(events, catalogs[f])
+	slog.Default().Warn("DuckDB reported a failure for events that it had stored; they are not stored again",
+		"path", c.path, "count", len(events), "err", err)
+	return nil
 }
 
 // waitStop waits for a reopen or Close to end, or for Close to start.
@@ -710,7 +739,8 @@ func (c *Connection) reopen(ctx context.Context, gen uint64) error {
 		}
 		break
 	}
-	return c.reopenFromLocked(ctx)
+	_, err := c.reopenFromLocked(ctx)
+	return err
 }
 
 // closeFile is Close on a file-backed connection: it stops the
@@ -960,7 +990,7 @@ func (c *Connection) runRelease(r *pendingReq) reqResult {
 			c.mu.Unlock()
 			c.observeCheckpoint(file, wal, d, err)
 			if stopDone != nil {
-				if rerr := c.finishReopen(context.Background(), stopDone); rerr != nil {
+				if _, rerr := c.finishReopen(context.Background(), stopDone); rerr != nil {
 					err = errors.Join(err, rerr)
 				}
 			}

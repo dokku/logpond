@@ -145,7 +145,7 @@ func readAcrossFailedCheckpoints(t *testing.T, cycles int) (readResult, int) {
 		mu.Unlock()
 		c.rt.opEnded(cur, true)
 		close(ch)
-		if err := c.finishReopen(ctx, stopDone); err != nil {
+		if _, err := c.finishReopen(ctx, stopDone); err != nil {
 			t.Fatalf("cycle %d: reopen: %v", k, err)
 		}
 	}

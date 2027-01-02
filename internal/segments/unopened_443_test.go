@@ -24,11 +24,13 @@ import (
 
 const (
 	w14 = "202605121400"
-	// low443 is a limit the fixture's WAL, of events of size443, neither
-	// replays nor checkpoints under, and enough443 one it does.
+	// low443 is a limit the WALs below do not replay under, and enough443
+	// one they do. A checkpoint of events of big443 needs about 15MB, and
+	// of size443, which also seal under 64MB, about as much as low443.
 	low443    = 10_000_000
 	enough443 = 128_000_000
 	size443   = 80_000
+	big443    = 100_000
 )
 
 func events443(n, size int, at time.Time) []ingest.Event {
@@ -45,10 +47,11 @@ func events443(n, size int, at time.Time) []ingest.Event {
 }
 
 // bigHour443 writes the files of the open hour 14:00 into dir: 100 events
-// of 32KB in its database, and 100 of 80KB in one transaction in its WAL.
-func bigHour443(t *testing.T, dir string) { hour443(t, dir, 100) }
+// of 32KB in its database, and 100 of 100KB in one transaction in its WAL.
+func bigHour443(t *testing.T, dir string) { hourOf443(t, dir, 100, big443, 1) }
 
-// hour443 is bigHour443 with pre events in the database.
+// hour443 is bigHour443 with pre events in the database and 80KB events in
+// the WAL.
 func hour443(t *testing.T, dir string, pre int) { hourOf443(t, dir, pre, size443, 1) }
 
 // hourOf443 is hour443 with txs transactions in the WAL, each of 100
@@ -932,7 +935,7 @@ func TestFlush443_LateSegmentsArePaced(t *testing.T) {
 	big := func(id string) {
 		t.Helper()
 		for i := range 2 {
-			if err := e.mgr.Flush(ctx, events443(100, size443, e.clock.Now())); err != nil {
+			if err := e.mgr.Flush(ctx, events443(100, big443, e.clock.Now())); err != nil {
 				t.Fatal(err)
 			}
 			if i == 0 {
