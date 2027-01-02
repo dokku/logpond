@@ -15,7 +15,7 @@ import (
 func TestIsInvalidated_LaterStatement(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "s.duckdb")
-	files443(t, path, 32000, 400, 20)
+	files443(t, path, 8000, 1600, 20)
 	c, err := OpenWith(ctx, path, OpenOptions{MemoryLimit: "16MB", CheckpointBytes: 1 << 40, RaiseReplay: grant443(128e6, false)})
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +38,7 @@ func TestIsInvalidated_LaterStatement(t *testing.T) {
 			t.Fatalf("second batch: %v", err)
 		}
 	}
-	if n, err := c.RowCount(ctx); err != nil || n != 421 {
-		t.Errorf("%d rows, %v; want 421", n, err)
+	if n, err := c.RowCount(ctx); err != nil || n != 1621 {
+		t.Errorf("%d rows, %v; want 1621", n, err)
 	}
 }

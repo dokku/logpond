@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -127,10 +128,16 @@ func TestStorageFormat453_OpenHourOf156(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("checkpointed", 301, 300*301/2)
-	// The two methods whose memory 2.0 counts are off (instanceDSN).
+	// The two methods whose memory 2.0 counts, and the one that makes
+	// reads of large values slow, are off (instanceDSN).
 	var off string
-	if err := c.DB().QueryRowContext(ctx, "SELECT current_setting('disabled_compression_methods')").Scan(&off); err != nil || !strings.Contains(strings.ToLower(off), "fsst") || !strings.Contains(strings.ToLower(off), "dictionary") {
-		t.Errorf("compression methods turned off: %q, %v; want fsst and dictionary", off, err)
+	if err := c.DB().QueryRowContext(ctx, "SELECT lower(current_setting('disabled_compression_methods'))").Scan(&off); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"fsst", "dictionary", "zstd"} {
+		if !strings.Contains(off, method) {
+			t.Errorf("compression methods turned off: %q, without %s", off, method)
+		}
 	}
 	for _, p := range duckdb.FilePaths(path) {
 		if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) || strings.HasSuffix(p, ".wal") {
@@ -139,5 +146,61 @@ func TestStorageFormat453_OpenHourOf156(t *testing.T) {
 		if v := storageVersion(t, p); v != format156 {
 			t.Errorf("%s has storage version %d after a checkpoint, want %d", filepath.Base(p), v, format156)
 		}
+	}
+}
+
+// Large values are not stored with ZSTD, which DuckDB 2.0 picks for them
+// in a new file: reading one then unpacks up to 2,047 others (#453).
+func TestStorageFormat453_LargeValuesWithoutZstd(t *testing.T) {
+	ctx := context.Background()
+	c, err := duckdb.OpenWith(ctx, filepath.Join(t.TempDir(), "s.duckdb"), duckdb.OpenOptions{CheckpointBytes: 1 << 40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	at := time.Date(2026, 5, 12, 14, 30, 0, 0, time.UTC)
+	batch := make([]ingest.Event, 200)
+	for i := range batch {
+		var line strings.Builder
+		for n := 0; line.Len() < 32<<10; n++ {
+			fmt.Fprintf(&line, "request %d of worker %d took %dms ", i*7919+n, n%13, (i+n)*31%997)
+		}
+		batch[i] = ingest.Event{Timestamp: at, Source: "s", Message: line.String(), Rest: line.String()}
+	}
+	if err := c.InsertBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CheckpointAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := c.Query(ctx, `SELECT database_name FROM duckdb_tables() WHERE table_name = 'events'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dbs []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		dbs = append(dbs, name)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		t.Fatal(err)
+	}
+	var stored int64
+	for _, db := range dbs {
+		var n, zstd int64
+		q := fmt.Sprintf(`SELECT coalesce(sum("count"), 0)::BIGINT, count(*) FILTER (compression ILIKE '%%zstd%%') FROM pragma_storage_info('"%s".main.events') WHERE column_name IN ('message', 'rest') AND segment_type = 'VARCHAR'`, db)
+		if err := c.DB().QueryRowContext(ctx, q).Scan(&n, &zstd); err != nil {
+			t.Fatal(err)
+		}
+		stored += n
+		if zstd != 0 {
+			t.Errorf("%s: %d segments of large values are stored with ZSTD", db, zstd)
+		}
+	}
+	if want := int64(2 * len(batch)); stored != want {
+		t.Errorf("%d values stored in segments, want %d", stored, want)
 	}
 }

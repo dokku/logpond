@@ -106,7 +106,7 @@ func TestInsertBatch_CommitOutOfMemory(t *testing.T) {
 			// Refused when more than that is in use: the commit then works.
 			_, _ = c.DB().ExecContext(ctx, limit)
 		})
-		restored := restoreAfterClose(t, c.DB())
+		restored := restoreAfterClose(t, c)
 		err := insert()
 		restored()
 		if err != nil {
@@ -116,9 +116,12 @@ func TestInsertBatch_CommitOutOfMemory(t *testing.T) {
 			failed++
 		}
 		duckdb.SetInTxHook(c, nil)
-		if _, err := c.DB().ExecContext(ctx, "SET GLOBAL memory_limit='128MB'"); err != nil {
-			t.Fatal(err)
-		}
+		// Logpond may be replacing a database whose checkpoint ran out, and
+		// what the failed commit held may not all be back yet.
+		untilWorks(t, "restoring the limit", func() error {
+			_, err := c.DB().ExecContext(ctx, "SET GLOBAL memory_limit='128MB'")
+			return err
+		})
 	}
 	if failed < 10 {
 		t.Fatalf("only %d of 90 commits ran out of memory", failed)
@@ -142,15 +145,38 @@ func TestInsertBatch_CommitOutOfMemory(t *testing.T) {
 	check("opened again")
 }
 
-// restoreAfterClose raises db's memory limit once db is closed, on a
-// connection that keeps its instance alive until then: limits are not
-// that low outside this test, so what a close writes to the file then
-// has the memory for it. The returned function ends the wait.
-func restoreAfterClose(t *testing.T, db *sql.DB) (stop func()) {
+// untilWorks repeats f until it gives no error, for at most 30 seconds.
+func untilWorks(t *testing.T, what string, f func() error) {
 	t.Helper()
-	conn, err := db.Conn(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
+		err := f()
+		if err == nil {
+			return
+		}
+		if time.Now().After(end) {
+			t.Errorf("%s: %v", what, err)
+			return
+		}
+	}
+}
+
+// restoreAfterClose raises the memory limit of c's database once that is
+// closed, on a connection that keeps its instance alive until then: limits
+// are not that low outside this test, so what a close writes to the file
+// then has the memory for it. The returned function ends the wait.
+func restoreAfterClose(t *testing.T, c *duckdb.Connection) (stop func()) {
+	t.Helper()
+	ctx := context.Background()
+	var db *sql.DB
+	var conn *sql.Conn
+	// A reopen in the background may close the database it got.
+	untilWorks(t, "a connection", func() (err error) {
+		db = c.DB()
+		conn, err = db.Conn(ctx)
+		return err
+	})
+	if conn == nil {
+		t.FailNow()
 	}
 	quit, done := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -162,22 +188,21 @@ func restoreAfterClose(t *testing.T, db *sql.DB) (stop func()) {
 				return
 			case <-time.After(time.Millisecond):
 			}
-			if c, err := db.Conn(context.Background()); err != nil {
-				// The statement needs memory too, and what the failed
-				// commit held may not all be back yet.
-				for end := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
-					_, err := conn.ExecContext(context.Background(), "SET GLOBAL memory_limit='128MB'")
-					if err == nil {
-						return
-					}
-					if time.Now().After(end) {
-						t.Errorf("restoring the limit: %v", err)
-						return
-					}
-				}
-			} else {
-				_ = c.Close()
+			if other, err := db.Conn(ctx); err == nil {
+				_ = other.Close()
+				continue
 			}
+			// The statement needs memory too, and what the failed commit
+			// held may not all be back yet. An invalidated database takes
+			// no statement, and its close writes nothing.
+			untilWorks(t, "restoring the limit at the close", func() error {
+				_, err := conn.ExecContext(ctx, "SET GLOBAL memory_limit='128MB'")
+				if duckdb.IsInvalidated(err) {
+					return nil
+				}
+				return err
+			})
+			return
 		}
 	}()
 	return func() { close(quit); <-done }

@@ -499,6 +499,13 @@ const maxConns = 5
 // earlier Logpond left keeps its format, so newConnector turns the
 // two off, and the rest of its hour is stored uncompressed.
 //
+// The format of 1.3 also allows ZSTD, which DuckDB then picks for a text
+// column whose values average 4KB or more. It packs 2,048 values as one
+// stream, and a read of one unpacks all before it: with 32KB events a
+// seal took four times as long and opening an event of the open hour up
+// to 2s. newConnector turns it off as well. Sealed Parquet files are
+// still written with zstd, which the setting does not reach.
+//
 // async_threads are the threads 2.0 starts beside the ones of the threads
 // setting, four for each CPU in every instance, to read and write in the
 // background (#453). Logpond has an instance for each open hour and each

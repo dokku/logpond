@@ -357,6 +357,7 @@ func foldFile(ctx context.Context, path string, rowGroupSize int, o PrivateOptio
 	}
 	for _, s := range []struct{ step, stmt string }{
 		{"threads", "SET threads=1"},
+		{"merges", setMergeTasks(noMergeTasks)},
 		{"threshold", "SET checkpoint_threshold=" + quoteString(disabledCheckpointThreshold)},
 		{"attach", fmt.Sprintf("ATTACH %s AS fold (ROW_GROUP_SIZE %d)", quoteString(path), rowGroupSize)},
 		{"checkpoint", "CHECKPOINT fold"},

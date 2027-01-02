@@ -15,15 +15,14 @@ import (
 )
 
 // TestManager_FlushLosesNoStoredEvent reproduces #165 through the
-// manager: 128KB events under a 64MB DuckDB limit, where checkpoints run
-// out of memory. Every event of every Flush that succeeds must be in the
+// manager: 128KB events, and checkpoints that run out of memory under less
+// than the writes have. Every event of every Flush that succeeds must be in the
 // segment, and a Flush that fails must name every event as unstored.
 //
 // Checkpoints run in the background since #204, so a count right after
 // a Flush can run beside one that fails fatally; it must still see every
 // stored event (CI run 48529429696 read 180 of 440). Counting after
-// every Flush, and at 48MB too, where checkpoints fail on more hosts,
-// catches that.
+// every Flush, beside those checkpoints, catches that.
 func TestManager_FlushLosesNoStoredEvent(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes about 150MB")
@@ -71,7 +70,7 @@ func flushLosesNoStoredEvent(t *testing.T, limit string) {
 
 	filler := strings.Repeat("abcdefghij", 128<<10/10)
 	const perBatch = 20
-	var stored, refused int
+	var stored, refused, failed int
 	for b := 0; b < 30; b++ {
 		batch := make([]ingest.Event, perBatch)
 		for i := range batch {
@@ -91,12 +90,36 @@ func flushLosesNoStoredEvent(t *testing.T, limit string) {
 			}
 			refused += perBatch
 		}
+		conn, checkpoint := segments.Conn(mgr, mgr.CurrentSegmentID()), make(chan error, 1)
+		if b == 0 {
+			// Only the checkpoints below run.
+			if err := conn.SetCheckpointThreshold(ctx, "1GB"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if b%5 == 4 {
+			if err := conn.SetMemoryLimit(ctx, "12MB"); err != nil {
+				t.Fatal(err)
+			}
+			go func() { checkpoint <- conn.CheckpointAll(ctx) }()
+		}
 		if n := count(); n < stored {
 			t.Fatalf("after batch %d the segment reads %d events, %d were reported stored", b, n, stored)
 		}
+		if b%5 == 4 {
+			if <-checkpoint != nil {
+				failed++
+			}
+			if err := conn.SetMemoryLimit(ctx, limit); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if failed == 0 {
+		t.Error("no checkpoint failed; nothing to check")
 	}
 
-	t.Logf("stored %d, refused %d", stored, refused)
+	t.Logf("stored %d, refused %d, %d checkpoints failed", stored, refused, failed)
 	if n := count(); n != stored {
 		t.Fatalf("segment holds %d events, %d were reported stored", n, stored)
 	}

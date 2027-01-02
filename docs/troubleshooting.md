@@ -17,7 +17,7 @@ If 429s are sustained, check:
 - `logpond_ring_buffer_fill_ratio`. Anything above 0.5 sustained means the writer is the bottleneck.
 - `logpond_ingest_inflight_bytes`. Close to `memory_limits.ingest_requests` means many large requests arrive at once.
 - `logpond_segment_flush_duration_seconds` p95. Rising values point at slow disk, or at slow searches of the open hour, which storing events waits for up to 5 seconds.
-- `logpond_segment_flush_duration_seconds_count{result="error"}` and the log line `storing events failed; holding them for a retry`. When a write to the active segment fails, Logpond keeps the events, refuses new ones with `buffer_full` and retries with a growing wait, up to 30 seconds. Very large events (around 100KB or more) can make DuckDB run out of memory at the derived `memory_limits.duckdb`; the log then also shows `checkpointing segment failed; its rows stay in the WAL`.
+- `logpond_segment_flush_duration_seconds_count{result="error"}` and the log line `storing events failed; holding them for a retry`. When a write to the active segment fails, Logpond keeps the events, refuses new ones with `buffer_full` and retries with a growing wait, up to 30 seconds. Very large events (around 100KB or more) can make DuckDB run out of memory at the derived `memory_limits.duckdb` when they come in faster than the segment is checkpointed; the log then also shows `checkpointing segment failed; its rows stay in the WAL`.
 
 Tunables that help:
 

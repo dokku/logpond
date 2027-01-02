@@ -82,7 +82,85 @@ From version 66 on one method, `DICT_FSST`, replaces both and needs less than 1.
 | 80,000 of 1KB, random letters | 14MB, 112MB | 8MB, 103MB | 14MB, 206MB | 8MB, 229MB |
 | 20,000 of 4KB, log text | 14MB, 21MB | 10MB, 20MB | 14MB, 50MB | 10MB, 134MB |
 
-The tests of #443 rely on a WAL that does not replay, or whose checkpoint does not fit, under a small limit. With the smaller need they no longer ran out, so their WALs are larger or have more transactions. What they expect is the same.
+**ZSTD.** The format of 1.3 also allows ZSTD, and 2.0.1 picks it on its own for a text column whose values average 4,096 bytes or more (`zstd_min_string_length`). It packs 2,048 values as one stream, and reading one unpacks all before it. #453 was merged with it on, and the measurements on bench-a (2 CPUs) found it. The user decided on 2027-01-01 to turn it off, with the same setting as the other two. In no release was it on.
+
+| Events of 32KB | 1.5.6 | 2.0.1, ZSTD on | 2.0.1, ZSTD off |
+| --- | --- | --- | --- |
+| Seal of 16,000 events | 14.5-15.9s | 58-62s | 14.2s, 14.6s |
+| Seal of 64,000 events, one run | 59.5s | 174.9s | 60.0s |
+| Open 10 single events of the open hour | 32ms | 2,119ms | 55ms |
+| Newest page of the open hour | 17ms | 222ms | 26ms |
+| Least `memory_limit` to store and checkpoint, random text | 93MB | 42MB | 42MB |
+| Open file for about 250MB of events | 249MB | 78MB | 249MB |
+
+The least `memory_limit` for storing random letters with a checkpoint about every 32MB, searched for on a laptop:
+
+| Events | 1.5.6 | 2.0.1, ZSTD on | 2.0.1, ZSTD off |
+| --- | --- | --- | --- |
+| 2,560 of 32KB | 83MB | 70MB | 70MB |
+| 640 of 128KB | 100MB | 100MB | 70MB |
+| 320 of 256KB | 100MB | 100MB | 69MB |
+| 96 of 1MB, 2 at a time | 146MB | 105MB | 139MB |
+| 96 of 1MB, 8 at a time | 170MB | 122MB | 163MB |
+| 24 of 4MB | 157MB | 114MB | 149MB |
+
+So events of 1MB and more need more than with ZSTD on, and no size needs more than with 1.5.6. These figures are from before the next part.
+
+**Merging row groups.** With the limits for 1KB events (128MB, a checkpoint every 64MB) a burst of 1MB events ran out of memory in a checkpoint after 160 events, and after 224 with ZSTD on. Neither the WAL nor the size of an event was the cause. Every checkpoint leaves a part-filled row group, and the next one merges those at the end of the file. From 2,048 rows on DuckDB does that only when it doubles the first of them, but below that it does it each time. A file of 1MB events stays below 2,048 rows for a long time, so every checkpoint read and rewrote all of it, with the rows in memory together. The least `memory_limit` for one file's checkpoints with 64MB of WAL each, searched for in a Linux container:
+
+| Events, each with its line and message | 1st | 3rd | 6th | 6th or later, not merged |
+| --- | --- | --- | --- | --- |
+| 32KB | 22MB | 22MB | 78MB | merged as before |
+| 256KB | 37MB | 138MB | 343MB | not measured |
+| 1MB | 35MB | 137MB | 340MB | 35MB |
+| 4MB | 35MB | 140MB | 342MB | not measured |
+
+With the message alone, 1MB events need 69MB for the first, 137MB for the third and 340MB for the sixth, and 69MB for the sixth when nothing is merged.
+
+`row_group_merge.go` turns the merge off (`max_vacuum_tasks=0`) for a checkpoint when twice the text of 2,048 events as large as the file's largest, and 4MB, are more than the limit. The size of an event here is its stored text, which counts the line and the message where both are kept. So merging is off from 14.6KB at 64MB, which an open hour has while another seals, 30KB at 128MB, 61KB at 256MB and 130KB at 537MB, the limit for 32KB events. The size comes from the file's column statistics, which takes one read of one row (about 1.5ms) and is still there after a restart. So events of 1KB to 32KB with the limits for their size are merged as before. Folds of a WAL in their own instance never merge. Nothing gets a higher limit, so this also holds on a host with no memory to spare.
+
+The first version compared the text alone with the limit, and bursts just below that still ran out, as they do on main. DuckDB puts strings of 4,096 bytes and more into blocks of 256KB and starts a new one when the next doesn't fit. Two blocks in a row hold more than one block of text, so the blocks are at most twice the text. The least limit for bursts of 5,000 messages and more, merged every time:
+
+| Message | Text of 2,048 | Least limit |
+| --- | --- | --- |
+| 15,600 bytes | 32MB | 36MB |
+| 31,000 bytes | 63MB | 70MB |
+| 52,500 bytes, 4 in a block | 108MB | 137MB |
+| 62,000 bytes, 4 in a block | 127MB | 137MB |
+| 131,000 bytes, 2 in a block | 268MB | 275MB |
+| 135,000 bytes, 1 in a block | 276MB | 500MB |
+
+Bursts of 5,000 messages and more just below and just above the new size, at each of the four limits, and of the sizes that had failed, had no failed checkpoint.
+
+A row group that is not merged can take up to 280KB beside its rows. After one event of 100KB, 999 of 1KB with a `storage.checkpoint_threshold` of 1KB left 501 row groups and 139MB, against 2 and 6.8MB when merged. So background checkpoints merge as before when the threshold is below 4MB. About 200MB of 1KB events after one of 100KB, in one file:
+
+| Threshold | Random text, merged | Not merged | Log text, merged | Not merged |
+| --- | --- | --- | --- | --- |
+| 1MB | 223MB, 13 groups | 201MB, 190 groups | 68MB, 43 groups | 107MB, 200 groups |
+| 4MB | 192MB, 13 groups | 197MB, 50 groups | 69MB, 50 groups | 69MB, 50 groups |
+| 16MB | 195MB, 13 groups | 195MB, 13 groups | 64MB, 52 groups | 64MB, 52 groups |
+
+The derived thresholds are 32MB and more, or 16MB with a small explicit limit. Checkpoints before a seal and at a close, and folds, can have a small WAL too, but there is one for each seal, restart or reopen, and the file they would merge can be large. They go by the size of the events alone.
+
+Bursts at 128MB, as checkpoints that ran out of all that ran:
+
+| Burst | Before | After |
+| --- | --- | --- |
+| 320 of 1MB, line and message | 6 of 10 | 0 of 10 |
+| 800 of 1MB, line and message | not run | 0 of 25 |
+| 640 of 1MB, message alone | 6 of 8 | 0 of 10 |
+| 2,560 of 256KB, message alone | 5 of 9, and 2 batches refused | 0 of 10 |
+| 200 of 4MB, message alone | not run | 0 of 12 |
+
+Raising the limit for a while was the other choice. It only moves the failure, as the need grows with the file, and a host without spare memory has nothing to raise it with.
+
+What is left: with a threshold below 4MB, large events still run out of memory as on main. A checkpoint still holds a column of the events new in its WAL. With the message alone and a WAL of 128MB, twice the threshold, it needs 132MB. It then fails as before: the segment is reopened and nothing is lost. A commit that no longer fits is refused and tried again. The seal needs as much as before, 855MB for 160 events of 1MB, whether their row groups were merged or not. One event over the size turns merging off for the rest of its file; with 1KB events the file had the same size and row groups with and without one.
+
+With 1KB, 4KB and 8KB events the open hour is stored with `DICT_FSST` either way, with the same need and size. In the profile of a slow seal 52% of the samples were in ZSTD's decompression. An hour that a build with ZSTD began opened with it turned off, took more events and sealed with the same rows, at 8KB and 32KB; what was stored with ZSTD stays so, and slow, until the seal. Sealed Parquet files are still compressed with zstd, which this setting does not reach.
+
+The tests of #443 rely on a WAL that does not replay, or whose checkpoint does not fit, under a small limit. With the smaller need they no longer ran out, so their WALs are larger or have more transactions. Three of them, with stored events of 32KB, ran out only because the checkpoint unpacked ZSTD, and have other events since it is off. What they expect is the same.
+
+With less merging some of them no longer ran out either, nor did four older tests of failed checkpoints (#165, #204), of which two skipped themselves and one passed without testing anything. Their events are larger now, or the checkpoint that has to fail runs under a lower limit than the writes. Those four now fail when no checkpoint does.
 
 ## Query plans
 
