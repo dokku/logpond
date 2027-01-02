@@ -301,7 +301,7 @@ A file whose footer says that every line is stored whole is read that way by a f
 
 A footer that wrongly says that every value of a column is `NULL` is not noticed. DuckDB then does not read the column, so its values are missing from events, and filters leave out the rows that hold one, without a warning. For `message_at` that means that lines come without their message, and a filter on `raw` does not find what is in it. Logpond does not write such a footer, so check the tool that wrote the file.
 
-Not every damage can be found. A changed byte can still decode to a value, just another one, and some damaged pages end Logpond itself, because DuckDB, which reads the Parquet, crashes on them (#447). If Logpond stops each time you search a certain time range, move that range's Parquet away and compare it with its manifest's `parquet_sha256`.
+Not every damage can be found. A changed byte can still decode to a value, just another one, and some damaged pages end Logpond itself, because DuckDB, which reads the Parquet, crashes on them (#444). If Logpond stops each time you search a certain time range, move that range's Parquet away and compare it with its manifest's `parquet_sha256`.
 
 ### Repairing a segment searches skip
 

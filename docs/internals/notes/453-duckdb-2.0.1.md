@@ -48,7 +48,7 @@ With them, a read of several files also opened the next ones ahead of it and hel
 | Four rows by number | 4KB | 102MB | 135MB | 102MB |
 | | 8KB | 337MB | 419MB | 337MB |
 
-`disable_parquet_prefetching=true`, set on each connection, takes this away. The facet and histogram statements, and two threads, gave the same picture. No existing test showed it, so `parquet_prefetch_453_test.go` reads a file under a limit that prefetching goes over. What either setting does to speed is not measured.
+`disable_parquet_prefetching=true`, set on each connection, takes this away. The facet and histogram statements, and two threads, gave the same picture. No existing test showed it, so `parquet_prefetch_453_test.go` reads a file under a limit that prefetching goes over. Neither prefetching nor async threads make searches faster (see "Speed and memory against 1.5.6").
 
 **Syncs.** The libraries that the Go driver links show what each version calls. On Linux 1.5.6 called `fsync` and 2.0.1 calls `fdatasync`, which leaves out only metadata that reading the file does not need. On macOS both call `fsync`. The source of 1.5.6 has `F_FULLFSYNC` for macOS, but nothing defines the macro it stands behind, and 2.0.1 uses it only with `fsync_mode=FULL`. So a power loss on macOS can lose the last writes, as before.
 
@@ -182,7 +182,7 @@ So no release of Logpond is known to have this. That the checkpoint is what take
 
 The reopen after a failed `COMMIT` is no longer cancelled with the store, as the commit itself isn't, so a stop that runs out of time waits for it.
 
-**What is left.** When that reopen fails too, as for a full disk or too little memory, nobody knows whether the batch is stored. It is then an error as before: the events are tried again, or go to a late segment when the hour was closed for memory, and can be there twice. Losing them would be worse. A kill between the commit and the answer was and is at least once for events from the ingest journal, which warns about them at the next start (#166). In-memory connections, which only tests write to, return the error as it is.
+**What is left.** When that reopen fails too, as for a full disk or too little memory, or the events of a file could not be counted before or after, nobody knows whether the batch is stored. It is then an error as before: the events are tried again, or go to a late segment when the hour was closed for memory, and can be there twice. Losing them would be worse. A kill between the commit and the answer was and is at least once for events from the ingest journal, which warns about them at the next start (#166). In-memory connections, which only tests write to, return the error as it is.
 
 **The same elsewhere.** Any statement can fail like this after it has done its work. A `CHECKPOINT` that reports such an error has emptied the WAL, so at most it runs again. A seal, a fold and a late export write a new file or repeat the work. The catalog is SQLite. A `SET threads=1` before a checkpoint can have taken effect although it failed: that checkpoint is then put off, and searches of the hour run on one thread until the next one that works. This was read in the code, not seen, and is left as it is.
 
@@ -202,12 +202,134 @@ All of them stay:
 
 `cmd/soakseg` with `-services 0` divided by zero, which gave NULL and is an error now. It refuses the value.
 
-## Still to measure
+## Speed and memory against 1.5.6
 
-Nothing here says how fast 2.0.1 is. The user decided on 2026-12-31 to merge first and measure on bench-a afterwards:
+Measured on 2027-01-01 and 2027-01-02 (UTC) on `bench-a` (`s-2vcpu-4gb`), commit adbc679 with 1.5.6 against 77eaaa1 with 2.0.1, both built with Go 1.26.3. "As merged" is 77eaaa1 as it is, which still let DuckDB use ZSTD. "Without ZSTD" is 77eaaa1 with one change, `zstd` added to `disabled_compression_methods`. #457 makes that the setting of Logpond; its other commits were not measured. The builds ran in turn. A difference counts only if every run of one build was above every run of the other. The harness is not in the repo. Its messages are words drawn at random from a list of about 37, unless a row says otherwise. Hours hold 400,000 events of 1KB, 100,000 of 4KB, 50,000 of 8KB or 16,000 of 32KB, and the open hour a quarter as many (6,000 at 32KB).
 
-- Storing 15,000 and 900 events a second of 1KB on 2 CPUs: checkpoint times and `429 buffer_full`.
-- Replay, checkpoint and seal: time and memory with events of 1KB, 4KB, 8KB and 32KB.
-- Searches against 1.5.6, in sealed and open hours, with prefetching and async threads on and off, among them opening a single event and a short time range with 32KB events.
-- The least memory of sealed reads against `footer.need`, with filters on `raw` (#394).
-- The memory runs of #173, the process's memory outside `memory_limit`, the crash runs of #449, and a soak.
+### ZSTD
+
+"Compression" above has the cause and the main figures. `pragma_storage_info` shows `message` stored like this:
+
+| Events | 1.5.6 | 2.0.1 as merged | 2.0.1 without ZSTD |
+| --- | --- | --- | --- |
+| 1KB | `FSST` | `DICT_FSST` | `DICT_FSST` |
+| 4KB, 8KB | uncompressed | `DICT_FSST` | `DICT_FSST` |
+| 32KB | uncompressed | `ZSTD` | uncompressed |
+
+More figures for 32KB events, medians:
+
+| | 1.5.6 | 2.0.1 as merged | 2.0.1 without ZSTD |
+| --- | --- | --- | --- |
+| Seal, 16,000 events of text like server logs | 11.3s | 52.5s | 11.2s |
+| Seal, 16,000 events of random characters | 12.5s | 48.8s | 13.9s |
+| Page of a 5-second range of the open hour | 10ms | 217ms | 19ms |
+| Newest page with a term, open hour | 619ms | 1,342ms | 582ms |
+| Export of the open hour | 2,346ms | 7,872ms | 2,559ms |
+| Checkpoint of 7,500 events (248MB) | 0.98s | 3.71s | 0.86s |
+
+The seal grew no faster than the events: four times as many took about three times as long with ZSTD and four times without. Turning off `DICT_FSST` instead of ZSTD changed nothing (62.8s and 59.8s for 16,000 events). Storing and checkpointing random text on bench-a needed at least 19MB with 1.5.6 and 9MB with 2.0.1 at 1KB, 26MB and 14MB at 4KB, and 26MB and 20MB at 8KB, with and without ZSTD.
+
+### Searches
+
+`perf-history.md` has the table. In short:
+
+- **Short searches of a sealed hour take about 20 to 50ms longer.** Each opens one DuckDB instance, and opening it, one first statement and closing it take 45ms instead of 26ms. The instance alone, without any setting, takes about 34ms instead of 17ms, so none of Logpond's settings causes it. Opening a single event of a sealed hour is such a search.
+- **Most short searches of the open hour take up to about 15ms longer**, for example the newest page 25ms instead of 16ms at 8KB. They use the instance that is already open.
+- **Large events that were checkpointed since the hour was opened are still slow to open**, which #449 found with 1.5.6. With 32KB events, opening 10 takes 0.87s and 0.90s (two runs without ZSTD) against 0.98s with 1.5.6, and a page of a 5-second range 102ms with both.
+- **Text searches of the open hour are faster at 4KB and 8KB**, by a quarter to a half.
+- **Some searches with a term are much faster in sealed hours of 8KB and 32KB events**, such as the facets at 32KB, 1.9s instead of 12.1s. With 1.5.6 their first statement ran out of memory and was run again, and with 2.0.1 it fits. This depends on the memory limit of sealed reads.
+- No search failed, and both versions gave the same events and counts.
+
+**Prefetching and async threads** do not make searches faster. With sealed hours of 32KB events either one is slower than what Logpond sets, and elsewhere the difference is within the noise. Three runs, medians:
+
+| Sealed hour, 32KB | 1.5.6 | 2.0.1 as merged | Prefetching on | `async_threads` at its default |
+| --- | --- | --- | --- | --- |
+| Newest page with a term | 2,476ms | 1,020ms | 1,141ms | 2,881ms |
+| Export with a term | 2,298ms | 2,721ms | 3,425ms | 4,937ms |
+| Memory peak of the process | 407MB | 308MB | 352MB | 448MB |
+
+### Storing events
+
+1KB events with random filler, the server and the load generator on the same 2 CPUs, 21 minutes with a window of 10 minutes, two runs for each build:
+
+| | 15,000/s, 1.5.6 | 15,000/s, 2.0.1 as merged | 900/s, 1.5.6 | 900/s, 2.0.1 without ZSTD |
+| --- | --- | --- | --- | --- |
+| Events stored a second | 9,611, 9,537 | 8,757, 10,034 | 899, 898 | 899, 899 |
+| Requests refused with `429 buffer_full` | 35%, 36% | 41%, 33% | 0 | 0 |
+| Latency p50 | 17ms, 17ms | 11ms, 8ms | 3.0ms, 3.1ms | 3.1ms, 3.2ms |
+| Latency p99 | 130ms, 126ms | 123ms, 110ms | 6.8ms, 6.9ms | 7.0ms, 7.7ms |
+| Mean checkpoint | 13.8s, 37.3s | 31.9s, 29.3s | 0.83s, 0.89s | 1.50s, 1.52s |
+| Checkpoints | 36, 17 | 3, 3 | 23, 23 | 23, 23 |
+| CPU cores used | 1.55, 1.56 | 1.50, 1.51 | 0.116, 0.119 | 0.132, 0.133 |
+| Resident memory, median | 425MB, 424MB | 419MB, 415MB | 153MB, 152MB | 176MB, 177MB |
+
+Neither version keeps up with 15,000 events a second for 21 minutes on this host. At that rate 2.0.1 ran almost no checkpoints: in a run of 4 minutes its WAL held 0 to 1MB most of the time, against 20 to 157MB with 1.5.6, so it stores such large batches in the database file as they come. At 900 a second the WAL grows and is checkpointed as before, and a checkpoint takes about 1.7 times as long.
+
+### Replay, checkpoint and seal
+
+2.0.1 without ZSTD, medians of three rounds. The WAL is about 311MB at 1KB and 248 to 262MB at the other sizes. The last column is an hour or a WAL that 1.5.6 left and 2.0.1 finished.
+
+| | Events | 1.5.6 | 2.0.1 | 2.0.1 after 1.5.6 |
+| --- | --- | --- | --- | --- |
+| Replay | 1KB | 4.7s | 3.8s | 4.0s |
+| | 4KB | 3.6s | 2.8s | 2.8s |
+| | 8KB | 3.0s | 2.5s | 2.4s |
+| | 32KB | 2.2s | 2.0s | 1.9s |
+| Checkpoint | 1KB | 5.8s | 5.4s | 2.5s |
+| | 4KB | 2.8s | 7.3s | 2.2s |
+| | 8KB | 3.2s | 7.2s | 2.1s |
+| | 32KB | 1.0s | 0.9s | 0.9s |
+| Files after it | 1KB | 100MB | 103MB | 314MB |
+| | 4KB | 258MB | 89MB | 267MB |
+| | 8KB | 258MB | 85MB | 259MB |
+| | 32KB | 249MB | 249MB | 250MB |
+| Seal of a full hour | 1KB | 15.0s | 14.1s | 13.9s |
+| | 4KB | 11.1s | 12.2s | 11.4s |
+| | 8KB | 10.8s | 11.2s | 10.6s |
+| | 32KB | 13.5s | 13.4s | 14.9s |
+
+- At 4KB and 8KB a checkpoint takes two to four times as long: more than twice with about 250MB in the WAL, more than three times with about 65MB. 1.5.6 stored that text uncompressed, and 2.0.1 stores it with `DICT_FSST` in a third of the space.
+- The seals are within the spread between runs, and the sealed files are as large as before.
+- The memory peaks of the process are within 26MB of each other for a replay and a checkpoint. For the seal they are 144MB and 158MB at 1KB, 216MB and 232MB at 4KB, 343MB and 296MB at 8KB, 775MB and 786MB at 32KB.
+
+### Memory of sealed reads
+
+Every statement of the 18 measured searches, `raw` filters among them, ran on one thread with `memory_limit` at 150% down to 30% of what the executor counts for it (`footer.need` for the file). 2.0.1 without ZSTD never needed a larger share than 1.5.6, and the same for an hour that 1.5.6 sealed. Statements that read whole text columns need 50 to 60% at 32KB, where 1.5.6 needs 90 to 100%. The filters on `raw` are the tightest and did not change: 100% at 32KB, 90% at 8KB. Some facet statements of a search with a term ran out of memory even at 150%, with 1.5.6 at 4KB, 8KB and 32KB and with 2.0.1 at 4KB and 32KB. Logpond then runs them another way, and every search was answered at 90% and more.
+
+The memory runs of #173, its quick tier twice for each build, 2.0.1 without ZSTD, peak of the process in MiB. Every path was answered in every run.
+
+| Path | 1.5.6 | 2.0.1 |
+| --- | --- | --- |
+| 1KB hour, newest events | 87, 87 | 103, 103 |
+| 1KB hour, text search | 124, 123 | 124, 125 |
+| 1KB hour, export as CSV | 159, 159 | 176, 176 |
+| 24 hours of demo data, search page | 91, 92 | 111, 108 |
+| 8KB, text search | 218, 222 | 174, 169 |
+| 32KB, newest events | 245, 245 | 262, 261 |
+| 32KB, text search | 626, 633 | 432, 448 |
+| 32KB, facets | 668, 686 | 434, 450 |
+
+Most light paths peak 15 to 20 MiB higher with 2.0.1. Text searches, their histograms and the facets peak lower at 8KB and 32KB, by about 40 to 230 MiB. The search page over 24 hours of demo data, which runs about 175 statements, took 13.4s and 14.2s instead of 9.0s and 9.4s.
+
+### Crash runs and soak
+
+The crash runs of #449 (60 seconds, large events, many searches, overwritten freed memory), 2.0.1 without ZSTD:
+
+| | Runs of each | Crashes, 1.5.6 / 2.0.1 | Statements out of memory, 1.5.6 / 2.0.1 | Wrong, doubled or missing events |
+| --- | --- | --- | --- | --- |
+| Default settings | 15 | 0 / 0 | 212 / 67 | none |
+| 48MB for DuckDB, checkpoint at 4MB | 5 | 0 / 0 | 207 / 254 | none |
+| 64MB for DuckDB, checkpoint at 4MB | 5 | 0 / 0 | 170 / 170 | none |
+
+Nearly all of those were searches, which got a 500. Only 11 commits failed with 1.5.6 and 6 with 2.0.1, so the runs say nothing about a commit that fails and is stored all the same, which is rare with 2.0.1 and has its own fix.
+
+The soak ran once, with 2.0.1 without ZSTD: 900 events a second of 1KB for 190 minutes, a window of one hour, and two clients that searched all the time. There is no such run with 1.5.6.
+
+- All 10,259,900 events were accepted, none refused. Latency was 3.3ms at p50, 12.0ms at p99 and 128ms at most.
+- No store, checkpoint or seal failed, nothing ran out of memory, and the server stopped cleanly.
+- 190 checkpoints took 2.2 seconds on average, and 3 seals took 455 seconds in all.
+- Resident memory did not grow: its median was 231MB, 235MB, 224MB and 229MB in the four hours, and 278MB at most. The WAL reached 73MB, and temporary files 2.5GB.
+- All searches were answered. Opening an event took 10ms at p50, a histogram 71ms, a page 766ms, and a text that matches nothing 6.9s, 57s at most.
+- The run did not check that every event was stored. Its count covered only the last three hours. No commit failed, so it also says nothing about a commit that fails and is stored all the same.
+
+Not measured: the hour of 360,000 events that 100 events of 32KB a second would make, and an hour that 2.0.1 finishes without ZSTD after a crash of the build with it.

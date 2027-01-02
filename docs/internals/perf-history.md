@@ -640,3 +640,45 @@ Main 3d9022e against #394's branch (PR #422) on DuckDB 1.5.6, on 2026-12-28, 02:
 | UI page of the open hour | 0.014 / 0.016 | 0.014 / 0.015 | 0.012 / 0.010 | 0.012 / 0.012 |
 | API page of the open hour | 0.015 / 0.015 | 0.015 / 0.014 | 0.014 / 0.013 | 0.014 / 0.014 |
 | Count with a term, open hour | 0.026 / 0.024 | 0.019 / 0.018 | 0.028 / 0.025 | 0.017 / 0.016 |
+
+## DuckDB 2.0.1 against 1.5.6 (#453)
+
+adbc679 (1.5.6) against 77eaaa1 (2.0.1), on 2027-01-01, 05:12-09:00 UTC. `bench-a` (`s-2vcpu-4gb`), a scratch harness on the executor (not in the repo), limits as a server derives them at 1,000 events a second, words drawn at random as text. One sealed hour of 400,000 events of 1KB, 100,000 of 4KB, 50,000 of 8KB or 16,000 of 32KB, and an open hour of a quarter as many (6,000 at 32KB) that was closed and opened again. Medians in seconds of 4 rounds, 1.5.6 / 2.0.1. "(noise)" marks a pair whose rounds overlap. The open hour at 32KB is from 3 later rounds with ZSTD turned off, as Logpond now sets it; with ZSTD it was up to about 80 times slower. `notes/453-duckdb-2.0.1.md` has the causes, ZSTD, prefetching, async threads, ingest, seals and memory.
+
+| Sealed hour | 1KB | 4KB | 8KB | 32KB |
+| --- | --- | --- | --- | --- |
+| UI page | 0.123 / 0.170 | 0.107 / 0.139 | 0.082 / 0.121 | 0.180 / 0.212 |
+| Page with a term | 1.12 / 1.21 (noise) | 1.03 / 1.00 (noise) | 0.947 / 0.940 (noise) | 2.63 / 1.16 |
+| Page of a 5-second range | 0.069 / 0.113 | 0.094 / 0.126 | 0.119 / 0.149 | 0.260 / 0.307 (noise) |
+| 10 single events | 0.616 / 0.866 | 0.785 / 1.15 | 1.00 / 1.30 | 2.51 / 2.75 (noise) |
+| Count | 0.048 / 0.081 | 0.041 / 0.069 | 0.042 / 0.070 | 0.038 / 0.074 |
+| Count with a term | 2.14 / 2.12 (noise) | 1.80 / 1.70 (noise) | 1.82 / 1.66 | 2.26 / 2.03 (noise) |
+| Histogram | 0.050 / 0.082 | 0.044 / 0.072 | 0.043 / 0.071 | 0.040 / 0.071 |
+| Facets | 0.633 / 0.677 (noise) | 0.281 / 0.334 | 0.193 / 0.227 | 0.245 / 0.306 |
+| Facets with a term | 1.29 / 1.28 (noise) | 1.15 / 1.19 (noise) | 5.50 / 1.14 | 12.1 / 1.89 |
+| Export with a term | 2.71 / 2.37 (noise) | 2.24 / 2.02 (noise) | 2.13 / 1.97 (noise) | 2.58 / 3.31 |
+| Export of everything | 0.433 / 0.446 | 0.953 / 1.07 (noise) | 1.94 / 1.98 (noise) | 12.6 / 12.7 (noise) |
+
+| Open hour | 1KB | 4KB | 8KB | 32KB |
+| --- | --- | --- | --- | --- |
+| UI page | 0.018 / 0.027 | 0.018 / 0.027 | 0.016 / 0.025 | 0.017 / 0.026 |
+| Page with a term | 0.273 / 0.236 (noise) | 0.440 / 0.300 | 0.683 / 0.340 | 0.619 / 0.582 (noise) |
+| Page of a 5-second range | 0.017 / 0.022 (noise) | 0.013 / 0.022 | 0.012 / 0.021 | 0.010 / 0.019 |
+| 10 single events | 0.074 / 0.052 | 0.027 / 0.053 | 0.029 / 0.049 | 0.032 / 0.055 |
+| Count | 0.004 / 0.008 | 0.004 / 0.009 | 0.003 / 0.009 | - |
+| Count with a term | 0.229 / 0.216 (noise) | 0.321 / 0.245 | 0.369 / 0.225 | 0.359 / 0.334 |
+| Histogram | 0.014 / 0.011 | 0.012 / 0.009 (noise) | 0.011 / 0.008 (noise) | - |
+| Facets | 0.138 / 0.143 (noise) | 0.104 / 0.120 (noise) | 0.083 / 0.096 | 0.063 / 0.075 |
+| Facets with a term | 0.365 / 0.302 (noise) | 0.467 / 0.354 | 0.673 / 0.365 | - |
+| Export with a term | 0.695 / 0.572 (noise) | 0.772 / 0.518 | 0.686 / 0.440 | - |
+| Export of everything | 0.812 / 0.849 (noise) | 1.02 / 1.29 | 1.49 / 1.66 (noise) | 2.35 / 2.56 |
+
+In an open hour that was not closed first, so that its events were checkpointed since it was opened (4 rounds; at 32KB 4 of 1.5.6 and 2 of 2.0.1 with ZSTD turned off):
+
+| Hour that stayed open | 1KB | 4KB | 8KB | 32KB |
+| --- | --- | --- | --- | --- |
+| Page with a term | 0.275 / 0.225 | 0.330 / 0.219 | 0.472 / 0.228 | 0.508 / 0.448 |
+| Page of a 5-second range | 0.018 / 0.027 | 0.024 / 0.035 | 0.035 / 0.044 | 0.102 / 0.102 (noise) |
+| 10 single events | 0.079 / 0.107 | 0.170 / 0.196 | 0.268 / 0.357 | 0.980 / 0.883 |
+
+The page and the facets with a term at 32KB, and the facets with a term at 8KB, are faster in sealed hours because the first statement no longer runs out of memory and has to run again. That depends on the memory limit of sealed reads.
