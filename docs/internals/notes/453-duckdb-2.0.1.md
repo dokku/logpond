@@ -233,20 +233,20 @@ The seal grew no faster than the events: four times as many took about three tim
 
 `perf-history.md` has the table. In short:
 
-- **Short searches of a sealed hour take about 20 to 50ms longer.** Each opens one DuckDB instance, and opening it, one first statement and closing it take 45ms instead of 26ms. The instance alone, without any setting, takes about 34ms instead of 17ms, so none of Logpond's settings causes it. Opening a single event of a sealed hour is such a search.
+- **Most short searches of a sealed hour take about 25 to 50ms longer**, and a few up to about 70ms. Each opens one DuckDB instance. Opening it as Logpond does, one first statement and closing it take about 46ms instead of 25ms: the medians of 200 openings are 42 to 51ms in 15 runs and 24 to 28ms in 6. The instance alone, without any setting, takes about 33ms instead of 17ms (3 runs each), so none of Logpond's settings causes it. Opening a single event of a sealed hour is such a search.
 - **Most short searches of the open hour take up to about 15ms longer**, for example the newest page 25ms instead of 16ms at 8KB. They use the instance that is already open.
 - **Large events that were checkpointed since the hour was opened are still slow to open**, which #449 found with 1.5.6. With 32KB events, opening 10 takes 0.87s and 0.90s (two runs without ZSTD) against 0.98s with 1.5.6, and a page of a 5-second range 102ms with both.
 - **Text searches of the open hour are faster at 4KB and 8KB**, by a quarter to a half.
 - **Some searches with a term are much faster in sealed hours of 8KB and 32KB events**, such as the facets at 32KB, 1.9s instead of 12.1s. With 1.5.6 their first statement ran out of memory and was run again, and with 2.0.1 it fits. This depends on the memory limit of sealed reads.
 - No search failed, and both versions gave the same events and counts.
 
-**Prefetching and async threads** do not make searches faster. With sealed hours of 32KB events either one is slower than what Logpond sets, and elsewhere the difference is within the noise. Three runs, medians:
+**Prefetching and async threads** do not make searches faster. With sealed hours of 32KB events either one is slower than what Logpond sets. At the smaller sizes the rounds overlap, except for two searches of 1KB events that are slower: the newest page with every column takes 156ms instead of 139ms with prefetching, and a count 79ms instead of 63ms with async threads. No search is faster beyond the noise. Three runs, medians:
 
 | Sealed hour, 32KB | 1.5.6 | 2.0.1 as merged | Prefetching on | `async_threads` at its default |
 | --- | --- | --- | --- | --- |
 | Newest page with a term | 2,476ms | 1,020ms | 1,141ms | 2,881ms |
 | Export with a term | 2,298ms | 2,721ms | 3,425ms | 4,937ms |
-| Memory peak of the process | 407MB | 308MB | 352MB | 448MB |
+| Memory peak of the process | 407MiB | 308MiB | 352MiB | 448MiB |
 
 ### Storing events
 
@@ -261,13 +261,13 @@ The seal grew no faster than the events: four times as many took about three tim
 | Mean checkpoint | 13.8s, 37.3s | 31.9s, 29.3s | 0.83s, 0.89s | 1.50s, 1.52s |
 | Checkpoints | 36, 17 | 3, 3 | 23, 23 | 23, 23 |
 | CPU cores used | 1.55, 1.56 | 1.50, 1.51 | 0.116, 0.119 | 0.132, 0.133 |
-| Resident memory, median | 425MB, 424MB | 419MB, 415MB | 153MB, 152MB | 176MB, 177MB |
+| Resident memory, median | 425MiB, 424MiB | 419MiB, 415MiB | 153MiB, 152MiB | 176MiB, 177MiB |
 
-Neither version keeps up with 15,000 events a second for 21 minutes on this host. At that rate 2.0.1 ran almost no checkpoints: in a run of 4 minutes its WAL held 0 to 1MB most of the time, against 20 to 157MB with 1.5.6, so it stores such large batches in the database file as they come. At 900 a second the WAL grows and is checkpointed as before, and a checkpoint takes about 1.7 times as long.
+Neither version keeps up with 15,000 events a second for 21 minutes on this host. At that rate 2.0.1 ran almost no checkpoints: in a run of 4 minutes its WAL held 0 to 1MB most of the time, against 20 to 157MB with 1.5.6, so it stores such large batches in the database file as they come. At 900 a second the WAL grows and is checkpointed as before, and a checkpoint takes 1.7 to 1.8 times as long.
 
 ### Replay, checkpoint and seal
 
-2.0.1 without ZSTD, medians of three rounds. The WAL is about 311MB at 1KB and 248 to 262MB at the other sizes. The last column is an hour or a WAL that 1.5.6 left and 2.0.1 finished.
+2.0.1 without ZSTD, medians of three rounds. The result files call this build `new`, but the script that ran them, `s4.sh`, started the binary without ZSTD for it, and the files show it: 7,500 events of 32KB take 248MB after the checkpoint, as in the runs labelled `nozstd`, where the build as merged left 77MB. The `nozstd` runs also agree on the checkpoints at 4KB and 8KB: 7.0s and 6.9s, against 3.1s and 2.8s with 1.5.6. The WAL is about 311MB at 1KB and 248 to 262MB at the other sizes. The last column is an hour or a WAL that 1.5.6 left and 2.0.1 finished.
 
 | | Events | 1.5.6 | 2.0.1 | 2.0.1 after 1.5.6 |
 | --- | --- | --- | --- | --- |
@@ -290,11 +290,11 @@ Neither version keeps up with 15,000 events a second for 21 minutes on this host
 
 - At 4KB and 8KB a checkpoint takes two to four times as long: more than twice with about 250MB in the WAL, more than three times with about 65MB. 1.5.6 stored that text uncompressed, and 2.0.1 stores it with `DICT_FSST` in a third of the space.
 - The seals are within the spread between runs, and the sealed files are as large as before.
-- The memory peaks of the process are within 26MB of each other for a replay and a checkpoint. For the seal they are 144MB and 158MB at 1KB, 216MB and 232MB at 4KB, 343MB and 296MB at 8KB, 775MB and 786MB at 32KB.
+- The memory peaks of the process are within 26MiB of each other for a replay and a checkpoint. For the seal they are 144MiB and 158MiB at 1KB, 216MiB and 232MiB at 4KB, 343MiB and 296MiB at 8KB, 775MiB and 786MiB at 32KB.
 
 ### Memory of sealed reads
 
-Every statement of the 18 measured searches, `raw` filters among them, ran on one thread with `memory_limit` at 150% down to 30% of what the executor counts for it (`footer.need` for the file). 2.0.1 without ZSTD never needed a larger share than 1.5.6, and the same for an hour that 1.5.6 sealed. Statements that read whole text columns need 50 to 60% at 32KB, where 1.5.6 needs 90 to 100%. The filters on `raw` are the tightest and did not change: 100% at 32KB, 90% at 8KB. Some facet statements of a search with a term ran out of memory even at 150%, with 1.5.6 at 4KB, 8KB and 32KB and with 2.0.1 at 4KB and 32KB. Logpond then runs them another way, and every search was answered at 90% and more.
+Every statement of the 18 measured searches, `raw` filters among them, ran on one thread with `memory_limit` at 150% down to 30% of what the executor counts for it (`footer.need` for the file). 2.0.1 without ZSTD never needed a larger share than 1.5.6, and the same for an hour that 1.5.6 sealed. Statements that read whole text columns need 50 to 60% at 32KB, where 1.5.6 needs 90 to 100%. The filters on `raw` are the tightest and did not change: 100% at 32KB, 90% at 8KB. At 100% and more no statement ran out of memory with either version. Below that Logpond runs some statements another way when they do, and every search was still answered at 90% with 1.5.6 and at 60% with 2.0.1. This is one run for each size and version.
 
 The memory runs of #173, its quick tier twice for each build, 2.0.1 without ZSTD, peak of the process in MiB. Every path was answered in every run.
 
@@ -309,7 +309,7 @@ The memory runs of #173, its quick tier twice for each build, 2.0.1 without ZSTD
 | 32KB, text search | 626, 633 | 432, 448 |
 | 32KB, facets | 668, 686 | 434, 450 |
 
-Most light paths peak 15 to 20 MiB higher with 2.0.1. Text searches, their histograms and the facets peak lower at 8KB and 32KB, by about 40 to 230 MiB. The search page over 24 hours of demo data, which runs about 175 statements, took 13.4s and 14.2s instead of 9.0s and 9.4s.
+Most light paths peak 15 to 20 MiB higher with 2.0.1. Text searches, their histograms and the facets peak lower at 8KB and 32KB, by about 40 to 230 MiB. The search page over 24 hours of demo data, which runs about 175 statements and opens an instance for each, took 13.4s and 14.2s instead of 9.0s and 9.4s.
 
 ### Crash runs and soak
 
@@ -325,10 +325,10 @@ Nearly all of those were searches, which got a 500. Only 11 commits failed with 
 
 The soak ran once, with 2.0.1 without ZSTD: 900 events a second of 1KB for 190 minutes, a window of one hour, and two clients that searched all the time. There is no such run with 1.5.6.
 
-- All 10,259,900 events were accepted, none refused. Latency was 3.3ms at p50, 12.0ms at p99 and 128ms at most.
+- 10,259,900 events were accepted and no request was refused. One request of 205,199, the last, got no answer: the load generator gave up on it when its time was over, 71 microseconds after it was sent. Latency was 3.3ms at p50, 12.0ms at p99 and 128ms at most.
 - No store, checkpoint or seal failed, nothing ran out of memory, and the server stopped cleanly.
 - 190 checkpoints took 2.2 seconds on average, and 3 seals took 455 seconds in all.
-- Resident memory did not grow: its median was 231MB, 235MB, 224MB and 229MB in the four hours, and 278MB at most. The WAL reached 73MB, and temporary files 2.5GB.
+- Resident memory did not grow: its median was 231MiB, 235MiB, 224MiB and 229MiB in the four hours. The highest sample, one every 5 seconds, was 278MiB, and the process's own high-water mark 300MiB. The WAL reached 73MB, and temporary files 2.5GB.
 - All searches were answered. Opening an event took 10ms at p50, a histogram 71ms, a page 766ms, and a text that matches nothing 6.9s, 57s at most.
 - The run did not check that every event was stored. Its count covered only the last three hours. No commit failed, so it also says nothing about a commit that fails and is stored all the same.
 
